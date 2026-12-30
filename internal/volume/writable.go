@@ -59,7 +59,11 @@ type handle struct {
 	by     Program
 	began  time.Time // when the program has asked for it
 
-	failed error // of its writes; the turn of its edit guards it
+	failed     error // of its writes; the turn of its edit guards it, and the next one
+	hasWritten bool
+	// isOpening says that the program does not have it yet. If the file has gone by the time in which it is emptied or cut for the program, that
+	// returns errFaster, and nothing has happened.
+	isOpening bool
 
 	// The lock of Common guards these. Without an edit, the content comes from the server.
 	edit     *edit
@@ -342,6 +346,9 @@ func (w *writable) joins(ctx context.Context, e *edit, h *handle) (bool, error) 
 	} else if err == nil && h.how.Size != nil {
 		err = h.Truncate(ctx, *h.how.Size)
 	}
+	if h.isTooLate(err) {
+		return false, nil
+	}
 	if err != nil {
 		h.fails()
 		return true, err
@@ -358,6 +365,24 @@ func (w *writable) joins(ctx context.Context, e *edit, h *handle) (bool, error) 
 		c.pairs.sees(h.by, h.at, is)
 	}
 	return true, nil
+}
+
+// isTooLate reports whether a program has waited for a file in vain: it was deleted, something else has its name, or it was half a file of a program
+// that was killed. This one has nothing of it yet, so it looks again, and gets what is there by now. The open file is as before then. err is what
+// it has heard.
+func (h *handle) isTooLate(err error) bool {
+	c := h.volume.writes
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := h.edit
+	isHalf := e != nil && e.failed != nil && (h.how.Write || errors.Is(e.failed, errLeft)) // after an error of the disk, there is something to read
+	if e == nil || !errors.Is(err, errFaster) && (err != nil || !isHalf) {
+		return false
+	}
+	delete(e.handles, h)
+	h.edit, h.hasWritten = nil, false
+	go c.whenFree(e, e.ends)
+	return true
 }
 
 // entryOf is what a server says about a version.
@@ -381,7 +406,7 @@ func (w *writable) OpenFor(ctx context.Context, file Node, how Access, by Progra
 	if err := w.writes.ready(ctx); err != nil {
 		return nil, err
 	}
-	h := &handle{volume: w, how: how, by: by, began: time.Now(), node: file, at: w.place(file.Path)}
+	h := &handle{volume: w, how: how, by: by, began: time.Now(), node: file, at: w.place(file.Path), isOpening: true}
 	var err error
 	if how.Write {
 		err = w.opensToWrite(ctx, h, file)
@@ -391,6 +416,7 @@ func (w *writable) OpenFor(ctx context.Context, file Node, how Access, by Progra
 	if err != nil {
 		return nil, err
 	}
+	h.isOpening = false
 	return h, nil
 }
 
@@ -555,7 +581,7 @@ func (w *writable) opensToWrite(ctx context.Context, h *handle, file Node) error
 			}
 			continue
 		case e != nil: // it has nothing to send, and the server has another file by now, or its fetch has just failed
-			if err := c.losesPlace(e); err != nil {
+			if err := c.losesPlace(ctx, e); err != nil {
 				return err
 			}
 			continue
@@ -583,21 +609,23 @@ func pathAbove(path string) string {
 }
 
 // losesPlace takes the row of an edit away of which nothing is left to send. Whoever has it open goes on with its content.
-func (w *writes) losesPlace(e *edit) error {
+func (w *writes) losesPlace(ctx context.Context, e *edit) error {
 	w.mu.Lock()
 	n, at := e.row.N, e.row.At
 	w.mu.Unlock()
-	return w.step(func(tx *sql.Tx) (_, gone []int64, err error) {
-		// While a program gives it another name, the server has nothing here, and the file goes along with everybody who has it open.
-		if err := w.with.Steps.Busy(tx, at, true); err != nil {
-			return nil, nil, err
-		}
-		if c, err := changes.Get(tx, n); err == nil && c.At != at {
-			return nil, nil, errOtherFile
-		}
-		gone, err = changes.Left(tx, n)
-		return []int64{n}, gone, err
-	}, func() { e.isReplaced = true })
+	return w.whenKnown(ctx, func() error {
+		return w.step(func(tx *sql.Tx) (_, gone []int64, err error) {
+			// While a program gives it another name, the server has nothing here, and the file goes along with everybody who has it open.
+			if err := w.with.Steps.Busy(tx, at, true); err != nil {
+				return nil, nil, err
+			}
+			if c, err := changes.Get(tx, n); err == nil && c.At != at {
+				return nil, nil, cmp.Or(w.hasLeft(at, time.Now()), error(errOtherFile)) // whoever looks again before memory knows that would find it here
+			}
+			gone, err = changes.Left(tx, n)
+			return []int64{n}, gone, err
+		}, func() { e.isReplaced = true })
+	})
 }
 
 // begins writes down that a program wants to write a file, before it has it. is is what the server has there, or has nothing if not isThere.
@@ -641,8 +669,8 @@ func (w *writable) begins(ctx context.Context, h *handle, n Node, is known, isTh
 			c.stepping.Unlock()
 			return errFaster
 		}
-		how.Neighbours = w.neighbours(at) // only here, see renames
 		err := c.steps(func(tx *sql.Tx) (_, _ []int64, err error) {
+			how.Neighbours = w.neighbours(at) // only here, see renames
 			if err = cmp.Or(w.with.Steps.Busy(tx, at, true), c.hasLeft(at, h.began)); err == nil {
 				row, err = changes.Begin(tx, how)
 			}
@@ -669,18 +697,26 @@ func (w *writable) begins(ctx context.Context, h *handle, n Node, is known, isTh
 	e := c.edits[row.N]
 	e.size, e.at, e.text, e.isWeak, e.base, e.mode = n.Size, n.MTime, n.Version, n.IsWeak, server, n.Mode
 	h.edit, e.handles[h] = e, true
-	if how.Fetch {
-		e.fetch = &fetch{job: newJob()}
+	f := &fetch{job: newJob()}
+	if e.fetch = f; how.Fetch {
 		c.contents[row.Fetched] = e // from the beginning, because another file can take its place before all of it is there
 	}
-	f := e.fetch
 	c.mu.Unlock()
 	c.stepping.Unlock()
-	if f != nil {
+	if how.Fetch {
 		go w.fetches(e, f, h, row, n)
 		err = w.awaits(ctx, f)
 	} else {
 		err = h.changes(ctx, true, func(f spool.File) error { return f.Truncate(0) })
+		c.mu.Lock()
+		if e.fetch = nil; err != nil {
+			f.err = errFaster // whoever waits for the file can have more luck
+		}
+		f.ends()
+		c.mu.Unlock()
+	}
+	if h.isTooLate(err) {
+		return false, nil
 	}
 	if err != nil {
 		h.fails()
@@ -696,7 +732,7 @@ func (w *writable) begins(ctx context.Context, h *handle, n Node, is known, isTh
 	return true, nil
 }
 
-// fetch is the content of a file on its way from the server.
+// fetch is the content of a file on its way from the server, or an empty one that is just being made. Until its end, there is a row and no file.
 type fetch struct {
 	job
 	err error
@@ -976,14 +1012,14 @@ func (w *writable) Create(ctx context.Context, folder Node, name string, how Acc
 		e := c.places[at]
 		c.mu.Unlock()
 		if e != nil { // a file that somebody else has deleted while a program has it open here
-			if err := c.losesPlace(e); err != nil {
+			if err := c.losesPlace(ctx, e); err != nil {
 				return nil, err
 			}
 			continue
 		}
 		how := how
 		how.Empty, how.Write = true, true // also for a program that only wants to read or to lock it, as flock
-		h := &handle{volume: w, how: how, by: by, began: began, at: at}
+		h := &handle{volume: w, how: how, by: by, began: began, at: at, isOpening: true}
 		h.node = Node{Path: path, File: ownFile(fileOf(path, wire.File, "")), Kind: wire.File, MTime: new(time.Now()), Version: ours, Mode: how.Mode}
 		if ok, err := w.begins(ctx, h, h.node, is, false); err != nil {
 			return nil, err
@@ -991,6 +1027,7 @@ func (w *writable) Create(ctx context.Context, folder Node, name string, how Acc
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			c.hasMade(by, at, wire.File)
+			h.isOpening = false
 			return h, nil
 		}
 	}
@@ -1001,7 +1038,7 @@ func (w *writable) Create(ctx context.Context, folder Node, name string, how Acc
 func (w *writable) MakeFolder(ctx context.Context, folder Node, name string, mode fs.FileMode, by Program) (Node, error) {
 	ctx, cancel := hurry(ctx)
 	defer cancel()
-	c := w.writes
+	c, began := w.writes, time.Now()
 	if err := isName(folder.Path, name); err != nil {
 		return Node{}, err
 	}
@@ -1033,6 +1070,28 @@ func (w *writable) MakeFolder(ctx context.Context, folder Node, name string, mod
 	}
 	if isThere {
 		return Node{}, wire.Errorf(wire.CodeExists, "%q exists", path)
+	}
+	// From here on nobody begins anything with this name, and what has got it since the look counts.
+	what, step := c.leaves(thing{Thing: changes.Thing{At: at}})
+	defer step.done()
+	err = c.whenKnown(ctx, func() error {
+		c.stepping.Lock()
+		defer c.stepping.Unlock()
+		if err := c.hasLeft(at, began); err != nil {
+			return err
+		}
+		c.mu.Lock()
+		e := c.places[at]
+		isTaken := e != nil && e.isShown() || c.hasChanged(at, is, false)
+		c.mu.Unlock()
+		if isTaken {
+			return wire.Errorf(wire.CodeExists, "%q exists", path)
+		}
+		what.Leaves()
+		return nil
+	})
+	if err != nil {
+		return Node{}, err
 	}
 	if err := w.with.Steps.MakeFolder(ctx, at); err != nil {
 		return Node{}, err
@@ -1203,8 +1262,8 @@ func (w *writable) Remove(ctx context.Context, folder Node, name string, by Prog
 	c.mu.Lock()
 	insists := c.pairs.insists(by, at)
 	c.mu.Unlock()
-	done := func() {}
-	defer func() { done() }()
+	step := &leaving{}
+	defer func() { step.done() }()
 	is, err := w.goes(ctx, folder, name, by, insists, func(is thing) error {
 		if is.node.Kind != wire.File {
 			return wire.Errorf(wire.CodeBadRequest, "%q is a folder", is.node.Path)
@@ -1212,15 +1271,17 @@ func (w *writable) Remove(ctx context.Context, folder Node, name string, by Prog
 		if err := w.mayTake(ctx, is.node.Path, "", is.Seen != nil, by); err != nil {
 			return err
 		}
-		done() // of the last try
+		step.done() // of the last try
 		var what changes.Thing
-		what, done = c.leaves(is)
+		what, step = c.leaves(is)
 		c.deletesOne(is.edit, 1)
 		err := w.with.Steps.Trash(ctx, w.volume, what)
 		if err != nil {
 			c.deletesOne(is.edit, -1)
+			return err
 		}
-		return err
+		step.inTurn(ctx)
+		return nil
 	})
 	c.mu.Lock()
 	if key := c.madeBy(by, at); err == nil {
@@ -1322,11 +1383,12 @@ func (w *writable) RemoveFolder(ctx context.Context, folder Node, name string, b
 		return ErrNotEmpty
 	}
 	is := thing{Thing: changes.Thing{At: at, Seen: &wire.Entry{Name: n.Path[strings.LastIndexByte(n.Path, '/')+1:], Path: at.Path, Kind: wire.Folder}}, node: n}
-	what, done := c.leaves(is)
-	defer done()
+	what, step := c.leaves(is)
+	defer step.done()
 	if err := w.with.Steps.Trash(ctx, w.volume, what); err != nil {
 		return err
 	}
+	step.inTurn(ctx)
 	c.mu.Lock()
 	c.unmakes(at)
 	c.mu.Unlock()
@@ -1421,7 +1483,7 @@ func (w *writable) Rename(ctx context.Context, folder Node, name string, to Node
 		last()
 		again := false
 		if err = w.mayTake(ctx, n.Path, path, false, by); err == nil {
-			again, err = w.renames(ctx, e, target, isKept, isNew, by, began)
+			again, err = w.renames(ctx, e, at, target, isKept, isNew, by, began)
 		}
 		if err != nil || !again {
 			return err
@@ -1466,19 +1528,19 @@ func (w *writable) vacates(ctx context.Context, path string) error {
 		return wire.Errorf(wire.CodeExists, "%q exists", path)
 	}
 	for _, e := range idle {
-		if err := c.losesPlace(e); err != nil {
+		if err := c.losesPlace(ctx, e); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// renames gives a change another place that the server has never seen.
-func (w *writable) renames(ctx context.Context, e *edit, to wire.Location, isKept, isNew bool, by Program, began time.Time) (again bool, err error) {
+// renames gives a change another place that the server has never seen. at is where the program has found it.
+func (w *writable) renames(ctx context.Context, e *edit, at, to wire.Location, isKept, isNew bool, by Program, began time.Time) (again bool, err error) {
 	c := w.writes
 	path, _ := w.inside(to)
 	c.mu.Lock()
-	at, n := e.row.At, e.row.N
+	n := e.row.N
 	other := c.places[to]
 	hasOther := other != nil && other.isShown()
 	c.mu.Unlock()
@@ -1512,8 +1574,6 @@ func (w *writable) renames(ctx context.Context, e *edit, to wire.Location, isKep
 	}
 	// From here on nobody begins anything at the new place, or that would be gone without a word.
 	c.stepping.Lock()
-	// Only here: if a program had taken one of them away while the server was asked, the file would wait for that one for ever.
-	how.Neighbours = w.neighbours(to)
 	c.mu.Lock()
 	var replaced, idle int64 // idle is one of which nothing is left to send, although programs have it open
 	if other = c.places[to]; other != nil && other != e {
@@ -1527,6 +1587,7 @@ func (w *writable) renames(ctx context.Context, e *edit, to wire.Location, isKep
 		c.stepping.Unlock()
 		return true, nil
 	}
+	var faster int64
 	err = c.steps(func(tx *sql.Tx) (touched, gone []int64, err error) {
 		for _, place := range []wire.Location{at, to} {
 			if err := w.with.Steps.Busy(tx, place, true); err != nil {
@@ -1535,6 +1596,12 @@ func (w *writable) renames(ctx context.Context, e *edit, to wire.Location, isKep
 		}
 		if err := c.hasLeft(to, began); err != nil {
 			return nil, nil, err
+		}
+		// Only here: if a step takes one of them away before this is written down, nobody takes it off again, and the file waits for it for ever.
+		how.Neighbours = w.neighbours(to)
+		// Somebody can have given one of them another place since: a second program, or people in the list of what was not sent.
+		if faster, err = hasOtherPlace(tx, n, at, to, replaced, idle); err != nil || faster != 0 {
+			return nil, nil, cmp.Or(err, errFaster)
 		}
 		if touched = []int64{n}; replaced != 0 {
 			touched = append(touched, replaced)
@@ -1566,6 +1633,8 @@ func (w *writable) renames(ctx context.Context, e *edit, to wire.Location, isKep
 		return true, c.reads(ctx, n)
 	case errors.Is(err, errLeaving):
 		return true, c.whenKnown(ctx, func() error { return c.hasLeft(to, began) })
+	case errors.Is(err, errFaster):
+		return true, c.reads(ctx, faster)
 	case errors.Is(err, changes.ErrSeen), err != nil && wire.CodeOf(err) == wire.CodeNotFound:
 		return true, c.reads(ctx, n) // it was sent meanwhile
 	case err != nil:
@@ -1580,6 +1649,22 @@ func (w *writable) renames(ctx context.Context, e *edit, to wire.Location, isKep
 	c.mu.Unlock()
 	w.with.Steps.Wake()
 	return false, nil
+}
+
+// hasOtherPlace returns the change that is not where a rename expects it: the one that gets another name is not at its place any more, or the new place
+// has another one than replaced and idle, or not even that. 0: all of them are.
+func hasOtherPlace(tx *sql.Tx, change int64, at, to wire.Location, replaced, idle int64) (int64, error) {
+	if c, err := changes.Get(tx, change); err == nil && c.At != at {
+		return change, nil
+	}
+	c, isThere, err := changes.At(tx, to)
+	switch {
+	case err != nil || isThere && (c.N == change || c.N == cmp.Or(replaced, idle)):
+		return 0, err
+	case isThere:
+		return c.N, nil
+	}
+	return replaced, nil // somebody has given it up, so what is at the server counts
 }
 
 // goAlong gives open files another place because a program has renamed them, or a folder above them. The caller holds the lock.
@@ -1614,9 +1699,10 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 	path, _ := w.inside(to)
 	var f sentFile
 	isOurs := false
-	done, free := func() {}, func() {}
-	defer func() { done(); free() }()
+	step, free := &leaving{}, func() {}
+	defer func() { step.done(); free() }()
 	is, err := w.goes(ctx, folder, name, by, isUnknown, func(is thing) error {
+		step.done() // of the last try, or this one would wait for it at the new place
 		if err := w.mayTake(ctx, is.node.Path, path, is.Seen != nil, by); err != nil {
 			return err
 		}
@@ -1639,10 +1725,13 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 		dir, own := folderAndName(is.At)
 		f, isOurs = c.sent[dir][own]
 		c.mu.Unlock()
-		done() // of the last try
 		var what changes.Thing
-		what, done = c.leaves(is)
-		return w.with.Steps.Move(ctx, w.volume, what, to)
+		what, step = c.leaves(is, to)
+		if err := w.with.Steps.Move(ctx, w.volume, what, to); err != nil {
+			return err
+		}
+		step.inTurn(ctx)
+		return nil
 	})
 	if err != nil {
 		return err
@@ -1734,17 +1823,32 @@ func (w *writable) SetTime(ctx context.Context, file Node, at time.Time) error {
 		return err
 	}
 	for range mostRounds {
+		c.stepping.Lock() // as in opensToWrite
 		c.mu.Lock()
 		e := c.places[w.place(file.Path)]
-		if e == nil || e.file != file.File || !e.isShown() {
-			c.mu.Unlock()
+		isHere := e != nil && e.file == file.File && e.isShown()
+		var n int64
+		var f *fetch
+		if isHere {
+			n, f = e.row.N, e.fetch
+		}
+		c.mu.Unlock()
+		c.stepping.Unlock()
+		if !isHere {
 			return errors.ErrUnsupported
 		}
-		n := e.row.N
-		c.mu.Unlock()
+		if f != nil { // it is just being made
+			if err := w.awaits(ctx, f); err != nil && !errors.Is(err, errFaster) {
+				return err
+			}
+			continue
+		}
 		free := w.with.Steps.Hold(n) // as above
 		err := w.setTime(ctx, e, at)
 		free()
+		if errors.Is(err, errFaster) {
+			continue
+		}
 		if !errors.Is(err, changes.ErrSending) {
 			return err
 		}
@@ -1758,7 +1862,7 @@ func (w *writable) SetTime(ctx context.Context, file Node, at time.Time) error {
 	return errTooBusy
 }
 
-// setTime is SetTime for the file that belongs to a change. changes.ErrSending: the queue is at it.
+// setTime is SetTime for the file that belongs to a change. changes.ErrSending: the queue is at it. errFaster: it has lost its place.
 func (w *writable) setTime(ctx context.Context, e *edit, at time.Time) error {
 	c := w.writes
 	if err := e.take(ctx); err != nil {
@@ -1769,8 +1873,8 @@ func (w *writable) setTime(ctx context.Context, e *edit, at time.Time) error {
 	row, isShown, isWritten := e.row, e.isShown(), e.row.Next != 0 && e.n == e.row.Next
 	c.mu.Unlock()
 	switch {
-	case !isShown:
-		return errors.ErrUnsupported
+	case !isShown: // it was half a file of a program that was killed, and the good one has the place again
+		return errFaster
 	case isWritten:
 		return e.setTime(at)
 	}

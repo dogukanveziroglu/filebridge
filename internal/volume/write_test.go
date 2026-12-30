@@ -60,18 +60,19 @@ func (b *writeBench) folder(path string) Node {
 
 // opens opens a file as the kernel does it: it looks for the name, and once more after changed.
 func (b *writeBench) opens(by Program, path string, how Access) (File, error) {
-	above, name := split(path)
+	return b.opensIn(b.Writable, by, path, how)
+}
+
+// opensIn is opens through any volume.
+func (b *writeBench) opensIn(w Writable, by Program, path string, how Access) (File, error) {
 	for try := 0; ; try++ {
-		folder := b.Writable.Root()
-		if above != "" {
-			var err error
-			if folder, err = b.find(above); err != nil {
-				return nil, err
-			}
+		folder, name, err := b.folderIn(w, path)
+		if err != nil {
+			return nil, err
 		}
-		n, err := b.Writable.Look(b.Context(), folder, name)
+		n, err := w.Look(b.Context(), folder, name)
 		if isCode(err, wire.CodePathNotFound) && how.Write {
-			f, err := b.Writable.Create(b.Context(), folder, name, how, by)
+			f, err := w.Create(b.Context(), folder, name, how, by)
 			if isCode(err, wire.CodeChanged) && try == 0 {
 				continue
 			}
@@ -79,13 +80,26 @@ func (b *writeBench) opens(by Program, path string, how Access) (File, error) {
 		}
 		var f File
 		if err == nil {
-			f, err = b.Writable.OpenFor(b.Context(), n, how, by)
+			f, err = w.OpenFor(b.Context(), n, how, by)
 		}
 		if isCode(err, wire.CodeChanged) && try == 0 {
 			continue
 		}
 		return f, err
 	}
+}
+
+// folderIn returns the folder of a path in a volume, and the name in it.
+func (b *writeBench) folderIn(w Writable, path string) (folder Node, name string, err error) {
+	above, name := split(path)
+	folder = w.Root()
+	for next := range strings.SplitSeq(above, "/") {
+		if above == "" || err != nil {
+			break
+		}
+		folder, err = w.Look(b.Context(), folder, next)
+	}
+	return folder, name, err
 }
 
 func (b *writeBench) mustOpen(by Program, path string, how Access) File {

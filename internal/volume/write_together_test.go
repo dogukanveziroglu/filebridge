@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -81,8 +82,19 @@ func standStill() {
 	for {
 		all := strings.Split(string(stacks[:runtime.Stack(stacks, true)]), "\n\n")
 		_, own, _ := strings.Cut(strings.SplitN(all[0], "\n", 2)[0], "synctest bubble ")
+		ids := map[string]bool{} // of the goroutines of this test
+		for _, stack := range all {
+			if state, _, _ := strings.Cut(stack, "\n"); strings.HasSuffix(state, "synctest bubble "+own) {
+				ids[strings.Fields(state)[1]] = true
+			}
+		}
 		isBusy := func(stack string) bool {
-			state, _, _ := strings.Cut(stack, "\n")
+			state, rest, _ := strings.Cut(stack, "\n")
+			if !strings.Contains(state, "synctest bubble ") {
+				// While one of them helps to collect garbage, the system says nothing of its test.
+				_, parent, _ := strings.Cut(rest, " in goroutine ")
+				return ids[strings.SplitN(parent, "\n", 2)[0]]
+			}
 			return strings.HasSuffix(state, "synctest bubble "+own) && !strings.Contains(state, "(durable)") && !strings.Contains(state, "[sync.")
 		}
 		if !slices.ContainsFunc(all[1:], isBusy) {
@@ -230,6 +242,115 @@ func TestWriteOpenWhileHalfAFileGoesAside(t *testing.T) {
 	}
 }
 
+// The same if that program is found dead at any moment of the open: whoever waits for the file has nothing of the half yet.
+func TestWriteOpenWhileAProgramDies(t *testing.T) {
+	for name, how := range map[string]Access{"read": toRead, "change": toChange, "append": toAppend} {
+		for n, hasCome := 1, true; hasCome; n++ {
+			t.Run(fmt.Sprintf("%s, at moment %d", name, n), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					b := newWriteBench(t)
+					b.saves(program(1), "a.txt", "good")
+					killed := b.mustOpen(program(1), "a.txt", toSave)
+					b.writes(killed, "ha", 0)
+					var count atomic.Int64
+					synctest.Wait() // whoever still tidies up could look for the function just now, and also after the open
+					b.common.writes.moment = func() {
+						if count.Add(1) == int64(n) {
+							killed.Abandon()
+						}
+					}
+					f, err := b.opens(program(2), "a.txt", how)
+					if hasCome = count.Swap(int64(n)) >= int64(n); !hasCome {
+						killed.Abandon()
+						f.Close()
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got, err := b.all(f); err != nil || got != "good" {
+						t.Errorf("it reads %q, %v", got, err)
+					}
+					if how.Write {
+						b.writes(f, "!", 4)
+					}
+					b.closes(f)
+				})
+			})
+		}
+	}
+}
+
+// A program was killed in the middle of a file while another one still has it open that has closed it once, for a child: that one could still go on with
+// the file. Whoever empties the file or cuts it by its path has nothing of the half, so it gets the good one and no error.
+func TestWriteOpenAfterAProgramHasDied(t *testing.T) {
+	for name, how := range map[string]Access{"empty": toSave, "cut": {Write: true, Size: new(int64(2))}} {
+		t.Run(name, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				b.saves(program(1), "log", "good")
+				killed, other := b.mustOpen(program(1), "log", toAppend), b.mustOpen(program(2), "log", toAppend)
+				b.writes(killed, "+ha", AtEnd)
+				b.writes(other, "+line", AtEnd)
+				if err := other.Flush(); err != nil {
+					t.Fatal(err)
+				}
+				killed.Abandon()
+				f, err := b.opens(program(3), "log", how)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := f.Write(t.Context(), []byte("!"), AtEnd); err != nil {
+					t.Fatal(err)
+				}
+				b.closes(f)
+				other.Close()
+				b.is("changes", b.rows(), []string{"settling log", "interrupted log"})
+				b.is("content", b.readsAs(program(1), "log"), map[string]string{"empty": "!", "cut": "go!"}[name])
+			})
+		})
+	}
+}
+
+// The same while a third one deletes the file, and nobody here knows yet that it has gone.
+func TestWriteOpenOfAHalfThatIsJustGone(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.put("log", "good")
+		killed, other := b.mustOpen(program(1), "log", toAppend), b.mustOpen(program(2), "log", toAppend)
+		b.writes(killed, "+ha", AtEnd)
+		b.writes(other, "+line", AtEnd)
+		if err := other.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		killed.Abandon()
+		done := make(chan bool)
+		b.writeSteps.set(func() {
+			told := b.writeSteps.told
+			b.writeSteps.told = func(is changes.News) {
+				b.writeSteps.set(func() { b.writeSteps.told = told })
+				go func() {
+					defer close(done)
+					f, err := b.opens(program(3), "log", toSave)
+					if isCode(err, wire.CodePathNotFound) { // the kernel looks again, and makes a new one
+						f, err = b.opens(program(3), "log", toSave)
+					}
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					b.writes(f, "new", 0)
+					b.closes(f)
+				}()
+				time.Sleep(time.Second)
+				told(is)
+			}
+		})
+		b.removes(program(1), "log", "")
+		<-done
+		other.Close()
+		b.is("content", b.readsAs(program(1), "log"), "new")
+	})
+}
+
 // An editor gives its new file the name of one that another program is just fetching. What that one writes gets the name of a conflict.
 func TestWriteRenameOverWhatIsFetched(t *testing.T) {
 	for _, after := range []int{150, 250, 350, 450} {
@@ -252,6 +373,131 @@ func TestWriteRenameOverWhatIsFetched(t *testing.T) {
 					t.Errorf("sent %q", sent)
 				}
 				b.is("the spool", len(b.spool.Files()), 0)
+			})
+		})
+	}
+}
+
+// A shell opens a file for a program that needs long until it says something. Meanwhile another one adds lines, and they get to the server. What the
+// first one writes then goes to the same file: nobody else has changed it, so there is no conflict. It is the same if it has read one of the lines, but
+// not if it empties the file: then nothing of what the other one has saved is in it, and that may not go without a word.
+func TestWriteAfterALineOfAnother(t *testing.T) {
+	const others = "second\nthird\n"
+	for name, does := range map[string]func(b *writeBench, f File){
+		"it writes": func(*writeBench, File) {},
+		"it has read": func(b *writeBench, f File) {
+			got, err := b.all(f)
+			b.is("the open file", fmt.Sprint(got, err), fmt.Sprint("second\n", nil))
+		},
+		"it empties it": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				f := b.mustOpen(program(1), "log", toSave)
+				b.appends(program(2), "log", "second\n")
+				if does != nil {
+					does(b, f)
+				}
+				time.Sleep(changes.Settle)
+				b.is("sent", b.send(), []string{"log"})
+				b.appends(program(2), "log", "third\n")
+				time.Sleep(changes.Settle)
+				b.is("sent", b.send(), []string{"log"})
+				if does == nil {
+					if err := f.Truncate(t.Context(), 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, _, err := f.Write(t.Context(), []byte("first\n"), AtEnd); err != nil {
+					t.Fatal(err)
+				}
+				b.closes(f)
+				time.Sleep(changes.Settle)
+				sent := b.send()
+				if does != nil {
+					b.is("sent", sent, []string{"log"})
+					b.is("the server", b.at("log"), others+"first\n")
+					return
+				}
+				if b.is("the server", b.at("log"), others); len(sent) != 1 || !strings.HasPrefix(sent[0], "log (conflict ") || b.at(sent[0]) != "first\n" {
+					t.Errorf("sent %q", sent)
+				}
+			})
+		})
+	}
+}
+
+// A program makes a folder, and until the server has it, another one wants the same name for a folder or for a file. Only one of them gets it, and the
+// other one hears that. Neither of them has a conflict with anybody.
+func TestWriteWhileAFolderIsMade(t *testing.T) {
+	for name, does := range map[string]func(b *writeBench, w Writable) error{
+		"a folder": func(b *writeBench, w Writable) error {
+			_, err := w.MakeFolder(b.Context(), w.Root(), "n", 0o755, program(2))
+			return err
+		},
+		"a file": func(b *writeBench, w Writable) error {
+			f, err := w.Create(b.Context(), w.Root(), "n", toSave, program(2))
+			if err == nil {
+				b.closes(f)
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				other := b.volume("")
+				heard := make(chan error, 1)
+				b.writeSteps.set(func() {
+					b.before = func() {
+						go func() { heard <- does(b, other) }()
+						time.Sleep(time.Second)
+					}
+				})
+				if _, err := b.Writable.MakeFolder(t.Context(), b.Writable.Root(), "n", 0o755, program(1)); err != nil {
+					t.Errorf("the first one hears %v", err)
+				}
+				err := <-heard
+				if isCode(err, wire.CodeChanged) { // the kernel looks again
+					err = does(b, other)
+				}
+				if !isCode(err, wire.CodeExists) {
+					t.Errorf("the second one hears %v", err)
+				}
+				time.Sleep(changes.Settle)
+				b.is("sent", b.send(), []string(nil))
+			})
+		})
+	}
+}
+
+// A program takes the only other file out of a folder, or deletes it, and before anybody here knows that the server has done it, another one saves a new
+// file there. That waits for no file that has gone: it would look as if the folder were another one.
+func TestWriteBesideAFileThatLeaves(t *testing.T) {
+	for what, leaves := range map[string]func(b *writeBench){
+		"a rename":   func(b *writeBench) { b.renames(program(1), "d/a", "a", "") },
+		"a deletion": func(b *writeBench) { b.removes(program(1), "d/a", "") },
+	} {
+		t.Run(what, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				b.put("d/a", "old")
+				b.names("d")
+				told := b.writeSteps.told
+				b.writeSteps.set(func() {
+					b.writeSteps.told = func(is changes.News) {
+						b.writeSteps.set(func() { b.writeSteps.told = told })
+						b.saves(program(2), "d/b", "new")
+						told(is)
+					}
+				})
+				leaves(b)
+				err := b.db.Read(t.Context(), func(tx *sql.Tx) error {
+					c, _, err := changes.At(tx, wire.Location{Connection: "c_1", Path: "d/b"})
+					b.is("its neighbours", c.Neighbours, []string(nil))
+					return err
+				})
+				if err != nil {
+					t.Error(err)
+				}
 			})
 		})
 	}
@@ -363,6 +609,36 @@ func TestWriteAfterADeletionThatIsKnownLate(t *testing.T) {
 		time.Sleep(changes.Settle)
 		b.is("sent", b.send(), []string{"a.txt"})
 		b.is("the server", b.at("a.txt"), "new")
+		b.is("the spool", len(b.spool.Files()), 0)
+	})
+}
+
+// A program deletes a file, and has looked at it before another one has opened it. That one begins to write when the server has done the deletion and
+// nobody here knows it yet. It was deleted all the same, and nothing else has its place, so there is no conflict.
+func TestWriteToAFileThatIsJustGone(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.put("a.txt", "old")
+		var f File
+		done := make(chan bool)
+		b.writeSteps.set(func() {
+			told := b.writeSteps.told
+			b.before = func() { f = b.mustOpen(program(1), "a.txt", toChange) }
+			b.writeSteps.told = func(is changes.News) {
+				b.writeSteps.set(func() { b.writeSteps.told = told })
+				go func() {
+					defer close(done)
+					b.writes(f, "O", 0)
+				}()
+				time.Sleep(time.Second)
+				told(is)
+			}
+		})
+		b.removes(program(2), "a.txt", "")
+		<-done
+		b.closes(f)
+		time.Sleep(changes.Settle)
+		b.is("sent", b.send(), []string(nil))
+		b.is("changes", b.rows(), []string(nil))
 		b.is("the spool", len(b.spool.Files()), 0)
 	})
 }

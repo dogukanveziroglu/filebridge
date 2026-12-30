@@ -49,8 +49,11 @@ type writes struct {
 	*Common
 	with *Writing
 	// stepping is held from the beginning of a transaction until memory has what it has changed.
-	stepping sync.Mutex
+	stepping stepLock
 	isReady  atomic.Bool // memory has the changes that the last engine has left
+	// moment is for the tests, which let somebody else come there: before a step has its turn, before and while it is written down, and before memory
+	// knows it.
+	moment func()
 
 	heard    func(numbers ...int64) // see hears
 	isEnding bool
@@ -69,7 +72,7 @@ type writes struct {
 	moved    []moved
 	// forgotten has the folders whose lists do not count any more if they have begun before that.
 	forgotten []forgotten
-	leaving   map[wire.Location]int // what the queue is just deleting or giving another name, or was a moment ago, see hasLeft
+	leaving   []*leaving // what the queue is just deleting or giving another name, or was a moment ago, in the order in which it has begun, see hasLeft
 
 	pairs   pairs
 	volumes map[string]wire.Location     // in which programs can write or could, by their ids
@@ -91,13 +94,36 @@ func (c *Common) writing(with *Writing) *writes {
 		edits: map[int64]*edit{}, places: map[wire.Location]*edit{}, folders: map[wire.Location]map[string]bool{}, files: map[string]*edit{},
 		contents: map[int64]*edit{}, readers: map[string]map[*handle]bool{}, own: map[wire.Location]map[string]own{},
 		sent: map[wire.Location]map[string]sentFile{}, pairs: newPairs(), volumes: map[string]wire.Location{},
-		links: map[wire.Location]linkAnswer{}, made: map[pairKey]bool{}, leaving: map[wire.Location]int{},
+		links: map[wire.Location]linkAnswer{}, made: map[pairKey]bool{},
 	}
+	w.stepping = newStepLock(w)
 	c.writes = w
 	c.mu.Unlock()
 	with.Steps.Tell(w.told)
 	go w.expires()
 	return w
+}
+
+// stepLock is a lock for those who can have to wait for the disk or for each other. It is no Mutex, because the clock of the tests stands still while
+// somebody waits for one of these.
+type stepLock struct {
+	writes *writes
+	taken  chan struct{} // has room for one
+}
+
+func newStepLock(w *writes) stepLock { return stepLock{w, make(chan struct{}, 1)} }
+
+func (l stepLock) Lock() {
+	l.writes.passes()
+	l.taken <- struct{}{}
+}
+
+func (l stepLock) Unlock() { <-l.taken }
+
+func (w *writes) passes() {
+	if w.moment != nil {
+		w.moment()
+	}
 }
 
 // hears lets somebody hear which changes have made a step here, or of any of them if there is no number. It must not wait.
@@ -194,6 +220,7 @@ func (e *edit) current() int64 { return cmp.Or(e.row.Next, e.row.Whole, e.row.Fe
 
 // take waits for the turn.
 func (e *edit) take(ctx context.Context) error {
+	e.writes.passes()
 	select {
 	case e.turn <- struct{}{}:
 		return nil
@@ -255,7 +282,9 @@ func (w *writes) step(do func(tx *sql.Tx) (touched, gone []int64, err error), fi
 func (w *writes) steps(do func(tx *sql.Tx) (touched, gone []int64, err error), first func()) error {
 	var touched, gone []int64
 	var now []*rowNow
+	w.passes()
 	err := w.with.DB.WriteTogether(func(tx *sql.Tx) (err error) {
+		w.passes()
 		if touched, gone, err = do(tx); err == nil {
 			now, err = statesOf(tx, touched)
 		}
@@ -264,6 +293,7 @@ func (w *writes) steps(do func(tx *sql.Tx) (touched, gone []int64, err error), f
 	if err != nil {
 		return err
 	}
+	w.passes()
 	w.mu.Lock()
 	if first != nil {
 		first()
@@ -634,6 +664,7 @@ func (w *writes) deletes(gone []int64) {
 // puts puts another file under the open files of an edit, or none. The caller has the turn.
 func (e *edit) puts(f spool.File, n int64) {
 	w := e.writes
+	w.passes()
 	e.content.Lock()
 	w.mu.Lock()
 	old, was := e.f, e.n
@@ -674,8 +705,11 @@ func (e *edit) isOpen(ctx context.Context) error {
 	var path string
 	for range 3 {
 		w.mu.Lock()
-		number, n := e.current(), e.row.N
+		number, n, isPlaced := e.current(), e.row.N, e.isPlaced
 		path = e.row.At.Path
+		if e.f == nil {
+			w.contents[number] = e // as in begin
+		}
 		w.mu.Unlock()
 		if e.f != nil {
 			return nil
@@ -686,6 +720,11 @@ func (e *edit) isOpen(ctx context.Context) error {
 			w.attaches(e)
 			return nil
 		}
+		w.mu.Lock()
+		if delete(w.contents, number); !isPlaced && errors.Is(err, fs.ErrNotExist) { // it was deleted before this one could have it
+			err = errFaster
+		}
+		w.mu.Unlock()
 		if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -770,8 +809,11 @@ func (e *edit) write(ctx context.Context, h *handle, empties bool, do func(f spo
 			isDone = isDone && hasClosed
 		}
 		failed, isPlaced, isNameless, isAbandoned, next, n := e.failed, e.isPlaced, e.hasNoName(), e.isAbandoned, e.row.Next, e.row.N
-		isClosed := e.isClosed
+		isClosed, at := e.isClosed, e.row.At
 		w.mu.Unlock()
+		if h.isOpening && (failed != nil || !isPlaced) {
+			return errFaster
+		}
 		var err error
 		switch isNew := next != 0 && next != e.n; {
 		case failed != nil:
@@ -782,6 +824,9 @@ func (e *edit) write(ctx context.Context, h *handle, empties bool, do func(f spo
 			err = e.divert(ctx, h.volume, empties)
 		case next != 0 && !isNew && isDone && isAbandoned:
 			e.breaks(wire.ChangeInterrupted, errLeft)
+			if h.isOpening {
+				return errFaster // it wants to empty or to cut the good one, and has nothing of the half yet
+			}
 			return errLeft
 		case next == 0, isNew, isDone:
 			err = e.begin(ctx, h, empties, next != 0 && !isNew)
@@ -789,6 +834,10 @@ func (e *edit) write(ctx context.Context, h *handle, empties bool, do func(f spo
 			err = w.step(func(tx *sql.Tx) (_, _ []int64, err error) { return []int64{n}, nil, changes.Written(tx, n) }, func() { e.isClosed = false })
 		}
 		if wire.CodeOf(err) == wire.CodeNotFound && err != nil { // the queue was faster
+			// If a program is just deleting the file, that knows in a moment that it has. Without this, it would look as if something else had the place.
+			if err := w.whenKnown(ctx, func() error { return w.hasLeft(at, time.Now()) }); err != nil {
+				return err
+			}
 			if err := w.reads(ctx, n); err != nil {
 				return err
 			}
@@ -813,7 +862,7 @@ func (e *edit) write(ctx context.Context, h *handle, empties bool, do func(f spo
 		defer w.mu.Unlock()
 		e.count++
 		e.isWeak = false
-		h.read = nil // from here on it goes by what it has written itself
+		h.read, h.hasWritten = nil, true // from here on it goes by what it has written itself
 		e.size, e.at, e.text = e.f.Size(), new(e.f.Time()), fmt.Sprintf("%s.%d", textOf(e.n), e.count)
 		if e.isPlaced {
 			w.pairs.sees(h.by, h.at, pair{base: changes.Base{Version: e.n}})
@@ -846,7 +895,10 @@ func (e *edit) begin(ctx context.Context, h *handle, empties, isDone bool) error
 		how.Rebase = e.base // which also says what the server shows of it
 	}
 	// What is appended goes to the end of what is there, whatever the program has read. And what it has seen at another place says nothing about this file.
-	if h.how.Append || how.Rebase == nil && h.at != e.row.At {
+	// Whoever has written through this open file already has seen all that others here have done with it since, as on a disk, also if it has read some of
+	// that: the kernel tells nobody of what it reads later. But if it empties the file, nothing of theirs is in what it saves.
+	isOurs := !empties && h.hasWritten && e.base != nil && e.base.Version != 0
+	if h.how.Append || isOurs || how.Rebase == nil && h.at != e.row.At {
 		how.Rebase = e.base
 	}
 	if how.Rebase == nil {
@@ -869,6 +921,7 @@ func (e *edit) begin(ctx context.Context, h *handle, empties, isDone bool) error
 			e.whole = last
 			e.whole.at = how.Closed.MTime
 		}
+		w.contents[b.Version] = e // before it is made, because somebody can delete the file until then, and this one goes on with it
 		clear(e.writers)
 		e.isClosed, e.isAbandoned, e.count = false, false, 0
 	})
@@ -881,6 +934,9 @@ func (e *edit) begin(ctx context.Context, h *handle, empties, isDone bool) error
 	// The row can have forgotten what the content is: when somebody wanted to empty the file, and the disk has refused the new one.
 	f, err := w.makes(ctx, b.Version, e.from(empties))
 	if err != nil {
+		w.mu.Lock()
+		delete(w.contents, b.Version)
+		w.mu.Unlock()
 		w.untilDone(e, func() error {
 			if e.n == b.Version { // the next write has got the same number, and has made the file
 				return nil
@@ -960,17 +1016,20 @@ func (e *edit) divert(ctx context.Context, through *writable, empties bool) erro
 		above, name := split(was.At.Path)
 		at := was.At
 		at.Path = join(above, changes.ConflictName(name, began, number))
-		var beside []string // and not those of before, because programs can have taken them away since
-		if _, isInside := through.inside(at); isInside {
+		_, isInside := through.inside(at)
+		if isInside {
 			w.mu.Lock()
 			_, isTaken := through.listedAt(at) // the tables know only what was not sent yet
 			w.mu.Unlock()
 			if isTaken && number < 1000 {
 				continue
 			}
-			beside = through.neighbours(at)
 		}
 		err := w.step(func(tx *sql.Tx) (_, _ []int64, err error) {
+			var beside []string // and not those of before, because programs can have taken them away since
+			if isInside {
+				beside = through.neighbours(at)
+			}
 			err = cmp.Or(w.with.Steps.Busy(tx, at, true), w.hasLeft(at, began))
 			if err == nil && w.placeOf(e) != was.At {
 				err = errOtherFile
@@ -1055,7 +1114,10 @@ func (e *edit) breaks(as wire.ChangeState, why error) {
 		if err == nil && left.N != 0 {
 			w.tells(left.N)
 		}
-		if err != nil && wire.CodeOf(err) != wire.CodeNotFound {
+		if err != nil && wire.CodeOf(err) == wire.CodeNotFound { // a program has just deleted it, and whoever looks again must not find it here
+			err = w.reads(context.Background(), n)
+		}
+		if err != nil {
 			return err
 		}
 		w.with.Steps.Wake() // the whole one before it does not wait for this one any more
