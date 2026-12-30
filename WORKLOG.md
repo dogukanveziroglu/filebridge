@@ -1092,3 +1092,8 @@
 - **Found** at GitHub: on a slow Mac, a call of 0.3 seconds had no time left to get to the SSH agent, so its error was another one. A server of Ubuntu said nothing for half an hour while the browser for the tests was installed.
 - **Done:** these calls have a second, and the installation begins anew after five minutes, three times. The CI notices if the new test of an open folder is skipped.
 - **Files:** `internal/rcl/jump_key_test.go`, `.github/workflows/ci.yml`, `scripts/test.sh`
+
+## 2026-12-30 08:53 — A change that is deleted while its program renames it
+- **Found** by the third review: `Follow` gave another place also to a change that had lost its own meanwhile, so people would have found a deleted file under a name that it never had.
+- **Done:** it stays where it was, and the program looks once more what is there. The test fails without that. The other note, about a sleep in a test, does not apply: these tests run on a clock of their own.
+- **Files:** `internal/changes/queue.go`, `internal/volume/writable.go`

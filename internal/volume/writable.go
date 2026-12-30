@@ -1694,8 +1694,8 @@ func (w *writable) followed(is thing, to wire.Location, ignoreCase bool, began t
 			return nil, nil, err
 		}
 		c, err := changes.Get(tx, is.Change)
-		if wire.CodeOf(err) == wire.CodeNotFound && err != nil || err == nil && (c.IsSentSince(is.Sent) || c.At != is.At) {
-			return nil, nil, errOtherFile // the server has it by now, and that has to go along, or its folder has another name
+		if wire.CodeOf(err) == wire.CodeNotFound && err != nil || err == nil && (c.IsSentSince(is.Sent) || c.At != is.At || !c.HasPlace()) {
+			return nil, nil, errOtherFile // the server has it by now, and that has to go along, or its folder has another name, or it is gone
 		}
 		if err != nil {
 			return nil, nil, err

@@ -1328,6 +1328,12 @@ func TestFollow(test *testing.T) {
 	if err := follows("docs/c"); err != ErrSending {
 		t.Errorf("while it is sent: %v", err)
 	}
+	// What has lost its place in the meantime stays where people know it.
+	c = saves("docs/deleted", nil)
+	t.do(func(tx *sql.Tx) error { _, _, err := Remove(tx, c.N, 7, t.now.Add(time.Hour)); return err })
+	if err := follows("new/deleted"); wire.CodeOf(err) != wire.CodeNotFound || t.get(c).At.Path != "docs/deleted" || t.get(c).State != wire.ChangeDeleted {
+		t.Errorf("a file that was deleted: %v, and it is %+v", err, t.get(c))
+	}
 }
 
 // A file that has got another folder has others beside it there. With its folder, those beside it come along.

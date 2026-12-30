@@ -253,11 +253,14 @@ func Moved(tx *sql.Tx, from, to wire.Location, ignoreCase bool, last int64, now 
 
 // Follow gives a change another place whose file at the server is gone, so nothing changes there. In its own folder, somebody has to say that this is
 // the right one, see New.Neighbours. But in another folder that file has never been, so the change is a new file there: to has the place and what is
-// beside it. exists: another change has the place. ErrSending: the queue is at it.
+// beside it. exists: another change has the place. ErrSending: the queue is at it. not_found: it was deleted or cut off meanwhile, and stays where it was.
 func Follow(tx *sql.Tx, change int64, to New, now time.Time) error {
 	c, err := Get(tx, change)
-	if err != nil {
+	switch {
+	case err != nil:
 		return err
+	case !c.HasPlace():
+		return errGone
 	}
 	if isBusy, err := isAtWork(tx, c.N); err != nil || isBusy {
 		return orSending(err)
