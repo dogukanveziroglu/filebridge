@@ -507,11 +507,14 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 	hasTried := false
 	for try := 1; o != nil; try++ {
 		final, err := holder(ctx, b, to)
-		if err != nil {
+		if err != nil && !errors.Is(err, queue.ErrExists) {
 			return i.unproven(b, err)
 		}
-		if final != nil {
-			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
+		if final != nil || err != nil {
+			if err := t.whoHasIt(ctx, b, u, i, final); err != nil {
+				return err
+			}
+			break
 		}
 		prove := func(f *os.File) error { return i.proveOpened(ctx, b, from, want, f) }
 		if err := openForAll(ctx, b, u, i, prove); err != nil {
@@ -534,7 +537,10 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 			break // the server can have started again since the proof, or something else had the temporary name in the last moment
 		}
 		if errors.Is(renameErr, queue.ErrExists) {
-			return renameErr
+			if err := t.whoHasIt(ctx, b, u, i, nil); err != nil {
+				return err
+			}
+			break
 		}
 		// Either the target has refused, or it has done it and the answer was lost, or it is still at it.
 		status, isSent := watched.Answer()
@@ -550,7 +556,10 @@ func (t *Files) commit(ctx context.Context, b *rcl.Backend, u queue.Upload, r qu
 		if final, err := lookAt(ctx, b, to); errors.Is(err, queue.ErrExists) {
 			return queue.ErrExists
 		} else if final != nil {
-			return t.errTaken(ctx, b, u.Target.Connection, i, final, o)
+			if err := t.whoHasIt(ctx, b, u, i, final); err != nil {
+				return err
+			}
+			break
 		} else if err == nil && !i.late.isOpen() {
 			_, isLocal := b.Fs.(*local.Fs)
 			i.isNamed, i.isClear = false, isLocal || isAtOnce(b) && t.hear(u.Target.Connection, i).isOver(onItsWayFor)
@@ -640,12 +649,44 @@ func unproven(code wire.Code, err error) error {
 	return open
 }
 
+// whoHasIt is called when something has the final name, and the look before that one has seen the temporary file. Without an error, that is
+// gone by now: a rename whose answer was lost has happened meanwhile, so what has the name can be the copy. final is nil if only the server
+// has said so.
+func (t *Files) whoHasIt(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, final fs.Object) error {
+	if i.hasNoName() {
+		return queue.ErrExists
+	}
+	temp, err := lookAt(ctx, b, partial(u))
+	if err == nil && temp != nil && final == nil {
+		if final, err = lookAt(ctx, b, u.Target.Path); err == nil && final == nil {
+			err = queue.ErrExists // such as a link that leads nowhere, or another spelling of the name
+		}
+	}
+	if err != nil {
+		return i.unproven(b, err)
+	}
+	if temp == nil {
+		return nil
+	}
+	return t.errTaken(ctx, b, u.Target.Connection, i, final, temp)
+}
+
 // errTaken is the error for a file with the final name while the temporary one is there too. Some servers
 // copy a file to give it another name, and then delete the old one. They can still be at it when a gateway
 // has given up, or when the connection was lost. Then the file is the first part of our own copy.
 func (t *Files) errTaken(ctx context.Context, b *rcl.Backend, connection string, i *item, final, temp fs.Object) error {
 	last := t.hear(connection, i)
-	if isAtOnce(b) || i.isKnown && !i.late.isOpen() || last.isOver(goesOnFor) {
+	if _, isLocal := b.Fs.(*local.Fs); isLocal || i.isKnown && !i.late.isOpen() { // nothing is on its way
+		return queue.ErrExists
+	}
+	if isAtOnce(b) {
+		// OpenSSH gives a file its new name as a second one, and then takes the old one away.
+		if last.isOver(last.limit()) || final.Size() != temp.Size() || !final.ModTime(ctx).Equal(temp.ModTime(ctx)) {
+			return queue.ErrExists
+		}
+		return wire.Errorf(wire.CodeRemoteTimeout, "%w", because{"the server may still be at work on the last request, and what has the name can be the copy", queue.ErrAtWork})
+	}
+	if last.isOver(goesOnFor) {
 		return queue.ErrExists
 	}
 	if isPart, err := canBePart(ctx, final, temp); err == nil && !isPart {

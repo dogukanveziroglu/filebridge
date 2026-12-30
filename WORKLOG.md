@@ -1112,3 +1112,10 @@
 - **Found** on macOS at GitHub: `TestFileThatIsHeld` looks whether a file is still held after a new connection and a whole read. That took longer than the two seconds for which it is held.
 - **Done:** how long a file is held is a value of `Files` now, as for how long a stream rests, and this part of the test has eight seconds. For programs, nothing changes.
 - **Files:** `internal/rcl/transfer/{files,open}.go`, `internal/rcl/transfer/{open,open_dead}_test.go`
+
+## 2026-12-30 10:58 — A file that gets its name between two looks
+- **Found** on macOS at GitHub: after a move with cut connections, one file was at the target twice, the second time as `a (2).txt`. The answer to a rename was lost, and the server did it right after the engine had seen the temporary file and before it looked at the final name. So the engine took its own copy for the file of somebody else.
+- **Worse, found by the new tests:** when a copy replaces a file and the second rename is refused, the old file goes back. If the answer to that was lost, and it happened between two looks or right before the next rename, a server that puts files over others lost the old version. No server and no user is known to have met this.
+- **Done:** if a file seems to be at two places or at none, the first place is looked at once more. Where a server may replace files, the new file waits up to two minutes for an old one that can still be on its way back. For OpenSSH, which gives a file two names for a moment, nothing is deleted before the old name is gone.
+- **Result:** new tests let the server do a lost rename right before each single request that follows, on five kinds of servers, with and without a new start of the engine. They fail without each of the corrections, and all 880 tests of the package pass. `Move` was right before.
+- **Files:** `internal/rcl/transfer/{upload,replace,files}.go`, `internal/rcl/transfer/meanwhile_test.go`, `docs/design/engine.md`

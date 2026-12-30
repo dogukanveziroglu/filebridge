@@ -81,7 +81,10 @@ func (s *scene) temp() string  { return strings.TrimPrefix(partial(s.u), s.folde
 func (s *scene) place() string { return strings.TrimPrefix(s.old.Place, s.folder+"/") }
 
 // restart forgets everything that the engine keeps in memory.
-func (s *scene) restart() { s.files = New(runtime) }
+func (s *scene) restart() {
+	files := New(runtime)
+	files.looksAfter, s.files = s.files.looksAfter, files
+}
 
 // wait lets the time pass in which a rename without an answer can still happen.
 func (s *scene) wait() { s.later(time.Hour) }

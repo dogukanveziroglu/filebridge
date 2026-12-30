@@ -174,17 +174,17 @@ func mayReplace(f fs.Fs) bool {
 //     the first one happens, and the new file replaces the old one.
 //   - The old file goes to its place, without an answer, and is still at its name. So somebody who has cancelled hears that
 //     nothing has happened. Then it goes to the trash, and no list has it.
+//   - The old file goes back to its name, without an answer, and the name is still free. So the new file gets the name. If the
+//     first one happens right before that, a server that replaces files puts the new one over the old one.
 //
 // Only the new file can get its name at once. If that was the late rename itself, nothing has the temporary name any
-// more, and it finds nothing to do. If it is the way back of the old file, nobody says that all is done before it cannot
-// happen any more: a server that replaces files can put the old one over the new one until then, and the copy is
-// made again.
+// more, and it finds nothing to do. If it is the way back of the old file, the server must not replace files, or it has to wait.
 
 // isDone reports whether a look shows that the rename has happened.
 func (l late) isDone(p places, isAtOnce bool) bool {
 	switch l.what {
 	case putAway:
-		return p.isAway() && (isAtOnce || p.name == nameFree || p.name == nameNew) // others copy it first
+		return p.isAway() && (isAtOnce && p.name != nameOld || p.name == nameFree || p.name == nameNew) // others copy it first
 	case putNew:
 		return p.temp == tempGone
 	case takeBack:
@@ -199,8 +199,11 @@ func (l late) isDone(p places, isAtOnce bool) bool {
 // does. See goesOnFor.
 func (l late) stops(a action, p places, server habits) bool {
 	isBack := l.what == takeBack
+	// OpenSSH gives a file its new name as a second one, and then takes the old one away. If that is gone by then, it takes the new one
+	// away too, so nobody may delete it before.
+	hasTwo := l.what == putNew && server.isAtOnce && p.temp != tempGone
 	switch {
-	case a == read, a == sayUnknown, a == finish && !(isBack && server.replaces), a == putNew && isBack && server.isAtOnce:
+	case a == read, a == sayUnknown, a == finish && !(isBack && server.replaces) && !hasTwo, a == putNew && isBack && server.isAtOnce && !server.replaces:
 		return false
 	}
 	limit, isRename := goesOnFor, a <= takeBack
@@ -214,7 +217,7 @@ func (l late) stops(a action, p places, server habits) bool {
 		return true
 	}
 	// On a server that copies, a file with the name can be the first part of the new one.
-	return a == takeBack || !server.isAtOnce && (l.isSlow || p.name != nameFree)
+	return a == takeBack || a == finish || !server.isAtOnce && (l.isSlow || p.name != nameFree)
 }
 
 // canReplace returns an error if the target cannot replace a file with two renames.
@@ -338,10 +341,7 @@ type replacing struct {
 
 // mostRounds is how often one call looks. Without an answer, it looks again soon, because until the queue
 // comes again there may be no file with the name.
-const (
-	mostRounds = 6
-	roundPause = 100 * time.Millisecond
-)
+const mostRounds = 6
 
 // run returns what is at the place, or nil if nobody knows how it has ended.
 func (x *replacing) run(ctx context.Context) (*queue.Kept, error) {
@@ -369,7 +369,7 @@ func (x *replacing) run(ctx context.Context) (*queue.Kept, error) {
 			continue
 		}
 		select {
-		case <-time.After(time.Duration(round) * roundPause):
+		case <-time.After(time.Duration(round) * x.files.looksAfter):
 		case <-x.either(ctx, long).Done():
 			return nil, err
 		}
@@ -451,7 +451,7 @@ func (x *replacing) step(ctx, long context.Context) (kept *queue.Kept, isOver bo
 // the most harm.
 func guess(p places, server habits) action {
 	switch {
-	case !p.isAway():
+	case !p.isAway(), p.name == nameOld: // which can have both names for a moment
 		return putAway
 	case server.replaces: // after the new file has got the name, the old one would replace it
 		return takeBack
@@ -517,7 +517,8 @@ func (x *replacing) finish() (*queue.Kept, bool, error) {
 }
 
 // look finds out what is at the three places, in the order in which things move. So what is moved between two
-// looks is seen twice, and not lost.
+// looks is seen twice, and not lost. Only the old file can also go back. As soon as it seems to be at both places or at none, another look
+// at the first one shows where it is.
 func (x *replacing) look(ctx context.Context) (p places, err error) {
 	begin := wallClock()
 	temp, err := lookAt(ctx, x.b, x.temp)
@@ -539,6 +540,11 @@ func (x *replacing) look(ctx context.Context) (p places, err error) {
 	}
 	if p.place, err = x.lookAtPlace(ctx); err != nil {
 		return p, err
+	}
+	if isAtPlace := p.isAway() || p.place == placeUnseen; isAtPlace == (name != nil) {
+		if name, err = x.lookAtName(ctx); err != nil {
+			return p, err
+		}
 	}
 	// Whatever was sent back was seen before, so it is no link that the server hides. If something has the name now, that
 	// is where it is.
@@ -584,6 +590,8 @@ func (x *replacing) look(ctx context.Context) (p places, err error) {
 			return p, err
 		} else if isNew {
 			p.name = nameNew
+		} else if p.place == placeOld && name.Kind == wire.File && isSame(x.b.Fs, *x.inTrash, *name) {
+			p.name = nameOld // which can have two names for a moment, see stops
 		}
 	}
 	return p, nil
@@ -648,22 +656,27 @@ func (x *replacing) mayGo(found wire.Entry) bool {
 
 // lookAtName describes what has the name, or returns nil if it is free.
 func (x *replacing) lookAtName(ctx context.Context) (name *wire.Entry, err error) {
-	entry, rights, err := x.b.LookAtSelf(ctx, x.name, false)
-	x.nameHas = rights
-	switch {
-	case err == nil:
-		return &entry, nil
-	case errors.Is(err, rcl.ErrUntold): // which Upload has said already, and why
-		return &wire.Entry{Path: x.name, Kind: wire.Special}, nil
-	case wire.CodeOf(err) != wire.CodePathNotFound && !(isFTP(x.b) && rcl.IsUnseen(err)):
-		return nil, err
-	case !isFTP(x.b):
-		return nil, nil
-	}
-	// The disk of the server may ignore case, see holder. Then the new file would replace what has the name in
-	// another spelling. Otherwise that has nothing to do with it.
-	if _, err := holder(ctx, x.b, x.name); err == nil || !errors.Is(err, queue.ErrExists) {
-		return nil, err
+	for isAgain := false; ; isAgain = true {
+		entry, rights, err := x.b.LookAtSelf(ctx, x.name, false)
+		x.nameHas = rights
+		switch {
+		case err == nil:
+			return &entry, nil
+		case errors.Is(err, rcl.ErrUntold): // which Upload has said already, and why
+			return &wire.Entry{Path: x.name, Kind: wire.Special}, nil
+		case wire.CodeOf(err) != wire.CodePathNotFound && !(isFTP(x.b) && rcl.IsUnseen(err)):
+			return nil, err
+		case !isFTP(x.b):
+			return nil, nil
+		}
+		// The disk of the server may ignore case, see holder. Then the new file would replace what has the name in
+		// another spelling. Otherwise that has nothing to do with it.
+		if _, err := holder(ctx, x.b, x.name); err == nil || !errors.Is(err, queue.ErrExists) {
+			return nil, err
+		}
+		if isAgain { // so it was not the file itself that has come back just then
+			break
+		}
 	}
 	if isOther, err := x.tellsCase(ctx); err != nil || isOther {
 		return nil, err

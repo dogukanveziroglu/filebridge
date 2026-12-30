@@ -179,7 +179,7 @@ func TestReplaceAfterCommit(t *testing.T) {
 }
 
 // The engine has ended between the renames. The next one gives the new file its name at once. Where the way back can have
-// been the last request, and would replace the new file, it does not say so before that cannot happen any more.
+// been the last request, and the server may replace files, it waits until that cannot happen any more.
 func TestReplaceAfterARestart(t *testing.T) {
 	onEachServer(t, func(t *testing.T, kind string, f *faults, s *scene) {
 		if err := os.Rename(s.onDisk("a.txt"), s.onDisk(s.place())); err != nil {
@@ -191,7 +191,7 @@ func TestReplaceAfterARestart(t *testing.T) {
 			if !errors.Is(err, queue.ErrAtWork) || kept != (queue.Kept{}) {
 				t.Errorf("%+v, %v", kept, err)
 			}
-			s.wantFiles(t, map[string]string{"a.txt": theNew, s.place(): theOld})
+			s.wantFiles(t, map[string]string{s.temp(): theNew, s.place(): theOld})
 			s.later(late{}.limit() - time.Second)
 			if _, err := s.files.Replace(t.Context(), s.u, s.r, s.old); !errors.Is(err, queue.ErrAtWork) {
 				t.Errorf("too soon: %v", err)
@@ -211,18 +211,13 @@ func TestReplaceAfterARestart(t *testing.T) {
 		}
 		s.restart()
 		kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
-		f.release()
-		if replaces(kind) {
+		if canReplaceOne(kind) {
 			if !errors.Is(err, queue.ErrAtWork) || kept != (queue.Kept{}) {
 				t.Errorf("%+v, %v", kept, err)
 			}
-			// The old file has replaced the new one, so the copy is made again.
-			if kept, err := s.replace(t, nil); !errors.Is(err, queue.ErrDamaged) || kept != (queue.Kept{}) {
-				t.Errorf("%+v, %v", kept, err)
-			}
-			s.wantFiles(t, map[string]string{"a.txt": theOld})
-			return
+			s.wantFiles(t, map[string]string{s.temp(): theNew, s.place(): theOld})
 		}
+		f.release()
 		if err != nil {
 			kept, err = s.replace(t, nil)
 		}
@@ -253,21 +248,10 @@ func TestReplaceWayBackWithoutAnswer(t *testing.T) {
 			}
 			s.old.Ask = true
 			kept, err = s.replace(t, nil)
-			switch want := map[string]string{"a.txt": theOld}; {
-			case is == tardy && kind == "openssh": // which refuses that too
-				s.wantReplaced(t, kept, err)
-			case is == tardy && replaces(kind):
-				if !errors.Is(err, queue.ErrDamaged) || kept != (queue.Kept{}) {
-					t.Errorf("%+v, %v", kept, err)
-				}
-				s.wantFiles(t, want)
-			default:
-				if err != queue.ErrNotMoved || kept != (queue.Kept{}) {
-					t.Errorf("%+v, %v", kept, err)
-				}
-				want[s.temp()] = theNew
-				s.wantFiles(t, want)
+			if err != queue.ErrNotMoved || kept != (queue.Kept{}) {
+				t.Errorf("%+v, %v", kept, err)
 			}
+			s.wantFiles(t, map[string]string{"a.txt": theOld, s.temp(): theNew})
 		})
 	}
 }
