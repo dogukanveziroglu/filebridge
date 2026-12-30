@@ -69,7 +69,10 @@ type writes struct {
 	ownSince time.Time
 	sent     map[wire.Location]map[string]sentFile
 	sendings int // how often something in sent has changed
-	moved    []moved
+	// See numbers.go. touches are by the home of a place, order has these homes with the last one at the end, and turn is the highest one.
+	touches map[string]touch
+	order   []string
+	turn    int
 	// forgotten has the folders whose lists do not count any more if they have begun before that.
 	forgotten []forgotten
 	leaving   []*leaving // what the queue is just deleting or giving another name, or was a moment ago, in the order in which it has begun, see hasLeft
@@ -94,7 +97,7 @@ func (c *Common) writing(with *Writing) *writes {
 		edits: map[int64]*edit{}, places: map[wire.Location]*edit{}, folders: map[wire.Location]map[string]bool{}, files: map[string]*edit{},
 		contents: map[int64]*edit{}, readers: map[string]map[*handle]bool{}, own: map[wire.Location]map[string]own{},
 		sent: map[wire.Location]map[string]sentFile{}, pairs: newPairs(), volumes: map[string]wire.Location{},
-		links: map[wire.Location]linkAnswer{}, made: map[pairKey]bool{},
+		links: map[wire.Location]linkAnswer{}, made: map[pairKey]bool{}, touches: map[string]touch{},
 	}
 	w.stepping = newStepLock(w)
 	c.writes = w
@@ -349,7 +352,9 @@ func (w *writes) knows(all []*rowNow, isDeleted bool) {
 	for _, s := range all { // first all places become free, because one can have that of another by now
 		if e := w.edits[s.number]; e != nil && (!s.isThere || !s.HasPlace() || s.At != e.row.At) {
 			w.leavesPlace(e)
-			if !s.isThere || !s.HasPlace() {
+			if s.isThere && s.HasPlace() {
+				w.takes(e.file, s.At)
+			} else {
 				delete(w.edits, s.number)
 				e.isNameless = !e.isReplaced && (isDeleted || s.isThere && s.State == wire.ChangeDeleted)
 				if len(e.handles) == 0 { // its last program has left while the row went
@@ -448,10 +453,14 @@ func (w *writes) ready(ctx context.Context) error {
 		return nil
 	}
 	var now []*rowNow
+	var numbered []changes.Numbered
 	var seen []changes.Seen
 	var unseen map[wire.Location]time.Time
 	err := w.with.DB.Read(ctx, func(tx *sql.Tx) (err error) {
 		if seen, unseen, err = changes.ReadSeen(tx); err != nil {
+			return err
+		}
+		if numbered, err = changes.Numbers(tx); err != nil {
 			return err
 		}
 		all, err := changes.All(tx)
@@ -471,6 +480,7 @@ func (w *writes) ready(ctx context.Context) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.pairs.loads(seen, unseen)
+	w.reserves(numbered)
 	w.knows(now, false)
 	w.isReady.Store(true)
 	return nil
@@ -547,13 +557,14 @@ func (w *writes) readsRows(ctx context.Context, news *changes.News, numbers ...i
 func (w *writes) takesPlace(news *changes.News, rows []*rowNow) {
 	var ours []sentFile // what has gone, as far as we have sent it
 	for _, at := range news.Gone {
+		w.anotherAt(at, news.When)
 		folder, name := folderAndName(at)
 		is := w.own[folder][name]
 		isOld := is.at.After(news.When)
 		if isOld && !is.isGone || w.isFrom(folder, news.When) {
 			continue // something else is there by now, or its folder is another one
 		}
-		w.forgetsBelow(at, false)
+		w.forgetsBelow(at, false, time.Now())
 		if f, isOurs := w.sent[folder][name]; isOurs {
 			ours = append(ours, f)
 		}
@@ -564,12 +575,13 @@ func (w *writes) takesPlace(news *changes.News, rows []*rowNow) {
 		}
 	}
 	for at, entry := range news.Came {
+		w.anotherAt(at, news.When)
 		folder, name := folderAndName(at)
 		if w.own[folder][name].at.After(news.When) || w.isFrom(folder, news.When) {
 			continue // as above. What has come to the place itself does not count: that is this folder, and somebody else has told of it already
 		}
 		if entry.Kind == wire.Folder {
-			w.forgetsBelow(at, true)
+			w.forgetsBelow(at, true, time.Now())
 		} else if e := w.places[at]; e != nil { // the version before it can have had others
 			entry.Mode = cmp.Or(entry.Mode, uint32(e.mode))
 		}
@@ -609,6 +621,7 @@ func (w *writes) isOver() bool {
 
 // told is for Steps.Tell, and for whatever else changes rows outside of this file.
 func (w *writes) told(news changes.News) {
+	w.touchesAfter(&news)
 	err := w.follows(&news)
 	w.deletes(news.Files)
 	if err != nil {

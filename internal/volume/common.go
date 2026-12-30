@@ -59,8 +59,10 @@ type Common struct {
 	prints map[printKey]*print
 	oldest *list.List // of prints; the last one goes first
 
-	// See read.go.
+	// See read.go. begun has every open file and every open that is on its way, and turns counts the steps in anotherAt.
 	streams  map[source]map[*stream]bool
+	begun    map[*begun]bool
+	turns    int
 	stored   int64
 	contents map[contentKey]*content
 	kept     int64
@@ -74,7 +76,7 @@ func NewCommon(files Files, gates Gates) *Common {
 	c := &Common{
 		files: files, gates: gates,
 		rooms: map[string]*room{}, silent: map[wire.Location]*silence{}, came: map[news]time.Time{}, outages: map[string]*outage{}, refused: make(chan struct{}), left: make(chan struct{}),
-		streams: map[source]map[*stream]bool{},
+		streams: map[source]map[*stream]bool{}, begun: map[*begun]bool{},
 	}
 	c.clear()
 	gates.Watch(c.gatesChanged)

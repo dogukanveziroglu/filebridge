@@ -112,7 +112,7 @@ type Noter interface {
 type Node struct {
 	Path string // as listings write it, relative to the folder of the volume; "" for that itself
 	// File is a text for which file this is. Fronts make their numbers and handles from it. For a file that is only read it changes with
-	// Version; that of a folder never does. A file that is being written keeps it, see section 11 of the design.
+	// Version; that of a folder never does. A file that is being written keeps it, see section 11 of the design. No two files have the same one.
 	File  string
 	Kind  wire.EntryKind
 	Size  int64      // 0 if nobody knows it yet, and then the first Open says changed

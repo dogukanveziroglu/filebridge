@@ -312,6 +312,17 @@ func Removed(tx *sql.Tx, at wire.Location, ignoreCase bool, last, item int64, no
 	return gone, forgetNeighbour(tx, at)
 }
 
+// Touched is for a place where a step of people has put something else, or from which it has taken something: what is there now is no file of ours, even if
+// it looks like the one that we have sent. The names count without case, because nobody asks the server for that: at worst, a file counts as any other.
+func Touched(tx *sql.Tx, at wire.Location) error {
+	for _, ignoreCase := range []bool{false, true} {
+		if err := exec(tx, "DELETE FROM sent WHERE "+inside, insideOf(at, ignoreCase)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // rebase returns a path below one folder as it is below another one.
 func rebase(path, from, to string) string {
 	names := strings.Split(path, "/")[strings.Count(from, "/")+1:]

@@ -49,6 +49,7 @@ type source struct {
 type stream struct {
 	Stream
 	source
+	begun
 	now      wire.Entry // what the server has said about the file
 	size     int64
 	from     int64
@@ -103,10 +104,45 @@ func (r *room) press(now time.Time) (pause time.Duration) {
 	return pause
 }
 
+// begun says when somebody has begun to read at a place, and with which file: turn is 0 for the one that is there now. The lock of Common guards it.
+type begun struct {
+	place wire.Location
+	when  time.Time
+	turn  int
+}
+
+// anotherAt is for a step of ours that has brought something to a place, or has taken something away. A version says only the size and the time of
+// a file, and the next one there can have the same. So whoever has begun to read there before when goes on with the file of before, and only with
+// that: no new reader gets one of its streams, and none of these opens what is there now. The caller holds the lock.
+func (c *Common) anotherAt(at wire.Location, when time.Time) {
+	isThere := func(other wire.Location) bool { return other.Connection == at.Connection && isIn(other.Path, at.Path) }
+	c.turns++ // those of one step belong together
+	leaves := func(b *begun) {
+		if b.turn == 0 && isThere(b.place) && b.when.Before(when) {
+			b.turn = c.turns
+		}
+	}
+	for b := range c.begun {
+		leaves(b)
+	}
+	for _, all := range c.streams {
+		for s := range all {
+			leaves(&s.begun)
+		}
+	}
+	for key, is := range c.contents {
+		if isThere(key.at) && is.came.Before(when) {
+			c.kept -= int64(len(is.data))
+			delete(c.contents, key)
+		}
+	}
+	maps.DeleteFunc(c.wholes, func(other wire.Location, w *whole) bool { return isThere(other) && w.sent.Before(when) })
+}
+
 // take returns a stream for a reader that is at a position, or up to 1 MiB before it, or nil. The caller holds the lock.
 func (c *Common) take(r *reader, off int64) (best *stream) {
 	for s := range c.streams[r.from] {
-		if !s.isBusy && s.pos <= off && off <= s.pos+mostSkipped && (best == nil || s.pos > best.pos) && r.fits(s.now) {
+		if !s.isBusy && s.turn == r.begun.turn && s.pos <= off && off <= s.pos+mostSkipped && (best == nil || s.pos > best.pos) && r.fits(s.now) {
 			best = s
 		}
 	}
@@ -190,14 +226,20 @@ func (c *Common) drop(s *stream) {
 // has failed.
 func (c *Common) begin(j *job, r *reader, off int64, p *place, until time.Time) (*stream, error) {
 	from, at := r.from, r.from.at
+	is := &begun{place: at, when: time.Now()}
 	c.mu.Lock()
 	seen, known := r.seen(), r.known
 	err := c.isSilent(at, false)
 	if known != nil && c.silent[at] == nil {
 		err = nil // a film does not end because the list of its folder takes too long
 	}
+	if r.begun.turn != 0 {
+		err = errOtherFile // see anotherAt
+	}
 	if err != nil {
 		p.ends()
+	} else {
+		c.begun[is] = true
 	}
 	c.mu.Unlock()
 	if err != nil {
@@ -247,6 +289,7 @@ func (c *Common) begin(j *job, r *reader, off int64, p *place, until time.Time) 
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.begun, is)
 	over = true
 	if err != nil {
 		if opened != nil {
@@ -259,6 +302,11 @@ func (c *Common) begin(j *job, r *reader, off int64, p *place, until time.Time) 
 		return nil, &unopened{err, now, said}
 	}
 	c.works(at.Connection)
+	if is.turn != 0 { // nobody knows which of the two files this is
+		c.discards(p, opened)
+		p.ends()
+		return nil, errOtherFile
+	}
 	if r.known != known && !r.fits(now) { // two reads have asked at the same time, and the other one has got another version first
 		c.discards(p, opened)
 		p.ends()
@@ -266,7 +314,7 @@ func (c *Common) begin(j *job, r *reader, off int64, p *place, until time.Time) 
 	}
 	r.knows(now)
 	r.view.confirms(r.file.Path, now, said)
-	s := &stream{Stream: opened, source: from, now: *r.known, size: *seen.Size, from: off, pos: off, isBusy: true, used: time.Now(), place: p, resting: make(chan struct{})}
+	s := &stream{Stream: opened, source: from, begun: *is, now: *r.known, size: *seen.Size, from: off, pos: off, isBusy: true, used: time.Now(), place: p, resting: make(chan struct{})}
 	s.forgetIn = time.AfterFunc(storedFor, func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -354,6 +402,7 @@ type reader struct {
 	// The lock of Common guards these. known is what the server has said about the file at its first open. Lists of some servers have no times,
 	// or only minutes, and then only this shows that the file has become another one between two streams.
 	known    *wire.Entry
+	begun    begun
 	isClosed bool
 }
 
@@ -382,7 +431,10 @@ func (r *reader) knows(now wire.Entry) {
 }
 
 // Open implements View.
-func (v *view) Open(ctx context.Context, file Node) (Reader, error) {
+func (v *view) Open(ctx context.Context, file Node) (Reader, error) { return v.open(ctx, file, false) }
+
+// open is Open. With isAlone, everything comes from the server from now on, and not from a stream that somebody has begun before.
+func (v *view) open(ctx context.Context, file Node, isAlone bool) (opened Reader, err error) {
 	if file.Kind != wire.File {
 		return nil, wire.Errorf(wire.CodeBadRequest, "%q is a folder", file.Path)
 	}
@@ -392,15 +444,23 @@ func (v *view) Open(ctx context.Context, file Node) (Reader, error) {
 	}
 	streams := &c.roomOf(at).streams
 	c.mu.Lock()
-	r := &reader{view: v, file: file, from: source{at: at, version: file.Version, epoch: c.epoch}}
-	if file.IsWeak {
+	r := &reader{view: v, file: file, from: source{at: at, version: file.Version, epoch: c.epoch}, begun: begun{place: at, when: time.Now()}}
+	if file.IsWeak || isAlone {
 		r.from.owner = r
 	}
-	err := c.isSilent(at, false)
+	c.begun[&r.begun] = true
+	defer func() {
+		if err != nil {
+			c.mu.Lock()
+			delete(c.begun, &r.begun)
+			c.mu.Unlock()
+		}
+	}()
+	err = c.isSilent(at, false)
 	// The one before may just have been ended, or have only looked. But a list without times does not show that the file has changed since.
 	isRead := false
 	for s := range c.streams[r.from] {
-		isRead = isRead || !s.isBusy && s.pos == 0 && time.Since(s.used) < shortestList
+		isRead = isRead || !s.isBusy && s.turn == 0 && s.pos == 0 && time.Since(s.used) < shortestList
 	}
 	if err == nil && !isRead {
 		err = c.refusal
@@ -481,6 +541,7 @@ func (r *reader) Close() error {
 	c := r.view.common
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.begun, &r.begun)
 	if r.isClosed = true; r.from.owner != nil {
 		for s := range maps.Clone(c.streams[r.from]) {
 			if !s.isBusy {

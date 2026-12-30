@@ -454,7 +454,7 @@ func TestWriteWhileItsNameGoes(t *testing.T) {
 		b.spool.Set(func(s *testspool.Spool) {
 			s.Fail = func(call string, _ int64) error {
 				if call == "copy" { // it is about to get its new name
-					w.isDeleted(thing{edit: f.(*handle).edit, node: Node{Kind: wire.File}})
+					w.isDeleted(thing{edit: f.(*handle).edit, node: Node{Kind: wire.File}}, nil)
 				}
 				return nil
 			}

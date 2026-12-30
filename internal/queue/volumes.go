@@ -284,6 +284,21 @@ func (s *Service) report(news changes.News) {
 	poke(s.volumes.hasNews)
 }
 
+// byPeople is for the end of a step that people wanted. It belongs into the transaction that writes that down, and the volumes hear of it after that.
+func byPeople(tx *sql.Tx, places ...wire.Location) (news changes.News, err error) {
+	news.When = time.Now()
+	for _, at := range places {
+		if isInTrash(at.Path) { // which programs do not see
+			continue
+		}
+		if err := changes.Touched(tx, at); err != nil {
+			return news, err
+		}
+		news.Touched = append(news.Touched, at)
+	}
+	return news, nil
+}
+
 // longestUnseen is after how long the queue looks at the changes also if nobody has called Wake.
 const longestUnseen = time.Minute
 

@@ -33,7 +33,7 @@ type modelThing struct {
 	isSecret bool   // nobody else may ever read this content
 	noSize   bool   // the server does not say it, and until a program has read the file, that is 0. No program can write to it
 	isLate   bool   // its program has got no answer for a rename, and then nobody knows its permissions for a while
-	isOurs   bool   // a program here has written it, so it keeps its number under another name
+	isOurs   bool   // a program here has written it, so it keeps its number whatever happens
 	names    int    // how often it has got another number, see parts
 	lost     string // how it has lost its name: "deleted" or "replaced"
 	was      string // its last path

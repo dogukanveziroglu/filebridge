@@ -219,6 +219,19 @@ func ByID(tx *sql.Tx, id string) (Change, error) {
 // All returns every change, the oldest first, also those that no program has written to.
 func All(tx *sql.Tx) ([]Change, error) { return find(tx, "1 ORDER BY n") }
 
+// Numbered is a file that programs have changed, and its number.
+type Numbered struct {
+	At   wire.Location // nowhere if it has no place
+	File string
+}
+
+// Numbers returns the number of every change, and of every file that is remembered because the server has it from us.
+func Numbers(tx *sql.Tx) ([]Numbered, error) {
+	return list(tx, func(row scanner) (is Numbered, err error) {
+		return is, row.Scan(&is.At.Connection, &is.At.Path, &is.File)
+	}, "SELECT connection, path, file FROM sent UNION SELECT iif("+placed+", connection, ''), iif("+placed+", path, ''), file FROM changes")
+}
+
 // At returns the change that has exactly this place.
 func At(tx *sql.Tx, at wire.Location) (c Change, ok bool, err error) {
 	all, err := find(tx, placed+" AND connection = ? AND path = ?", at.Connection, at.Path)

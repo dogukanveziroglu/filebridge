@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -146,7 +145,7 @@ func (v *view) Look(ctx context.Context, folder Node, name string) (Node, error)
 	defer v.common.mu.Unlock()
 	if i, isListed := l.by[name]; isListed {
 		if n, isThere := l.node(folder.Path, i, l.found); isThere {
-			return n, nil
+			return v.numbered(n), nil
 		}
 	}
 	if l.died[name] {
@@ -202,15 +201,23 @@ func (v *view) List(ctx context.Context, folder Node) ([]Named, error) {
 		return nil, err
 	}
 	v.common.mu.Lock()
-	found := maps.Clone(l.found)
-	v.common.mu.Unlock()
+	defer v.common.mu.Unlock()
 	all := make([]Named, 0, len(l.entries))
 	for i := range l.entries {
-		if n, isThere := l.node(folder.Path, int32(i), found); isThere {
-			all = append(all, Named{l.shown[i], n})
+		if n, isThere := l.node(folder.Path, int32(i), l.found); isThere {
+			all = append(all, Named{l.shown[i], v.numbered(n)})
 		}
 	}
 	return all, l.isLost()
+}
+
+// numbered is for a volume in which programs can only read: they see it too if a step has put another file with the same size and time in the place of
+// this one. The caller holds the lock.
+func (v *view) numbered(n Node) Node {
+	if w := v.common.writes; w != nil && n.Kind == wire.File {
+		n.File = w.numberOf(v.place(n.Path), n.Version)
+	}
+	return n
 }
 
 // isLost returns the error of a folder of which something is certainly missing.

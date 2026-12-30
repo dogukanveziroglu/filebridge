@@ -1626,7 +1626,7 @@ func TestWriteNumbersOfFolders(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		b.is("folders that somebody has to know", len(b.common.writes.moved), 4)
+		b.is("places that somebody has to know", len(b.common.writes.touches), 4)
 		if fifth := make("a"); fifth == third {
 			t.Errorf("a new folder has the number of the one that was removed: %q", fifth)
 		}

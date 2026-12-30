@@ -268,6 +268,121 @@ func TestWriteNumberOfAFileThatIsThereAgain(t *testing.T) {
 	})
 }
 
+// Two files have one size and one time, as files from one archive can, and swap their names, or their folders do. Or one takes the name of the other
+// one after that was deleted. If it got the number of that one too, the system would show the kept content of the wrong file, and what a program
+// saves would go there.
+func TestWriteNumbersOfFilesThatSwap(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		p, packed := program(1), time.Date(1999, 1, 2, 3, 4, 5, 0, time.UTC)
+		for _, path := range []string{"docs/a", "docs/b", "one/f", "gone/a", "gone/b"} {
+			b.put(path, "in "+path[len(path)-1:]).mtime = &packed
+		}
+		b.put("two/f", "in g").mtime = &packed
+		swap := func(one, two string) {
+			b.renames(p, one, "t", "")
+			b.renames(p, two, one, "")
+			b.renames(p, "t", two, "")
+		}
+		time.Sleep(time.Minute)
+		for _, pair := range []struct {
+			one, two, texts string
+			swap            func()
+		}{
+			{"docs/a", "docs/b", "in b, in a", func() { swap("docs/a", "docs/b") }},
+			{"docs/a", "docs/b", "in a, in b", func() { swap("docs/a", "docs/b") }},
+			{"one/f", "two/f", "in g, in f", func() { swap("one", "two") }},
+		} {
+			one, two := b.mustFind(pair.one), b.mustFind(pair.two)
+			pair.swap()
+			if one.File == b.mustFind(pair.one).File || two.File == b.mustFind(pair.two).File {
+				t.Errorf("%s and %s have swapped their names, and one has the number of the other one", pair.one, pair.two)
+			}
+			b.is("the texts", b.readsAs(p, pair.one)+", "+b.readsAs(p, pair.two), pair.texts)
+		}
+		was := b.mustFind("gone/a").File
+		b.removes(p, "gone/a", "")
+		b.renames(p, "gone/b", "gone/a", "")
+		if b.mustFind("gone/a").File == was {
+			t.Error("a file has the number of the one that was deleted before")
+		}
+	})
+}
+
+// Somebody has opened files and read nothing yet, so the core has begun to fetch them. Then others with the same size and time take their places. What
+// a program reads and changes from then on is what is there now, and not what the core has in store of the one before. And whoever has a file open goes
+// on with that one, wherever it is.
+func TestWriteAfterFilesHaveSwapped(t *testing.T) {
+	p := program(1)
+	swap := func(b *writeBench, one, two string) {
+		b.renames(p, one, "t", "")
+		b.renames(p, two, one, "")
+		b.renames(p, "t", two, "")
+	}
+	for name, test := range map[string]struct {
+		do   func(b *writeBench)
+		a, b string // what is there afterwards
+	}{
+		"once":          {func(b *writeBench) { swap(b, "one/a", "two/a") }, "in b", "in a"},
+		"twice":         {func(b *writeBench) { swap(b, "one/a", "two/a"); b.opensAll(p); swap(b, "one/a", "two/a") }, "in a", "in b"},
+		"their folders": {func(b *writeBench) { swap(b, "one", "two") }, "in b", "in a"},
+		"after a deletion": {func(b *writeBench) {
+			b.removes(p, "one/a", "")
+			b.renames(p, "two/a", "one/a", "")
+			b.renames(p, "more/a", "two/a", "")
+		}, "in b", "in c"},
+		"somebody else does it": {func(b *writeBench) {
+			b.set(func() { b.files["one/a"], b.files["two/a"] = b.files["two/a"], b.files["one/a"] })
+		}, "in b", "in a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				packed := time.Date(1999, 1, 2, 3, 4, 5, 0, time.UTC)
+				for path, text := range map[string]string{"one/a": "in a", "two/a": "in b", "more/a": "in c"} {
+					b.put(path, text).mtime = &packed
+				}
+				time.Sleep(time.Minute)
+				one, two := b.mustOpen(p, "one/a", toRead), b.mustOpen(p, "two/a", toRead)
+				b.opensAll(p)
+				test.do(b)
+				if name != "somebody else does it" { // of which nobody hears so soon, so programs can still see what was there
+					b.is("what programs read", b.readsAs(p, "one/a")+", "+b.readsAs(p, "two/a"), test.a+", "+test.b)
+					time.Sleep(2 * time.Minute) // until nothing is in store any more, so it has to come from the server once more
+					for f, want := range map[File]string{one: "in a", two: "in b"} {
+						if got, err := b.all(f); got != want && !(name == "after a deletion" && f == one) { // which nobody has any more
+							t.Errorf("an open file has %q, %v, want %q", got, err, want)
+						}
+					}
+				}
+				b.closes(one)
+				b.closes(two)
+				for path, text := range map[string]string{"one/a": test.a, "two/a": test.b} {
+					f := b.mustOpen(p, path, Access{Write: true, Append: true})
+					b.writes(f, " and more", 0)
+					b.closes(f)
+					time.Sleep(changes.Settle)
+					b.send()
+					b.is("the server, "+path, b.at(path), text+" and more")
+				}
+				b.common.mu.Lock()
+				defer b.common.mu.Unlock()
+				if n := len(b.common.begun); n != 0 {
+					t.Errorf("%d files are open for the core, and all were closed", n)
+				}
+			})
+		})
+	}
+}
+
+// opensAll begins to read every file, as a program that finds the content in the memory of the system.
+func (b *writeBench) opensAll(by Program) {
+	b.coreBench.Helper()
+	for _, path := range []string{"one/a", "two/a", "more/a"} {
+		if n, err := b.find(path); err == nil && n.Kind == wire.File {
+			b.closes(b.mustOpen(by, path, toRead))
+		}
+	}
+}
+
 // An editor replaces a file before the queue tells the core that the previous version has arrived.
 // If the disk refuses the new version, the original keeps its number, also when its folder moves.
 func TestWriteNumberAfterAFailedReplacement(t *testing.T) {
@@ -505,7 +620,7 @@ func TestWriteListOfAFolderThatHasJustGone(t *testing.T) {
 				delete(files, "docs/a.txt")
 			})
 			w.mu.Lock()
-			w.forgetsBelow(at, true)
+			w.forgetsBelow(at, true, time.Now())
 			w.mu.Unlock()
 			close(free)
 			if err := <-ended; !isCode(err, wire.CodePathNotFound) {

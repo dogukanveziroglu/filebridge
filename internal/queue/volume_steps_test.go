@@ -435,9 +435,9 @@ func (m *volumeModel) getsName(t *modelThing) {
 	m.wrong("a program has written to a file that was replaced at %s, and it has no name: %+v", t.was, all)
 }
 
-// parts is for a file of which no program here has written anything. The number of such a file comes from its path, so after a rename it is
-// another one for whoever opens it. As soon as one of them writes, those who have the file open under the other number have a file of their own:
-// what they write gets the name of a conflict.
+// parts is for a file of which no program here has written anything. The number of such a file comes from its path, so after a rename whose program has
+// got an error it is another one for whoever opens it. As soon as one of them writes, those who have the file open under the other number have a file of
+// their own: what they write gets the name of a conflict.
 func (m *volumeModel) parts(h *modelHandle) {
 	var own *modelThing
 	for _, other := range m.open {
@@ -700,12 +700,6 @@ func (m *volumeModel) renames(u *modelUser, from, to string) bool {
 				over.loses("replaced", to)
 			}
 			t.replaces(over)
-		}
-		for path, one := range m.disk {
-			if isBelow(path, from) && one.kind == wire.File && !one.isOurs { // the number of such a file comes from its path
-				m.isAnother(one)
-				one.names++
-			}
 		}
 		if m.last, t.isLate = to, t.isLate || s.isUnknown; s.isUnknown { // nobody has told the core that the program means what is there now
 			for _, h := range slices.Clone(m.open) { // what it writes to such a file would go to the folder of before

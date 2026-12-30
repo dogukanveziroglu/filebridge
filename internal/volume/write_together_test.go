@@ -162,7 +162,7 @@ func TestWriteOpenWhenMemoryHasForgotten(t *testing.T) {
 		forgets := func() {
 			w.mu.Lock()
 			defer w.mu.Unlock()
-			w.forgetsBelow(wire.Location{Connection: "c_1", Path: "docs"}, true)
+			w.forgetsBelow(wire.Location{Connection: "c_1", Path: "docs"}, true, time.Now())
 		}
 		opens := func(by Program) File {
 			t.Helper()

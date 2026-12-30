@@ -28,5 +28,8 @@ type News struct {
 	Files   []int64                      // of the spool, that nobody needs any more
 	Gone    []wire.Location              // the server has nothing there any more, and nothing below
 	Came    map[wire.Location]wire.Entry // the server has this there now; a folder has everything in it
-	When    time.Time                    // for Gone and Came: after the step, and before anybody could know of it
+	// Touched are places where a step of people has put something else, or from which it has taken something. A server says only the size and the
+	// time of a file, so it can look like the one before.
+	Touched []wire.Location
+	When    time.Time // for Gone, Came and Touched: after the step, and before anybody could know of it
 }

@@ -70,6 +70,8 @@ type handle struct {
 	at       wire.Location // where its program knows it; a conflict gives the edit another place without a word to the program
 	reader   Reader
 	from     wire.Location // where the reader looks
+	hasMoved bool          // a program has given its file another name since, and that is still there
+	isGone   bool          // a program has deleted its file, or has put another one in its place
 	node     Node
 	read     *changes.Base // what this one has read last, if it has not written since: the version of the server, or of a program here
 	isClosed bool
@@ -133,7 +135,7 @@ func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error)
 	w := h.volume
 	c := w.writes
 	c.mu.Lock()
-	at, node, hasMoved := h.at, h.node, h.at != h.from
+	at, node, hasMoved := h.at, h.node, h.hasMoved
 	c.mu.Unlock()
 	path, isInside := w.inside(at)
 	if !hasMoved || !isInside {
@@ -163,7 +165,7 @@ func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error)
 		go r.Close()
 		return nil, nil
 	}
-	h.reader, h.from = r, at
+	h.reader, h.from, h.hasMoved = r, at, h.at != at
 	go was.Close()
 	return r, nil
 }
@@ -897,7 +899,9 @@ func (w *writable) opensPlace(ctx context.Context, e *edit, n Node) (Reader, wir
 	if err != nil {
 		return nil, at, err
 	}
-	r, err := w.view.Open(ctx, plain)
+	// What a program changes goes to the server. So it is what the server has now, and never what a stream from before has in store: somebody else can
+	// have put another file there since, with the same size and time.
+	r, err := w.view.open(ctx, plain, true)
 	if err != nil {
 		return nil, at, err
 	}
@@ -1113,7 +1117,7 @@ func (w *writable) MakeFolder(ctx context.Context, folder Node, name string, mod
 	is.said = time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.forgetsBelow(at, true)
+	c.forgetsBelow(at, true, time.Now())
 	c.notes(at, own{entry: is.Entry, at: is.said})
 	c.hasMade(by, at, wire.Folder)
 	return w.nodeAt(folderOf(at), folder.Path, is), refused
@@ -1300,12 +1304,12 @@ func (w *writable) Remove(ctx context.Context, folder Node, name string, by Prog
 	if err != nil {
 		return err
 	}
-	c.isDeleted(is)
+	c.isDeleted(is, step)
 	return nil
 }
 
 // isDeleted puts a deletion into memory. Whoever has the file open goes on without a name.
-func (w *writes) isDeleted(is thing) {
+func (w *writes) isDeleted(is thing, step *leaving) {
 	w.hasGone(is, nil)
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1313,8 +1317,11 @@ func (w *writes) isDeleted(is thing) {
 		e.isNameless = e.isNameless || !e.isPlaced
 		e.going--
 	}
+	w.goesAway(is.At)
 	if is.node.Kind == wire.Folder {
-		w.removesFolder(is.At)
+		w.removes(is.At, step.id)
+	} else {
+		w.vacates(is.At, time.Now())
 	}
 }
 
@@ -1344,7 +1351,7 @@ func (w *writes) hasGone(is thing, came map[wire.Location]wire.Entry) {
 	w.mu.Unlock()
 	if is.node.Kind == wire.Folder {
 		w.mu.Lock()
-		w.forgetsBelow(is.At, true)
+		w.forgetsBelow(is.At, true, time.Now())
 		w.mu.Unlock()
 	}
 	_ = w.follows(&news) // for the program it has happened all the same
@@ -1397,7 +1404,7 @@ func (w *writable) RemoveFolder(ctx context.Context, folder Node, name string, b
 	c.mu.Lock()
 	c.unmakes(at)
 	c.mu.Unlock()
-	c.isDeleted(is)
+	c.isDeleted(is, step)
 	return nil
 }
 
@@ -1646,7 +1653,9 @@ func (w *writable) renames(ctx context.Context, e *edit, at, to wire.Location, i
 		return false, err
 	}
 	c.mu.Lock()
+	c.goesAway(to)
 	c.goAlong(at, to)
+	c.carries(at, to, "", "") // it is a change, which has its number
 	c.hasMade(by, to, wire.File)
 	delete(c.made, c.madeBy(by, at))
 	c.pairs.forgets(by, at)
@@ -1674,6 +1683,27 @@ func hasOtherPlace(tx *sql.Tx, change int64, at, to wire.Location, replaced, idl
 
 // goAlong gives open files another place because a program has renamed them, or a folder above them. The caller holds the lock.
 func (w *writes) goAlong(from, to wire.Location) {
+	for _, e := range w.contents { // also those that have lost their place, but not their folder
+		if at := &e.row.At; !e.isPlaced && at.Connection == from.Connection && at.Path != from.Path && isIn(at.Path, from.Path) {
+			at.Path = to.Path + at.Path[len(from.Path):]
+		}
+	}
+	for h := range w.openAt(from) {
+		h.at = wire.Location{Connection: to.Connection, Path: to.Path + h.at.Path[len(from.Path):]}
+		h.hasMoved = !h.isGone
+	}
+}
+
+// goesAway says that whoever has something at a place open, or something in it, does not find it there any more, whatever comes there next. The caller
+// holds the lock.
+func (w *writes) goesAway(at wire.Location) {
+	for h := range w.openAt(at) {
+		h.isGone, h.hasMoved = true, false
+	}
+}
+
+// openAt returns the open files of a place, or below it. The caller holds the lock.
+func (w *writes) openAt(at wire.Location) map[*handle]bool {
 	all := map[*handle]bool{}
 	for _, handles := range w.readers {
 		maps.Copy(all, handles)
@@ -1681,17 +1711,11 @@ func (w *writes) goAlong(from, to wire.Location) {
 	for _, e := range w.edits {
 		maps.Copy(all, e.handles)
 	}
-	for _, e := range w.contents { // also those that have lost their place, but not their folder
+	for _, e := range w.contents {
 		maps.Copy(all, e.handles)
-		if at := &e.row.At; !e.isPlaced && at.Connection == from.Connection && at.Path != from.Path && isIn(at.Path, from.Path) {
-			at.Path = to.Path + at.Path[len(from.Path):]
-		}
 	}
-	for h := range all {
-		if h.at.Connection == from.Connection && isIn(h.at.Path, from.Path) {
-			h.at = wire.Location{Connection: to.Connection, Path: to.Path + h.at.Path[len(from.Path):]}
-		}
-	}
+	maps.DeleteFunc(all, func(h *handle, _ bool) bool { return h.at.Connection != at.Connection || !isIn(h.at.Path, at.Path) })
+	return all
 }
 
 // moves gives something at the server another name.
@@ -1753,10 +1777,11 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 	}
 	c.goAlong(is.At, to)
 	if is.node.Kind == wire.Folder {
-		c.movesFolder(is.At, to)
+		c.carries(is.At, to, step.id, "")
 		c.pairs.follows(is.At, to)
 		c.unmakes(is.At)
 	} else {
+		c.carries(is.At, to, is.node.File, is.node.Version)
 		// Some programs keep the old file under another name while they save, and delete it afterwards. If nobody knows whether this one has
 		// seen what is in it, the deletion must say so.
 		isOwn := is.Seen == nil || isOurs && f.isIt(*is.Seen)

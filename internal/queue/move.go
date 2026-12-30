@@ -1278,10 +1278,14 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		if err == nil && warning != "" {
 			err = warn(tx, u.transfer, mostWarnings, warning)
 		}
-		if err == nil && t.isVolume() {
+		switch {
+		case err != nil:
+		case t.isVolume():
 			if news, isBusy, err = s.followed(tx, u, it, rules); isBusy {
 				err = errStale
 			}
+		default:
+			news, err = byPeople(tx, u.Source, u.Target)
 		}
 		return err
 	})
@@ -1293,8 +1297,8 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 	}
 	if t.isVolume() {
 		s.forgetFolders(t.n, u.Source)
-		s.report(news)
 	}
+	s.report(news)
 	for _, id := range from {
 		s.changed(id)
 	}
