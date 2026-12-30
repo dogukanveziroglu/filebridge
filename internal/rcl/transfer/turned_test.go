@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
@@ -500,14 +501,13 @@ func TestSealedUploadThatArrivesLate(t *testing.T) {
 				files := New(runtime)
 				u := newUpload(t, files, source.at("a"), to.at("a"))
 				u.Turn = turn(0, 1)
-				sentAt, hasHappened := 0, false
+				var sentAt atomic.Int64 // several requests can come at once
+				var hasHappened atomic.Bool
 				server.Fail(func(r s3test.Request) s3test.Fault {
 					switch {
-					case sentAt == 0 && r.Operation == "PutObject":
-						sentAt = r.Number
+					case r.Operation == "PutObject" && sentAt.CompareAndSwap(0, int64(r.Number)):
 						return s3test.Late
-					case sentAt > 0 && !hasHappened && r.Number >= sentAt+after:
-						hasHappened = true
+					case sentAt.Load() > 0 && r.Number >= int(sentAt.Load())+after && hasHappened.CompareAndSwap(false, true):
 						server.Deliver()
 					}
 					return s3test.None
@@ -530,7 +530,7 @@ func TestSealedUploadThatArrivesLate(t *testing.T) {
 				if sent := server.Requests()["PutObject"]; sent > 2 || t.Failed() {
 					t.Fatalf("without conditions %t, a new start %t, before request %d after it: %d objects were sent, %q", isLoose, isAgain, after, sent, said)
 				}
-				if !hasHappened {
+				if !hasHappened.Load() {
 					break
 				}
 			}

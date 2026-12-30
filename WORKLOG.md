@@ -1489,3 +1489,10 @@
 - **Found** in the CI on macOS, once in 25 runs: the new engine said "another engine is already running", with the number of the process that had just been killed. The system can hold its locks for a moment longer.
 - **Done:** if the process in the runtime file has certainly ended, the new engine waits for the locks for up to 3 seconds. Next to an engine that lives, it still says no at once.
 - **Files:** `internal/engine/engine.go`, `internal/engine/engine_test.go`
+
+## 2026-12-31 02:52 — Two tests that failed now and then
+- **Found** in whole runs on macOS and here: `TestNoConnectionLeftBesideALens` looked in just the moment in which the copy tried again, so it was at work and did not wait. `TestSealedUploadThatArrivesLate` had a race of its own between requests that come at once. A fast computer with macOS had used up its 16,000 network ports.
+- **Done:** the first one looks when nothing is happening any more (3 of 5 runs of a slowed test failed before, none after), the second one counts safely, and the CI gives macOS more ports.
+- **Later (05:26):** `TestManyFilesInAnObjectStore` took three seconds more than its six minutes on a slow computer of the CI, with exactly as many requests as on a fast one. The requests decide now, the time limit only finds a wait that belongs to none, and through another connection 5,000 files do for 20,000.
+- **Later (06:16):** on a Mac of the CI that stood still again and again (a test of 0.06 seconds took 2 to 3), `TestCheckOfWhatIsBuiltOnOneServer` saw a wrong password twice. The queue counts a refusal as news for two seconds, and more had passed between two checks: with a break of 2.1 seconds between them, it fails in the same way each time. A background sign-in as the cause was looked for and ruled out. These tests now say so if more than two seconds have passed.
+- **Files:** `internal/queue/lens_test.go`, `internal/rcl/transfer/turned_test.go`, `internal/engine/{sealed,volumes}_front_test.go`, `internal/acceptance/{objects,transfers}_test.go`, `.github/workflows/ci.yml`

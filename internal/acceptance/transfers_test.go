@@ -58,7 +58,11 @@ func (e *engine) await(id, what string, ok func(wire.Transfer) bool) wire.Transf
 		if ok(t) {
 			return t
 		}
-		if now := fmt.Sprint(t.State, t.Files, t.Bytes, t.Reason != nil); now != last {
+		now := fmt.Sprint(t.State, t.Files, t.Bytes, t.Reason != nil)
+		if t.Objects != nil {
+			now += fmt.Sprint(*t.Objects)
+		}
+		if now != last {
 			last, deadline = now, time.Now().Add(8*time.Minute)
 		}
 		if time.Now().After(deadline) {

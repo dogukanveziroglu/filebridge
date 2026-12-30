@@ -788,10 +788,15 @@ func (e *engine) peakMemory() (bytes int64) {
 }
 
 // A folder with 20,000 files takes one request for each of them and a few for all together, or only a few if the bucket
-// keeps versions. The time limit is one that also a slow computer keeps, and the numbers are in the log of the test.
+// keeps versions. The time limit only shows a wait that belongs to no request, because some computers of the CI need six
+// minutes for what others do in two. The numbers are in the log of the test.
 func TestManyFilesInAnObjectStore(t *testing.T) {
 	t.Parallel()
-	const files, slowest = 20_000, 6 * time.Minute
+	const slowest = 15 * time.Minute
+	files := 20_000
+	if os.Getenv(lensVariable) != "" {
+		files = 5_000 // the steps are the same
+	}
 	for _, kind := range kindsOfBuckets[:2] {
 		t.Run(kind.name, func(t *testing.T) {
 			t.Parallel()

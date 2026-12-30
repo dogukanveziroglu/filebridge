@@ -2863,6 +2863,7 @@ func TestNoConnectionLeftBesideALens(t *testing.T) {
 				b.Heard(at(shown, "film"), nil)
 				time.Sleep(time.Second)
 			}
+			synctest.Wait() // it can be trying again in just this moment
 			tr := b.get(id)
 			if !isShared {
 				if tr.State != wire.TransferFinished || tr.Files.Failed != 1 {

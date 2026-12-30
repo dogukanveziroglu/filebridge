@@ -262,14 +262,13 @@ func TestCheckOfWhatIsBuiltOnOneServer(t *testing.T) {
 		before, right := server.WrongPasswords(), "another-password-4711"
 		server.SetPassword(right)
 		types(typed, "wrong-password-4711")
+		began := time.Now()
 		for _, id := range checked {
 			if _, err := n.Check(t.Context(), id); wire.CodeOf(err) != wire.CodeRemoteAuthFailed {
 				t.Errorf("a check of %s: %v", id, err)
 			}
 		}
-		if sent := server.WrongPasswords() - before; sent != 1 {
-			t.Errorf("a wrong password of %s, and then checks of %q: it was sent %d times", typed, checked, sent)
-		}
+		wantSentOnce(t, server, before, began)
 		types(typed, right)
 		for _, id := range checked {
 			if _, err := n.Check(t.Context(), id); err != nil {
@@ -365,6 +364,7 @@ func TestCheckOfAVaultBehindTwoServers(t *testing.T) {
 					if _, err := n.Update(t.Context(), ids[wrongAt], newSecret(n, ids[wrongAt], map[string]string{"pass": "wrong-password-4711"})); err != nil {
 						t.Fatal(err)
 					}
+					began := time.Now()
 					for _, name := range order {
 						_, err := n.Check(t.Context(), ids[name])
 						if wrongAt == "behind" && name == "door" {
@@ -385,9 +385,7 @@ func TestCheckOfAVaultBehindTwoServers(t *testing.T) {
 							t.Errorf("%s: got %+v with %+v, which has to name %s", name, e, e.Details, want)
 						}
 					}
-					if sent := servers[wrongAt].WrongPasswords(); sent != 1 {
-						t.Errorf("%d wrong passwords were sent", sent)
-					}
+					wantSentOnce(t, servers[wrongAt], 0, began)
 
 					if _, err := n.Update(t.Context(), ids[wrongAt], newSecret(n, ids[wrongAt], map[string]string{"pass": "another-password-4711"})); err != nil {
 						t.Fatal(err)

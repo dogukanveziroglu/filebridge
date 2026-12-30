@@ -177,6 +177,10 @@ jobs:
           sudo mount -t tmpfs -o size=4g,mode=1777 tmpfs /ram
           echo "TEST_TMPDIR=/ram" >> "$GITHUB_ENV"
           echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      # Each connection keeps its port for half a minute after its end, and macOS has only 16,000 of them by itself. A fast one has used them all
+      # up (seen once): "can't assign requested address".
+      - if: runner.os == 'macOS'
+        run: sudo sysctl -w net.inet.ip.portrange.first=10000 net.inet.ip.portrange.hifirst=10000
       # The vaults and the servers for the tests. What is missing on the computer depends on its image.
       - if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
