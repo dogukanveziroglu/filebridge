@@ -306,16 +306,29 @@ func (h *handle) ends(isAbandoned bool) {
 // joins gives a program the content of an edit. false: it is not there any more.
 func (w *writable) joins(ctx context.Context, e *edit, h *handle) (bool, error) {
 	c := w.writes
+	isStill := func() (bool, error) { return e.isPlaced && c.edits[e.row.N] == e, e.failed }
 	c.stepping.Lock()
 	c.mu.Lock()
-	isThere, failed, f := e.isPlaced && c.edits[e.row.N] == e, e.failed, e.fetch
+	isThere, failed := isStill()
+	f := e.fetch
 	if isThere && failed == nil {
 		h.edit, e.handles[h] = e, true
 	}
 	c.mu.Unlock()
 	c.stepping.Unlock()
-	if !isThere || failed != nil {
-		return isThere, failed
+	if isThere && failed != nil { // half a file of a program that was killed, and whoever has the turn just puts it aside, see breaks
+		if err := e.take(ctx); err != nil {
+			return true, err
+		}
+		e.free()
+		c.mu.Lock()
+		isThere, failed = isStill()
+		c.mu.Unlock()
+	}
+	if !isThere {
+		return false, nil
+	} else if failed != nil { // nobody could write that down
+		return true, failed
 	}
 	err := error(nil)
 	if f != nil {

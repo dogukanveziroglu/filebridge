@@ -17,6 +17,14 @@ interface Around {
   emit: (event: string, data: object) => void
 }
 
+/** Refuses a connection that cannot keep the old version of a file, see internal/rcl/transfer/writable.go. */
+function mayWrite({ type }: FakeConnection) {
+  if (type === 's3') {
+    const why = 'programs can only read there: this storage cannot rename files, so it cannot put the old version into the trash'
+    throw new Failure('cannot_write', why, { field: 'read_only' })
+  }
+}
+
 /** The folders of connections that the fake engine shows. It follows internal/volume and docs/design/volumes.md. */
 export class FakeVolumes {
   /** Milliseconds that a mount and an unmount take. */
@@ -46,11 +54,11 @@ export class FakeVolumes {
   create({ connection: id = '', path = '', name = '', place = '', read_only: readOnly, at_start: atStart = false }: Partial<NewVolume>): Volume {
     const connection = this.around.connections.find((each) => each.id === id)
     if (!connection) throw new Failure('not_found', 'no such connection')
-    if (readOnly !== true) throw new Failure('cannot_write', 'programs can only read there so far; read_only has to be true')
     if (connection.type === 'local') throw new Failure('bad_request', 'These files are on this computer already.', { field: 'connection' })
     if (connection.type === 'ssh') {
       throw new Failure('bad_request', `"${connection.label}" only leads to other servers, and filebridge can use no files there`, { field: 'connection' })
     }
+    if (readOnly !== true) mayWrite(connection)
     const own = name || this.freeName(nameOf(path) || connection.label)
     this.checkName(own)
     const at = place || `${this.around.support.folder}/${own}`
@@ -61,7 +69,7 @@ export class FakeVolumes {
       path,
       name: own,
       place: at,
-      read_only: true,
+      read_only: readOnly === true,
       at_start: atStart,
       state: 'off',
       reason: null,
@@ -75,11 +83,12 @@ export class FakeVolumes {
 
   change(id: string, { name = null, place = null, read_only: readOnly = null, at_start: atStart = null }: Partial<VolumeChange>): Volume {
     const volume = this.find(id)
-    if (name !== null || place !== null) this.mustBeOff(volume)
-    if (readOnly === false) throw new Failure('cannot_write', 'programs can only read there', { field: 'read_only' })
+    if (name !== null || place !== null || (readOnly !== null && readOnly !== volume.read_only)) this.mustBeOff(volume)
+    const connection = this.around.connections.find((each) => each.id === volume.connection)
+    if (readOnly === false && connection) mayWrite(connection)
     if (name !== null) this.checkName(name, volume)
     if (place !== null) this.checkPlace(place, volume)
-    Object.assign(volume, { ...(name !== null && { name }), ...(place !== null && { place }), ...(atStart !== null && { at_start: atStart }) })
+    Object.assign(volume, { ...(name !== null && { name }), ...(place !== null && { place }), ...(readOnly !== null && { read_only: readOnly }), ...(atStart !== null && { at_start: atStart }) })
     this.tell()
     return this.shown(volume)
   }

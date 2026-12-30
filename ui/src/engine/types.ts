@@ -552,7 +552,7 @@ export interface Volume {
   created_at: string
 }
 
-/** With an empty name or place, the engine chooses one. `read_only` has to be true so far. */
+/** With an empty name or place, the engine chooses one. `cannot_write` if programs shall save there and the connection cannot do that. */
 export interface NewVolume {
   connection: string
   path: string

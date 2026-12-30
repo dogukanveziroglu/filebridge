@@ -40,8 +40,7 @@ interface Words {
   left: string
 }
 
-// No engine makes transfers for volumes yet. They have the words of otherWords.
-const words: Record<Exclude<Doing, 'volume'>, Words> = {
+const words: Record<Doing, Words> = {
   copy: {
     subject: 'The copy',
     running: 'Copying',
@@ -95,6 +94,16 @@ const words: Record<Exclude<Doing, 'volume'>, Words> = {
     nothingToDo: 'Nothing to delete',
     counted: 'deleted for good',
     left: 'Still in the trash',
+  },
+  // What programs do in a folder of this computer, together for each hour. It waits for nothing but the next one of them.
+  volume: {
+    subject: 'The work of the programs',
+    running: 'Working',
+    done: 'Done',
+    nothingDone: 'Nothing was done',
+    nothingToDo: 'Nothing to do',
+    counted: 'done',
+    left: 'Not done',
   },
 }
 
@@ -186,8 +195,18 @@ const waitsForRoom = / go as soon as other large folders are done\. The original
 const isCounted = /^".*" is being counted, and nothing has happened to it yet\.$/s
 
 /** What the user has to know about a transfer. Of one that is active, its state says already what it works on. */
-export function shownWarnings({ state, warnings }: Transfer): readonly string[] {
+export function shownWarnings({ state, warnings, volume }: Transfer): readonly string[] {
+  if (volume && volume.conflicts > 0) return [conflictsText(volume.conflicts), ...warnings]
   return state === 'active' ? warnings.filter((warning) => ![goesBack, goesOn, isCounted].some((what) => what.test(warning))) : warnings
+}
+
+/**
+ * A program has saved a file of which the server has another version than the program has opened. After a crash of filebridge nobody
+ * knows what programs have opened, and then it can also be the same one.
+ */
+function conflictsText(n: number): string {
+  const [these, have, them] = n === 1 ? ['1 file', 'has', 'it'] : [`${formatCount(n)} files`, 'have', 'them']
+  return `${these} can have been changed at the server too, so nothing was replaced: what was saved here ${have} a name with “conflict” in it, beside the other version. Compare ${them} and keep what you need.`
 }
 
 /** Whether there is something of which copies go back after a cancellation, and something that is finished all the same. */
@@ -388,7 +407,7 @@ function failedText(transfer: Transfer): string {
 
 /** The state of a transfer in two or three words. */
 export function statusOf(transfer: Transfer): Status {
-  const { state, scanned, files, warnings, reason, operation, originals } = transfer
+  const { state, scanned, files, reason, operation, originals } = transfer
   const { running, done, nothingToDo } = wordsFor(transfer)
   switch (state) {
     case 'active':
@@ -411,7 +430,7 @@ export function statusOf(transfer: Transfer): Status {
       }
       if (leftOver(transfer)) return { tone: 'danger', icon: 'error', text: 'Not complete' }
       // For example, that a copy has another name than the original.
-      if (warnings.length > 0) {
+      if (shownWarnings(transfer).length > 0) {
         return { tone: 'warn', icon: 'warning', text: files.done > 0 ? `${done}, with warnings` : 'Ended with warnings' }
       }
       if (upToDate(transfer) !== null) return { tone: 'ok', icon: 'ok', text: 'Everything was up to date' }
@@ -478,7 +497,11 @@ export function problemsOf(transfer: Transfer): { tone: Tone; text: string }[] {
 
 /** The numbers of a transfer: files, bytes and, while it runs, percent, speed and time left. */
 export function numbersOf(transfer: Transfer): string[] {
-  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash, originals, objects } = transfer
+  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash, originals, objects, volume } = transfer
+  if (volume) {
+    const { sent, deleted, moved } = volume
+    return ([[sent, 'sent'], [deleted, 'deleted'], [moved, 'renamed or moved']] as const).filter(([n]) => n > 0).map(([n, what]) => `${formatCount(n)} ${what}`)
+  }
   const progress = progressOf(transfer)
   const active = state === 'active'
   const all = state === 'finished' && files.done === files.total
@@ -647,6 +670,16 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
   if (state !== 'waiting') return null
   if (reason === null) return { title: 'The engine gave no reason', message: '', next: '' }
   const message = sentence(reason.message)
+  if (transfer.volume) {
+    // Nobody can pause, cancel or repeat what programs do. What waits has a list of its own.
+    const isMissing = reason.code === 'path_not_found'
+    const next = isMissing
+      ? 'What was saved there is sent when the folder is back. Under “Not sent” you can choose another place for it, or send it all the same.'
+      : reason.retryable || isAboutSignIn(reason)
+        ? nextStep(reason)
+        : 'Solve the problem, and then it goes on by itself. Under “Not sent” you can see what waits.'
+    return { title: isMissing ? 'A folder is missing at the server' : errorTitle(reason, connections), message, next }
+  }
   const title = 'Something is missing at the target'
   if (waitsForTarget(transfer)) {
     const back = 'It goes on by itself when that is back.'
@@ -657,6 +690,8 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
   }
   return { title: errorTitle(reason, connections), message, next: nextStep(reason) }
 }
+
+const isAboutSignIn = ({ code }: ErrorPayload) => code === 'trust_required' || code === 'remote_auth_failed'
 
 function nextStep(reason: ErrorPayload): string {
   const { code, retryable } = reason
@@ -718,7 +753,8 @@ export function placeName({ connection, path }: Location, connections: Connectio
 }
 
 /** What it is about: "report.pdf", "report.pdf and notes.txt" or "report.pdf and 5 others". */
-export function titleOf({ sources, operation, files }: Transfer, connections: Connections): string {
+export function titleOf({ sources, operation, files, volume }: Transfer, connections: Connections): string {
+  if (volume) return volume.name ? `In the folder ${volume.name}` : 'In a folder that is not in the list any more'
   // An empty path is the whole connection.
   const names = sources.map(({ connection, path }) => baseName(path) || connectionName(connection, connections))
   const [first = 'Nothing', second] = names
@@ -755,6 +791,7 @@ export function targetOf({ target, operation, folders }: Transfer, connections: 
 
 /** The places of a transfer with the words before them: "From" a folder "to" another one. */
 export function routeOf(transfer: Transfer, connections: Connections): { word: string; place: string }[] {
+  if (transfer.operation === 'volume') return transfer.target ? [{ word: 'on', place: placeName(transfer.target, connections) }] : []
   const origin = originOf(transfer, connections)
   if (doingOf(transfer) === 'rename') return [{ word: 'In', place: origin }, { word: 'new name', place: transfer.name }]
   if (transfer.operation === 'erase') return [{ word: 'From', place: origin }]

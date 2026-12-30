@@ -13,8 +13,10 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/spool"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
+	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -25,7 +27,8 @@ var (
 	_ volume.Files = (*ownFiles)(nil)
 )
 
-func (c *realCore) openVolumes(logger *slog.Logger, mounts string) (*volume.Service, error) {
+// openVolumes opens them. unsent is the spool, with what programs have written and the server does not have yet.
+func (c *realCore) openVolumes(logger *slog.Logger, mounts string, unsent spool.Spool) (*volume.Service, error) {
 	return volume.Open(context.Background(), volume.Config{
 		DB:     c.db,
 		Files:  c.files,
@@ -41,9 +44,10 @@ func (c *realCore) openVolumes(logger *slog.Logger, mounts string) (*volume.Serv
 			connection, err := c.Get(id)
 			return connection.Label, err
 		},
-		MayUse: c.files.mayShow,
-		Shows:  c.shows,
-		Locked: c.locked,
+		MayUse:  c.files.mayShow,
+		Shows:   c.shows,
+		Locked:  c.locked,
+		Writing: &volume.Writing{Spool: unsent, Steps: c.queue.Steps(), MayWrite: c.objects.MayWrite, KnowsModes: c.objects.KnowsModes, IsKept: fusefront.IsKept},
 	})
 }
 
@@ -274,8 +278,12 @@ func asListed(path string, first int, other string) string {
 	return path
 }
 
-// outside returns an error if one of some paths of a connection is in a volume.
+// outside returns an error if one of some paths of a connection is in a volume, or in the spool.
 func (o *ownFiles) outside(ctx context.Context, connection string, paths ...string) error {
+	if connection == wire.SpoolID { // only Upload lets it through
+		_, err := o.store.Connection(connection)
+		return err
+	}
 	found, err := o.findShown(ctx, connection, paths...)
 	for _, one := range found {
 		return errInVolume(one.volume)
@@ -304,12 +312,12 @@ func (o *ownFiles) mayShow(_ context.Context, place string) error {
 // the proof and the speed of one from the connection. It refuses everything else in a volume. Without an answer of a disk, it leaves the
 // request as it is: ownFiles asks again before each step.
 func (c *realCore) turn(ctx context.Context, n *wire.NewTransfer) error {
-	onlyRead := func(field string, v wire.Volume) error {
+	useConnection := func(field string, v wire.Volume) error {
 		connection := v.Name
 		if known, err := c.Get(v.Connection); err == nil {
 			connection = known.Label
 		}
-		return wire.Errorf(wire.CodeBadRequest, "This folder shows “%s”, and can only be read. Choose the connection “%s” instead.", v.Name, connection).WithField(field)
+		return wire.Errorf(wire.CodeBadRequest, "This folder shows “%s”. To change something there with filebridge, choose the connection “%s” instead.", v.Name, connection).WithField(field)
 	}
 	find := func(field, connection string, paths ...string) (map[string]turned, error) {
 		found, err := c.files.findShown(ctx, connection, paths...)
@@ -328,7 +336,7 @@ func (c *realCore) turn(ctx context.Context, n *wire.NewTransfer) error {
 			return err
 		}
 		if one, ok := found[n.Target.Path]; ok {
-			return onlyRead("target", one.volume)
+			return useConnection("target", one.volume)
 		}
 	}
 	paths := map[string][]string{} // by connection
@@ -346,7 +354,7 @@ func (c *realCore) turn(ctx context.Context, n *wire.NewTransfer) error {
 			switch {
 			case !ok || n.Sources[i].Connection != connection:
 			case n.Operation == wire.OperationMove || n.Operation == wire.OperationDelete:
-				return onlyRead("sources", one.volume)
+				return useConnection("sources", one.volume)
 			case one.isAll:
 				return wire.Errorf(wire.CodeBadRequest, "This is all of “%s”. Choose what you need in it.", one.volume.Name).WithField("sources")
 			default:
@@ -390,12 +398,13 @@ func (c *realCore) Files(ctx context.Context, id, path string) (wire.Listing, er
 func (c *realCore) notInVolume(ctx context.Context, id, path string) error {
 	found, err := c.findSoon(ctx, id, path)
 	if one, ok := found[path]; ok {
-		return wire.Errorf(wire.CodeBadRequest, "This folder shows “%s”, and can only be read.", one.volume.Name).WithField("path")
+		return wire.Errorf(wire.CodeBadRequest, "This folder shows “%s”. To change something there with filebridge, choose its connection instead.", one.volume.Name).WithField("path")
 	}
 	return err
 }
 
-// Delete refuses while a transfer uses the connection, or a volume that is not off, also with force: programs can have files open there.
+// Delete refuses while a transfer uses the connection. Also with force, it refuses while a volume of it is not off, because programs can have
+// files open there, and while something that they have written was not sent yet.
 func (c *realCore) Delete(id string, force bool) error {
 	// To wait for the lock would keep every new transfer waiting too, until the last mount is done. That can take long.
 	for !c.using.TryLock() {
@@ -420,6 +429,13 @@ func (c *realCore) Delete(id string, force bool) error {
 		inUse := wire.Errorf(wire.CodeInUse, "this connection is shown as the folder “%s”; unmount it first", name)
 		inUse.Details = &wire.Details{Volumes: on}
 		return inUse
+	}
+	label := id
+	if known, err := c.Get(id); err == nil {
+		label = known.Label
+	}
+	if err := c.volumes.Unsent().ConnectionMayGo(context.Background(), label, id); err != nil {
+		return err
 	}
 	if err := c.Service.Delete(id, force); err != nil {
 		return err

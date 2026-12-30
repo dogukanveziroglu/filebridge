@@ -29,7 +29,7 @@ What it can do now:
 - delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
   FTP and WebDAV,
 - show a server or a service as a folder of this computer, on Linux, so that every program can read
-  what is there,
+  what is there, and also save there if you want that,
 - sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
   browser is on another computer,
 - keep connections, their passwords and sign-ins in an encrypted file,
@@ -50,7 +50,7 @@ What it cannot do yet:
 - reach FTP, WebDAV, S3 and SMB servers through an SSH server, and enter a one-time code at an SSH server that
   leads to another one,
 - open or preview a file on the screens,
-- let programs write into a folder that shows a server, or show one on macOS and Windows,
+- show a server as a folder on macOS and Windows, and let programs save in the folder of an object store,
 - change the settings of a connection, except the user name, passwords, other secrets and the client ID:
   remove it and add it again, after its transfers have ended or were cancelled,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
@@ -136,6 +136,7 @@ choose everything or one folder, or use the command line:
 ./filebridge mount c_abcdefghijkl:photos ~/pictures        # one folder, at a place of your choice
 ./filebridge mount c_abcdefghijkl: --at-start              # and whenever filebridge starts
 ./filebridge mount c_abcdefghijkl: --at-start=false        # now, but not at the next start any more
+./filebridge mount c_abcdefghijkl:documents --write        # programs can also save there, see below
 ./filebridge mounts                                        # all of them, and what they wait for
 ./filebridge unmount NAME                                  # takes it away, and keeps it in the list
 ./filebridge mounts rm NAME                                # takes it off the list
@@ -157,10 +158,11 @@ that is mounted, and one of your own cannot look into it while it is unmounted. 
 `rsync` does not delete old files any more. If you copy your home folder with filebridge, it leaves them out by
 itself.
 
-- **Programs can only read there.** They can neither save nor rename nor delete. For that, use the screens
-  or the commands of filebridge with the connection.
-- **Permissions and owners of the server are not shown.** All files are yours, and none of them can be
-  started, so a copy does not have these rights either. The folders belong to nobody. Otherwise `git` would
+- **Programs can only read there,** unless you allow more, as described below.
+- **Permissions and owners of the server are not shown** where programs can only read: all files are yours, and
+  a copy of a program cannot be started. Where programs can save, and the server keeps permissions, as most
+  with SFTP do, the folder shows who can use a file at the server, and a copy of a program can be started on
+  your disk. In the folder itself, nothing can be started. The folders belong to nobody. Otherwise `git` would
   start programs that somebody has written into the settings of a repository at the server. If you trust a
   repository there, tell git so with `git config --global --add safe.directory FOLDER`.
 - **Nothing is downloaded before a program reads it,** and nothing of it stays on your disk. So without the
@@ -195,12 +197,81 @@ itself.
   mirrors the folder does not delete its copies. A folder that was there before is only empty then, and so is
   every one for programs of root. For a mirror, let filebridge make the folder, or check first:
   `mountpoint -q FOLDER && rsync -a --delete FOLDER/ COPY/`
-- You can copy from the folder with filebridge too. It takes the files from the connection then.
+- You can copy from the folder with filebridge too. It takes the files from the connection then, so the copy
+  does not have what programs have saved and what was not sent yet. To copy something into it with filebridge,
+  choose the connection as the target.
 
 Only you can look into the folder, but every program that you start can. filebridge does not start together
 with your computer yet. When you start the engine after that, the folders with `--at-start` come back. If the
 engine was killed, all folders come back that were there. Until then, programs say "Transport endpoint is not
 connected".
+
+### Saving in such a folder
+
+With the box *Programs can save, rename and delete there*, or with `--write`, a program can use the folder
+like one on your disk. To change that later, unmount the folder first.
+
+- **What a program has saved is safe on this computer as soon as it has closed the file.** A moment later it
+  is sent and verified, as every copy. If filebridge or the computer stops before that, it is sent after the
+  next start. If a program had the file open at that moment, it waits in *Not sent* until you say yes.
+- **While the server is away,** programs can go on with the files that they have open, and with those that were
+  not sent yet. To make a new file, or to save in any other one, they need the server, and get an error without
+  it. Many editors make a new file for each save. What was saved waits, also after the folder was unmounted, and
+  is sent as soon as the server is back. *Not sent* on the screens and `./filebridge unsent` show what waits,
+  and why. As long as it waits, only this computer has it, so look there before you turn it off for long.
+  `unmount`, `engine stop` and `status` say it too.
+- **The version before goes to the trash of the connection,** and so does what programs delete. The page
+  *Transfers* has one entry for each hour in a folder, from which everything can be put back.
+- **What was deleted before it was sent** is in no trash. It stays on this computer, and *Not sent* can put it
+  back. After seven days it is deleted for good, or earlier if the room is needed. Only a new file that was
+  deleted while a program still wrote it, or within two seconds after that, is gone at once, as the temporary
+  files of many programs are.
+- **If somebody else has changed a file** since your program has opened it, both are kept. Yours is called
+  `letter (conflict 2026-12-26 18.04).odt` at the server. *Transfers* says so, and `./filebridge transfers`
+  counts them as *under a new name*. After a crash, filebridge does not know what your programs have opened
+  before. So the first save of a program that was open all the time can get such a name although nobody else
+  has changed the file.
+- **Half a file never takes the place of a good one.** If a program is killed while it saves, or if your
+  disk is full, what it has written stays in the list. There you can save a copy and look at it, try again, or
+  give it up.
+- **A program that never closes its file,** such as a database, keeps it from being sent. *Send now* in the
+  list sends a copy.
+- **Up to 10 GiB can wait on this computer,** as long as 1 GiB of your disk stays free. After that, programs get
+  "No space left on device", also if your disk has some room, and the folder has a warning under *Connections*
+  and in `./filebridge mounts`. So file managers and `df` show no more free space than that, also for a large
+  server that is nearly empty. The files are in the folder `spool` beside the database of filebridge, which can
+  be a link to a larger disk. Make a folder there that belongs only to you: filebridge closes it for others,
+  and does not start if they can change it all the same. If that disk is missing when filebridge starts, connect
+  it and start filebridge again; what has waited is sent then. What programs save meanwhile is in the folder that
+  the disk covers, so wait until that was sent before you connect it. The files for an encrypted connection are
+  there without encryption until they are sent.
+- **A private file stays private** on SFTP servers. The folder shows who can use a file at the server, and `chmod`
+  changes that. So the file that `ssh-keygen` makes, or an editor saves, is not open to other accounts there, not
+  even while it is sent. Over WebDAV, SMB and FTP, and at the few SFTP servers that keep no permissions, nobody can
+  say or change that: whoever can read other new files there can read these too, and `chmod` does nothing.
+- **The lock files of office programs,** `.~lock.*#` and `~$*`, stay on this computer, so colleagues do not see
+  that you have a document open.
+- **What is behind a symbolic link at the server stays there.** Programs see a folder in the place of a link to
+  one, so `rm -r`, `rsync --delete` or a file manager would empty the folder to which it leads. They get
+  "Operation not permitted" for everything behind the link, and nothing there is deleted, moved away or gets
+  other permissions. Only what a program has just made there itself can go, such as the temporary files of an
+  editor. To save in a file that is a link itself gives the same error: change the file to which it leads.
+  Whoever wants to delete a link does that with filebridge, at its connection. If you work behind a link all the
+  time, mount it by itself, as in `./filebridge mount c_abcdefghijkl:site/current --write`: in that folder,
+  programs can delete.
+- **Some servers do not say what is a link:** those with WebDAV, Samba with the setting `wide links`, a few FTP
+  servers, and online services with shortcuts to folders. There, a program that deletes a folder also deletes
+  what is behind a link in it. All of that goes to the trash and can be put back, until you empty it. So look
+  for links before you let a program delete a large folder there.
+- **What does not work:** to rename a file over another one when the server has both already ("File exists";
+  most editors save in another way), to set the time of a file at the server, and to make links. Owners are
+  accepted and change nothing. `cp -a` and `cp -p` into a folder that is there already copy everything, and end
+  with exit code 1 all the same, because the folder belongs to nobody. git needs `safe.directory` there also for
+  your own repositories. Many FTP servers do not show names that start with a dot. If something is there already
+  with such a name, what you save waits in the list.
+- **In some folders programs can only read,** because filebridge could not keep the old versions: object
+  stores such as S3, connections of the types union, chunker and compress, and encrypted folders on this
+  computer or on an SFTP, SMB or FTP server.
 
 ### Moving to another connection
 

@@ -1,5 +1,6 @@
 import { EngineError, isAbort } from './errors'
 import type {
+  Change,
   Check,
   ClearedTransfers,
   Connection,
@@ -21,6 +22,7 @@ import type {
   Imported,
   ItemState,
   Listing,
+  Location,
   NewConnection,
   NewDraft,
   NewFolder,
@@ -31,6 +33,7 @@ import type {
   Provider,
   ProviderSummary,
   RestoreTrash,
+  RetryChange,
   Session,
   Size,
   Transfer,
@@ -59,7 +62,7 @@ export interface ClientOptions {
 type Query = Record<string, string | null | undefined>
 
 /**
- * One method for each route of the engine. It keeps nothing: connections, transfers and volumes are
+ * One method for each route of the engine. It keeps nothing: connections, transfers, volumes and changes are
  * read from the store (store.ts), which also has the methods that change them.
  */
 export class EngineClient {
@@ -269,6 +272,31 @@ export class EngineClient {
   /** The answer comes when nothing is mounted there any more. Without `force`, it stays while programs use it, and the error names them. */
   unmountVolume(id: string, force: boolean): Promise<Volume> {
     return this.json('POST', path`/v1/volumes/${id}/unmount`, { body: { force } })
+  }
+
+  /** What programs have saved in volumes and what is not at the servers yet, the oldest first. */
+  changes(signal?: AbortSignal): Promise<Change[]> {
+    return this.list('/v1/changes', signal)
+  }
+
+  /** Sends one again. `path` is another place in the same connection. */
+  retryChange(id: string, body: RetryChange): Promise<Change> {
+    return this.json('POST', path`/v1/changes/${id}/retry`, { body })
+  }
+
+  /** Sends a copy of what a program is still writing. */
+  sendChange(id: string): Promise<Change> {
+    return this.json('POST', path`/v1/changes/${id}/send`)
+  }
+
+  /** Saves a copy in a folder of this computer. The answer has its name, because nothing is replaced. */
+  saveChange(id: string, folder: Location): Promise<Entry> {
+    return this.json('POST', path`/v1/changes/${id}/save`, { body: folder })
+  }
+
+  /** Deletes one for good, but only the version that the user has seen. */
+  async giveUpChange(id: string, version: number): Promise<void> {
+    await this.send('DELETE', path`/v1/changes/${id}`, { query: { version: String(version) } })
   }
 
   /** The open event stream. Read it with readEvents (events.ts). */

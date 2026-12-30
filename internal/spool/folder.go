@@ -20,6 +20,7 @@ const (
 	idName = "database" // the file with the name of the database
 	// olderName is the same in a file that is there as long as files are moved aside, because the database is older than they are.
 	olderName = idName + ".older"
+	unsigned  = ".new"      // behind both, until all of the name of the database is in the file
 	old       = "old-"      // and the time: a folder in the spool with files that were moved aside
 	often     = time.Second // how often the disk is asked for its room
 	// slowest is how long a disk can take to say that a deleted file has made room, such as btrfs, which does that every 30 seconds.
@@ -150,6 +151,15 @@ func Number(name string) int64 {
 	return n
 }
 
+// IsName reports whether a spool gives such a name to something in its folder, whatever the database is.
+func IsName(name string) bool {
+	switch strings.TrimSuffix(name, unsigned) {
+	case idName, olderName:
+		return true
+	}
+	return IsAside(name) || Number(strings.TrimSuffix(name, lateMark)) != 0
+}
+
 func (s *folder) path(n int64) string { return filepath.Join(s.Folder, strconv.FormatInt(n, 10)) }
 
 // isOurs reports whether the files belong to the database.
@@ -172,10 +182,10 @@ func (s *folder) isOurs(files map[string]found) (bool, error) {
 // signs writes the name of the database into a file with this name.
 func (s *folder) signs(name string) error {
 	path := filepath.Join(s.Folder, name)
-	if err := s.disk.Remove(path + ".new"); err != nil && !isMissing(err) {
+	if err := s.disk.Remove(path + unsigned); err != nil && !isMissing(err) {
 		return err
 	}
-	f, err := s.disk.Open(path+".new", true)
+	f, err := s.disk.Open(path+unsigned, true)
 	if err != nil {
 		return err
 	}
@@ -186,7 +196,7 @@ func (s *folder) signs(name string) error {
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return s.disk.Rename(path+".new", path)
+	return s.disk.Rename(path+unsigned, path)
 }
 
 // moves puts files into a new folder in the spool, where they are in nobody's way. Beside the spool, there can be another disk, or a place in

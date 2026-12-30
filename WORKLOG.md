@@ -991,6 +991,16 @@
 - **Next:** the five parts side by side; then the option for writing.
 - **Files:** `docs/design/volumes.md`, `internal/changes/`, `internal/spool/`, `internal/testspool/`, `internal/volume/writing.go`, `internal/state/changes.go`, `internal/api/changes.go`, `internal/wire/change.go`
 
+## 2026-12-28 04:11 — Saving through folders: five corrections side by side, joined and tried as one
+- **Done:** five reviews had attacked how programs save in a mounted folder and found 45 things. All of them are corrected, and all of it is together now.
+- **The worst:** `rm -r` emptied the folder behind a link at the server; a program that outlived its engine replaced the version of somebody else; the copy of a conflict and what vim saves were open to all at the server; one write that never fits deleted everything that could still be put back; `rm` said yes, and an older version was there again.
+- **Hangs:** nobody waits for the copy of a large file any more, and whatever holds a folder has 30 seconds. FTP folders take new files.
+- **What the five did to each other:** a silent folder held up the deletion of files that no server has seen; a fetch that takes its room first lost its file if that was renamed in this moment; the index for what is due did not know "send now"; `chmod -R` went through links. Each has a test that fails without its correction.
+- **Found by the attack on the whole:** if the server got a version in the moment in which its program went on, the next one was a conflict with nobody, and a `chmod 600` said yes and changed nothing. Both only when the core had not heard of it yet. In the same moment a file could be missing in the list of its folder for some tenths of a second, as also before all of these corrections.
+- **Proof:** for each of the 45, its correction (or for the screens, the new file) was taken out of the joined code, and its test failed. The models know slow disks, cuts, permissions, links and a missing disk now, and ran with thousands of seeds. The built program was tried with every copy late and slow.
+- **Open:** `chmod` on a file whose next version still waits closes only that one, and not yet the one at the server; a mix of two versions with the same size and time is not noticed; WebDAV, `wide links` and shortcuts of online services do not say what is a link; Use% in `df` is near 100%.
+- **Files:** `internal/volume/`, `internal/changes/`, `internal/spool/`, `internal/queue/{away,send,volumes}.go`, `internal/rcl/`, `cmd/filebridge/unsent.go`, `ui/src/screens/{transfers,unsent}/`, `docs/design/volumes.md`
+
 ## 2026-12-28 18:51 — Saving in mounted folders, on top of the last corrections below
 - **Done:** the layer for saving stands on the moves between connections, the marks of the trash and the later checks of a copy. The tables for it are the ninth version of the database now.
 - **Joined:** if one of several tries says that a new version can have its name although nobody could read it there, the next answer does not take that back. Copies had that rule already, and what programs save has it too. The content is still on this computer then, whatever the server says.
@@ -1097,3 +1107,28 @@
 - **Found** by the third review: `Follow` gave another place also to a change that had lost its own meanwhile, so people would have found a deleted file under a name that it never had.
 - **Done:** it stays where it was, and the program looks once more what is there. The test fails without that. The other note, about a sleep in a test, does not apply: these tests run on a clock of their own.
 - **Files:** `internal/changes/queue.go`, `internal/volume/writable.go`
+
+## 2026-12-30 09:11 — A test of a held file on a slow computer
+- **Found** on macOS at GitHub: `TestFileThatIsHeld` looks whether a file is still held after a new connection and a whole read. That took longer than the two seconds for which it is held.
+- **Done:** how long a file is held is a value of `Files` now, as for how long a stream rests, and this part of the test has eight seconds. For programs, nothing changes.
+- **Files:** `internal/rcl/transfer/{files,open}.go`, `internal/rcl/transfer/{open,open_dead}_test.go`
+
+## 2026-12-30 10:58 — A file that gets its name between two looks
+- **Found** on macOS at GitHub: after a move with cut connections, one file was at the target twice, the second time as `a (2).txt`. The answer to a rename was lost, and the server did it right after the engine had seen the temporary file and before it looked at the final name. So the engine took its own copy for the file of somebody else.
+- **Worse, found by the new tests:** when a copy replaces a file and the second rename is refused, the old file goes back. If the answer to that was lost, and it happened between two looks or right before the next rename, a server that puts files over others lost the old version. No server and no user is known to have met this.
+- **Done:** if a file seems to be at two places or at none, the first place is looked at once more. Where a server may replace files, the new file waits up to two minutes for an old one that can still be on its way back. For OpenSSH, which gives a file two names for a moment, nothing is deleted before the old name is gone.
+- **Result:** new tests let the server do a lost rename right before each single request that follows, on five kinds of servers, with and without a new start of the engine. They fail without each of the corrections, and all 880 tests of the package pass. `Move` was right before.
+- **Files:** `internal/rcl/transfer/{upload,replace,files}.go`, `internal/rcl/transfer/meanwhile_test.go`, `docs/design/engine.md`
+
+## 2026-12-30 10:58 — What the first review of the second half of saving has found
+- **Done:** if the disk fails right after a saved copy has got its name, the copy goes away again, and the answer names the size that was written. A folder with files such as `1.jpg` is not taken for the one of the spool. In the screens: a kept file that a program still writes is not announced as deleted, a list that could not be read again is no promise, the folder in a question can be looked at again and says why it is not complete, all files of a long list can be reached, and the focus stays when a link goes away. Three sentences of the README are more exact.
+- **Not changed:** the name `database` in the folder of the spool stays allowed, or the engine would not start after a damage of its database. `engine stop` counts right before the end: what a program saves in that last moment is sent after the next start, and only the notice is missing.
+- **Result:** each correction has a test that fails without it. 1,521 tests of the screens pass.
+- **Files:** `internal/engine/{changes,own,spool}.go`, `internal/spool/folder.go`, `ui/src/{app,components}/`, `ui/src/screens/{unsent,connections,files}/`, `README.md`
+
+## 2026-12-30 11:23 — A file that is opened while half of it goes aside
+- **Found** at GitHub, on a slow computer with the race detector: `TestVolumeWithFilesThatStayOpen`. A program was killed while it wrote, and another one got "Input/output error" for the good file. It had opened that in the moment in which the engine writes down that the half is put aside.
+- **Done:** whoever opens the file just then waits until the half has gone, and gets the good one. No content was ever wrong or lost.
+- **Also:** the random test did not know in one of its branches that what is written to a file during its deletion stays (scenario 25334, a fault of the test).
+- **Result:** a new test holds the database up in that moment, for reading, changing and appending, and fails without the correction. All 312 tests of the package pass, and 3,000 new random scenarios.
+- **Files:** `internal/volume/{writable.go,write_together_test.go}`, `internal/queue/volume_full_test.go`, `docs/design/volumes.md`

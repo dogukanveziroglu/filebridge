@@ -1,10 +1,12 @@
 import { errorTitle } from '../../engine/errors'
 import { isOnlyAWay } from '../../engine/jump'
-import type { Connection, ErrorPayload, Volume } from '../../engine/types'
+import type { Change, Connection, ErrorPayload, Volume } from '../../engine/types'
+import { isWithin } from '../../lib/paths'
 import { sentence } from '../../lib/text'
 import { someOf } from './importWords'
 
 export const atStartLabel = 'Mount it whenever filebridge starts'
+export const writeLabel = 'Programs can save, rename and delete there'
 
 /** Whether this computer can show the files of a connection as a folder. Some are here already, and some have none. */
 export function canBeFolder(connection: Pick<Connection, 'built_in' | 'type'>): boolean {
@@ -26,12 +28,28 @@ export function stateText({ state, reason }: Pick<Volume, 'state' | 'reason'>, c
   return state === 'waiting' ? `${text}: ${waitsFor(reason, connections)}` : text
 }
 
-function waitsFor(reason: ErrorPayload, connections: readonly Connection[]): string {
+/** The end of "Waiting: the server does not answer". */
+export function waitsFor(reason: ErrorPayload, connections: readonly Connection[]): string {
   const isSilent = ['remote_unreachable', 'remote_timeout'].includes(reason.code)
   if (isSilent && reason.details?.connection === undefined) return 'the server does not answer'
   const title = errorTitle(reason, connections)
   return title.charAt(0).toLowerCase() + title.slice(1)
 }
+
+/**
+ * Whether a file is only on this computer because of its name, and goes with its folder. An empty lock file says nothing to anybody, and
+ * what a program still writes to stays in the list.
+ */
+export const isOnlyHere = ({ state, size, is_written: isWritten }: Change) => state === 'kept' && size > 0 && !isWritten
+
+/** The files that go with a volume, because no server gets them and no other volume shows them. */
+export function keptIn(volume: Volume, volumes: readonly Volume[], changes: readonly Change[]): Change[] {
+  return changes.filter(
+    (change) => isOnlyHere(change) && shows(volume, change) && !volumes.some((other) => other.id !== volume.id && shows(other, change)),
+  )
+}
+
+const shows = (volume: Volume, { connection, path }: Change) => volume.connection === connection && isWithin(volume.path, path)
 
 /** The first one that waits for something that only the user can do, such as a new password. */
 export function blockedOf(volumes: readonly Volume[]): ErrorPayload | null {

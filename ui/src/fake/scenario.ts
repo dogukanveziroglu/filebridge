@@ -194,3 +194,20 @@ export async function addVolumes({ volumes }: FakeEngine): Promise<void> {
   volumes.eject(await add(team, 'Templates', false))
   await add(nas, '', false)
 }
+
+/** Gives it files that programs have saved in such folders and that no server has, one in each state that needs something. */
+export function addUnsent({ changes, volumes }: FakeEngine): void {
+  const idOf = (name: string) => volumes.list().find((each) => each.name === name)?.id ?? ''
+  const minutes = idOf('Minutes')
+  changes.add(team, 'Minutes/Week 52.md', {
+    volume: minutes,
+    state: 'failed',
+    reason: payload('remote_error', 'the server has refused the file: the quota of this account is exceeded'),
+    size: 9_400,
+    since: daysAgo(0.2),
+  })
+  changes.add(team, 'Minutes/Budget of the whole team.ods', { volume: minutes, state: 'interrupted', closed_at: null, size: 88_000, since: daysAgo(1.1) })
+  changes.add(team, 'Minutes/tasks.db', { volume: minutes, state: 'open', version: 0, is_written: true, closed_at: null, size: 1_300_000, since: daysAgo(0.4) })
+  changes.add(nas, 'Offers/Quote 118.odt', { volume: idOf('Office NAS'), size: 51_000, since: daysAgo(0.1) })
+  changes.add(team, 'Minutes/draft.md', { volume: minutes, state: 'deleted', size: 2_100, since: daysAgo(2) })
+}

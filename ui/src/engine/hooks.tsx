@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, use, useSyncExternalStore } from 'react'
 import type { EngineStore, Loaded, State } from './store'
-import type { Connection, Transfer, Volume } from './types'
+import type { Change, Connection, Transfer, Volume } from './types'
 
 const EngineContext = createContext<EngineStore | null>(null)
 
@@ -32,4 +32,9 @@ export function useTransfers(): Loaded<Transfer[]> {
 /** The folders of connections that this computer shows. */
 export function useVolumes(): Loaded<Volume[]> {
   return useEngineState((state) => state.volumes)
+}
+
+/** What programs have saved in these folders and what is not at the servers yet. */
+export function useChanges(): Loaded<Change[]> {
+  return useEngineState((state) => state.changes)
 }

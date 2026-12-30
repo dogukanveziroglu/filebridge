@@ -238,6 +238,22 @@ test('a click that was meant for what was there before does not answer a questio
   expect(onConfirm).toHaveBeenCalledTimes(2)
 })
 
+test('a click that comes just when a question can be answered is not an answer', async () => {
+  const onConfirm = vi.fn<() => Promise<boolean>>().mockResolvedValue(false)
+  const question = (off?: string) => <ConfirmDialog title="Send it there?" confirm="Send it" off={off} onConfirm={onConfirm} onClose={() => {}} />
+  const start = performance.now()
+  const { rerender } = render(question('filebridge is still looking.'))
+  const button = screen.getByRole('button', { name: 'Send it' })
+  await clickAt(button, start + 5000)
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(start + 6000)
+  rerender(question())
+  clock.mockRestore()
+  await clickAt(button, start + 6100)
+  expect(onConfirm).not.toHaveBeenCalled()
+  await clickAt(button, start + 7000)
+  expect(onConfirm).toHaveBeenCalledOnce()
+})
+
 test('the keys begin at the button that does nothing, also when the first answer has led to an error', async () => {
   const user = userEvent.setup()
   const onClose = vi.fn<() => void>()

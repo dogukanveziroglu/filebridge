@@ -836,3 +836,46 @@ describe('the filters', () => {
     expect(emptyText('cancelled', aTransfer({ state: 'cancelled', scanned: false }))).toContain('nobody knows')
   })
 })
+
+test('what programs do in a folder is one transfer, with its own numbers', () => {
+  const work = (change: Partial<NonNullable<Transfer['volume']>> = {}, more: Partial<Transfer> = {}) =>
+    aTransfer({
+      operation: 'volume',
+      sources: [],
+      target: { connection: 'c_1', path: 'docs' },
+      on_conflict: 'fail',
+      files: files(216, 216),
+      volume: { id: 'v_1', name: 'NAS', sent: 3, deleted: 212, moved: 1, conflicts: 0, ...change },
+      ...more,
+    })
+  const connections = [{ id: 'c_1', label: 'Office NAS' } as Connection]
+  expect(titleOf(work(), connections)).toBe('In the folder NAS')
+  const { volume, ...rest } = work()
+  expect(titleOf({ ...rest, volume: volume && { ...volume, name: '' } }, connections)).toBe('In a folder that is not in the list any more')
+  expect(routeOf(work(), connections)).toEqual([{ word: 'on', place: 'Office NAS: docs' }])
+  expect(numbersOf(work())).toEqual(['3 sent', '212 deleted', '1 renamed or moved'])
+  expect(statusOf(work())).toMatchObject({ tone: 'ok', text: 'Done' })
+  expect(statusOf(work({}, { state: 'active', finished_at: null }))).toMatchObject({ text: 'Working' })
+
+  // Nobody can pause, resume or cancel it, so no advice says that.
+  const waits = (code: string, retryable = false) => {
+    const why = work({}, { state: 'waiting', finished_at: null, reason: { code, message: 'no', retryable } as Transfer['reason'] })
+    return `${reasonOf(why)?.title}. ${reasonOf(why)?.next}`
+  }
+  expect(waits('path_not_found', true)).toBe(
+    'A folder is missing at the server. What was saved there is sent when the folder is back. Under “Not sent” you can choose another place for it, or send it all the same.',
+  )
+  expect(waits('remote_unreachable', true)).toContain('It goes on by itself when this is over.')
+  expect(waits('remote_auth_failed')).toContain('enter the new one under Connections')
+  expect(waits('trust_required')).toContain('decide whether you trust it')
+  for (const code of ['path_not_found', 'store_locked', 'remote_denied', 'remote_error']) expect(waits(code)).not.toMatch(/pause|cancel|try again/)
+
+  // Nobody else says that somebody has changed the same file.
+  const conflict = work({ conflicts: 1 })
+  expect(statusOf(conflict)).toMatchObject({ tone: 'warn', text: 'Done, with warnings' })
+  expect(needsALook(conflict)).toBe(true)
+  expect(shownWarnings(conflict)).toEqual([
+    '1 file can have been changed at the server too, so nothing was replaced: what was saved here has a name with “conflict” in it, beside the other version. Compare it and keep what you need.',
+  ])
+  expect(shownWarnings(work({ conflicts: 2 }))[0]).toMatch(/^2 files can have been changed .* have a name .* Compare them /)
+})

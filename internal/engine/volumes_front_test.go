@@ -30,6 +30,7 @@ import (
 // volume that is mounted, or into it, finds what is no part of the volume.
 type trapFront struct {
 	trap string
+	view volume.View // of the last mount
 
 	mu        sync.Mutex
 	last      uint32
@@ -55,13 +56,14 @@ func (f *trapFront) CleanUp(string, uint32) error {
 	return nil
 }
 func (f *trapFront) Abort([]uint32) {}
-func (f *trapFront) Mount(_ volume.View, m volume.Mount) (volume.Mounted, error) {
+func (f *trapFront) Mount(v volume.View, m volume.Mount) (volume.Mounted, error) {
 	if f.mounting != nil {
 		f.mounting()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.last++
+	f.view = v
 	if f.table == nil {
 		f.table = map[uint32]string{}
 	}
@@ -140,9 +142,12 @@ func (s *hookedStore) Delete(id string) error {
 	return s.Memory.Delete(id)
 }
 
-func newShownNAS(t *testing.T) *shownNAS { return newShownServer(t, testssh.Config{}) }
+// newShownNAS starts an engine that shows a folder of a server. before is called right before it starts.
+func newShownNAS(t *testing.T, before ...func(n *shownNAS)) *shownNAS {
+	return newShownServer(t, testssh.Config{}, before...)
+}
 
-func newShownServer(t *testing.T, server testssh.Config) *shownNAS {
+func newShownServer(t *testing.T, server testssh.Config, before ...func(n *shownNAS)) *shownNAS {
 	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -164,6 +169,9 @@ func newShownServer(t *testing.T, server testssh.Config) *shownNAS {
 	n.server.WriteFile("/docs/more/b.txt", "also from there")
 	connections := &hookedStore{Memory: store.NewMemory()}
 	n.store = connections
+	for _, do := range before {
+		do(n)
+	}
 	cfg := rcl.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: connections, Redactor: redact.New(), Logger: slog.New(slog.NewTextHandler(n.log, nil))}
 	n.start = func() (err error) {
 		n.realCore, err = startWithFront(n.front, cfg, n.state, filepath.Join(n.state, "mounts.json"),
@@ -791,10 +799,10 @@ func TestTransfersOutOfAVolume(t *testing.T) {
 		"the folder itself":      {wire.NewTransfer{Sources: wire.Sources(n.here("filebridge/NAS")), Target: &target}, "sources", []string{"This is all of “NAS”"}},
 		"a target":               {wire.NewTransfer{Sources: wire.Sources(n.here("own.txt")), Target: &in}, "target", []string{"shows “NAS”", "the connection “Cellar”"}},
 		"a target behind a link": {wire.NewTransfer{Sources: wire.Sources(n.here("own.txt")), Target: new(n.here("link"))}, "target", []string{"“NAS”"}},
-		"a move":                 {wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(n.here("filebridge/NAS/a.txt")), Target: &target}, "sources", []string{"can only be read"}},
-		"a new name":             {wire.NewTransfer{Operation: wire.OperationMove, Name: "b", Sources: wire.Sources(n.here("filebridge/NAS/a.txt")), Target: new(n.here("filebridge/NAS"))}, "target", []string{"can only be read"}},
-		"a deletion":             {wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(n.here("own.txt"), n.here("filebridge/NAS/a.txt"))}, "sources", []string{"can only be read"}},
-		"a deletion of all":      {wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(n.here("filebridge/NAS"))}, "sources", []string{"can only be read"}},
+		"a move":                 {wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(n.here("filebridge/NAS/a.txt")), Target: &target}, "sources", []string{"To change something there"}},
+		"a new name":             {wire.NewTransfer{Operation: wire.OperationMove, Name: "b", Sources: wire.Sources(n.here("filebridge/NAS/a.txt")), Target: new(n.here("filebridge/NAS"))}, "target", []string{"To change something there"}},
+		"a deletion":             {wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(n.here("own.txt"), n.here("filebridge/NAS/a.txt"))}, "sources", []string{"To change something there"}},
+		"a deletion of all":      {wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(n.here("filebridge/NAS"))}, "sources", []string{"To change something there"}},
 		"a deletion above":       {wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(n.here("filebridge"))}, "sources", []string{"while “NAS” is shown in it"}},
 		"a goal with this name":  {wire.NewTransfer{OnConflict: wire.Replace, Sources: wire.Sources(wire.Location{Connection: "c_nas", Path: "x/NAS"}), Target: new(n.here("filebridge"))}, "sources", []string{"“NAS”"}},
 	} {
@@ -803,9 +811,9 @@ func TestTransfersOutOfAVolume(t *testing.T) {
 	}
 	place := n.here("filebridge/NAS").Path
 	_, err = n.NewFolder(t.Context(), wire.LocalID, wire.NewFolder{Path: place + "/new", Parents: true})
-	wantField(t, "a new folder", err, wire.CodeBadRequest, "path", "can only be read")
+	wantField(t, "a new folder", err, wire.CodeBadRequest, "path", "To change something there")
 	_, err = n.Size(t.Context(), wire.LocalID, place+"/a.txt", wire.File, wire.OperationDelete)
-	wantField(t, "a size", err, wire.CodeBadRequest, "path", "can only be read")
+	wantField(t, "a size", err, wire.CodeBadRequest, "path", "To change something there")
 	if _, err := os.Stat(filepath.Join(n.front.trap, "new")); err == nil {
 		t.Error("a folder was made in the volume")
 	}
@@ -1143,6 +1151,21 @@ func TestWhatCanBeShown(t *testing.T) {
 	if v, err := n.Volumes().Create(t.Context(), wire.NewVolume{Connection: "c_nas", ReadOnly: true}); err != nil || v.Name != "Cellar" {
 		t.Errorf("without a name: %+v, %v", v, err)
 	}
+	// Programs can save where the server renames and nothing is replaced on the way.
+	if v, err := n.Volumes().Create(t.Context(), wire.NewVolume{Connection: "c_nas"}); err != nil || v.ReadOnly {
+		t.Errorf("for writing: %+v, %v", v, err)
+	}
+	if err := errors.Join(n.files.store.Add(store.Connection{ID: "c_memory", Label: "memory", Type: "memory"}),
+		n.files.store.Add(store.Connection{ID: "c_secret", Label: "secret", Type: "crypt", Options: map[string]string{"remote": "c_nas:docs"}})); err != nil {
+		t.Fatal(err)
+	}
+	for _, connection := range []string{"c_memory", "c_secret"} {
+		_, err := n.Volumes().Create(t.Context(), wire.NewVolume{Connection: connection})
+		wantField(t, connection, err, wire.CodeCannotWrite, "read_only")
+		if _, err := n.Volumes().Create(t.Context(), wire.NewVolume{Connection: connection, ReadOnly: true}); err != nil {
+			t.Errorf("%s, only for reading: %v", connection, err)
+		}
+	}
 }
 
 // After a start of the computer, the volumes come back before anybody has given the key.
@@ -1242,6 +1265,45 @@ func TestSleepOfTheEngine(t *testing.T) {
 	list()
 	if got := n.server.Connections(); got != 2 {
 		t.Errorf("%d connections, want a new one after the sleep", got)
+	}
+}
+
+// The computer cannot go to sleep as long as a program waits for the engine. That holds for a deletion and a rename too, for which the queue
+// asks a frozen server.
+func TestSleepWhileProgramsWait(t *testing.T) {
+	n := newShownNAS(t)
+	made, err := n.Volumes().Create(t.Context(), wire.NewVolume{Connection: "c_nas", Path: "docs", Name: "Desk"})
+	if err == nil {
+		_, err = n.Volumes().Mount(t.Context(), made.ID)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, by := n.front.view.(volume.Writable), volume.Program{PID: 1, Start: time.Now()}
+	for name, do := range map[string]func() error{
+		"rm":    func() error { return w.Remove(t.Context(), w.Root(), "a.txt", by) },
+		"mv":    func() error { return w.Rename(t.Context(), w.Root(), "a.txt", w.Root(), "c.txt", false, by) },
+		"mkdir": func() error { _, err := w.MakeFolder(t.Context(), w.Root(), "new", 0o755, by); return err },
+	} {
+		if _, err := w.List(t.Context(), w.Root()); err != nil {
+			t.Fatal(err)
+		}
+		n.server.Freeze()
+		ended := make(chan error, 1)
+		go func() { ended <- do() }()
+		time.Sleep(200 * time.Millisecond)
+		n.sleep(true)
+		select {
+		case err := <-ended:
+			if wire.CodeOf(err) != wire.CodeRemoteUnreachable {
+				t.Errorf("%s ends with %v", name, err)
+			}
+		case <-time.After(20 * time.Second): // so long has the kernel; without the sleep, the program would wait for 30 seconds
+			t.Errorf("%s still waits when the system wants to stop all programs", name)
+			<-ended
+		}
+		n.server.Unfreeze()
+		n.sleep(false)
 	}
 }
 

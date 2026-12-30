@@ -1,0 +1,756 @@
+//go:build unix
+
+package acceptance
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/testssh"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
+
+// These tests let the usual programs save in a folder that shows a server. They follow docs/design/volumes.md, section 11.
+
+// unsent returns what the server does not have yet, without what was deleted and what stays on this computer.
+func (e *engine) unsent() (some []wire.Change) {
+	e.t.Helper()
+	var all []wire.Change
+	if err := e.do(http.MethodGet, "/v1/changes", nil, &all); err != nil {
+		e.t.Fatal(err)
+	}
+	for _, c := range all {
+		if c.State != wire.ChangeDeleted && c.State != wire.ChangeKept {
+			some = append(some, c)
+		}
+	}
+	return some
+}
+
+// sent waits until nothing is on its way any more, and returns what needs somebody. A change that a program holds open is on its way.
+func (e *engine) sent() (left []wire.Change) {
+	e.t.Helper()
+	for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		left = nil
+		isOnItsWay := false
+		for _, c := range e.unsent() {
+			switch c.State {
+			case wire.ChangeFailed, wire.ChangeIncomplete, wire.ChangeInterrupted:
+				left = append(left, c)
+			default:
+				isOnItsWay = true
+			}
+		}
+		if !isOnItsWay {
+			return left
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("something is never sent: %+v", e.unsent())
+		}
+	}
+}
+
+// texts returns the files below a folder, and "" for each folder, without the trash of filebridge.
+func texts(t *testing.T, root string) map[string]string {
+	t.Helper()
+	all := readFiles(t, root)
+	for path := range all {
+		for name := range strings.SplitSeq(strings.TrimSuffix(path, "/"), "/") {
+			if queue.IsTrash(name) {
+				delete(all, path)
+			}
+		}
+	}
+	return all
+}
+
+// programsThatSave are scripts for the folder $M, in which each one has a folder of its own. $S has files to copy. They say the same as in
+// a folder on a disk, however often they run.
+var programsThatSave = map[string]string{
+	"shell": `cd "$M/$N" && echo one >f && (echo two; sh -c 'echo three'; echo four) >>f && { echo a; sh -c 'echo b'; echo c; } >g && : >empty && cat f g && ls`,
+	"sed":   `cd "$M/$N" && cp "$S/letter" letter && sed -i s/Ada/Grace/ letter && cat letter && ls`,
+	"flock": `cd "$M/$N" && flock lock echo locked && flock -s lock echo again && ls`,
+	"cp":    `cd "$M/$N" && cp -p "$S/letter" a && cp -rp "$S/tree" . 2>/dev/null; cp a b && stat -c '%s %Y' a tree/one && cat b tree/two/three && ls`,
+	"tar":   `cd "$M/$N" && tar -C "$S" -cf - tree | tar --no-same-owner -xf - && find . | sort && stat -c '%Y' tree/one`,
+	"rsync": `rsync -rt --delete "$S/tree/" "$M/$N/" && rsync -rt --inplace "$S/letter" "$M/$N/one" && cd "$M/$N" && cat one && find . | sort`,
+	"dd": `cd "$M/$N" && dd if="$S/large" of=x bs=64k 2>/dev/null && echo changed | dd of=x bs=1 seek=70000 conv=notrunc 2>/dev/null &&
+		truncate -s 200000 x && truncate -s 210000 x && sha256sum x && dd if="$S/large" of=y bs=1M conv=fsync 2>/dev/null && sha256sum y`,
+	"mv":     `cd "$M/$N" && mkdir -p d/e && echo 1 >d/e/1 && mv d c && echo 2 >>c/e/1 && mv c/e/1 c/2 && cat c/2 && rmdir c/e && rm -r c && ls`,
+	"append": `cd "$M/$N" && rm -f log && for p in a b c; do (for i in $(seq 60); do echo $p $i >>log; done) & done; wait; sort -o log log && cat log`,
+	"vim": `cd "$M/$N" && cp "$S/letter" letter && for how in "nobackup nowritebackup" "nobackup writebackup backupcopy=auto" "backup backupcopy=no" "backup backupcopy=yes"; do
+		HOME="$H" vim -u NONE -N -n -es -c "set $how" -c '$s/$/ and more/' -c wq letter; cat letter; done; ls`,
+	"git": `cd "$M/$N" && rm -rf .git f && export HOME="$H" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' &&
+		git init -q . 2>&1 && for i in 1 2 3; do echo $i >>f && git add f && git -c user.name=ada -c user.email=ada@example.org commit -qm "number $i" || exit; done 2>&1 &&
+		git gc -q 2>&1; git log --format=%s && git status --short && git fsck 2>&1 && git show HEAD~1:f && rm -rf .git`,
+	"python": `cd "$M/$N" && python3 -c '
+import mmap, os
+open("a", "w").write("first"); open("a", "w").write("second")
+with open("a.tmp", "w") as f:
+    f.write("third"); f.flush(); os.fsync(f.fileno())
+os.replace("a.tmp", "a")
+with open("a", "r+") as f:
+    f.seek(2); f.write("X"); f.seek(0); print(f.read())
+with open("m", "wb") as f: f.write(b"." * 10000)
+with open("m", "r+b") as f:
+    with mmap.mmap(f.fileno(), 0) as m: m[5000:5005] = b"mmmmm"
+print(open("m", "rb").read()[4998:5007], os.path.getsize("m"), sorted(os.listdir(".")))'`,
+	"sqlite": `cd "$M/$N" && rm -f db db-journal && python3 -c '
+import sqlite3
+c = sqlite3.connect("db"); c.execute("create table t (a)")
+for i in range(15): c.execute("insert into t values (?)", (i,)); c.commit()
+print(c.execute("select count(*), sum(a) from t").fetchone(), c.execute("pragma integrity_check").fetchone()); c.close()' && rm db && ls`,
+}
+
+// Programs that know nothing of filebridge save in the folder of a server as on a disk: they say the same, they find the same afterwards,
+// and the server gets the same. That holds for new files, right after a save, and when the server has the files already.
+func TestVolumeWithProgramsThatSave(t *testing.T) {
+	t.Parallel()
+	t.Run("SFTP", func(t *testing.T) {
+		t.Parallel()
+		programsSave(t, func(dir string) map[string]string { return testssh.Start(t, testssh.Config{Dir: dir}).Options() })
+	})
+	t.Run("SFTP with OpenSSH", func(t *testing.T) {
+		t.Parallel()
+		program := openSSH()
+		if program == "" {
+			t.Skip("the program of OpenSSH for files is not installed")
+		}
+		programsSave(t, func(dir string) map[string]string { return startDiskServer(t, dir, program).options() })
+	})
+}
+
+// programsSave runs all of them. serves starts a server for a folder.
+func programsSave(t *testing.T, serves func(dir string) map[string]string) {
+	e, home := startAtHome(t)
+	dir, disk, source := t.TempDir(), t.TempDir(), t.TempDir()
+	made := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
+	for path, text := range map[string]string{"letter": "Dear Ada\n", "tree/one": "1\n", "tree/two/three": "3\n", "large": strings.Repeat("0123456789", 30_000)} {
+		full := filepath.Join(source, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(full, made, made); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := e.mounted(e.addTrustedWith(serves(dir)), "--name", "NAS", "--write")
+	if v.ReadOnly {
+		t.Fatalf("mounted as %+v", v)
+	}
+	run := func(name string, folder string) string {
+		c := v
+		c.Place = folder
+		return sh(t, c, `export N="$1" S="$2" H="$3"; mkdir -p "$M/$N"; `+programsThatSave[name], name, source, home)
+	}
+	for round, when := range []string{"new files", "right after that", "when the server has them"} {
+		if round == 2 {
+			if left := e.sent(); len(left) > 0 {
+				t.Fatalf("not sent: %+v", left)
+			}
+			compareTrees(t, "the server", texts(t, dir), texts(t, disk))
+		}
+		var all sync.WaitGroup
+		for name := range programsThatSave {
+			if name == "vim" {
+				if _, err := exec.LookPath(name); err != nil {
+					continue
+				}
+			}
+			all.Go(func() {
+				if got, want := run(name, v.Place), run(name, disk); got != want {
+					t.Errorf("%s, %s:\n%s\nand on a disk:\n%s", name, when, got, want)
+				}
+			})
+		}
+		all.Wait()
+		compareTrees(t, "the folder, "+when, texts(t, v.Place), texts(t, disk))
+	}
+	if left := e.sent(); len(left) > 0 {
+		t.Errorf("not sent: %+v", left)
+	}
+	compareTrees(t, "the server at the end", texts(t, dir), texts(t, disk))
+	compareTrees(t, "the folder at the end", texts(t, v.Place), texts(t, disk))
+	if info, err := os.Stat(filepath.Join(dir, "tar", "tree", "one")); err != nil || !info.ModTime().Equal(made) {
+		t.Errorf("the server has not the time of a file: %v, %v", info, err)
+	}
+	out, errOut, code := e.run("", "unsent")
+	if code != 0 || strings.Contains(out, "queued") {
+		t.Errorf("the list at the end: %d, %s%s", code, out, errOut)
+	}
+}
+
+// saver saves files with random sizes again and again, by itself or with another program. After each save that has succeeded, it writes name
+// and content into a file outside of the volume. It ends with the first error, and says so if nobody has told the engine to end yet.
+const saver = `
+import os, random, shutil, subprocess, sys, time
+folder, log, me = sys.argv[1:4]
+# As a shell that stands in it. By its whole path, a program with all rights finds the empty folder below, as soon as the volume has gone.
+os.chdir(folder)
+done = open(log, "a")
+source = log + ".source"
+programs = { # $1 is a file with the text, $2 the new file
+    "cp": 'cp -p "$1" "$2"',
+    "mv": 'mv "$1" "$2"',
+    "rsync": 'rsync -tI "$1" "$2"',
+    "dd": 'dd if="$1" of="$2" bs=4k conv=fsync',
+    "tar": 'tar -C "$(dirname "$1")" -cf - --transform "s|.*|$2|" "$(basename "$1")" | tar --no-same-owner -xf -',
+    "child": '{ cat "$1" && sh -c "printf %s end"; } >"$2"',
+}
+changes = { # of the last file, $1
+    "sed": """sed -i 's/end$/by sed end/' "$1" """,
+    "vim": """vim -u NONE -N -n -es -c 'set nofixeol' -c '$s/end$/by vim end/' -c wq "$1" """,
+}
+if not shutil.which("vim"): del changes["vim"]
+
+def run(script, *files): subprocess.run(["sh", "-c", script, "sh", *files], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+i = 0
+while True:
+    i += 1
+    name = "%s-%d.txt" % (me, i)
+    text = ("%s %d " % (me, i)) * random.choice([1, 100, 3000]) + "end"
+    how = random.choice(["new", "rename", "again", "over", "append", "log", *programs, *changes])
+    if i == 1: how = "new"
+    try:
+        if how == "log": # all of them add to one file
+            line = "%s %d" % (me, i)
+            run('echo "$1" >>log && sync log', line) # a shell does not say that a close has failed, and sync only works if the engine is still there
+            done.write("log\n" + line + "\n"); done.flush()
+            continue
+        if how in ("over", "append") or how in changes:
+            name = last
+        if how in programs:
+            with open(source, "w") as f: f.write(text)
+            run(programs[how], source, name)
+            if how == "child": text += "end"
+        elif how in changes:
+            text = whole[:-3] + "by %s end" % how
+            run(changes[how], name)
+        elif how == "append":
+            more, text = text, whole + text
+            with open(name, "a") as f: f.write(more)
+        elif how == "rename":
+            with open(name + ".tmp", "w") as f: f.write(text)
+            os.rename(name + ".tmp", name)
+        elif how == "again":
+            with open(name, "w") as f: f.write("first end")
+            with open(name, "w") as f: f.write(text)
+        else:
+            with open(name, "w") as f: f.write(text)
+    except (OSError, subprocess.CalledProcessError) as error:
+        if os.path.exists(os.path.join(os.path.dirname(log), "ending")):
+            done.write("perhaps " + name + "\n" + text + "\n"); done.flush() # the engine can have done it, and had no time to answer
+            sys.exit(0)
+        done.write("failed\n%s: %s\n" % (how, error)); done.flush()
+        sys.exit(1)
+    last, whole = name, text
+    done.write(name + "\n" + text + "\n"); done.flush()
+    time.sleep(random.random() * 0.05)
+`
+
+// The engine is killed again and again while programs save, or ends in good order, as at a logout. Whatever a program has seen succeed is at
+// the server, whole, or it is in the list with all of its content.
+func TestVolumeOfAnEngineKilledWhileProgramsSave(t *testing.T) {
+	t.Parallel()
+	e, home := startAtHome(t)
+	dir := t.TempDir()
+	server := testssh.Start(t, testssh.Config{Dir: dir})
+	v := e.mounted(e.addTrusted(server), "--name", "NAS", "--write", "--at-start") // or it only comes back after a crash
+	saved, perhaps := map[string]string{}, map[string]string{}                     // perhaps has the last step of a program, which has ended with an error
+	var added []string                                                             // the lines of the log
+	for round := range 8 {
+		var programs []*exec.Cmd
+		var logs []string
+		for i := range 3 {
+			me := fmt.Sprintf("%c%d", 'a'+round, i)
+			c := exec.Command("python3", "-c", saver, v.Place, filepath.Join(home, me), me)
+			testssh.EndWithTests(c)
+			if err := c.Start(); err != nil {
+				t.Fatal(err)
+			}
+			programs, logs = append(programs, c), append(logs, filepath.Join(home, me))
+		}
+		time.Sleep(time.Duration(300+rand.IntN(4000)) * time.Millisecond)
+		ending := filepath.Join(home, "ending")
+		write(t, ending, nil)
+		how := syscall.SIGKILL
+		if round%2 == 1 {
+			how = syscall.SIGTERM
+		}
+		e.process.Process.Signal(how)
+		select {
+		case <-e.done:
+		case <-time.After(time.Minute):
+			t.Fatalf("the engine does not end after %v", how)
+		}
+		for _, c := range programs {
+			wantEnd(t, c, "a program that saves", 2*time.Minute)
+		}
+		if err := os.Remove(ending); err != nil {
+			t.Fatal(err)
+		}
+		for _, log := range logs {
+			if _, err := os.Stat(log); errors.Is(err, os.ErrNotExist) {
+				continue // the engine has ended before this program has begun
+			}
+			lines := strings.Split(readFile(t, log), "\n")
+			for i := 0; i+1 < len(lines); i += 2 {
+				switch name, text := lines[i], lines[i+1]; name {
+				case "log":
+					added = append(added, text)
+				case "failed":
+					t.Errorf("a program could not save, although the engine was there: %s", text)
+				default:
+					if name, isUnclear := strings.CutPrefix(name, "perhaps "); isUnclear {
+						perhaps[name] = text
+					} else {
+						saved[name] = text
+					}
+				}
+			}
+		}
+		e.launch()
+		e.until(v, wire.VolumeOn)
+	}
+	listed := map[string][]string{}
+	copies := t.TempDir()
+	for _, c := range e.sent() {
+		if c.State != wire.ChangeInterrupted {
+			t.Errorf("a change is %s: %+v", c.State, c.Reason)
+		}
+		folder := filepath.Join(copies, c.ID)
+		if err := os.Mkdir(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, errOut, code := e.run("", "unsent", "save", c.ID, folder); code != 0 {
+			t.Errorf("a copy of %s: %s", c.Path, errOut)
+		}
+		for _, text := range readFiles(t, folder) {
+			listed[c.Path] = append(listed[c.Path], text)
+		}
+	}
+	atServer := texts(t, dir)
+	lost, newer := 0, 0
+	for name, text := range saved {
+		isThere := atServer[name] == text
+		if last, isUnclear := perhaps[name]; isUnclear && !isThere && atServer[name] == last {
+			isThere = true
+			newer++
+		}
+		for _, other := range listed[name] {
+			isThere = isThere || other == text
+		}
+		if !isThere {
+			if lost++; lost <= 5 {
+				t.Errorf("%s with %d bytes is lost; the server has %d bytes, and the list %d versions", name, len(text), len(atServer[name]), len(listed[name]))
+			}
+		}
+	}
+	for name, text := range atServer {
+		if strings.HasSuffix(name, ".txt") && text != "" && !strings.HasSuffix(text, "end") {
+			t.Errorf("the server has a part of %s, with %d bytes", name, len(text))
+		}
+		if strings.Contains(name, "conflict") {
+			t.Errorf("a conflict with nobody: %s", name)
+		}
+	}
+	logs := append(listed["log"], atServer["log"])
+	for _, line := range added {
+		if !slices.ContainsFunc(logs, func(log string) bool { return strings.Contains("\n"+log, "\n"+line+"\n") }) {
+			t.Errorf("the line %q of the log is lost", line)
+		}
+	}
+	t.Logf("%d saves, %d of them lost, %d replaced by a step that had no answer, %d lines of a log, %d files in the list", len(saved), lost, newer, len(added), len(listed))
+}
+
+// likeADisk does the same random things in a folder of a volume and in one of a disk, and compares after each of them what a program sees.
+const likeADisk = `
+import errno, os, random, shutil, sys, time
+volume, disk, seed, steps = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+rnd = random.Random(seed)
+names = ["a", "b", "c", "d/a", "d/b", "e/a", "e/f/a"]
+folders = ["d", "e", "e/f", "g"]
+log, open_files = [], []
+
+def both(what, do):
+    """do gets the path of the folder and says what a program has seen, or which error it had."""
+    got = []
+    for root in (volume, disk):
+        try: got.append(do(root))
+        except OSError as e: got.append(errno.errorcode[e.errno])
+    log.append("%s: %r" % (what, got[0] if len(repr(got[0])) < 80 else "..."))
+    if got[0] != got[1]:
+        print("seed %d, %s: %.200r, and on a disk %.200r" % (seed, what, got[0], got[1]))
+        print("\\n".join(log[-25:]))
+        sys.exit(1)
+    return got[1]
+
+def write(path, mode, data, at=None):
+    def do(root):
+        with open(os.path.join(root, path), mode) as f:
+            if at is not None: f.seek(at)
+            f.write(data)
+    return do
+
+def read(path):
+    def do(root):
+        with open(os.path.join(root, path), "rb") as f: return f.read()
+    return do
+
+def replace(old, new):
+    # What is written into a file that has lost its name to another one is kept in a volume, under another name.
+    for entry in [entry for entry in open_files if entry[0] == new]:
+        open_files.remove(entry)
+        for f in entry[1]: f.close()
+    byHand = []
+    def do(root):
+        a, b = os.path.join(root, old), os.path.join(root, new)
+        try:
+            if root == volume or not byHand: return os.rename(a, b)
+        except FileExistsError: # a file of the server over another one: programs have to do it by hand
+            if os.path.isdir(b): raise
+            byHand.append(True)
+        shutil.copyfile(a, b); os.unlink(a)
+    return do
+
+def look(root):
+    all = []
+    for folder, below, files in sorted(os.walk(root)):
+        all.append((os.path.relpath(folder, root), sorted(below), sorted((f, os.stat(os.path.join(folder, f)).st_size) for f in files)))
+    return all
+
+for step in range(steps):
+    path, other, folder = rnd.choice(names), rnd.choice(names), rnd.choice(folders)
+    data = bytes([97 + step % 26]) * rnd.choice([1, 10, 5000, 200000])
+    what = rnd.randrange(16)
+    if what < 3: both("write " + path, write(path, "wb", data))
+    elif what == 3: both("append " + path, write(path, "ab", data))
+    elif what == 4: both("write into " + path, write(path, "r+b", data, rnd.choice([0, 3, 6000])))
+    elif what == 5:
+        size = rnd.choice([0, 2, 7000])
+        both("cut %s to %d" % (path, size), lambda root: os.truncate(os.path.join(root, path), size))
+    elif what == 6 and path != other:
+        if both("rename %s to %s" % (path, other), replace(path, other)) is None:
+            open_files = [(other if name == path else name, files) for name, files in open_files]
+    elif what == 7: both("remove " + path, lambda root: os.unlink(os.path.join(root, path)))
+    elif what == 8: both("mkdir " + folder, lambda root: os.mkdir(os.path.join(root, folder)))
+    elif what == 9: both("rmdir " + folder, lambda root: os.rmdir(os.path.join(root, folder)))
+    elif what == 10:
+        target = rnd.choice(folders)
+        if target != folder and not target.startswith(folder + "/"):
+            both("rename folder %s to %s" % (folder, target), lambda root: os.rmdir(os.path.join(root, target)) if os.path.isdir(os.path.join(root, target)) and not os.listdir(os.path.join(root, target)) else None)
+            isThere = os.path.exists(os.path.join(disk, folder)) and not os.path.exists(os.path.join(disk, target))
+            both("rename folder %s to %s" % (folder, target), lambda root: os.rename(os.path.join(root, folder), os.path.join(root, target)) if isThere else None)
+            if isThere: open_files = [(target + name[len(folder):] if name.startswith(folder + "/") else name, files) for name, files in open_files]
+    elif what == 11: # a time is for what the program has just written, see the design
+        at = 1500000000 + step
+        def set(root):
+            with open(os.path.join(root, path), "wb") as f:
+                f.write(data); f.flush(); os.utime(f.fileno(), (at, at))
+            return int(os.stat(os.path.join(root, path)).st_mtime)
+        both("write %s with a time" % path, set)
+    elif what == 12:
+        try: files = [open(os.path.join(root, path), "r+b", buffering=0) for root in (volume, disk)]
+        except OSError: continue
+        open_files.append((path, files))
+    elif open_files:
+        path, files = open_files[rnd.randrange(len(open_files))]
+        how = rnd.randrange(5)
+        by = {volume: files[0], disk: files[1]}
+        if how == 0: both("write into the open " + path, lambda root: by[root].write(data))
+        elif how == 1: both("read the open " + path, lambda root: (by[root].seek(0), by[root].read()))
+        elif how == 2: both("size of the open " + path, lambda root: (os.fstat(by[root].fileno()).st_size, by[root].seek(0, 2)))
+        elif how == 3: # without a time in between, the kernel knows by itself where the end is
+            def add(root):
+                f = by[root]
+                f.seek(0, 2); f.write(data); os.utime(f.fileno(), (1500000000 + step, 1500000000 + step)); f.seek(0, 2); f.write(b"end")
+                return os.fstat(f.fileno()).st_size
+            both("add to the open " + path, add)
+        else:
+            open_files.remove((path, files))
+            both("close " + path, lambda root: by[root].close())
+    both("read " + path, read(path))
+    if step % 5 == 0: both("everything", look)
+    if rnd.randrange(12) == 0: time.sleep(rnd.random() * 3)
+for path, files in open_files:
+    for f in files: f.close()
+both("everything at the end", look)
+`
+
+// A program does random things in a folder of a server and in one on a disk, and sees the same each time. The server has the same at the
+// end. Meanwhile the queue sends what it can, so each thing also meets files that are at the server, or on their way.
+func TestVolumeIsLikeADisk(t *testing.T) {
+	t.Parallel()
+	e, _ := startAtHome(t)
+	dir, disk := t.TempDir(), t.TempDir()
+	server := testssh.Start(t, testssh.Config{Dir: dir})
+	v := e.mounted(e.addTrusted(server), "--name", "NAS", "--write")
+	first, programs := 1, 6
+	if text := os.Getenv("FILEBRIDGE_MODEL_FIRST"); text != "" {
+		fmt.Sscan(text, &first)
+	}
+	if text := os.Getenv("FILEBRIDGE_MODEL_RUNS"); text != "" {
+		fmt.Sscan(text, &programs)
+	}
+	for group := first; group < first+programs; group += 6 {
+		var all sync.WaitGroup
+		for seed := group; seed < min(group+6, first+programs); seed++ {
+			all.Go(func() {
+				got := sh(t, v, `mkdir "$M/$1" "$2/$1" && exec python3 -c "$3" "$M/$1" "$2/$1" "$1" 150`, fmt.Sprint(seed), disk, likeADisk)
+				if got != "" {
+					t.Error(got)
+				}
+			})
+		}
+		all.Wait()
+	}
+	if left := e.sent(); len(left) > 0 {
+		t.Errorf("not sent: %+v", left)
+	}
+	compareTrees(t, "the server at the end", texts(t, dir), texts(t, disk))
+	compareTrees(t, "the folder at the end", texts(t, v.Place), texts(t, disk))
+}
+
+// What a killed program has written is in the list with its real size, because people decide by that whether they delete it for good. And
+// it can be sent.
+func TestVolumeWithAKilledProgram(t *testing.T) {
+	t.Parallel()
+	e, _ := startAtHome(t)
+	dir := t.TempDir()
+	v := e.mounted(e.addTrustedWith(testssh.Start(t, testssh.Config{Dir: dir}).Options()), "--name", "NAS", "--write")
+	before := time.Now().Add(-time.Second)
+	sh(t, v, `python3 -c '
+import os, signal, sys
+f = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT)
+os.write(f, b"x" * 5000)
+os.kill(os.getpid(), signal.SIGKILL)' "$M/text"; :`)
+	left := e.sent()
+	if len(left) != 1 || left[0].State != wire.ChangeInterrupted || left[0].Size != 5000 || left[0].Since.Before(before) {
+		t.Fatalf("after kill -9, the list has %+v", left)
+	}
+	if out, _, _ := e.run("", "unsent"); !strings.Contains(out, "4.9 KiB") || strings.Contains(out, "volume") {
+		t.Errorf("people read %s", out)
+	}
+	if got := texts(t, dir); len(got) != 0 {
+		t.Errorf("the server has a part of a file: %d files", len(got))
+	}
+	if out, errOut, code := e.run("", "unsent", "retry", left[0].ID); code != 0 {
+		t.Fatalf("retry: code %d, %s%s", code, out, errOut)
+	}
+	if left := e.sent(); len(left) > 0 {
+		t.Errorf("not sent: %+v", left[0])
+	}
+	if got := texts(t, dir)["text"]; len(got) != 5000 {
+		t.Errorf("the server has %d bytes", len(got))
+	}
+}
+
+// What a program saves while somebody else changes the same file, what it deletes, and what it saves while the server is away: all of it is
+// at the server in the end, or in its trash.
+func TestVolumeWithSomebodyElseAndAnOutage(t *testing.T) {
+	t.Parallel()
+	e, _ := startAtHome(t)
+	dir := t.TempDir()
+	server := testssh.Start(t, testssh.Config{Dir: dir})
+	c := newCable(t, server)
+	options := server.Options()
+	options["host"], options["port"], _ = net.SplitHostPort(c.Addr().String())
+	atServer := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	atServer("letter.txt", "Dear Ada\n")
+	atServer("old.txt", "old\n")
+	atServer("diary.txt", "Monday\n")
+	id := e.addTrustedWith(options)
+	v := e.mounted(id, "--name", "NAS", "--write")
+
+	// An editor has the letter open while somebody else saves it.
+	const editor = `python3 -c '
+import sys
+path = sys.argv[1]
+text = open(path).read()
+print("open", flush=True); sys.stdin.readline()
+open(path, "w").write(text + "from here\n")' "$M/letter.txt"`
+	edits := programAt(v, editor)
+	in, err := edits.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := edits.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var problem strings.Builder
+	edits.Stderr = &problem
+	if err := edits.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(out).ReadString('\n'); line != "open\n" {
+		wantEnd(t, edits, "the editor", time.Minute)
+		t.Fatalf("the editor says %q: %v, %s", line, err, problem.String())
+	}
+	atServer("letter.txt", "Dear Grace, from there\n")
+	io.WriteString(in, "\n")
+	wantEnd(t, edits, "the editor", time.Minute)
+	if left := e.sent(); len(left) > 0 {
+		t.Fatalf("not sent: %+v", left)
+	}
+	all := texts(t, dir)
+	conflict := ""
+	for name, text := range all {
+		if strings.HasPrefix(name, "letter (conflict ") && strings.HasSuffix(name, ").txt") && text == "Dear Ada\nfrom here\n" {
+			conflict = name
+		}
+	}
+	if conflict == "" || all["letter.txt"] != "Dear Grace, from there\n" || len(all) != 4 {
+		t.Fatalf("after a conflict, the server has %q", all)
+	}
+	transfer := func() wire.Transfer {
+		t.Helper()
+		var some []wire.Transfer
+		if err := e.do(http.MethodGet, "/v1/transfers", nil, &some); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(some, func(t wire.Transfer) bool { return t.Volume != nil })
+		if i < 0 {
+			t.Fatalf("no transfer is about the volume: %+v", some)
+		}
+		return some[i]
+	}
+	if now := transfer(); now.Volume.Conflicts != 1 || now.Volume.Sent != 1 || now.Volume.Name != "NAS" || !strings.Contains(strings.Join(now.Warnings, "\n"), conflict) {
+		t.Errorf("the transfer is %+v %+v", now, now.Volume)
+	}
+	if out, _, _ := e.run("", "transfers"); !strings.Contains(out, "1 under a new name") {
+		t.Errorf("the list does not say that a file has another name: %s", out)
+	}
+
+	// What a program has deleted comes back.
+	if got := sh(t, v, `rm "$M/old.txt" && ls "$M"`); strings.Contains(got, "old.txt") {
+		t.Errorf("after rm: %s", got)
+	}
+	if _, isThere := texts(t, dir)["old.txt"]; isThere {
+		t.Error("the server still has what was deleted")
+	}
+	if out, errOut, code := e.run("", "transfers", "restore", transfer().ID); code != 0 {
+		t.Errorf("a restore: code %d, %s%s", code, out, errOut)
+	}
+	if texts(t, dir)["old.txt"] != "old\n" {
+		t.Error("what was deleted has not come back")
+	}
+
+	// The cable is out. A program goes on with what it has open, and its save waits, also without the folder and in the next engine.
+	diary, err := os.OpenFile(filepath.Join(v.Place, "diary.txt"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.setCut(true)
+	if _, err := diary.WriteString("Tuesday\n"); errors.Join(err, diary.Sync(), diary.Close()) != nil {
+		t.Errorf("a save without the server: %v", err)
+	}
+	for end := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) { // until the queue has asked the server
+		if some := e.unsent(); len(some) == 1 && some[0].Path == "diary.txt" && some[0].Reason != nil {
+			break
+		} else if time.Now().After(end) {
+			t.Errorf("without the server, the list has %+v", some)
+			break
+		}
+	}
+	if got := sh(t, v, `cat "$M/diary.txt"`); got != "Monday\nTuesday\n" {
+		t.Errorf("without the server, the file has %q", got)
+	}
+	if _, errOut, code := e.run("", "unmount", "NAS"); code != 0 || !strings.Contains(errOut, "1 file that programs have saved is only on this computer") {
+		t.Errorf("an unmount: code %d, %s", code, errOut)
+	}
+	for _, args := range [][]string{{"mounts", "rm", "NAS"}, {"connections", "rm", id}, {"connections", "rm", id, "--force"}} {
+		if _, errOut, code := e.run("", args...); code == 0 || !strings.Contains(errOut, "diary.txt") {
+			t.Errorf("%q, while a file waits: code %d, %s", args, code, errOut)
+		}
+	}
+	e.process.Process.Kill()
+	<-e.done
+	e.launch()
+	if some := e.unsent(); len(some) != 1 || texts(t, dir)["diary.txt"] != "Monday\n" {
+		t.Errorf("after a crash without the server, the list has %+v", some)
+	}
+	c.setCut(false)
+	if left := e.sent(); len(left) > 0 {
+		t.Errorf("not sent: %+v", left)
+	}
+	if got := texts(t, dir)["diary.txt"]; got != "Monday\nTuesday\n" {
+		t.Errorf("the server has %q", got)
+	}
+	if _, errOut, code := e.run("", "mounts", "rm", "NAS"); code != 0 {
+		t.Errorf("the removal: %s", errOut)
+	}
+}
+
+// Programs work with files that have the character ／ in their names. SFTP servers have a quote sign in front of it in a path, and the others do
+// not. Whoever looks at the server finds the names that a disk would have.
+func TestVolumeWithASlashInAName(t *testing.T) {
+	t.Parallel()
+	servers := map[string]func(t *testing.T, e *engine) (connection, root string){
+		"SFTP": func(t *testing.T, e *engine) (string, string) {
+			root := t.TempDir()
+			return e.addTrustedWith(testssh.Start(t, testssh.Config{Dir: root}).Options()), root
+		},
+		"WebDAV": func(t *testing.T, e *engine) (string, string) {
+			root := t.TempDir()
+			return e.add("webdav", "", map[string]string{"url": startDavServer(t, root).URL, "user": "me", "pass": "dav-pass-1"}), root
+		},
+	}
+	for _, name := range []string{"Samba", "vsftpd", "ProFTPD"} {
+		servers[name] = func(_ *testing.T, e *engine) (string, string) {
+			p := realServers[name].start(e)
+			return p.connection, p.root
+		}
+	}
+	for name, start := range servers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e, _ := startAtHome(t)
+			connection, root := start(t, e)
+			disk := t.TempDir()
+			for _, folder := range []string{root, disk} {
+				put(t, folder, map[string]string{"docs/1／2.txt": "old\n"})
+			}
+			v := e.mounted(connection, "--name", "NAS", "--write")
+			onDisk := v
+			onDisk.Place = disk
+			for _, script := range []string{
+				`cat 1／2.txt; echo "something longer" >1／2.txt; sleep 1.2; stat -c %s 1／2.txt; cat 1／2.txt`,
+				`echo "as editors save" >tmp && mv tmp 1／2.txt; cat 1／2.txt; echo a >3／4.txt; mkdir 5／6 && echo b >5／6/7／8; cat 5／6/7／8`,
+				`mv 1／2.txt 1／2.txt~ && echo "as vim does it" >1／2.txt && rm 1／2.txt~; mv 5／6 9／10; rm 3／4.txt; ls; cat 1／2.txt 9／10/7／8`,
+			} {
+				script = `cd "$M/docs"; ` + script
+				if got, want := sh(t, v, script), sh(t, onDisk, script); got != want {
+					t.Errorf("%s\nsays: %s\nand on a disk: %s", script, got, want)
+				}
+				if left := e.sent(); len(left) > 0 {
+					t.Fatalf("not sent: %+v", left)
+				}
+				compareTrees(t, "the server", texts(t, root), texts(t, disk))
+			}
+		})
+	}
+}

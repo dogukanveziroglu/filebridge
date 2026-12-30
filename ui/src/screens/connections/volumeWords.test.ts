@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest'
-import type { Connection, ErrorPayload, Program, Volume } from '../../engine/types'
+import type { Change, Connection, ErrorPayload, Program, Volume } from '../../engine/types'
 import { payload } from '../../fake/fail'
 import { connections } from '../../fake/world'
-import { blockedOf, canBeFolder, inUseText, newName, stateText, volumesOf } from './volumeWords'
+import { blockedOf, canBeFolder, inUseText, keptIn, newName, stateText, volumesOf } from './volumeWords'
 
 const all: readonly Connection[] = connections()
 
@@ -87,4 +87,22 @@ test('only connections with files somewhere else can be folders here', () => {
   const mine = [volume({ id: 'v_2', name: 'b' }), volume({ id: 'v_3', name: 'a' }), volume({ connection: 'c_other' })]
   expect(volumesOf('c_k3v7m2q9ab4x', mine).map(({ name }) => name)).toEqual(['a', 'b'])
   expect(volumesOf('c_k3v7m2q9ab4x', null)).toEqual([])
+})
+
+test('what only this computer has goes with the last folder that shows it', () => {
+  const kept = (connection: string, path: string, more: Partial<Change> = {}) => ({ connection, path, state: 'kept', size: 80, ...more }) as Change
+  const here = 'c_k3v7m2q9ab4x'
+  const [whole, docs] = [volume(), volume({ id: 'v_2', path: 'docs' })]
+  const files = [
+    kept(here, '.~lock.a#'),
+    kept(here, '.~lock.empty#', { size: 0 }),
+    kept(here, 'docs/.~lock.b#'),
+    kept('c_other', '.~lock.c#'),
+    kept(here, 'report.odt', { state: 'queued' }),
+    kept(here, '.~lock.d#', { is_written: true }),
+  ]
+  const names = (volumes: Volume[], of: Volume) => keptIn(of, volumes, files).map(({ path }) => path)
+  expect(names([whole, docs], whole)).toEqual(['.~lock.a#'])
+  expect(names([whole, docs], docs)).toEqual([])
+  expect(names([docs], docs)).toEqual(['docs/.~lock.b#'])
 })

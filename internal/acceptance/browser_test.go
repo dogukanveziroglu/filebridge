@@ -507,8 +507,8 @@ func TestVolumeInBrowser(t *testing.T) {
 	id := s.addTrusted(server)
 	label := (&place{engine: s.engine, connection: id}).label()
 	place := filepath.Join(home, "filebridge", "Pictures")
-	stands := exec.Command("sleep", "1000")
-	testssh.EndWithTests(stands)
+	var stands *exec.Cmd
+	var saves *os.File
 	s.browse("volumes", map[string]func() any{
 		"places": func() any {
 			return map[string]string{"label": label, "place": place, "password": testssh.Password}
@@ -518,16 +518,33 @@ func TestVolumeInBrowser(t *testing.T) {
 			return string(out)
 		},
 		"stand": func() any {
-			stands.Dir = place
-			if err := stands.Start(); err != nil {
-				t.Error(err)
-			}
+			stands = standsIn(t, place)
 			return nil
 		},
 		"leave": func() any {
 			stands.Process.Kill()
 			stands.Wait()
 			return nil
+		},
+		"write": func() any {
+			var err error
+			if saves, err = os.Create(filepath.Join(place, "b.jpg")); err == nil {
+				_, err = saves.WriteString("half a picture")
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			return nil
+		},
+		"close": func() any {
+			if _, err := saves.WriteString(" and the rest"); errors.Join(err, saves.Close()) != nil {
+				t.Error(err)
+			}
+			return nil
+		},
+		"saved": func() any {
+			text, _ := server.ReadFile("/photos/b.jpg")
+			return text
 		},
 		"silence": func() any {
 			server.Freeze()

@@ -801,3 +801,14 @@ test('every operation has its own words in the line', () => {
   expect(describeTransfer(aDelete({ in_trash: 0 }))).toEqual({ text: '2 entries deleted, and nothing is left to put back', tone: null })
   expect(describeTransfer(aMove({ warnings: ['w'] }))).toEqual({ text: '2 entries moved, with warnings', tone: 'warn' })
 })
+
+test('something in which a program has saved a file that was not sent stays, and the message says what helps', async () => {
+  fake.changes.add(backup, 'photos/new.jpg', { state: 'failed', reason: payload('remote_denied', 'you may not write there') })
+  show(`${backup}:`, documents)
+  await user.click(await row('Left', 'photos'))
+  await user.keyboard('{Delete}')
+  const text = await screen.findByText(/^Nothing was deleted\. It is still in use\. A program has saved "photos\/new\.jpg" in a mounted folder, .* look at what was not sent and decide there\.$/)
+  expect(text.textContent).not.toContain('transfer')
+  await user.click(screen.getByRole('button', { name: 'Show the files' }))
+  expect(window.location.pathname).toBe('/unsent')
+})

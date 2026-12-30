@@ -470,11 +470,14 @@ func TestLate(t *testing.T) {
 		"somebody has the name":                {late{what: putNew}, sayExists, places{tempGood, nameOther, placeOld}, ftp, never},
 		"somebody or we have the name":         {late{what: putNew}, sayExists, places{tempGood, nameOther, placeOld}, dav, goesOnFor},
 		"new file after the old one went back": {late{what: takeBack}, putNew, good, smb, never},
-		"the same on FTP":                      {late{what: takeBack}, putNew, good, ftp, never},
+		"the same on FTP":                      {late{what: takeBack}, putNew, good, ftp, long}, // the new one could replace it
 		"the same on WebDAV":                   {late{what: takeBack}, putNew, good, dav, long},
 		"and it is done":                       {late{what: takeBack}, finish, both, smb, never},
 		"and it is done on FTP":                {late{what: takeBack}, finish, both, ftp, long}, // the old one can still replace it
 		"it is done":                           {late{what: putAway}, finish, places{tempGone, nameNew, placeEmpty}, ftp, never},
+		"the new one has its name":             {late{what: putNew}, finish, both, ftp, never},
+		"it has both names":                    {late{what: putNew}, finish, places{tempGood, nameNew, placeOld}, ftp, long},
+		"it has both names on WebDAV":          {late{what: putNew}, finish, places{tempGood, nameNew, placeOld}, dav, never},
 		"to read harms nobody":                 {late{what: takeBack}, read, places{tempUnread, nameOld, placeEmpty}, ftp, never},
 	} {
 		if test.late.stops(test.todo, test.p, test.server) != (test.want > never) {
@@ -497,6 +500,7 @@ func TestLate(t *testing.T) {
 		{putAway, good, false, true},
 		{putAway, places{tempGood, nameOther, placeOld}, true, true},
 		{putAway, places{tempGood, nameOther, placeOld}, false, false}, // it may still copy
+		{putAway, places{tempGood, nameOld, placeOld}, true, false},    // it has both names for a moment
 		{putNew, good, true, false},
 		{putNew, places{tempGone, nameOther, placeOld}, false, true},
 		{takeBack, good, true, false},

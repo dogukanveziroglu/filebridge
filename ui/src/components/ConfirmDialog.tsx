@@ -16,6 +16,7 @@ export function ConfirmDialog({
   confirm,
   dismiss = 'Cancel',
   danger = false,
+  off,
   onConfirm,
   onClose,
   children,
@@ -25,13 +26,15 @@ export function ConfirmDialog({
   /** The other button, for a question where "Cancel" could mean both. */
   dismiss?: string
   danger?: boolean
+  /** Why nobody can say yes yet: what the question needs is still on its way. */
+  off?: string | undefined
   onConfirm: () => Promise<unknown> | void
   onClose: () => void
   children?: ReactNode
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<EngineError | null>(null)
-  const isOwnClick = useOwnClick(!busy)
+  const isOwnClick = useOwnClick(!busy && off === undefined)
   const first = useRef<HTMLButtonElement>(null)
   // Enter must not delete anything by accident, also when there is another question after an error.
   useEffect(() => {
@@ -65,6 +68,7 @@ export function ConfirmDialog({
           <Button
             variant={danger ? 'danger' : 'primary'}
             busy={busy}
+            off={off}
             data-autofocus={!danger || undefined}
             onClick={(event) => {
               if (isOwnClick(event)) void run()

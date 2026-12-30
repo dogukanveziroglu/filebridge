@@ -154,6 +154,9 @@ func (a *app) listTransfers(ctx context.Context) error {
 		if t.Name != "" {
 			what = "rename"
 		}
+		if t.Volume != nil {
+			what = "programs"
+		}
 		say(w, "%s\t%s\t%s\t%d/%d\t%s\t%s\t%s\t%s\n", t.ID, what, state, t.Files.Done, t.Files.Total,
 			size, t.CreatedAt.Local().Format(timeFormat), from, printTarget(t))
 	}
@@ -202,7 +205,11 @@ func (a *app) showTransfer(ctx context.Context, id string) (t wire.Transfer, fai
 	if more := sourcesOf(t) - int64(len(t.Sources)); more > 0 {
 		say(a.out, "         and %d more\n", more)
 	}
-	say(a.out, "To:      %s\n", printTarget(t))
+	if t.Volume != nil {
+		say(a.out, "In:      %s\n", printTarget(t))
+	} else {
+		say(a.out, "To:      %s\n", printTarget(t))
+	}
 	say(a.out, "Created: %s\n", t.CreatedAt.Local().Format(timeFormat))
 	if t.FinishedAt != nil {
 		say(a.out, "Ended:   %s\n", t.FinishedAt.Local().Format(timeFormat))
@@ -211,6 +218,9 @@ func (a *app) showTransfer(ctx context.Context, id string) (t wire.Transfer, fai
 	if t.Reason != nil {
 		a.about = onlyServer(t)
 		a.explain(ctx, &wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details})
+		if t.Volume != nil {
+			say(a.out, "It waits: %s. What was not sent, and what you can do: %s\n", t.Reason.Message, a.command("unsent"))
+		}
 	}
 	a.sayIfTooLate(t)
 	return t, failed, a.sayWhatNext(ctx, t, failed)
@@ -259,8 +269,8 @@ func (a *app) sayWhatNext(ctx context.Context, t wire.Transfer, failed []wire.Tr
 		}
 		return true
 	}
-	// Nothing goes on after a cancellation.
-	canRetry := t.State != wire.TransferCancelled && slices.ContainsFunc(failed, canHelp)
+	// Nothing goes on after a cancellation, and what programs have wanted in a volume, they have to ask for again.
+	canRetry := t.State != wire.TransferCancelled && t.Volume == nil && slices.ContainsFunc(failed, canHelp)
 	areNamed := false // whether the line before is about the originals
 	var found originals
 	if t.Originals != nil && t.InTrash > 0 && hasEnded(t) {
@@ -312,8 +322,11 @@ func (a *app) sayWhatNext(ctx context.Context, t wire.Transfer, failed []wire.Tr
 			what = again
 		}
 	}
+	if t.Volume != nil {
+		what = "what programs have deleted there"
+	}
 	back := a.command("transfers", "restore", t.ID)
-	if !hasEnded(t) {
+	if !hasEnded(t) && t.Volume == nil { // nobody can cancel what programs do, and a file of theirs can wait for days
 		say(a.out, "To put %s back, first end the transfer with: %s\n", what, a.command("transfers", "cancel", t.ID))
 		say(a.out, "Then put %s back with: %s\n", again, back)
 		return nil
@@ -401,6 +414,10 @@ func nameOf(at wire.Location) string { return at.Path[strings.LastIndex(at.Path,
 // printTarget is where a transfer puts things.
 func printTarget(t wire.Transfer) string {
 	switch {
+	case t.Volume != nil && t.Volume.Name == "": // somebody has put a file back after the folder was removed
+		return "a folder that is not in the list any more"
+	case t.Volume != nil:
+		return fmt.Sprintf("the folder “%s”", t.Volume.Name)
 	case t.Target != nil && t.Name != "":
 		return printPlace(wire.Location{Connection: t.Target.Connection, Path: strings.TrimPrefix(t.Target.Path+"/"+t.Name, "/")})
 	case t.Target != nil:

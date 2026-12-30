@@ -79,6 +79,7 @@ async function use(label: string) {
   await user.click(button(`Use as a folder: ${label}`, await row(label)))
   return dialog()
 }
+const saves = 'Programs can save, rename and delete there'
 const finish = async () => user.click(button('Use as a folder', await dialog()))
 const line = (place: string) => screen.findByRole('listitem', { name: place })
 const said = (text: string | RegExp) => screen.findByText(text)
@@ -98,7 +99,7 @@ test('a connection becomes a folder with one click more, and its row says where'
   expect(field('Place').value).toBe('/home/user/filebridge/Backup server')
   expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Mount it whenever filebridge starts' }).checked).toBe(false)
   expect(box.textContent).toContain(
-    'Programs can open these files as if they were on this computer. They can only read so far. Nothing of them stays on this computer.',
+    'Programs can open these files as if they were on this computer, and only read them. Nothing of them stays on this computer.',
   )
   // Otherwise the next backup would fetch the whole server.
   expect(box.textContent).toContain('A backup or a search that goes through this folder downloads everything in it.')
@@ -108,7 +109,7 @@ test('a connection becomes a folder with one click more, and its row says where'
   await within(there).findByText('On')
   expect((await row('Backup server')).contains(there)).toBe(true)
   expect(screen.queryByRole('dialog')).toBeNull()
-  await said('“Backup server” is in /home/user/filebridge/Backup server. Programs cannot write there yet.')
+  await said('“Backup server” is in /home/user/filebridge/Backup server. Programs can only read there.')
   // The engine makes the folder above only for a place that it has chosen itself.
   expect(requests('POST /v1/volumes')[0]).toEqual({
     connection: connection('Backup server').id,
@@ -120,6 +121,65 @@ test('a connection becomes a folder with one click more, and its row says where'
   })
   // A server that has a question says so at once, and not to the first program that looks into the folder.
   await within(await row('Backup server')).findByText('Works')
+})
+
+test('programs can save in a folder if the user wants that, and it can be changed while the folder is not mounted', async () => {
+  await show()
+  const box = await use('Backup server')
+  await user.click(screen.getByRole('checkbox', { name: saves }))
+  expect(box.textContent).toContain('What they save is sent a moment after they have closed the file.')
+  expect(box.textContent).not.toContain('without encryption')
+  await finish()
+  await said('“Backup server” is in /home/user/filebridge/Backup server. Programs can read and save there.')
+  expect(requests('POST /v1/volumes')[0]).toMatchObject({ read_only: false })
+
+  const there = await line('/home/user/filebridge/Backup server')
+  const change = within(there).getByRole<HTMLInputElement>('switch', { name: saves })
+  expect(change.checked).toBe(true)
+  expect(change.disabled).toBe(true)
+  within(there).getByText('Unmount it to change this.')
+  await user.click(button('Unmount', there))
+  await within(there).findByText('Off')
+  await user.click(change)
+  await waitFor(() => expect(change.checked).toBe(false))
+  expect(requests('PATCH /v1/volumes')).toEqual([{ name: null, place: null, read_only: true, at_start: null }])
+})
+
+test('where filebridge cannot keep the old version of a file, programs can only read, and the dialog says why', async () => {
+  await show()
+  await use('Website bucket')
+  await user.click(screen.getByRole('checkbox', { name: saves }))
+  await finish()
+  await said('Nothing can be written there')
+  await said(/cannot put the old version into the trash/)
+  expect(fake.volumes.list()).toEqual([])
+  await user.click(screen.getByRole('checkbox', { name: saves }))
+  expect(screen.queryByText('Nothing can be written there')).toBeNull()
+  await finish()
+  await line('/home/user/filebridge/Website bucket')
+})
+
+test('the dialog says that files of an encrypted folder wait here without encryption', async () => {
+  Object.assign(connection('Backup server'), { type: 'crypt' })
+  await show()
+  const box = await use('Backup server')
+  await user.click(screen.getByRole('checkbox', { name: saves }))
+  expect(box.textContent).toContain('it waits on this computer, without encryption.')
+})
+
+test('the switch of a folder says it too, before and after somebody uses it', async () => {
+  Object.assign(connection('Backup server'), { type: 'crypt' })
+  const { id, place } = fake.volumes.create({ connection: connection('Backup server').id, read_only: true })
+  await mounted('Team documents')
+  await show()
+  const there = await line(place)
+  const text = 'What they save waits on this computer without encryption until it is sent.'
+  within(there).getByText(text)
+  await user.click(within(there).getByRole('switch', { name: saves }))
+  await waitFor(() => expect(fake.volumes.list().find((each) => each.id === id)?.read_only).toBe(false))
+  await act(() => fake.volumes.mount(id))
+  await within(there).findByText(`${text} Unmount it to change this.`)
+  expect(screen.getAllByText(/without encryption/)).toHaveLength(1)
 })
 
 test('this computer and a server that only leads to others cannot become a folder', async () => {
@@ -682,7 +742,7 @@ test('the switch works while the folder is mounted', async () => {
   await show()
   const there = await line(place)
   await user.click(button('Mount', there))
-  const start = within(there).getByRole<HTMLInputElement>('switch')
+  const start = within(there).getByRole<HTMLInputElement>('switch', { name: 'Mount it whenever filebridge starts' })
   await user.click(start)
   await waitFor(() => expect(start.checked).toBe(true))
   // The end of one does not end the other.

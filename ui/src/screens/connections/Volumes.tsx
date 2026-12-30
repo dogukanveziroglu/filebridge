@@ -1,5 +1,6 @@
 import { memo, useEffect, useId, useRef, useState } from 'react'
 import { showBlocking } from '../../app/blocked'
+import { linkTo } from '../../app/router'
 import { Button } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { Dialog } from '../../components/Dialog'
@@ -7,24 +8,30 @@ import { ErrorPanel } from '../../components/ErrorPanel'
 import { Switch } from '../../components/Field'
 import { Name } from '../../components/Name'
 import { useOwnClick } from '../../components/ownClick'
+import { Loading } from '../../components/States'
 import { toast, toastError } from '../../components/Toast'
 import { type EngineError, toEngineError } from '../../engine/errors'
-import { useEngine } from '../../engine/hooks'
-import type { Connection, Volume } from '../../engine/types'
+import { useChanges, useConnections, useEngine, useVolumes } from '../../engine/hooks'
+import type { Change, Connection, Volume } from '../../engine/types'
 import { Icon, type IconName } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
-import { atStartLabel, inUseText, stateText } from './volumeWords'
+import { baseName } from '../transfers/words'
+import { isUnsent } from '../unsent/words'
+import { someOf } from './importWords'
+import { atStartLabel, inUseText, keptIn, stateText, writeLabel } from './volumeWords'
 import styles from './Volumes.module.css'
 
 /** The folders of this computer that show a connection, one line for each. */
 export function Volumes({ label, volumes, connections }: { label: string; volumes: readonly Volume[]; connections: readonly Connection[] }) {
+  const { data } = useConnections()
   if (volumes.length === 0) return null
+  const isEncrypted = (id: string) => data?.find((each) => each.id === id)?.type === 'crypt'
   return (
     <ul aria-label={`Folders of ${visibleText(label)}`} className={styles['volumes']}>
       {volumes.map((volume) => (
-        <Line key={volume.id} volume={volume} connections={connections} />
+        <Line key={volume.id} volume={volume} connections={connections} isEncrypted={isEncrypted(volume.connection)} />
       ))}
     </ul>
   )
@@ -36,22 +43,23 @@ const looks: Partial<Record<Volume['state'], { tone: 'ok' | 'warn'; icon: IconNa
 }
 
 /** With many folders, an event about one of them must not draw all others again. */
-const Line = memo(function Line({ volume, connections }: { volume: Volume; connections: readonly Connection[] }) {
+const Line = memo(function Line({ volume, connections, isEncrypted }: { volume: Volume; connections: readonly Connection[]; isEncrypted: boolean }) {
   const engine = useEngine()
   const place = useId()
   const text = useRef<HTMLDivElement>(null)
-  const [busy, setBusy] = useState({ mount: false, start: false })
+  const [busy, setBusy] = useState({ mount: false, start: false, write: false })
   const [inUse, setInUse] = useState<EngineError | null>(null)
   const [removing, setRemoving] = useState(false)
-  const { id, path, state, reason, warnings, at_start: atStart } = volume
+  const { id, path, state, reason, warnings, read_only: readOnly, at_start: atStart } = volume
   const isOff = state === 'off'
   const isMoving = state === 'starting' || state === 'stopping'
+  const writeHint = [isEncrypted && 'What they save waits on this computer without encryption until it is sent.', !isOff && 'Unmount it to change this.'].filter(Boolean).join(' ')
   const { tone, icon } = looks[state] ?? (isOff && reason !== null ? { tone: 'warn' as const, icon: 'warning' as const } : {})
 
   // The folder can go while the question is open, and the question must not come back with the next mount.
   if (inUse !== null && isOff) setInUse(null)
 
-  const run = async (what: 'mount' | 'start', action: () => Promise<unknown>) => {
+  const run = async (what: 'mount' | 'start' | 'write', action: () => Promise<unknown>) => {
     setBusy((now) => ({ ...now, [what]: true }))
     try {
       await action()
@@ -101,6 +109,16 @@ const Line = memo(function Line({ volume, connections }: { volume: Volume; conne
       <div className={styles['more']}>
         <Switch
           {...common}
+          label={writeLabel}
+          hint={writeHint || undefined}
+          disabled={!isOff}
+          checked={!readOnly}
+          onChange={(wanted) => {
+            if (!busy.write) void run('write', () => engine.changeVolume(id, { read_only: !wanted }))
+          }}
+        />
+        <Switch
+          {...common}
           label={atStartLabel}
           checked={atStart}
           onChange={(wanted) => {
@@ -110,19 +128,74 @@ const Line = memo(function Line({ volume, connections }: { volume: Volume; conne
         <Warnings>{warnings}</Warnings>
       </div>
       {inUse && <InUse volume={volume} reason={inUse} onStill={setInUse} onClose={() => setInUse(null)} />}
-      {removing && (
-        <ConfirmDialog
-          title={`Remove the folder “${visibleText(volume.name)}”?`}
-          confirm="Remove the folder"
-          onConfirm={() => engine.removeVolume(id)}
-          onClose={() => setRemoving(false)}
-        >
-          <p>filebridge does not show this folder any more. The files on the server stay as they are.</p>
-        </ConfirmDialog>
-      )}
+      {removing && <RemoveDialog volume={volume} onClose={() => setRemoving(false)} />}
     </li>
   )
 })
+
+/** Asks before a folder is removed. What programs have saved in it and what its server does not have would go with it. */
+function RemoveDialog({ volume, onClose }: { volume: Volume; onClose: () => void }) {
+  const { id, name } = volume
+  const engine = useEngine()
+  const changes = useChanges().data
+  const volumes = useVolumes().data ?? []
+  const reading = useReading()
+  const unsent = (changes ?? []).filter((change) => change.volume === id && isUnsent(change)).length
+  if (unsent > 0) {
+    return (
+      <Dialog
+        title={`“${visibleText(name)}” is still needed`}
+        described
+        onClose={onClose}
+        footer={
+          <Button onClick={onClose} data-autofocus>
+            Close
+          </Button>
+        }
+      >
+        <p>
+          {plural(unsent, 'file')} that programs have saved there {unsent === 1 ? 'was' : 'were'} not sent yet.{' '}
+          <a {...linkTo('unsent', {}, onClose)}>Look at {unsent === 1 ? 'it' : 'them'}</a> first.
+        </p>
+      </Dialog>
+    )
+  }
+  return (
+    <ConfirmDialog
+      title={`Remove the folder “${visibleText(name)}”?`}
+      confirm="Remove the folder"
+      off={reading}
+      onConfirm={() => engine.removeVolume(id)}
+      onClose={onClose}
+    >
+      <p>filebridge does not show this folder any more. The files on the server stay as they are.</p>
+      <GoesToo files={changes && keptIn(volume, volumes, changes)} />
+    </ConfirmDialog>
+  )
+}
+
+/** Why nobody can say yet what goes with a folder or a connection: the list of the files is still on its way. */
+export function useReading(): string | undefined {
+  const { data, error } = useChanges()
+  return data === null && error === null ? 'filebridge is still reading which files are only on this computer.' : undefined
+}
+
+/** Names the files that are only on this computer and that go with a folder or a connection. Null means that nobody knows them. */
+export function GoesToo({ files }: { files: readonly Change[] | null }) {
+  const { error } = useChanges() // then the list is from before
+  if (useReading()) return <Loading>Reading which files are only on this computer…</Loading>
+  if (files === null || (files.length === 0 && error)) {
+    return <p>Files that are only on this computer, because of their names, are deleted with it. Their list could not be read.</p>
+  }
+  if (files.length === 0) return null
+  const names = someOf(files.map(({ path }) => baseName(path)))
+  return (
+    <p>
+      {names} {files.length === 1 ? 'is only on this computer, because of its name, and is' : 'are only on this computer, because of their names, and are'} deleted with it.
+      {error && ' There can be more of them by now: their list could not be read again.'}
+    </p>
+  )
+}
 
 /** The path as it is, for a file manager or a terminal: a page in the browser cannot open them. */
 async function copyPath(place: string, shown: Node | null): Promise<void> {

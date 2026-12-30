@@ -10,7 +10,7 @@ import type { Connection } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatCount } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
-import { parentOf, readField } from '../files/place'
+import { fieldText, parentOf, readField } from '../files/place'
 import styles from './Volumes.module.css'
 
 type Reading = FolderView & { reload: () => void }
@@ -27,6 +27,7 @@ export function FolderChoice({
   view,
   path,
   text,
+  whole = false,
   problem,
   field,
   onText,
@@ -38,6 +39,8 @@ export function FolderChoice({
   path: string
   /** What stands in the field, which can be more or less than that. */
   text: string
+  /** The field has the whole path, and not only the part from the root of the connection on. */
+  whole?: boolean
   problem: string | undefined
   field: RefObject<HTMLInputElement | null>
   onText: (text: string) => void
@@ -45,6 +48,7 @@ export function FolderChoice({
   onOpen: (path: string | null) => void
 }) {
   const list = useRef<HTMLDivElement>(null)
+  const isOpen = text === (whole ? fieldText(path, root) : path)
   const go = (next: string) => {
     // The button in it goes away. And if the field loses the focus, that opens what was typed, so it comes first.
     list.current?.focus()
@@ -52,7 +56,7 @@ export function FolderChoice({
   }
   const onKeyDown = (event: KeyboardEvent) => {
     // The first Enter opens what was typed, and only the next one ends the form.
-    if (event.key !== 'Enter' || text === path) return
+    if (event.key !== 'Enter' || isOpen) return
     event.preventDefault()
     onOpen(readField(text, root))
   }
@@ -67,7 +71,7 @@ export function FolderChoice({
         onChange={onText}
         onKeyDown={onKeyDown}
         onBlur={() => {
-          if (text !== path) onOpen(readField(text, root))
+          if (!isOpen) onOpen(readField(text, root))
         }}
       />
       <div>

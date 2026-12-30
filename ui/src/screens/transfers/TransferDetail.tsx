@@ -47,7 +47,7 @@ export function TransferDetail({
   // The link in the list had the focus and is gone now.
   useEffect(() => heading.current?.focus(), [])
 
-  const { id, scanned, created_at, finished_at, on_conflict } = transfer
+  const { id, scanned, created_at, finished_at, on_conflict, volume } = transfer
   const reason = reasonOf(transfer, connections)
   const tooLate = tooLateText(transfer)
   const facts = [
@@ -85,6 +85,11 @@ export function TransferDetail({
             <h2>{reason.title}</h2>
             {reason.message && <p className="server-text">{reason.message}</p>}
             {reason.next && <p>{reason.next}</p>}
+            {volume && (
+              <p className={styles['links']}>
+                <a {...linkTo('unsent', {})}>Show what was not sent</a>
+              </p>
+            )}
             {transfer.reason?.code === 'remote_auth_failed' && transfer.reason.details?.asked === undefined && <SignInLinks transfer={transfer} connections={connections} />}
           </div>
         )}
@@ -104,7 +109,8 @@ export function TransferDetail({
           ))}
           <Fact name="Started">{formatTime(created_at)}</Fact>
           {finished_at !== null && <Fact name={transfer.state === 'cancelled' ? 'Cancelled' : 'Ended'}>{formatTime(finished_at)}</Fact>}
-          {on_conflict !== '' && <Fact name="If a name exists already">{conflictText(on_conflict)}</Fact>}
+          {/* Programs replace files, and if somebody else has changed one, both stay. */}
+          {on_conflict !== '' && !volume && <Fact name="If a name exists already">{conflictText(on_conflict)}</Fact>}
         </dl>
       </section>
 

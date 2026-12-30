@@ -120,7 +120,7 @@ func (m *volumeModel) refuses(t *modelThing, by *modelHandle) {
 				continue
 			}
 			m.say("the end of “%s”", s.what)
-			m.hasDone(s, true)
+			m.hasDone(s, s.stays == nil || !s.stays()) // as in hears
 		default:
 		}
 	}

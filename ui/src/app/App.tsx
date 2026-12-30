@@ -3,12 +3,13 @@ import { Toasts } from '../components/Toast'
 import { Tooltips } from '../components/Tooltip'
 import { useEngineState } from '../engine/hooks'
 import { cx } from '../lib/cx'
-import { focusTitle } from '../lib/focus'
+import { focusTitle, useKeptFocus } from '../lib/focus'
 import { ConnectionsScreen } from '../screens/connections'
 import { useHiddenDraft } from '../screens/connections/useDraft'
 import { FilesScreen } from '../screens/files'
 import { TransfersScreen } from '../screens/transfers'
 import { TrashScreen } from '../screens/trash'
+import { UnsentScreen } from '../screens/unsent'
 import styles from './App.module.css'
 import { Connecting, SignIn, Unreachable } from './Gate'
 import { linkTo, type ScreenName, useQuery, useScreen } from './router'
@@ -16,7 +17,7 @@ import { StatusBar } from './StatusBar'
 import { ThemeMenu } from './ThemeMenu'
 import { useEngineWarnings, WarningStrip } from './Warnings'
 
-const names: Record<ScreenName, string> = { files: 'Files', transfers: 'Transfers', trash: 'Trash', connections: 'Connections' }
+const names: Record<ScreenName, string> = { files: 'Files', transfers: 'Transfers', trash: 'Trash', unsent: 'Not sent', connections: 'Connections' }
 
 /** Decides between the screens and the pages that stand in for them without an engine. */
 export function App() {
@@ -44,6 +45,11 @@ function Shell() {
   const screen = useScreen()
   const warnings = useEngineWarnings()
   useHiddenDraft()
+  const nav = useRef<HTMLElement>(null)
+  useKeptFocus(nav, () => nav.current?.querySelector<HTMLElement>('[aria-current]')) // a link can go away, see hasUnsent
+  // Most people have no folder in which programs can write. Only the answer and not the list, or each file that a program saves would
+  // draw all screens again.
+  const hasUnsent = useEngineState(({ changes }) => changes.data?.some(({ state }) => state !== 'kept') ?? false)
 
   useEffect(() => {
     document.title = `${names[screen]} – filebridge`
@@ -56,10 +62,11 @@ function Shell() {
     <div className={styles['shell']}>
       <header className={styles['top']}>
         <img src="/favicon.svg" alt="filebridge" width="20" height="20" />
-        <nav aria-label="Screens">
+        <nav ref={nav} aria-label="Screens">
           <ScreenLink name="files" />
           <ScreenLink name="transfers" />
           <ScreenLink name="trash" />
+          {(hasUnsent || screen === 'unsent') && <ScreenLink name="unsent" />}
           <ScreenLink name="connections" />
         </nav>
         <ThemeMenu />
@@ -74,6 +81,9 @@ function Shell() {
         </Pane>
         <Pane name="trash">
           <TrashScreen />
+        </Pane>
+        <Pane name="unsent">
+          <UnsentScreen />
         </Pane>
         <Pane name="connections">
           <ConnectionsScreen />

@@ -5,6 +5,7 @@ import { payload } from './fail'
 
 const backup = 'c_k3v7m2q9ab4x'
 const webServer = 'c_a6n3g5z2wq7t'
+const bucket = 'c_h8d3k6v9n2qs'
 
 const wanted = (more: Partial<NewVolume> = {}): NewVolume => ({
   connection: backup,
@@ -39,7 +40,7 @@ test('what the real engine refuses is refused here too, with the field that is w
     )
   await client.createVolume(wanted({ name: 'Photos', path: 'photos' }))
   expect(await refusal({ connection: 'c_unknown' })).toMatchObject({ code: 'not_found' })
-  expect(await refusal({ read_only: false })).toMatchObject({ code: 'cannot_write' })
+  expect(await refusal({ connection: bucket, read_only: false })).toMatchObject({ code: 'cannot_write', details: { field: 'read_only' } })
   expect(await refusal({ connection: 'local' })).toMatchObject({ code: 'bad_request', message: 'These files are on this computer already.', details: { field: 'connection' } })
   expect(await refusal({ connection: 'c_j5v8w2n4t6yk' })).toMatchObject({ code: 'bad_request', details: { field: 'connection' } })
   expect(await refusal({ name: 'photos' })).toMatchObject({ code: 'exists', details: { field: 'name' } })
@@ -93,4 +94,20 @@ test('a connection keeps its volumes until they are off, and then takes them alo
   await client.unmountVolume(id, false)
   await client.deleteConnection(backup)
   expect(await client.volumes()).toEqual([])
+})
+
+test('nothing else is done at the place of a file that was not sent, above it or below it', async () => {
+  const { fake, client } = await open()
+  const { id } = fake.changes.add(backup, 'photos/may/new.jpg', { state: 'failed', reason: payload('remote_denied', 'you may not write there') })
+  const at = (path: string, connection = backup) => ({ connection, path })
+  const inTheWay = { code: 'in_use', details: { changes: [id] } }
+  await expect(client.createTransfer({ operation: 'delete', sources: [at('photos')] })).rejects.toMatchObject(inTheWay)
+  await expect(client.createTransfer({ operation: 'copy', sources: [at('photos')], target: at('', bucket) })).rejects.toMatchObject(inTheWay)
+  await expect(client.createTransfer({ operation: 'copy', sources: [at('home/user/Documents', 'local')], target: at(''), name: 'photos' })).rejects.toMatchObject(inTheWay)
+  await expect(client.createFolder(backup, { path: 'photos/may/new.jpg' })).rejects.toMatchObject(inTheWay)
+  // The folder of the file can be missing at the server, so everybody may make that.
+  expect(await client.createFolder(backup, { path: 'photos/may' })).toMatchObject({ kind: 'folder' })
+  expect(await client.createTransfer({ operation: 'delete', sources: [at('daily')] })).toMatchObject({ operation: 'delete' })
+  fake.changes.edit(id, { state: 'deleted' })
+  expect(await client.createTransfer({ operation: 'delete', sources: [at('photos')] })).toMatchObject({ operation: 'delete' })
 })

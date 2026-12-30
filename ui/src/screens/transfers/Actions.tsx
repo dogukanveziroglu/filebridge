@@ -26,6 +26,8 @@ const patience = 3_000
 
 const oldVersionsTip = 'The files that were replaced went to the trash. What is still there can be put back one by one, or deleted for good.'
 
+const deletedTip = (n: number) => `Everything that programs have deleted in this folder within the hour: ${plural(n, 'thing')}`
+
 /**
  * What the user can do with a transfer in its present state. In the list, `compact` leaves only
  * the icons where it can, and `describedBy` is the id of the name of the transfer.
@@ -55,6 +57,8 @@ export function Actions({
   const isLate = useIsLate(transfer)
   const narrow = useMediaQuery('(max-width: 719px)')
   const isTooLate = isBeingFinished(transfer)
+  // Programs have asked for it one by one, and their answers were given long ago.
+  const isOfPrograms = operation === 'volume'
   // The transfer can end while the question is open, or get so far that nothing goes back, and then there is nothing to
   // cancel. The question must not come back by itself either, when failed files are tried again.
   if (asking !== null && ((asking === 'remove') !== ended || (asking === 'cancel' && isTooLate))) setAsking(null)
@@ -95,10 +99,13 @@ export function Actions({
     const show = await listWithFailed(store.client, id, only).catch(() => undefined)
     if (isHere()) navigate('trash', { connection: only, show })
   }
+  const goOn = async () => {
+    if (!isOfPrograms) await store.resumeTransfer(id) // what programs do goes on by itself
+  }
   const review = async () => {
     const found = await openQuestion(store.client, transfer, seen)
     setQuestion(found)
-    if (found === null) await store.resumeTransfer(id)
+    if (found === null) await goOn()
   }
 
   const button = (name: ActionName, icon: IconName, label: string, onClick: () => void, tip?: string) => {
@@ -119,8 +126,9 @@ export function Actions({
       {needsUser(transfer) &&
         (reason?.code === 'trust_required'
           ? button('solve', 'key', 'Review the server key', () => run('solve', review))
-          : button('solve', 'refresh', 'Try again', () => run('solve', () => store.resumeTransfer(id))))}
+          : !isOfPrograms && button('solve', 'refresh', 'Try again', () => run('solve', goOn)))}
       {failed > 0 &&
+        !isOfPrograms &&
         state !== 'cancelled' &&
         (!compact || ended) &&
         (operation === 'erase' || isLate
@@ -128,10 +136,15 @@ export function Actions({
           : button('retry', 'refresh', `Retry the ${failed === 1 ? 'one' : formatCount(failed)} that failed`, () =>
               run('retry', () => store.retryTransfer(id)),
             ))}
-      {/* A copy cannot be undone as a whole: the old files would come back beside the new ones. */}
-      {ended && files.replaced > 0 && button('open', 'right', 'Old versions', () => navigate('trash', oldVersionsOf(transfer)), oldVersionsTip)}
-      {ended && inTrash > 0 && !isTooEarly(transfer) && button('restore', 'putBack', transfer.originals === null ? 'Put back' : 'Put the originals back', () => run('restore', putBack))}
+      {/* A copy cannot be undone as a whole: the old files would come back beside the new ones. One file of programs can wait for
+          days, and until then their work has not ended. */}
+      {(ended || isOfPrograms) && files.replaced > 0 && button('open', 'right', 'Old versions', () => navigate('trash', oldVersionsOf(transfer)), oldVersionsTip)}
+      {(ended || isOfPrograms) &&
+        inTrash > 0 &&
+        !isTooEarly(transfer) &&
+        button('restore', 'putBack', transfer.originals === null ? 'Put back' : 'Put the originals back', () => run('restore', putBack), isOfPrograms ? deletedTip(inTrash) : undefined)}
       {!ended &&
+        !isOfPrograms &&
         (state === 'paused'
           ? button('resume', 'play', 'Resume', () => run('resume', () => store.resumeTransfer(id)))
           : button('pause', 'pause', 'Pause', () => run('pause', () => store.pauseTransfer(id)), pauseNote(transfer)))}
@@ -140,7 +153,7 @@ export function Actions({
             if (failed > 0 || needsALook(transfer)) setAsking('remove')
             else run('remove', remove)
           })
-        : !isTooLate && button('cancel', 'stop', 'Cancel', () => setAsking('cancel'))}
+        : !isTooLate && !isOfPrograms && button('cancel', 'stop', 'Cancel', () => setAsking('cancel'))}
 
       {asking === 'cancel' && (
         <ConfirmDialog
@@ -187,7 +200,7 @@ export function Actions({
             setSeen(question.id)
             setQuestion(null)
             // The engine tries again, and the transfer says what comes out of it.
-            store.resumeTransfer(id).catch(() => {})
+            goOn().catch(() => {})
           }}
         />
       )}

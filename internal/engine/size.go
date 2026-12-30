@@ -24,6 +24,8 @@ type objects interface {
 	CanBeFolder(ctx context.Context, at wire.Location) error
 	Conditions(connection, path string) *bool
 	HasFolder(ctx context.Context, at wire.Location) (bool, error)
+	MayWrite(at wire.Location) error
+	KnowsModes(at wire.Location) bool
 }
 
 // listsBuckets reports whether the root of a connection to an object store is the list of all buckets.

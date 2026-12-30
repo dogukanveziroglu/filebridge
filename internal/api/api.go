@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
@@ -114,6 +115,7 @@ type Config struct {
 	Backend     Backend
 	Transfers   Transfers
 	Volumes     Volumes
+	Changes     Changes
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -138,7 +140,7 @@ func New(cfg Config) http.Handler {
 		}
 		s.Screens.ServeHTTP(patient{w}, r)
 	})
-	for _, rt := range append(s.routes(), s.volumeRoutes()...) {
+	for _, rt := range slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes()) {
 		s.add(rt)
 	}
 	cfg.Transfers.Subscribe(
@@ -147,6 +149,9 @@ func New(cfg Config) http.Handler {
 	cfg.Volumes.Subscribe(
 		func(v wire.Volume) { s.events.add(v.ID, wire.EventVolume, s.volume(v)) },
 		func(id string) { s.events.add(id, wire.EventVolumeRemoved, wire.RemovedVolume{ID: id}) })
+	cfg.Changes.Subscribe(
+		func(c wire.Change) { s.events.add(c.ID, wire.EventChange, s.change(c)) },
+		func(id string) { s.events.add(id, wire.EventChangeRemoved, wire.RemovedChange{ID: id}) })
 	return s
 }
 
