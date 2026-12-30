@@ -1195,9 +1195,12 @@ name = sys.argv[1] + "/new"
 f = os.open(name, os.O_CREAT | os.O_WRONLY)
 os.write(f, b"x")
 os.utime(f, (1, 1234567890.5)); print(os.fstat(f).st_mtime)
-os.close(f); print(os.stat(name).st_mtime)
+os.close(f); print(os.stat(name).st_mtime)`)+"$M", "1234567890.5\n1234567890.5")
+	w.closed(t) // which the kernel says only after the program has its answer, and until then the next time goes through the open file too
+	s.want(python(`
+name = sys.argv[1] + "/new"
 os.utime(name, (1, 1000000000)); print(os.stat(name).st_mtime)
-print(os.stat(name).st_blocks)`)+"$M", "1234567890.5\n1234567890.5\n1000000000.0\n1") // without blocks, it would be a file that has only zeros
+print(os.stat(name).st_blocks)`)+"$M", "1000000000.0\n1") // without blocks, it would be a file that has only zeros
 	// The first time was set through the file that the program has open.
 	if n := w.count("time new"); n != 1 {
 		t.Errorf("the core was asked for another time %d times", n)

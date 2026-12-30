@@ -3,7 +3,7 @@
 #
 #	scripts/test.sh               all of them at the same time, for a computer with many cores
 #	scripts/test.sh queue rcl     only these; in the CI, every part has a computer of its own
-#	scripts/test.sh queue-2-of-4  the share of the second one of four computers; "programs" and "rcl-files" have shares too
+#	scripts/test.sh queue-2-of-6  the share of the second one of six computers; "programs" and "rcl-files" have shares too
 #
 # RACE= switches the race detector off, which makes SQLite many times slower. The logs go to $LOGS.
 #
@@ -68,6 +68,8 @@ TestEraseLostAnswerAtEveryPoint 33 TestEraseCrashAtEveryPoint 31 TestModel 51 Te
 TestPauseAndCancelMoves 16 TestManyInTheWay 13 TestMoveWithoutTheDatabase 13 TestReasonBetweenTwoTries 11
 TestUnmountBeforeTheRename 10 TestDamagedList 10 TestStopAtEveryPointOfTheSecondHalf 65 TestOriginalsModel 30 TestMoveAwayInTheWay 20
 TestStoreCrashAtEveryPoint 470 TestStoreCancelAtEveryPoint 165 TestStoreModel 75 TestVisitModel 23
+TestEraseBesideAFileThatIsGoneAtEveryPoint 177 TestSendModel 163 TestVolumeModel 84 TestManyDoubts 34 TestManySaves 21
+TestEraseVeryMany 18 TestSendCrash 15 TestProgramCrash 13
 
 internal/acceptance:
 TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16
@@ -129,12 +131,13 @@ all_shares() { # NAME NUMBER OF
 }
 
 # The tests of the queue do not run side by side by themselves. So each one is a process of its own, and as many
-# run at the same time as there are processors.
+# run at the same time as there are processors. The log says which ones took longest, for the list above.
 queue_tests() { # NUMBER OF
 	local results=$LOGS/queue-$1-of-$2 tests result=0
 	tests=$(share internal/queue "$1" "$2") && mkdir -p "$results" && cd internal/queue || return 1
 	echo "$tests" | xargs -P "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" -n 1 sh -c \
-		'$1 "$2" -test.v -test.count=1 -test.timeout=25m "-test.run=^$4\$" >"$3/$4.out" 2>&1' \
+		'begun=$(date +%s); $1 "$2" -test.v -test.count=1 -test.timeout=25m "-test.run=^$4\$" >"$3/$4.out" 2>&1; result=$?
+		echo "$4 $(($(date +%s) - begun))" >>"$3/seconds"; exit $result' \
 		sh "$wrapper" "$LOGS/queue.test" "$results" || result=1
 	cat "$results"/*.out
 	return $result
@@ -295,6 +298,7 @@ for i in "${!pids[@]}"; do
 	name=${names[$i]}
 	if wait "${pids[$i]}"; then
 		echo "ok    $name"
+		if [ -e "$LOGS/$name/seconds" ]; then echo "      the longest: $(sort -k2,2nr "$LOGS/$name/seconds" | head -6 | tr '\n' ' ')"; fi
 	else
 		failed=1
 		echo "FAIL  $name, see $LOGS/$name.out"

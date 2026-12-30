@@ -1273,3 +1273,23 @@
 - **Result** All 16 selected Go packages passed, including queue, volume, engine and commands. The UI built and passed type checks, lint and 1,844 tests. Browser tests with the engine passed for browsing, uploading, changing the connection and mounting a folder.
 - **Earlier layers** The integrated writable volume passed the 2,000 model runs again, 107 FUSE tests, 29 program tests and a full-disk test. The SMB restart error from an earlier branch did not recur in the focused repeats. Its original cause is unconfirmed.
 - **Files** `internal/volume/list.go`, `internal/engine/changes_test.go`, `internal/queue/trash.go` and the feature commits above.
+
+## 2026-12-30 17:45 — The tests on slow computers
+- **Found:** one of the four computers at GitHub that share the tests of the queue needed 27 of the 30 minutes that it has. The division did not know the newest long tests, so they began last.
+- **Done:** the long tests were measured, and six computers share them. The log of each names its longest tests, so the list can be kept right. They need 11 to 17 minutes now.
+- **Also:** `TestTimes` counted on the kernel to tell of a closed file at once. It waits for that now. With a front that hears of it late, the old one fails and the new one passes.
+- **Also:** the watcher of `TestVolumeKeepsRights` took the mode of an empty file, which is gone a moment later, for that of the private one with the same name. It looks at one open file now, first at its content and then at its mode. A program that is wrong is still found.
+- **Files:** `scripts/test.sh`, `.github/workflows/ci.yml`, `internal/volume/fusefront/write_linux_test.go`, `internal/acceptance/volumerights_test.go`
+
+## 2026-12-30 18:13 — The permissions of a folder into which something is on its way
+- **Found** at GitHub on a slow computer: `tar` ended with "Cannot change mode: Device or resource busy" in a mounted folder. It sets the permissions of a folder last, and by then the files in it are just being sent. So everybody could see that who unpacks something large.
+- **Corrected:** what goes into a folder or out of it is not in the way of its permissions any more, only what happens to the folder itself. Until everything has arrived, the owner keeps the right to write there: a folder that was made read-only refused what was still to come.
+- **Also corrected:** the window with the old versions of a file showed those of the old place after its connection was led elsewhere. It says so now, and saves nothing.
+- **Result:** each correction has a test that fails without it. The tests of the volumes, of the front with the real kernel and of programs in the queue pass.
+- **Files:** `internal/queue/{volumes,order}.go`, `internal/volume/{writing,writable,patience}.go`, `ui/src/screens/files/VersionsDialog.tsx`
+
+## 2026-12-30 18:25 — An upload into an object store that arrives late
+- **Found:** the answer to an upload is lost, and the store does it while the next try sends the file. Its last look said "the name exists already" about our own copy, so a move kept both, as "b.txt" and "b (2).txt".
+- **Corrected:** the last look asks whose file it is, as the answer "the name is taken" did already, and then the source is read once more to prove it.
+- **Result:** `TestUploadThatArrivesLate` goes through every moment, with and without conditions at the store and with a new start of the engine. Without the correction, six of them fail.
+- **Files:** `internal/rcl/transfer/upload.go`, `internal/rcl/transfer/meanwhile_store_test.go`
