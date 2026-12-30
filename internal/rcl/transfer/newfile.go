@@ -30,6 +30,9 @@ func (t *Files) NewFile(ctx context.Context, at wire.Location, content []byte) (
 			return err
 		}
 		defer leave()
+		if err := mayBeNew(b, at.Path); err != nil {
+			return err
+		}
 		if err = b.MakeEmpty(ctx, at.Path); errors.Is(err, os.ErrExist) {
 			return queue.ErrExists
 		}

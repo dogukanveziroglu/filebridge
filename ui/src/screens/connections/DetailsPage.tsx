@@ -9,6 +9,7 @@ import { isOnlyAWay } from '../../engine/jump'
 import { baseText, isBuilt } from '../../engine/lens'
 import type { Connection, ConnectionChange, ConnectionCopy, Field as ProviderField, Provider } from '../../engine/types'
 import { isElsewhere } from '../../lib/focus'
+import { folderText } from '../../lib/paths'
 import { sentence, visibleText } from '../../lib/text'
 import { outsideText, readField } from '../files/place'
 import { type Agreed, type Filled, filledFrom, type Given, questionIn, saveChange, saveCopy } from './change'
@@ -315,8 +316,8 @@ export function DetailsPage({ connection, onDone, onChanged, onAsked, onCopied, 
             <TextField
               label="Folder for downloads"
               hint="A folder of this computer. Files shows it on the other side when you open this connection."
-              placeholder={local.home === undefined ? undefined : `/${local.home}/Downloads`}
-              value={valueOf('download_to')}
+              placeholder={local.home === undefined ? undefined : folderText(`/${local.home}/Downloads`)}
+              value={folderText(valueOf('download_to'))}
               error={problems['download_to']}
               onChange={enter('download_to')}
             />
@@ -383,12 +384,12 @@ export function changesOf(
 ): ConnectionChange | null {
   const start = folder === undefined ? undefined : readField(folder, root ?? connection.root)
   if (start === null) return null
-  const downloadTo = home === undefined ? typedFolder : typedFolder?.replace(/^~(?=\/|$)/, `/${home}`)
+  const downloadTo = home === undefined ? typedFolder : typedFolder?.replace(/^~(?=\/|$)/, folderText(`/${home}`))
   const change: ConnectionChange = {
     ...(label !== undefined && label !== connection.label && { label }),
     ...(note !== undefined && note !== connection.note && { note }),
     ...(start !== undefined && start !== connection.start && { start }),
-    ...(downloadTo !== undefined && downloadTo !== connection.download_to && { download_to: downloadTo }),
+    ...(downloadTo !== undefined && downloadTo !== folderText(connection.download_to) && { download_to: downloadTo }),
     ...(root !== undefined && root !== connection.root && { root }),
   }
   return groups === undefined || isSame(groups, connection.groups) ? change : { ...change, groups: [...groups] }

@@ -289,12 +289,10 @@ func TestDependents(t *testing.T) {
 	wantCode(t, err, wire.CodeStoreLocked)
 	_, err = s.Before("c_inner")
 	wantCode(t, err, wire.CodeStoreLocked)
-	if s.hasLocal { // which needs no store
-		before, err := s.Before(wire.LocalID)
-		behind, err2 := s.Dependents(wire.LocalID)
-		if err := errors.Join(err, err2); err != nil || len(before)+len(behind) > 0 {
-			t.Errorf("this computer: %q before and %q behind it, %v", before, behind, err)
-		}
+	before, err := s.Before(wire.LocalID) // which needs no store
+	behind, err2 := s.Dependents(wire.LocalID)
+	if err := errors.Join(err, err2); err != nil || len(before)+len(behind) > 0 {
+		t.Errorf("this computer: %q before and %q behind it, %v", before, behind, err)
 	}
 }
 

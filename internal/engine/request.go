@@ -33,6 +33,18 @@ func checkFolder(field, path string) error {
 	return nil
 }
 
+// checkDrive refuses a place of this computer that is on no drive, if it has drives. The list of them can be read and be a source.
+func (c *realCore) checkDrive(field string, at wire.Location, isSource bool) error {
+	place, err := c.runtime.OnDrive(at)
+	if err == nil && place.IsList() && !isSource {
+		err = errBesideDrives()
+	}
+	if e, ok := errors.AsType[*wire.Error](err); ok {
+		return e.WithField(field)
+	}
+	return err
+}
+
 // checkFiles refuses a connection that only leads to others.
 func checkFiles(field string, c wire.Connection) error {
 	if err, ok := errors.AsType[*wire.Error](connection.HasFiles(c.Label, c.Type)); ok {
@@ -100,6 +112,8 @@ func (c *realCore) mayMove(ctx context.Context, n wire.NewTransfer) error {
 		switch {
 		case source.Path == "":
 			return refuse("sources", "a whole connection cannot be moved or deleted; choose what is in it")
+		case isDrive(c.runtime, source.Location):
+			return refuse("sources", "%q is a drive, which cannot be moved or deleted", source.Path)
 		case c.isShare(ctx, source.Location):
 			return refuse("sources", "%q is a share, which cannot be moved or deleted", source.Path)
 		case n.Operation == wire.OperationDelete && isInTrash(source.Path):

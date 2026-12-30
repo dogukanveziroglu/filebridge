@@ -79,9 +79,11 @@ export function fieldText(path: string, root: string): string {
 /**
  * The path that somebody has typed, or null if it is outside of the root. Only slashes at the
  * end are taken away; whether the rest is a good path is for the engine to say.
+ *
+ * On Windows, this computer has no root, but drives. Other programs there write a path as `C:\Users`.
  */
 export function readField(text: string, root: string): string | null {
-  const path = text.replace(/\/+$/, '')
+  const path = (root === '' && /^[a-z]:\\/i.test(text) ? text.replaceAll('\\', '/') : text).replace(/\/+$/, '')
   if (!path.startsWith('/')) return path
   const start = base(root)
   if (start === null || !path.startsWith(`${start}/`)) return path === start ? '' : null

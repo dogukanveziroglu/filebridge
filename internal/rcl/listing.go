@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -140,6 +142,7 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	var before os.FileInfo
 	if isLocal {
 		before, _ = os.Stat(pathOnDisk(disk, dir))
+		_ = os.SameFile(before, before) // Windows looks up the number of the folder only now, and later another one can have the path
 	}
 	var count listCount
 	add := func(entries fs.DirEntries) error {
@@ -387,6 +390,9 @@ func lookUp(ctx context.Context, f fs.Fs, path string) (wire.Entry, error) {
 // special file, has no more than a name.
 func find(ctx context.Context, f fs.Fs, path string) (entry wire.Entry, isDead bool, err error) {
 	if path == "" {
+		if disk, ok := f.(*local.Fs); ok { // of which there can be several in one connection, see OnDrive
+			return wire.Entry{}, false, wire.Errorf(wire.CodeRemoteError, "%q was not found; perhaps its disk is not connected", filepath.ToSlash(ourNames.Usual(disk.Root())))
+		}
 		return wire.Entry{}, false, wire.Errorf(wire.CodeRemoteError, "the root folder of the connection was not found")
 	}
 	parent, name := "", path
@@ -479,8 +485,8 @@ func isFile(ctx context.Context, f fs.Fs, path string) (bool, error) {
 // shown is a path as people write it. Those in the API have no slash in front, also if they begin at the
 // root of this computer.
 func shown(f fs.Fs, path string) string {
-	if disk, ok := f.(*local.Fs); ok && disk.Root() == "/" {
-		return "/" + path
+	if disk, ok := f.(*local.Fs); ok {
+		return shownOnDisk(disk.Root(), path)
 	}
 	return path
 }

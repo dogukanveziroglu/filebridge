@@ -161,7 +161,12 @@ func TestUpdateRefusesDetails(t *testing.T) {
 	if _, err := s.Update(t.Context(), "c_way", longest); err != nil {
 		t.Error(err)
 	}
-	s.hasLocal = false
+	s.hasDrives = true
+	for folder, want := range map[string]string{`c:\Users\me\Downloads\`: "/C:/Users/me/Downloads", "/D:/": "/D:", "": ""} {
+		if c, err := s.Update(t.Context(), "c_1", wire.ConnectionChange{DownloadTo: new(folder)}); err != nil || c.DownloadTo != want {
+			t.Errorf("a download into %q: got %q, %v; want %q", folder, c.DownloadTo, err, want)
+		}
+	}
 	_, err = s.Update(t.Context(), "c_1", wire.ConnectionChange{DownloadTo: new("/a")})
 	wantCode(t, err, wire.CodeBadRequest)
 }

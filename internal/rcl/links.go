@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/cloudsoda/go-smb2"
@@ -28,7 +29,7 @@ func (b *Backend) IsLink(ctx context.Context, path, child string) (isLink bool, 
 	switch f := b.Fs.(type) {
 	case *local.Fs:
 		if info, err = os.Lstat(pathOnDisk(f, name)); err == nil {
-			isLink = info.Mode()&os.ModeSymlink != 0
+			isLink = isLinkOnDisk(pathOnDisk(f, name), info.Mode())
 		}
 	case *sftp.Fs:
 		info, isLink, err = b.lookOnSFTP(ctx, path)
@@ -70,6 +71,9 @@ func (b *Backend) IsLink(ctx context.Context, path, child string) (isLink bool, 
 	}
 	return isLink, err
 }
+
+// isLinkOnDisk reports whether something on this computer leads to another place, see names.IsLink.
+func isLinkOnDisk(name string, mode os.FileMode) bool { return ourNames.IsLink(name, mode) }
 
 // holdsOthers reports whether an SMB server has noted what is in a folder, such as child, for another folder. Samba 4.17 to 4.19 say of a
 // link to a folder that it is itself, but not of what is in there. If the link is further above, both are in the same other folder.

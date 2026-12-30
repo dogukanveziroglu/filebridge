@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -87,7 +86,8 @@ func emptyRoot(f fs.Fs) string {
 // line in the log: symbolic links, and special files such as pipes. With some of its options
 // it shows the links that it can follow, or all of them as files with a name of their own.
 func leftOutByLocal(f *local.Fs, dir string, shown []wire.Entry) ([]wire.Entry, error) {
-	names, err := os.ReadDir(pathOnDisk(f, dir))
+	folder := pathOnDisk(f, dir)
+	names, err := os.ReadDir(folder)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +98,7 @@ func leftOutByLocal(f *local.Fs, dir string, shown []wire.Entry) ([]wire.Entry, 
 		switch mode := e.Type(); {
 		case mode.IsRegular(), mode.IsDir():
 			continue
-		case mode&os.ModeSymlink != 0:
+		case isLinkOnDisk(filepath.Join(folder, e.Name()), mode):
 			kind = wire.Link
 		}
 		name := encoding.ToStandardName(e.Name())
@@ -124,7 +124,7 @@ func hiddenByLocal(f fs.Fs, path string) error {
 	}
 	name := pathOnDisk(disk, path)
 	_, err := os.Lstat(name)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG) { // too long to exist
+	if errors.Is(err, os.ErrNotExist) || isTooLong(err) { // too long to exist
 		return nil
 	}
 	if err != nil {

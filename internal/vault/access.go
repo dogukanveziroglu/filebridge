@@ -25,11 +25,22 @@ type accessLine struct {
 	isForNew bool
 }
 
+// ofFolder returns the list of a folder as that of everything in it, also of what comes later. Only the line that gives a new thing to whoever makes
+// it does not count there.
+func (l accessList) ofFolder() accessList {
+	l.lines = slices.Clone(l.lines)
+	for i, line := range l.lines {
+		l.lines[i].isForNew = line.isForNew && line.who == sidMaker
+	}
+	return l
+}
+
 // Both can read everything on the computer in any case, as root can elsewhere.
 const (
 	sidSystem         = "S-1-5-18"
 	sidAdministrators = "S-1-5-32-544"
 	sidOwner          = "S-1-3-4" // whoever is the owner
+	sidMaker          = "S-1-3-0" // whoever makes something in a folder, only in lines for new things
 )
 
 // harmless are the rights to see that a file is there, how large it is and who may use it.

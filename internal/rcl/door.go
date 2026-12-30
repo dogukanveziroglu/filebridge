@@ -376,7 +376,7 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 	switch {
 	case errors.Is(err, os.ErrNotExist) && strings.HasSuffix(name, fs.LinkSuffix) && isOn(f, "TranslateSymlinks"):
 		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q stands for a link, which can only be read and copied while the option links of the connection is on", shown(f, path))
-	case errors.Is(err, syscall.ENAMETOOLONG): // nothing new can get that name either, and a volume has to say so
+	case isTooLong(err): // nothing new can get that name either, and a volume has to say so
 		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist: %w", shown(f, path), syscall.ENAMETOOLONG)
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist", shown(f, path))
@@ -390,7 +390,7 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 		entry.Kind, entry.Size = wire.File, &size
 	case mode.IsDir():
 		entry.Kind = wire.Folder
-	case mode&os.ModeSymlink != 0:
+	case isLinkOnDisk(pathOnDisk(f, path), mode):
 		entry.Kind = wire.Link
 		return entry, nil
 	default:
@@ -403,6 +403,15 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 		entry.Mode = shownMode(info.Mode())
 	}
 	return entry, nil
+}
+
+// isTooLong reports whether nothing on this computer can have a name, because that is too long. Windows says ERROR_INVALID_NAME or
+// ERROR_FILENAME_EXCED_RANGE then, for which Go has no names there.
+func isTooLong(err error) bool {
+	if runtime.GOOS == "windows" {
+		return errors.Is(err, syscall.Errno(123)) || errors.Is(err, syscall.Errno(206))
+	}
+	return errors.Is(err, syscall.ENAMETOOLONG)
 }
 
 // ListsLinks reports whether listings show a symbolic link as a link, and not as what it leads to. Only

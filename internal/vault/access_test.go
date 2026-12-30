@@ -57,3 +57,17 @@ func TestAccessList(t *testing.T) {
 		}
 	}
 }
+
+// What is made in a folder later gets the lines that only count for that. A folder with one for others is as open as one that they can read now.
+func TestAccessListOfAFolder(t *testing.T) {
+	forNew := func(who string) accessLine { return accessLine{who: who, mask: full, isForNew: true} }
+	for who, want := range map[string]bool{everyone: true, somebody: true, me: false, sidSystem: false, sidMaker: false} {
+		list := accessList{owner: me, lines: []accessLine{{who: me, mask: full}, forNew(who)}}
+		if others := list.ofFolder().others(me); (len(others) > 0) != want {
+			t.Errorf("%s: %q", who, others)
+		}
+		if others := list.others(me); len(others) > 0 {
+			t.Errorf("%s, for the folder itself: %q", who, others)
+		}
+	}
+}

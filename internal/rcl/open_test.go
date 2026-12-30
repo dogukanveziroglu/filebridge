@@ -786,7 +786,7 @@ func TestLocalRoots(t *testing.T) {
 	if len(l.Entries) != 1 || l.Entries[0].Name != "in-home" {
 		t.Errorf("entries = %+v", l.Entries)
 	}
-	if _, err := r.List(t.Context(), wire.LocalID, filepath.ToSlash(home)[1:]); err != nil {
+	if _, err := r.List(t.Context(), wire.LocalID, strings.TrimPrefix(filepath.ToSlash(home), "/")); err != nil {
 		t.Errorf("built-in connection: %v", err)
 	}
 }

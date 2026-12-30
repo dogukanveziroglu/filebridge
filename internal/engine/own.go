@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -625,11 +626,27 @@ func (o *ownFiles) named(ctx context.Context, connection string, paths []string,
 			return nil
 		}
 	}
-	return o.runtime.Use(ctx, []string{connection}, func(ctx context.Context, b []*rcl.Backend) error {
+	places := make([]rcl.Place, len(paths))
+	ids := make([]string, len(paths)) // the same one for all, except on Windows
+	for i, path := range paths {
+		var err error
+		if places[i], err = o.runtime.OnDrive(wire.Location{Connection: connection, Path: path}); err != nil {
+			return err
+		}
+		if places[i].IsList() {
+			if len(paths) == 1 {
+				return nil // no disk has that, so nothing of the engine is there
+			}
+			return errBesideDrives()
+		}
+		ids[i] = places[i].Connection
+	}
+	open := slices.Compact(slices.Sorted(slices.Values(ids)))
+	return o.runtime.Use(ctx, open, func(ctx context.Context, b []*rcl.Backend) error {
 		names := make([]string, len(paths))
-		for i, path := range paths {
+		for i, place := range places {
 			var err error
-			if names[i], err = b[0].OnDisk(path); err != nil {
+			if names[i], err = b[slices.Index(open, ids[i])].OnDisk(place.Path); err != nil {
 				return err
 			}
 		}
@@ -686,6 +703,16 @@ func (p place) is(here fs.FileInfo) bool {
 		(here.IsDir() || here.Size() == p.first.Size() && here.ModTime().Equal(p.first.ModTime()))
 }
 
+// close is for the end of the engine. On Windows, nobody can delete or rename a folder that is open.
+func (o *ownFiles) close() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, folder := range o.held {
+		_ = folder.Close()
+	}
+	o.held = nil
+}
+
 // look finds the places. It also remembers those that it sees for the first time, such as a key file
 // that appears later.
 func (o *ownFiles) look() (*places, error) {
@@ -707,7 +734,7 @@ func (o *ownFiles) look() (*places, error) {
 			p.gone = filepath.Join(here, rest)
 		}
 		now.own = append(now.own, p)
-		now.ways = append(now.ways, way{path, fmt.Sprintf("%q, which belongs to the engine of filebridge itself", path)})
+		now.ways = append(now.ways, way{path, fmt.Sprintf("%q, which belongs to the engine of filebridge itself", asWritten(path))})
 	}
 	return now, nil
 }
@@ -727,6 +754,7 @@ func (o *ownFiles) remember(path string, now fs.FileInfo) (first fs.FileInfo) {
 			}
 		}
 	}
+	_ = os.SameFile(now, now) // Windows looks up the number of a file only now, and later another one can have the path
 	o.first[path] = now
 	return now
 }
@@ -754,7 +782,7 @@ func (p *places) needs(here fs.FileInfo) string {
 		}
 	}
 	if i := slices.IndexFunc(p.own, func(one place) bool { return one.is(here) }); i >= 0 {
-		return fmt.Sprintf("what was at %q and belongs to the engine of filebridge itself", p.own[i].path)
+		return fmt.Sprintf("what was at %q and belongs to the engine of filebridge itself", asWritten(p.own[i].path))
 	}
 	return ""
 }
@@ -778,7 +806,7 @@ func (p *places) mayUse(name string) error {
 		}
 	}
 	if own != "" {
-		return wire.Errorf(wire.CodeBadRequest, "%q belongs to the engine of filebridge itself; nothing is copied, moved or deleted there", own)
+		return wire.Errorf(wire.CodeBadRequest, "%q belongs to the engine of filebridge itself; nothing is copied, moved or deleted there", asWritten(own))
 	}
 	return nil
 }
@@ -805,7 +833,7 @@ func meansWhatItSays(name string) error {
 			}
 		}
 	}
-	return wire.Errorf(wire.CodeBadRequest, "%q leads to another place than it says; nothing is copied, moved or deleted there", name)
+	return wire.Errorf(wire.CodeBadRequest, "%q leads to another place than it says; nothing is copied, moved or deleted there", asWritten(name))
 }
 
 // mayLeave refuses what mayUse refuses, and everything that is needed to find a place of the engine or
@@ -822,7 +850,7 @@ func (p *places) mayLeave(name string) error {
 		return err
 	}
 	if lost := p.needs(info); lost != "" {
-		return wire.Errorf(wire.CodeBadRequest, "%q cannot be moved or deleted: it is, or leads to, %s", name, lost)
+		return wire.Errorf(wire.CodeBadRequest, "%q cannot be moved or deleted: it is, or leads to, %s", asWritten(name), lost)
 	}
 	if info.IsDir() { // a link is moved as a link
 		// A volume would go along, into the trash and to whoever empties that.
@@ -859,10 +887,10 @@ func (p *places) mayErase(ctx context.Context, name string) error {
 		case errors.Is(err, fs.ErrPermission) && isOfOthers(closed):
 			return nil // an erase cannot look into it either, so it leaves what is in there
 		case err != nil:
-			return wire.Errorf(wire.CodeBadRequest, "%q cannot be deleted, because nobody can say whether something that filebridge needs is in it: %w", name, err)
+			return wire.Errorf(wire.CodeBadRequest, "%q cannot be deleted, because nobody can say whether something that filebridge needs is in it: %w", asWritten(name), err)
 		}
 		if lost := p.needs(here); lost != "" {
-			return wire.Errorf(wire.CodeBadRequest, "%q cannot be deleted: %q in it is, or leads to, %s", name, path, lost)
+			return wire.Errorf(wire.CodeBadRequest, "%q cannot be deleted: %q in it is, or leads to, %s", asWritten(name), asWritten(path), lost)
 		}
 		return nil
 	})
@@ -892,27 +920,40 @@ func follow(path string, pass func(fs.FileInfo)) (here, rest string) {
 			break
 		}
 		pass(info)
-		if info.Mode()&fs.ModeSymlink == 0 {
+		target, err := "", error(nil)
+		switch mode := info.Mode(); {
+		case mode&fs.ModeSymlink != 0:
+			target, err = os.Readlink(next)
+		case mode&fs.ModeIrregular != 0: // on Windows, this can be a junction, which leads to another folder as a link does
+			target, _ = os.Readlink(next)
+		}
+		if err == nil && target == "" {
 			here = next
 			continue
 		}
-		target, err := os.Readlink(next)
 		if links++; err != nil || links > mostLinks {
 			break
 		}
 		root, way := begin(target)
-		if filepath.IsAbs(target) {
+		switch {
+		case filepath.IsAbs(target):
 			here = root
+		case os.IsPathSeparator(target[0]): // on Windows, a link can say \Data for a folder on its own drive, and that is not absolute
+			here = filepath.VolumeName(here) + string(filepath.Separator)
 		}
 		names = append(append([]string{""}, way...), names[1:]...) // the loop takes the first one away
 	}
 	return here, filepath.Join(names...)
 }
 
+// asWritten is a full path of this computer as people write it, in a text of the engine.
+func asWritten(path string) string { return filepath.ToSlash(names.Usual(path)) }
+
 // isWithin reports whether a path is a folder or something in it. Both must be without links. It is
 // about folders that are gone, so nobody can say whether their disk ignores case.
 func isWithin(path, folder string) bool {
 	const separator = string(filepath.Separator)
+	path, folder = names.Usual(path), names.Usual(folder)
 	path, folder = strings.TrimSuffix(path, separator)+separator, strings.TrimSuffix(folder, separator)+separator
 	return len(path) >= len(folder) && strings.EqualFold(path[:len(folder)], folder)
 }

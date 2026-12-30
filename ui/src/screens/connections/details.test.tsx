@@ -10,6 +10,7 @@ import type { FakeEngine } from '../../fake/engine'
 import { daysAgo } from '../../fake/tree'
 import { hold, signedIn } from '../../test/engine'
 import { ConnectionsScreen } from '.'
+import { changesOf } from './DetailsPage'
 
 // Names, notes, groups, folders and duplicates of saved connections, and the list with its search and its orders.
 
@@ -471,4 +472,12 @@ test('a connection opens at its first folder, with its folder for downloads on t
   // Without such a folder, the other side stays where it was.
   await user.click(button('Open Print shop in Files'))
   expect(address()).toEqual({ right: 'c_p2f6s3u7k4vb:orders' })
+})
+
+test('on Windows, the folder for downloads begins with a drive, as everywhere else there', () => {
+  const nas = { ...named('Backup server'), download_to: '/C:/Users/me/Downloads' }
+  const home = 'C:/Users/me'
+  expect(changesOf(nas, { download_to: 'C:/Users/me/Downloads' }, home)).toEqual({}) // as the form shows it
+  expect(changesOf(nas, { download_to: '~/In' }, home)).toEqual({ download_to: 'C:/Users/me/In' })
+  expect(changesOf(nas, { download_to: 'D:\\In' }, home)).toEqual({ download_to: 'D:\\In' }) // the engine writes it in its way
 })

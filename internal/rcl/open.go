@@ -331,7 +331,13 @@ func (r *Runtime) close(b *backend) {
 // remote returns the rclone form of a connection.
 func (r *Runtime) remote(id string) (string, error) {
 	if id == wire.LocalID {
+		if r.drives != nil {
+			return "", wire.Errorf(wire.CodeInternal, "nobody has said on which drive of this computer that is") // see OnDrive
+		}
 		return "/", nil
+	}
+	if root, ok := r.rootOfDrive(id); ok {
+		return root, nil
 	}
 	if r.isSpool(id) {
 		return r.spool, nil
@@ -354,8 +360,12 @@ func (r *Runtime) remote(id string) (string, error) {
 
 // rootOf returns the root of a connection as it is at the server.
 func rootOf(c store.Connection) (string, error) {
-	if c.Type != "local" || filepath.IsAbs(c.Root) {
-		return c.Root, nil
+	root := c.Root
+	if drive := filepath.VolumeName(root); c.Type == "local" && drive != "" && drive == root {
+		root += string(filepath.Separator) // D: alone would be the folder in which that drive was left
+	}
+	if c.Type != "local" || filepath.IsAbs(root) {
+		return root, nil
 	}
 	// rclone would start in the folder the engine happens to run in. Start in the
 	// home folder instead, as SFTP does.
@@ -363,7 +373,7 @@ func rootOf(c store.Connection) (string, error) {
 	if err != nil {
 		return "", wire.Errorf(wire.CodeInternal, "cannot find the home folder: %w", err)
 	}
-	return filepath.Join(home, c.Root), nil
+	return filepath.Join(home, root), nil
 }
 
 // rootBelow returns the root of a connection as rclone writes it in a path. Nobody turns it later for a connection that rclone opens below
@@ -385,7 +395,7 @@ func rootBelow(c store.Connection) (string, error) {
 
 // IsLocal reports whether a connection leads to a disk of this computer. It opens nothing.
 func (r *Runtime) IsLocal(id string) bool {
-	if id == wire.LocalID || r.isSpool(id) {
+	if _, isDrive := r.rootOfDrive(id); isDrive || id == wire.LocalID || r.isSpool(id) {
 		return true
 	}
 	c, err := r.store.Connection(id)

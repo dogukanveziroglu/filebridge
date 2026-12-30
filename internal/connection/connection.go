@@ -10,7 +10,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -106,12 +106,11 @@ type Service struct {
 	runtime Runtime
 	catalog Catalog
 	queue   Queue
-	// hasLocal says whether the built-in connection exists. On Windows it does not
-	// yet, because there is no single root folder.
-	hasLocal bool
-	readKey  func(path string) ([]byte, error) // of an SSH key; tests replace it
-	drafts   drafts
-	key      [32]byte // see where
+	// hasDrives says that the built-in connection begins with a list of drives, as on Windows, and not with one root folder.
+	hasDrives bool
+	readKey   func(path string) ([]byte, error) // of an SSH key; tests replace it
+	drafts    drafts
+	key       [32]byte // see where
 	// saving is held while a connection is added, changed or deleted, so that none is saved whose way is just being deleted.
 	saving sync.Mutex
 }
@@ -119,7 +118,7 @@ type Service struct {
 // New returns a Service.
 func New(s store.Store, r Runtime, c Catalog, q Queue) *Service {
 	service := &Service{
-		Names: sameNames{}, store: s, runtime: r, catalog: c, queue: q, hasLocal: runtime.GOOS != "windows",
+		Names: sameNames{}, store: s, runtime: r, catalog: c, queue: q, hasDrives: names.HasDrives,
 		drafts: drafts{limits: defaultDraftLimits, byID: make(map[string]*draft)},
 	}
 	service.readKey = service.readKeyFile
@@ -134,9 +133,7 @@ func (s *Service) List() ([]wire.Connection, error) {
 		return nil, err
 	}
 	list := make([]wire.Connection, 0, len(stored)+1)
-	if s.hasLocal {
-		list = append(list, local())
-	}
+	list = append(list, s.local())
 	for _, c := range stored {
 		list = append(list, s.view(c))
 	}
@@ -148,8 +145,8 @@ func (s *Service) List() ([]wire.Connection, error) {
 
 // Get returns one connection.
 func (s *Service) Get(id string) (wire.Connection, error) {
-	if s.isLocal(id) {
-		return s.withUsers(local()), nil
+	if isLocal(id) {
+		return s.withUsers(s.local()), nil
 	}
 	c, err := s.store.Connection(id)
 	if err != nil {
@@ -365,7 +362,7 @@ func saysWho(typ, name string) bool {
 // lead, or that an unfinished transfer uses. Without the connection, nobody could delete a half-copied file
 // at the server any more, or put back what is in the trash there, so only force leaves them behind.
 func (s *Service) Delete(id string, force bool) error {
-	if s.isLocal(id) {
+	if isLocal(id) {
 		return wire.Errorf(wire.CodeBadRequest, "the built-in connection cannot be deleted")
 	}
 	// A transfer can also name a connection that is gone. That is not_found, not in_use.
@@ -449,7 +446,7 @@ func (s *Service) Check(ctx context.Context, id string) (wire.Check, error) {
 // the backend.
 func (s *Service) Files(ctx context.Context, id, path string) (wire.Listing, error) {
 	// Only ids of existing connections may reach rclone.
-	if !s.isLocal(id) {
+	if !isLocal(id) {
 		c, err := s.store.Connection(id)
 		if err == nil {
 			err = HasFiles(c.Label, c.Type)
@@ -472,21 +469,26 @@ func (s *Service) Trust(ctx context.Context, challengeID, decision string) error
 	}
 }
 
-func (s *Service) isLocal(id string) bool { return s.hasLocal && id == wire.LocalID }
+func isLocal(id string) bool { return id == wire.LocalID }
 
 // local is the built-in connection to the user's own disk. It is not in the store. Its root is
-// not the home folder of the user, because other disks and shared folders are outside of it.
-func local() wire.Connection {
+// not the home folder of the user, because other disks and shared folders are outside of it. With
+// drives it has none, and a path as people write it is one of the connection.
+func (s *Service) local() wire.Connection {
+	root := "/"
+	if s.hasDrives {
+		root = ""
+	}
 	return wire.Connection{
 		ID:       wire.LocalID,
 		Label:    lens.LocalLabel,
 		Type:     "local",
-		Root:     "/",
+		Root:     root,
 		Options:  map[string]wire.OptionValue{},
 		Groups:   []string{},
 		BuiltIn:  true,
 		Can:      []string{},
-		Home:     homeFolder(),
+		Home:     s.homeFolder(),
 		BuildsOn: []wire.Reference{},
 		UsedBy:   []string{},
 		Servers:  []string{wire.LocalID},
@@ -494,13 +496,28 @@ func local() wire.Connection {
 }
 
 // homeFolder returns the home folder of the user, relative to the root of the built-in
-// connection. It is empty if the system does not say where that is.
-func homeFolder() string {
+// connection. It is empty if the system does not say where that is, or if it is on no disk of this
+// computer, as in some offices with Windows.
+func (s *Service) homeFolder() string {
 	folder, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(folder) {
 		return ""
 	}
-	return strings.TrimPrefix(filepath.Clean(folder), "/")
+	home, _ := inBuiltIn(filepath.Clean(folder), s.hasDrives)
+	return home
+}
+
+// inBuiltIn returns the path that a folder of this computer has in the built-in connection. ok is false if nothing says where it begins,
+// or if it is on no drive. With drives, there can be a slash in front of one, as in wire.Connection.DownloadTo.
+func inBuiltIn(folder string, hasDrives bool) (path string, ok bool) {
+	if !hasDrives {
+		return strings.CutPrefix(folder, "/")
+	}
+	drive, rest, ok := names.CutDrive(strings.TrimPrefix(strings.ReplaceAll(names.Usual(folder), `\`, "/"), "/"))
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSuffix(drive+"/"+rest, "/"), true
 }
 
 // view is c as clients may see it.

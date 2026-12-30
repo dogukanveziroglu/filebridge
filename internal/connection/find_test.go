@@ -46,7 +46,6 @@ func sftpAt(id, label, user, root string) store.Connection {
 }
 
 func TestAddress(t *testing.T) {
-	home := homeFolder()
 	jumping := sftpAt("c_gate", "Gate", "", "")
 	jumping.Type = onlyAWay
 	s, f := withSaved(t,
@@ -56,6 +55,7 @@ func TestAddress(t *testing.T) {
 		sftpAt("c_umlaut", "Bücher", "z", "/z"),
 	)
 	s.Names = upper{}
+	home := s.homeFolder()
 	for _, test := range []struct {
 		text    string
 		matches string // or the code of an error

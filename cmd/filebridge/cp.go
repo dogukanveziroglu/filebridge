@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dogukanveziroglu/filebridge/internal/client"
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -172,12 +173,19 @@ func (e notUTF8) Error() string {
 // means what the link leads to.
 func absolute(path string) (string, error) {
 	// The shell does this only for a ~ without quotes.
-	if path == "~" || strings.HasPrefix(path, "~/") {
+	if path == "~" || strings.HasPrefix(path, "~") && os.IsPathSeparator(path[1]) {
 		user, err := os.UserHomeDir()
 		if err != nil {
 			return "", err
 		}
 		path = user + path[1:]
+	}
+	if !filepath.IsAbs(path) && isRooted(path) {
+		full, err := filepath.Abs(path)
+		if err != nil {
+			return "", err
+		}
+		path = full + path[len(strings.TrimRight(path, `/\`)):] // with the slash at the end, which means something below
 	}
 	if !filepath.IsAbs(path) {
 		current, err := os.Getwd()
@@ -192,7 +200,7 @@ func absolute(path string) (string, error) {
 	// would only take the link out of the path, and the copy would go somewhere else.
 	names := strings.Split(path, "/")
 	for i, name := range slices.Backward(names) {
-		if name == ".." {
+		if name == ".." && !ourNames.HasDrives { // Windows only takes it out, as Clean does
 			real, err := filepath.EvalSymlinks(strings.Join(names[:i+1], "/"))
 			if err != nil {
 				return "", err
@@ -202,16 +210,22 @@ func absolute(path string) (string, error) {
 		}
 	}
 	path = filepath.Clean(path)
-	if info, err := os.Lstat(path); follow && err == nil && info.Mode()&os.ModeSymlink != 0 {
-		return filepath.EvalSymlinks(path)
+	if info, err := os.Lstat(path); follow && err == nil && ourNames.IsLink(path, info.Mode()) {
+		return ourNames.RealPath(path)
 	}
 	return path, nil
+}
+
+// isRooted reports whether a path that is not absolute begins somewhere else than in the current folder. On Windows, C:name is in the folder
+// in which the drive was left, and \name is on the current drive.
+func isRooted(path string) bool {
+	return filepath.VolumeName(path) != "" || path != "" && os.IsPathSeparator(path[0])
 }
 
 // printPlace is the opposite of parsePlace.
 func printPlace(at wire.Location) string {
 	if at.Connection == wire.LocalID {
-		return "/" + toDisk(at.Path)
+		return ourNames.OnThisComputer(toDisk(at.Path))
 	}
 	return at.Connection + ":" + at.Path
 }

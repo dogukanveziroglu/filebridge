@@ -1,11 +1,14 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package home
 
 import "os"
 
-// On Windows, access rules come from the parent folder, and the bits of a file mode do not
-// show them.
+// Nobody has looked at how this system says who can use a folder.
+
+func shut(dir string) error { return os.Chmod(dir, 0o700) }
+
+func isClosed(string) bool { return false }
 
 func checkOwner(path string) error {
 	_, err := os.Stat(path)

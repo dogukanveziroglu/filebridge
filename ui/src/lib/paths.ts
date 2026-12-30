@@ -2,3 +2,8 @@
 export function isWithin(folder: string, path: string): boolean {
   return folder === '' || path === folder || path.startsWith(`${folder}/`)
 }
+
+/** A folder of this computer as people write it. The engine writes a slash in front, also before a drive of Windows. */
+export function folderText(folder: string): string {
+  return /^\/[a-z]:(\/|$)/i.test(folder) ? folder.slice(1) : folder
+}

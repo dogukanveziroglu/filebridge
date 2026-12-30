@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -223,7 +224,7 @@ func (s *Service) Create(n wire.NewDrop) (wire.Drop, error) {
 	if err := s.MayUse(); err != nil {
 		return wire.Drop{}, err
 	}
-	if err := os.MkdirAll(s.Folder, 0o700); err != nil {
+	if err := home.MakeFolder(s.Folder); err != nil {
 		return wire.Drop{}, s.explain(err, "")
 	}
 	needs, isBeside := n.Bytes, s.IsBeside(n.Target)

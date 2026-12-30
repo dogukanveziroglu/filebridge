@@ -29,7 +29,7 @@ func (sameNames) ToServer(_, path string) string   { return path }
 func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 	found := wire.Address{Matches: []wire.Match{}, OtherRoot: []string{}, Types: []string{}, Options: map[string]string{}, LeftOut: []string{}, Notes: []wire.ImportNote{}}
 	text := strings.TrimSpace(typed.Address)
-	if place, err := address.Read(text); err == nil && address.HasScheme(text) && place.Connection == wire.LocalID && s.hasLocal {
+	if place, err := address.Read(text); err == nil && address.HasScheme(text) && place.Connection == wire.LocalID {
 		return s.here(found, place), nil // no saved connection can be meant, so this works while the store is locked
 	}
 	saved, err := s.store.Connections()
@@ -54,7 +54,7 @@ func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 		return found, nil
 	case err != nil:
 		return wire.Address{}, err
-	case place.Connection == wire.LocalID && s.hasLocal:
+	case place.Connection == wire.LocalID:
 		return s.here(found, place), nil
 	case place.Connection != "":
 		return wire.Address{}, wire.Errorf(wire.CodeNotFound, "no connection has this name; for a server, write its kind in front of it, such as sftp:// or https://").WithField("address")
@@ -79,7 +79,7 @@ func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 func (s *Service) here(found wire.Address, place address.Place) wire.Address {
 	path := place.Path
 	if place.FromHome {
-		path = strings.TrimSuffix(homeFolder()+"/"+path, "/")
+		path = strings.TrimSuffix(s.homeFolder()+"/"+path, "/")
 	}
 	found.Matches = append(found.Matches, wire.Match{Connection: wire.LocalID, Path: s.Names.FromServer("local", path)})
 	found.LeftOut = append(found.LeftOut, place.LeftOut...)
@@ -93,7 +93,7 @@ func hidesPassword(folder string) bool { return strings.LastIndex(folder, "@") >
 // have a name, and a name can have a colon in it.
 func (s *Service) named(text string, saved []store.Connection) ([]wire.Match, error) {
 	matches, isUnclear := []wire.Match{}, false
-	if path, ok := behind(text, wire.LocalID); ok && s.hasLocal {
+	if path, ok := behind(text, wire.LocalID); ok {
 		matches, isUnclear = append(matches, wire.Match{Connection: wire.LocalID, Path: path}), hidesPassword(path)
 	}
 	var onlyAWay error

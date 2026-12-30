@@ -23,6 +23,33 @@ func checkPrivate(f *os.File, path string) error {
 	return list.check(path, user.User.Sid.String(), nameOfSID)
 }
 
+// Others returns who can use a folder of this computer, or what is in it, besides the user of this process, the administrators and the system, as
+// people call them. isForeign says that the folder belongs to one of them, who can open it for himself at any time. path can also be a file.
+func Others(path string) (who []string, isForeign bool, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return nil, false, err
+	}
+	list, err := accessOf(f)
+	switch {
+	case err != nil:
+		return nil, false, err
+	case list.isOpen:
+		return []string{"all users, because its disk does not keep who may use it"}, false, nil
+	case !isAllowed(list.owner, user.User.Sid.String()):
+		return []string{nameOfSID(list.owner)}, true, nil
+	}
+	for _, sid := range list.ofFolder().others(user.User.Sid.String()) {
+		who = append(who, nameOfSID(sid))
+	}
+	return who, false, nil
+}
+
 // The kinds of lines in an access list that golang.org/x/sys has no names for. See ACE_HEADER in the documentation of Windows.
 const (
 	deniesObject         = 6

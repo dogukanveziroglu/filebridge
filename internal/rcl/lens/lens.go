@@ -58,7 +58,7 @@ func IsLens(c store.Connection) bool { return policy.IsLens(c.Type) && len(c.Bui
 
 // connection returns one from the store. The built-in ones are in no store, and their files are where they say.
 func (t *Table) connection(id string) (store.Connection, error) {
-	if id == wire.LocalID || id == wire.SpoolID {
+	if id == wire.LocalID || id == wire.SpoolID || strings.HasPrefix(id, wire.LocalID+"/") { // the last one is a drive, see rcl.Runtime.OnDrive
 		return store.Connection{ID: id, Label: LocalLabel, Type: "local"}, nil
 	}
 	return t.store.Connection(id)

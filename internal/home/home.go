@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -104,7 +106,7 @@ func platformDirs(goos string, getenv func(string) string, userHome func() (stri
 	return dirs, nil
 }
 
-// Create makes all directories with mode 0700. It fails if they are in a place where every
+// Create makes all directories with mode 0700, or on Windows with an access list that says the same. It fails if they are in a place where every
 // user of the computer could replace them.
 func (d Dirs) Create() error {
 	for _, dir := range []string{d.Config, d.State, d.Cache, d.Runtime} {
@@ -121,7 +123,7 @@ func (d Dirs) Create() error {
 // closeFolder closes a folder for others, who can have got in if it exists already. That also fails when it
 // belongs to somebody else, who could otherwise replace our files.
 func closeFolder(dir string) error {
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := shut(dir); err != nil {
 		return err
 	}
 	return checkPlace(dir)
@@ -137,9 +139,14 @@ func Close(dir string) error {
 }
 
 // IsClosed reports whether others cannot even read what is in a folder.
-func IsClosed(dir string) bool {
-	info, err := os.Stat(dir)
-	return err == nil && (runtime.GOOS == "windows" || info.Mode().Perm()&0o077 == 0)
+func IsClosed(dir string) bool { return isClosed(dir) }
+
+// MakeFolder makes a folder that is closed for others from the start, with the folders above it.
+func MakeFolder(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil || runtime.GOOS != "windows" {
+		return err
+	}
+	return shut(dir)
 }
 
 // Temp is the folder for files that are needed only for a moment. Some backends keep a whole file there during an
@@ -161,13 +168,13 @@ func (d Dirs) UseTemp() error {
 // it. It refuses if another of its folders is in there, as strange XDG variables can have it: that would delete the
 // connections.
 func (d Dirs) EmptyTemp() error {
-	temp, err := filepath.EvalSymlinks(d.State)
+	temp, err := names.RealPath(d.State)
 	if err != nil {
 		return err
 	}
 	temp = filepath.Join(temp, filepath.Base(d.Temp()))
 	for _, dir := range []string{d.Config, d.Cache, d.Runtime} {
-		at, err := filepath.EvalSymlinks(dir)
+		at, err := names.RealPath(dir)
 		if err != nil {
 			return err
 		}
@@ -241,12 +248,23 @@ func (d Dirs) ReadRuntime() (wire.RuntimeFile, error) {
 	return f, nil
 }
 
+// readersFor is how long RemoveRuntime waits for those who read the file.
+const readersFor = 5 * time.Second
+
 // RemoveRuntime deletes engine.json. It is not an error when there is none.
+//
+// Windows deletes no file that somebody has open, and whoever waits for the end of the engine reads this one again and again. If it stayed, he would
+// wait for an engine that has ended.
 func (d Dirs) RemoveRuntime() error {
-	if err := os.Remove(d.runtimeFile()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	for end := time.Now().Add(readersFor); ; time.Sleep(time.Millisecond) {
+		err := os.Remove(d.runtimeFile())
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if runtime.GOOS != "windows" || time.Now().After(end) {
+			return err
+		}
 	}
-	return nil
 }
 
 func (d Dirs) runtimeFile() string { return filepath.Join(d.Runtime, runtimeName) }

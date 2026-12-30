@@ -58,18 +58,16 @@ func TestKeyFileInTheHomeFolder(t *testing.T) {
 }
 
 func TestFileThatOthersCanUseOnWindows(t *testing.T) {
-	const nobody = "S-1-5-21-1111111111-2222222222-3333333333-1001" // of a computer that is not there
 	for name, test := range map[string]struct {
 		args []string
 		text string // empty: it is still private
 	}{
-		"everyone reads":         {[]string{"/grant", "*S-1-1-0:R"}, "open to other users (Everyone)"},
-		"the users read":         {[]string{"/grant", "*S-1-5-32-545:R"}, `open to other users (BUILTIN\Users)`},
-		"somebody writes":        {[]string{"/grant", "*S-1-5-11:(WD)"}, "open to other users"},
-		"somebody deletes":       {[]string{"/grant", "*S-1-5-11:(D)"}, "open to other users"},
-		"an account that is not": {[]string{"/grant", "*" + nobody + ":R"}, nobody},
-		"others see its size":    {[]string{"/grant", "*S-1-1-0:(RA,RC,S)"}, ""},
-		"others are shut out":    {[]string{"/deny", "*S-1-5-7:R"}, ""}, // who has not signed in
+		"everyone reads":      {[]string{"/grant", "*S-1-1-0:R"}, "open to other users (Everyone)"},
+		"the users read":      {[]string{"/grant", "*S-1-5-32-545:R"}, `open to other users (BUILTIN\Users)`},
+		"somebody writes":     {[]string{"/grant", "*S-1-5-11:(WD)"}, "open to other users"},
+		"somebody deletes":    {[]string{"/grant", "*S-1-5-11:(D)"}, "open to other users"},
+		"others see its size": {[]string{"/grant", "*S-1-1-0:(RA,RC,S)"}, ""},
+		"others are shut out": {[]string{"/deny", "*S-1-5-7:R"}, ""}, // who has not signed in
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(ownFolder(t), "key")
@@ -90,6 +88,34 @@ func TestFileThatOthersCanUseOnWindows(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An account that is gone, or one of another computer, stays in a list with its number. icacls adds none like that.
+func TestFileThatAnUnknownAccountCanUse(t *testing.T) {
+	const nobody = "S-1-5-21-1111111111-2222222222-3333333333-1001"
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(ownFolder(t), "key")
+	if err := (File{}).Put(newContext(t), path, newKey(1)); err != nil {
+		t.Fatal(err)
+	}
+	list, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + user.User.Sid.String() + ")(A;;FR;;;" + nobody + ")")
+	if err != nil {
+		t.Fatal(err)
+	}
+	acl, _, err := list.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const only = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, only, nil, nil, acl, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (File{}).Get(newContext(t), path); err == nil || !strings.Contains(err.Error(), "open to other users ("+nobody+")") {
+		t.Errorf("got %v, want a refusal", err)
 	}
 }
 

@@ -69,7 +69,8 @@ What it cannot do yet:
 - write to what rclone keeps in several places (`union`, `chunker` and `compress`), and open a vault of Cryptomator,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
 - connect without encryption (plain FTP, `http://`), except to this computer,
-- keep connections or show this computer on Windows, where it only compiles.
+- keep the key of the connections in the vault of Windows (a key file does, with `filebridge init`), and delete
+  anything on a computer with Windows for good. What is built for Windows has not been tried there by people yet.
 
 The tests run on Linux and macOS, with servers that are made for them and with real ones:
 OpenSSH, Samba, Apache, vsftpd and ProFTPD. Folders that show a server were tried with command line programs,
@@ -672,9 +673,10 @@ sign in again.
 
 Wherever a command takes `ID:PATH`, it also takes the whole name of the connection, and the address of a place if a
 connection leads there. What stands before the first colon is always a connection, so a server needs its
-`sftp://`. A command never adds a connection by itself: for a server that is not known it says how to add it. If
-two connections have the name, nothing happens, and the command names both. The same goes for an address to which
-connections of different users lead. Of those of one user, the command takes the one that begins highest on the server.
+`sftp://`. Only on Windows, one letter is a drive, as in `D:/docs`. A command never adds a connection by itself: for a
+server that is not known it says how to add it. If two connections have the name, nothing happens, and the command
+names both. The same goes for an address to which connections of different users lead. Of those of one user, the command
+takes the one that begins highest on the server.
 
 | Address | Meaning |
 |---|---|

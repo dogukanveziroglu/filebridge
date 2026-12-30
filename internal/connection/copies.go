@@ -16,7 +16,7 @@ const signInLater = "sign_in_later"
 // the engine. Transfers, the trash and volumes belong to the first one only.
 func (s *Service) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error) {
 	none := wire.ConnectionCopy{}
-	if s.isLocal(id) {
+	if isLocal(id) {
 		return none, wire.Errorf(wire.CodeBadRequest, "the built-in connection cannot be duplicated")
 	}
 	change := n.ConnectionChange

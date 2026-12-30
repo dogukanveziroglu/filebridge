@@ -56,6 +56,9 @@ func (c *realCore) checkNew(ctx context.Context, id, path string, kind wire.Entr
 		err = checkPath("path", path)
 	}
 	if err == nil {
+		err = c.checkDrive("path", n.at, false)
+	}
+	if err == nil {
 		err = c.notInVolume(ctx, id, path)
 	}
 	if err == nil {
@@ -82,7 +85,7 @@ func (c *realCore) checkNew(ctx context.Context, id, path string, kind wire.Entr
 	}
 	n.isInStore, n.inList = connection.Counts, listsBuckets(connection)
 	isTop := false // beside the buckets or the shares
-	err = c.runtime.Use(ctx, []string{p.Connection}, func(_ context.Context, b []*rcl.Backend) error {
+	err = c.runtime.Use(ctx, []string{c.runtime.Anywhere(p.Connection)}, func(_ context.Context, b []*rcl.Backend) error {
 		f := b[0].Fs
 		isTop = f.Features().BucketBased && !strings.Contains(strings.Trim(f.Root()+"/"+p.Path, "/"), "/")
 		return nil

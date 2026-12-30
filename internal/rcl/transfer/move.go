@@ -864,6 +864,11 @@ func (r *renaming) onSMB(ctx context.Context, isOurs bool) (verdict, error) {
 }
 
 func (r *renaming) onDisk(ctx context.Context) (verdict, error) {
+	if nameOf(r.from) != nameOf(r.to) { // or it could not even go to the trash
+		if err := mayBeNew(r.b, r.to); err != nil {
+			return refused, err
+		}
+	}
 	if v, err := r.checkDisk(ctx); err != nil {
 		return v, err
 	}

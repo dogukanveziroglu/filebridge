@@ -544,3 +544,17 @@ func TestTouch(t *testing.T) {
 		}
 	}
 }
+
+// On Windows, C: without a slash is the folder in which that drive was left, and nobody has named it. The path has slashes by then.
+func TestIsUnnamed(t *testing.T) {
+	for arg, want := range map[[2]string]bool{ // the path, and the drive in front of it
+		{"C:", "C:"}: true, {"C:.", "C:"}: true, {"C:..", "C:"}: true, {"C:./", "C:"}: true, {"C:docs/..", "C:"}: true, {"C:/Users/..", "C:"}: true,
+		{"C:/", "C:"}: false, {"C:docs", "C:"}: false, {"C:/Users/", "C:"}: false, {"C:/a..", "C:"}: false,
+		{"//server/share", "//server/share"}: false, {"//?/C:/", "//?/C:"}: false,
+		{".", ""}: true, {"a/../", ""}: true, {"a", ""}: false, {"/", ""}: false, {"", ""}: false, {"C:", ""}: false, // in a connection
+	} {
+		if got := isUnnamed(arg[0], arg[1]); got != want {
+			t.Errorf("%q after %q: got %v, want %v", arg[0], arg[1], got, want)
+		}
+	}
+}

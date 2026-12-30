@@ -5,7 +5,7 @@ import { canErase } from '../../engine/trash'
 import type { Connection, Location, Transfer, TrashEntry, TrashTotals } from '../../engine/types'
 import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatDay, formatTime, plural } from '../../lib/format'
-import { isWithin } from '../../lib/paths'
+import { folderText, isWithin } from '../../lib/paths'
 import { quoted, sentence, visibleText } from '../../lib/text'
 import { baseName, namesCopy, parentOf, placeName } from '../transfers/words'
 import { hasNews } from './news'
@@ -177,8 +177,8 @@ export function whatCanStay(entries: readonly TrashEntry[], more = false): strin
   return 'If the bucket keeps versions, or has kept some before, older ones can stay in it under the old names.'
 }
 
-/** A path as the engine writes it in a text: those of this computer have a slash in front. */
-const written = ({ connection, path }: Location) => (connection === 'local' ? `/${path}` : path)
+/** A path as the engine writes it in a text: those of this computer have a slash in front, but not before a drive of Windows. */
+const written = ({ connection, path }: Location) => (connection === 'local' ? folderText(`/${path}`) : path)
 
 /** Whether an original was moved out of a folder that was deleted later. Then it is in the trash inside of that folder, and goes with it. */
 function goesAlong({ connection, path }: Location, { in_trash: inTrash }: Transfer, entry: TrashEntry): boolean {

@@ -142,6 +142,9 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		// Discard comes only after an error, and not after ErrExists.
 		i.unused = i.unused && err != nil && !errors.Is(err, queue.ErrExists)
 	}()
+	if err := mayBePut(ctx, to, u.Target.Path); err != nil {
+		return receipt, err
+	}
 	if u.Replaces {
 		if err := canReplace(to); err != nil {
 			return receipt, err

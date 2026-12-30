@@ -360,7 +360,7 @@ func (s *Service) checkPassword(ctx context.Context, c store.Connection, change 
 func (s *Service) Recovery(id string) (wire.Recovery, error) {
 	c := store.Connection{}
 	var err error
-	if !s.isLocal(id) {
+	if !isLocal(id) {
 		if c, err = s.store.Connection(id); err != nil {
 			return wire.Recovery{}, err
 		}

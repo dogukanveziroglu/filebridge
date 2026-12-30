@@ -365,6 +365,9 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 		case errors.Is(err, fs.ErrorIsDir):
 			return nil
 		}
+		if err := mayBeNew(b, at.Path); err != nil {
+			return err
+		}
 		// rclone makes all missing folders above it, so one of them has to be there.
 		for dir := folderOf(at.Path); ; dir = folderOf(dir) {
 			err := b.CheckFolder(ctx, dir)
@@ -372,6 +375,9 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 				break
 			}
 			if code := wire.CodeOf(err); dir == "" || code == wire.CodeNotAFolder || code.Retryable() {
+				return err
+			}
+			if err := mayBeNew(b, dir); err != nil {
 				return err
 			}
 		}

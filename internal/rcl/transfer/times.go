@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -77,6 +78,11 @@ func (t *Files) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, 
 	return is.before, is.now, nil
 }
 
+// isInSteps reports whether a disk of Windows has just the time that was set: NTFS counts in steps of 100 nanoseconds.
+func isInSteps(set, kept time.Time) bool {
+	return names.HasDrives && kept.Equal(set.Truncate(100*time.Nanosecond))
+}
+
 func setTime(ctx context.Context, b *rcl.Backend, path string, seen wire.Entry, to time.Time) (before, now wire.Entry, err error) {
 	look := func() (is wire.Entry, err error) {
 		if is, err = b.Look(ctx, path); err == nil && is.Kind == wire.File && is.MTime == nil {
@@ -93,7 +99,7 @@ func setTime(ctx context.Context, b *rcl.Backend, path string, seen wire.Entry, 
 		hasSize := seen.Size == nil || before.Size == nil || *seen.Size == *before.Size
 		// A request whose answer was lost can have done it, or do it right now. Then the second look finds that. If the disk has set its first or its last time
 		// in place of this one, it does so once more. Whether it has, or whether the file had that before, nobody can see.
-		hasIt := before.MTime != nil && (before.MTime.Equal(to) || !isOnDisk && changes.IsExactly(to, *before.MTime))
+		hasIt := before.MTime != nil && (before.MTime.Equal(to) || !isOnDisk && changes.IsExactly(to, *before.MTime) || isOnDisk && isInSteps(to, *before.MTime))
 		isAtEnd := before.MTime != nil && changes.IsEnd(to, *before.MTime)
 		switch {
 		case before.Kind == wire.Link:

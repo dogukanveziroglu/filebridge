@@ -169,7 +169,7 @@ func TestCreateFailsOnAFile(t *testing.T) {
 // Whoever can replace the runtime file can pose as the engine.
 func TestRuntimeFileOfOthers(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("access rules come from the parent folder there")
+		t.Skip("a mode says nothing there, see TestFoldersThatOthersCanUseOnWindows")
 	}
 	dirs := testDirs(t)
 	if err := dirs.WriteRuntime(example("token")); err != nil {
@@ -208,7 +208,7 @@ func TestRuntimeFileOfOthers(t *testing.T) {
 
 func TestCreateInAPublicPlace(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("access rules come from the parent folder there")
+		t.Skip("a mode says nothing there, see TestFoldersThatOthersCanUseOnWindows")
 	}
 	private, public := t.TempDir(), t.TempDir()
 	if err := os.Mkdir(filepath.Join(public, "between"), 0o755); err != nil {
@@ -297,6 +297,36 @@ func TestRuntimeFile(t *testing.T) {
 		t.Errorf("after RemoveRuntime: error = %v, want ErrNoEngine", err)
 	}
 	checkFiles(t, dirs)
+}
+
+// Whoever waits for the end of an engine reads its file again and again. On Windows, nobody can delete it in that moment.
+func TestRuntimeFileGoesWhileSomebodyReadsIt(t *testing.T) {
+	dirs := testDirs(t)
+	stop := make(chan struct{})
+	var readers sync.WaitGroup
+	defer readers.Wait()
+	defer close(stop)
+	for range 2 {
+		readers.Go(func() {
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_, _ = dirs.ReadRuntime()
+					time.Sleep(time.Millisecond) // without a pause, somebody has it open all the time on a slow computer
+				}
+			}
+		})
+	}
+	for i := range 200 {
+		if err := dirs.WriteRuntime(example("token")); err != nil {
+			t.Fatal(err)
+		}
+		if err := dirs.RemoveRuntime(); err != nil {
+			t.Fatalf("after %d times: %v", i, err)
+		}
+	}
 }
 
 func TestReadRuntimeDamaged(t *testing.T) {

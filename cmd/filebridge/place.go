@@ -16,6 +16,8 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/dogukanveziroglu/filebridge/internal/address"
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -38,11 +40,26 @@ func (a *app) parsePlace(ctx context.Context, arg string) (wire.Location, error)
 		return wire.Location{}, err
 	}
 	full, err := absolute(arg)
+	if err == nil {
+		err = a.checkDrive(ctx, arg, full)
+	}
 	if err != nil {
 		return wire.Location{}, err
 	}
-	at := wire.Location{Connection: wire.LocalID, Path: toEngine(strings.TrimPrefix(filepath.ToSlash(full), "/"))}
+	at, err := onComputer(full)
+	if err != nil {
+		return wire.Location{}, err
+	}
 	return at, checkUTF8(full) // also the folders above it
+}
+
+// onComputer returns where a full path of this computer is in the built-in connection.
+func onComputer(full string) (wire.Location, error) {
+	if ourNames.HasDrives && ourNames.IsNetworkPath(full) {
+		return wire.Location{}, usageError{errors.New(rcl.NetworkPath(full))}
+	}
+	path := strings.TrimPrefix(filepath.ToSlash(ourNames.Usual(full)), "/")
+	return wire.Location{Connection: wire.LocalID, Path: toEngine(strings.TrimSuffix(path, "/"))}, nil // C:/ is C: there
 }
 
 // cutConnection takes an argument apart that is ID:PATH. An address is one too, with its scheme in the place of the ID.
@@ -64,6 +81,25 @@ func (a *app) checkSlash(ctx context.Context, arg string) error {
 	for _, c := range all {
 		if !c.BuiltIn && strings.ContainsAny(c.Label, `/\`) && isBefore(c.Label, arg) {
 			return usageError{fmt.Errorf("%q can mean two things: write ./%s for the file on this computer; for the connection %q, use its ID, which is %s", arg, arg, c.Label, c.ID)}
+		}
+	}
+	return nil
+}
+
+// checkDrive refuses D:docs on Windows if a connection has the name D: there, it is a folder in the one in which that drive was left. With a slash,
+// as in D:/docs, it is always the drive. full is the whole path on this computer.
+func (a *app) checkDrive(ctx context.Context, arg, full string) error {
+	drive := filepath.VolumeName(arg)
+	if len(drive) != 2 || len(arg) > 2 && os.IsPathSeparator(arg[2]) {
+		return nil
+	}
+	all, err := a.saved(ctx)
+	if err != nil {
+		return err
+	}
+	for _, c := range all {
+		if !c.BuiltIn && strings.EqualFold(c.Label+":", drive) {
+			return usageError{fmt.Errorf("%q can mean two things: write %s for the place on this computer; for the connection %q, use its ID, which is %s", arg, quote(full), c.Label, c.ID)}
 		}
 	}
 	return nil

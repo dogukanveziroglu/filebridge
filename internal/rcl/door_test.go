@@ -318,14 +318,24 @@ func TestStat(t *testing.T) {
 	}
 }
 
+// onItsDrive returns where the backends have a folder of this computer.
+func onItsDrive(t *testing.T, r *Runtime, dir string) (connection, path string) {
+	t.Helper()
+	at, err := r.OnDrive(wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(dir), "/")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at.Connection, at.Path
+}
+
 func TestFlush(t *testing.T) {
 	r, _ := testRuntime(t, nil)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	folder := strings.TrimPrefix(filepath.ToSlash(dir), "/")
-	err := r.Use(t.Context(), []string{wire.LocalID}, func(_ context.Context, b []*Backend) error {
+	disk, folder := onItsDrive(t, r, dir)
+	err := r.Use(t.Context(), []string{disk}, func(_ context.Context, b []*Backend) error {
 		if err := b[0].Flush(folder + "/gone"); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("a missing file: %v", err)
 		}
@@ -354,8 +364,9 @@ func TestRenameOnDisk(t *testing.T) {
 	if err := os.Symlink("nowhere", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	folder := strings.TrimPrefix(filepath.ToSlash(dir), "/") + "/"
-	err := r.Use(t.Context(), []string{wire.LocalID, "c_memory"}, func(_ context.Context, b []*Backend) error {
+	disk, folder := onItsDrive(t, r, dir)
+	folder += "/"
+	err := r.Use(t.Context(), []string{disk, "c_memory"}, func(_ context.Context, b []*Backend) error {
 		for _, name := range []string{"file", "folder", "link"} {
 			if err := b[0].RenameOnDisk(folder+"from", folder+name); !errors.Is(err, os.ErrExist) {
 				t.Errorf("%s: %v", name, err)

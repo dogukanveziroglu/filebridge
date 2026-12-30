@@ -255,6 +255,11 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 	if made = mine; err != nil {
 		return nil, 0, 0, err
 	}
+	if n.Replaces != "" {
+		if err := takeAccess(name, pathOnDisk(f, n.Replaces)); err != nil {
+			return nil, 0, 0, err
+		}
+	}
 	now = made.Mode().Perm()
 	if n.Replaces != "" && now&forOthers != 0 { // such as on a disk without permissions, where Shuts means nothing
 		was, err := b.rightsOf(ctx, n.Replaces)
@@ -278,7 +283,12 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 	if _, err := io.CopyBuffer(struct{ io.Writer }{out}, in, make([]byte, 256<<10)); err != nil {
 		return nil, 0, 0, err
 	}
-	if err := out.Close(); err != nil {
+	setsTime := !isOn(f, "NoSetModTime")
+	var at *time.Time
+	if setsTime {
+		at = &n.Time
+	}
+	if err := errors.Join(finishNew(out, at), out.Close()); err != nil {
 		return nil, 0, 0, err
 	}
 	// Some systems set the time once more when a file on another computer is closed, so this comes last.
@@ -289,7 +299,7 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 	if !isSameOnDisk(made, info) { // then its content has to prove that it is the same one
 		err = in.isEndOf(last, info.Size(), n.Name)
 	}
-	if err == nil && !isOn(f, "NoSetModTime") {
+	if err == nil && setsTime && !hasTime(info, n.Time) {
 		err = setTimeOnDisk(last, n.Time)
 	}
 	if err == nil {
