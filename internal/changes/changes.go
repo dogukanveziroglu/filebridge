@@ -52,7 +52,7 @@ type Change struct {
 	// is whole and not sent, and Next the one that is being written. 0 is none.
 	Fetched, Whole, Next int64
 	Since, Due           time.Time // see Began; when Whole can be sent, and zero is at once, also while the next one is being written
-	Neighbours           []string  // up to three other names that its folder at the server had
+	Neighbours           []string  // up to three other names that its folder at the server had; see WasTaken
 	IsForced             bool      // the user says that the folder is the right one
 	IsUntold             bool      // it has got the name of a conflict, and nobody has heard of that, because no version is there yet
 	Item                 int64     // the deletion that has taken it away
@@ -83,6 +83,8 @@ type Base struct {
 	IsWeak  bool   // MTime was so new then that a later version can have the same one, see volume.Node; not for ours
 	Version int64  // of ours, or 0
 	Unknown bool   // nobody can say which version the program has seen, so everything at the server is another one
+	// WasTaken says that we have taken it away ourselves, see TookAway. That it is not there any more says nothing about its folder then.
+	WasTaken bool
 	// Mode is who can use it at the server, if somebody has looked after it was sent. It is only for what programs see, or 0.
 	Mode fs.FileMode
 }
@@ -449,10 +451,12 @@ func Next(tx *sql.Tx, change int64, how Beginning, now time.Time) (b Begun, err 
 		}
 	}
 	if how.Rebase != nil && c.Whole == 0 && !c.IsSentSince(how.Sent) {
-		isTouched := c.Base.isInDoubt() && !how.Known.isInDoubt()
-		if c.Base = how.Rebase; isTouched {
+		isTouched, wasTaken := c.Base.isInDoubt() && !how.Known.isInDoubt(), c.Base != nil && c.Base.WasTaken
+		is := *how.Rebase
+		if c.Base = &is; isTouched {
 			c.Base = c.Base.InDoubt()
 		}
+		c.Base.WasTaken = wasTaken
 	}
 	unneeded := int64(0)
 	switch {

@@ -248,7 +248,7 @@ func Moved(tx *sql.Tx, from, to wire.Location, ignoreCase bool, last int64, now 
 			return err
 		}
 	}
-	return forgetNeighbour(tx, from)
+	return TookAway(tx, from)
 }
 
 // Follow gives a change another place whose file at the server is gone, so nothing changes there. In its own folder, somebody has to say that this is
@@ -283,7 +283,7 @@ func Follow(tx *sql.Tx, change int64, to New, now time.Time) error {
 	if err := save(tx, c); err != nil {
 		return err
 	}
-	return forgetNeighbour(tx, from)
+	return TookAway(tx, from)
 }
 
 // Removed follows a deletion at the server, as Moved does for a rename. item is the deletion.
@@ -309,7 +309,7 @@ func Removed(tx *sql.Tx, at wire.Location, ignoreCase bool, last, item int64, no
 	if err := exec(tx, "DELETE FROM sent WHERE "+inside, insideOf(at, ignoreCase)...); err != nil {
 		return nil, err
 	}
-	return gone, forgetNeighbour(tx, at)
+	return gone, TookAway(tx, at)
 }
 
 // Touched is for a place where a step of people has put something else, or from which it has taken something: what is there now is no file of ours, even if
@@ -350,8 +350,24 @@ func rebase(path, from, to string) string {
 	return strings.TrimSuffix(to+"/"+strings.Join(names, "/"), "/")
 }
 
-// forgetNeighbour is for a name that we have taken away ourselves. That it is not there any more says nothing about the folder.
-func forgetNeighbour(tx *sql.Tx, at wire.Location) error {
+// WasTaken is in front of a name in Change.Neighbours that we have taken away ourselves. No name has it in it.
+const WasTaken = "/"
+
+// TookAway is for such a name. That it is not there any more says nothing about the folder. But if it is there again, that is the right one. The same is so
+// for the base of a change, if a program has the file open.
+func TookAway(tx *sql.Tx, at wire.Location) error {
+	for _, ignoreCase := range []bool{false, true} { // each by its own rule
+		all, err := find(tx, placed+" AND ignore_case = ? AND connection = ? AND path_key = ? AND base IS NOT NULL", ignoreCase, at.Connection, names.Key(at.Path, ignoreCase))
+		if err != nil {
+			return err
+		}
+		for _, c := range all {
+			c.Base.WasTaken = true
+			if err := save(tx, c); err != nil {
+				return err
+			}
+		}
+	}
 	folder, name := split(at.Path)
 	all, err := find(tx, "connection = ? AND instr(neighbours, ?) > 0", at.Connection, packJSON(name)) // thousands can wait, and few of them know the name
 	if err != nil {
@@ -361,7 +377,7 @@ func forgetNeighbour(tx *sql.Tx, at wire.Location) error {
 		if own, _ := split(c.At.Path); own != folder || !slices.Contains(c.Neighbours, name) {
 			continue
 		}
-		c.Neighbours = slices.DeleteFunc(c.Neighbours, func(other string) bool { return other == name })
+		c.Neighbours[slices.Index(c.Neighbours, name)] = WasTaken + name
 		if err := save(tx, c); err != nil {
 			return err
 		}

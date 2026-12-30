@@ -749,7 +749,7 @@ func TestRemoved(test *testing.T) {
 		})
 	}
 	removed("d/b")
-	if is, other := t.get(after), t.get(before); is.State != wire.ChangeSettling || is.Base != nil || !slices.Equal(other.Neighbours, []string{"c"}) {
+	if is, other := t.get(after), t.get(before); is.State != wire.ChangeSettling || is.Base != nil || !slices.Equal(other.Neighbours, []string{WasTaken + "b", "c"}) {
 		t.Errorf("what was saved since is %+v, and beside it is still %v", is, other.Neighbours)
 	}
 	removed("d")

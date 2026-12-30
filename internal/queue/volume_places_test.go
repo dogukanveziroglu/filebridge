@@ -1,9 +1,13 @@
 package queue
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
+	"math/rand/v2"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -236,5 +240,368 @@ func TestVolumesSwapWhatIsKnown(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// A program saves a new file beside one that people or programs take away before that is sent, through whichever connection. The folder is still the right
+// one, so the file is sent. But if somebody at another computer has done that, another disk can be in its place, and the file waits.
+func TestVolumesSendBesideWhatWasTakenAway(t *testing.T) {
+	for name, of := range onePlace {
+		for _, isLate := range []bool{false, true} {
+			in := len(of.tops) - 1 // and the program is in the first one
+			for who, isSent := range map[string]bool{"people delete it": true, "people move it": true, "a program deletes it": true, "a program moves it": true, "somebody else deletes it": false} {
+				if isLate && !isSent {
+					continue // then it is another folder, or was one before
+				}
+				t.Run(fmt.Sprintf("%s, %s in %s, before the program has begun: %v", name, who, of.tops[in].Connection, isLate), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) {
+						p := newPlaces(t, name)
+						p.puts("d/beside", "old")
+						p.puts("more/x", "old")
+						time.Sleep(time.Minute)
+						folder := func(v volume.Writable, name string) volume.Node {
+							n, err := v.Look(t.Context(), v.Root(), name)
+							if err != nil {
+								t.Fatal(err)
+							}
+							return n
+						}
+						if all, err := p.views[0].List(t.Context(), folder(p.views[0], "d")); err != nil || len(all) != 1 {
+							t.Fatalf("%v, %v", all, err)
+						}
+						var f volume.File
+						begins := func() {
+							var err error
+							if f, err = p.views[0].Create(t.Context(), folder(p.views[0], "d"), "new", volume.Access{Mode: 0o644}, volume.Program{PID: 7, Start: time.Now()}); err != nil {
+								t.Fatal(err)
+							}
+							p.writes(f, "new", 0)
+						}
+						if !isLate {
+							begins()
+						}
+						var err error
+						v, two := p.views[in], volume.Program{PID: 8, Start: time.Now()}
+						switch is := p.placeIn(v, "d/beside"); who {
+						case "people delete it":
+							p.finish(p.remove(is).ID)
+						case "people move it":
+							p.finish(p.move(p.placeIn(v, "more"), is).ID)
+						case "a program deletes it":
+							err = v.Remove(t.Context(), folder(v, "d"), "beside", two)
+						case "a program moves it":
+							err = v.Rename(t.Context(), folder(v, "d"), "beside", folder(v, "more"), "beside", false, two)
+						default:
+							stored := p.keyOf("d/beside").Path
+							p.files.set(func() { delete(p.files.servers[there].files, stored) })
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+						if isLate {
+							synctest.Wait() // until the volumes have heard of it
+							begins()
+						}
+						f.Close()
+						time.Sleep(10 * time.Minute)
+						if now := p.now(""); (now["d/new"] == "new") != isSent {
+							t.Errorf("the server has %q", now)
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// People take the only file beside another one away and bring it back, or replace it, and somebody else has deleted the other one, which a program opens
+// before that or after it. What that saves is sent, because the file beside it shows that the folder is the right one.
+func TestVolumesSendBesideWhatIsBack(t *testing.T) {
+	for _, name := range []string{"itself", "plain", "hidden names"} {
+		for what, isLate := range map[string]bool{"moved away and back": false, "moved away and back before": true, "deleted and put back before": true, "replaced before": true} {
+			t.Run(name+", "+what, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := newPlaces(t, name)
+					for _, path := range []string{"d/a", "d/beside", "more/x"} {
+						p.puts(path, "old")
+					}
+					p.put(here, "beside", "old")
+					time.Sleep(time.Minute)
+					if folder, err := p.views[0].Look(t.Context(), p.views[0].Root(), "d"); err != nil {
+						t.Fatal(err)
+					} else if all, err := p.views[0].List(t.Context(), folder); err != nil || len(all) != 2 {
+						t.Fatalf("%v, %v", all, err)
+					}
+					var f volume.File
+					opens := func() {
+						f = p.opens(0, "d/a", volume.Access{Write: true}, volume.Program{PID: 7, Start: time.Now()})
+					}
+					if !isLate {
+						opens()
+					}
+					in := func(path string) wire.Location { return p.placeIn(p.views[len(p.views)-1], path) }
+					switch what {
+					case "deleted and put back before":
+						p.finish(p.remove(in("d/beside")).ID)
+						p.finish(p.restoreOne(in("d/beside").Path).ID)
+					case "replaced before":
+						p.finish(p.create(wire.Replace, in("d"), at(here, "beside")).ID)
+					default:
+						p.finish(p.move(in("more"), in("d/beside")).ID)
+						p.finish(p.move(in("d"), in("more/beside")).ID)
+					}
+					if isLate {
+						synctest.Wait() // until the volumes have heard of it
+						opens()
+					}
+					stored := p.keyOf("d/a").Path
+					p.files.set(func() { delete(p.files.servers[there].files, stored) })
+					p.writes(f, "new", 0)
+					f.Close()
+					time.Sleep(10 * time.Minute)
+					if now := p.now("d/"); now["a"] != "new" || now["beside"] != "old" {
+						t.Errorf("the server has %q", now)
+					}
+				})
+			})
+		}
+	}
+}
+
+// People take the only file of a folder away while a program has it open, or a program does it through another connection. What the first one saves is sent
+// all the same. But if somebody at another computer has taken it away, also later, another disk can be in its place, and the file waits.
+func TestVolumesSendWhatWasTakenAway(t *testing.T) {
+	for _, name := range []string{"itself", "plain", "hidden names"} {
+		for i, who := range []string{"people delete it", "people move it", "a program moves it", "somebody else deletes it"} {
+			in := len(onePlace[name].tops) - 1 // and the program is in the first one
+			if in == 0 && who == "a program moves it" {
+				continue // then the file goes along
+			}
+			t.Run(name+", "+who, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := newPlaces(t, name)
+					p.puts("d/a", "old")
+					p.puts("more/x", "old")
+					time.Sleep(time.Minute)
+					goesAtTheServer := func() {
+						stored := p.keyOf("d/a").Path
+						p.files.set(func() { delete(p.files.servers[there].files, stored) })
+					}
+					one := volume.Program{PID: 7, Start: time.Now()}
+					f := p.opens(0, "d/a", volume.Access{Write: true}, one)
+					v := p.views[in]
+					switch is := p.placeIn(v, "d/a"); who {
+					case "people delete it":
+						p.finish(p.remove(is).ID)
+					case "people move it":
+						p.finish(p.move(p.placeIn(v, "more"), is).ID)
+					case "a program moves it":
+						d, err := v.Look(t.Context(), v.Root(), "d")
+						more, moreErr := v.Look(t.Context(), v.Root(), "more")
+						if err = cmp.Or(err, moreErr); err != nil {
+							t.Fatal(err)
+						}
+						if err := v.Rename(t.Context(), d, "a", more, "a", false, volume.Program{PID: 8, Start: time.Now()}); err != nil {
+							t.Fatal(err)
+						}
+					default:
+						goesAtTheServer()
+					}
+					synctest.Wait()
+					if i%2 == 0 {
+						if err := f.Truncate(t.Context(), 0); err != nil {
+							t.Fatal(err)
+						}
+					}
+					saves := func(text string) string {
+						p.writes(f, text, 0)
+						f.Close()
+						time.Sleep(10 * time.Minute)
+						return p.now("d/")["a"]
+					}
+					if who == "somebody else deletes it" {
+						if got := saves("new"); got != "" {
+							t.Errorf("the server has %q", got)
+						}
+						return
+					}
+					if got := saves("new"); got != "new" {
+						t.Errorf("the server has %q", got)
+					}
+					f = p.opens(0, "d/a", volume.Access{Write: true}, one)
+					goesAtTheServer()
+					if got := saves("more"); got != "" {
+						t.Errorf("after somebody else has deleted it, the server has %q", got)
+					}
+				})
+			})
+		}
+	}
+}
+
+// Programs work with the same few files in volumes that show them through different connections, all at once, and most files have one size and one time. All
+// of it is random. Whatever they have saved is at the server afterwards, or in its trash, and each volume shows what the server has. FILEBRIDGE_MODEL_RUNS
+// sets the number of runs, and FILEBRIDGE_MODEL_FIRST the first one.
+func TestVolumesAtRandom(t *testing.T) {
+	first, _ := strconv.Atoi(os.Getenv("FILEBRIDGE_MODEL_FIRST"))
+	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "40"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := slices.Sorted(maps.Keys(onePlace))
+	for seed := first; seed < first+runs; seed++ {
+		name := all[seed%len(all)]
+		t.Run(fmt.Sprintf("seed=%d, %s", seed, name), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { placesAtRandom(t, newPlaces(t, name), rand.New(rand.NewPCG(uint64(seed), 77))) })
+		})
+	}
+}
+
+func placesAtRandom(t *testing.T, p *placesBench, random *rand.Rand) {
+	type opened struct {
+		volume.File
+		view   int
+		text   string // what it gets later
+		isGone bool   // deleted through its own connection, so what it gets then has no place, as on a disk
+	}
+	var said []string
+	var open []opened
+	names, saved, used := []string{"a", "b", "c"}, map[string]bool{}, map[int]time.Time{}
+	for i, name := range names {
+		text := fmt.Sprintf("[%d]", 90+i)
+		p.puts(name, text)
+		saved[text] = true
+	}
+	time.Sleep(time.Minute)
+	for n := range 25 {
+		in := random.IntN(len(p.views))
+		// What a program replaces before it was sent is nowhere, as on a disk. So each volume rests until that is over, and only the others are faster.
+		time.Sleep(max(time.Duration(random.IntN(3000))*time.Millisecond, 10*time.Second-time.Since(used[in])))
+		v, by, text := p.views[in], volume.Program{PID: 7 + random.IntN(3), Start: time.Unix(1, 0)}, fmt.Sprintf("[%02d]", n)
+		one, two := names[random.IntN(3)], append(names, "t")[random.IntN(4)]
+		opens := func(how volume.Access) (f volume.File, err error) {
+			for range 5 { // as the system does it
+				var is volume.Node
+				if is, err = v.Look(t.Context(), v.Root(), one); err == nil {
+					f, err = v.OpenFor(t.Context(), is, how, by)
+				} else if wire.CodeOf(err) == wire.CodePathNotFound && how.Write {
+					f, err = v.Create(t.Context(), v.Root(), one, volume.Access{Mode: 0o644, Append: how.Append}, by)
+				}
+				if err == nil || wire.CodeOf(err) != wire.CodeChanged {
+					break
+				}
+			}
+			return f, err
+		}
+		closes := func(f volume.File, text string, err error) error {
+			if err == nil {
+				err = f.Flush()
+			}
+			saved[text] = saved[text] || err == nil
+			f.Close()
+			return err
+		}
+		gives := func(from, to string) {
+			err := v.Rename(t.Context(), v.Root(), from, v.Root(), to, false, by)
+			said = append(said, fmt.Sprintf("volume %d, program %d: %s gets the name %s, %v", in, by.PID, from, to, err))
+		}
+		var err error
+		var what string
+		switch random.IntN(9) {
+		case 0, 1:
+			f, openErr := opens(volume.Access{Write: true, Empty: true})
+			if err = openErr; err == nil {
+				p.writes(f, text, 0)
+				if random.IntN(2) == 0 {
+					err = f.SetTime(t.Context(), time.Date(1999, 1, 2, 3, 4, 5, 0, time.UTC))
+				}
+				err = closes(f, text, err)
+			}
+			what = "saves " + text + " in " + one
+		case 2:
+			f, openErr := opens(volume.Access{Write: true, Append: true})
+			if err = openErr; err == nil {
+				p.writes(f, text, volume.AtEnd)
+				err = closes(f, text, nil)
+			}
+			what = "adds " + text + " to " + one
+		case 3:
+			if len(open) == 0 {
+				f, openErr := opens(volume.Access{Write: true, Append: true})
+				if err = openErr; err == nil {
+					open = append(open, opened{File: f, view: in, text: text})
+				}
+				what = "opens " + one + " for " + text
+				break
+			}
+			f := open[0]
+			_, _, err = f.Write(t.Context(), []byte(f.text), volume.AtEnd)
+			if err = closes(f, f.text, err); f.isGone {
+				delete(saved, f.text)
+			}
+			open, in, what = open[1:], f.view, fmt.Sprintf("adds %s to what is open in volume %d", f.text, f.view)
+		case 4, 5:
+			gives(one, two)
+		case 6:
+			if err = v.Remove(t.Context(), v.Root(), one, by); err == nil {
+				for i := range open {
+					open[i].isGone = open[i].isGone || open[i].view == in
+				}
+			}
+			what = "deletes " + one
+		case 7:
+			f, openErr := opens(volume.Access{})
+			if err = openErr; err == nil {
+				what, err = contentOf(t.Context(), f)
+				f.Close()
+			}
+			what = "reads " + one + ": " + what
+		case 8:
+			for _, step := range [][2]string{{one, "x"}, {two, one}, {"x", two}} {
+				gives(step[0], step[1])
+				time.Sleep(time.Duration(random.IntN(3)) * time.Second)
+			}
+		}
+		if used[in] = time.Now(); what != "" {
+			said = append(said, fmt.Sprintf("volume %d, program %d %s: %v", in, by.PID, what, err))
+		}
+	}
+	for _, f := range open {
+		f.Close()
+	}
+	time.Sleep(time.Hour)
+	var everything []string
+	p.files.set(func() {
+		for path, d := range p.files.servers[there].files {
+			everything = append(everything, path+": "+d.text)
+		}
+	})
+	for text, isSaved := range saved {
+		if isSaved && !slices.ContainsFunc(everything, func(file string) bool { return strings.Contains(file, text) }) {
+			t.Errorf("%s was saved, and the server does not have it", text)
+		}
+	}
+	now := p.now("")
+	for i, v := range p.views {
+		shown := map[string]string{}
+		all, err := v.List(t.Context(), v.Root())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, is := range all {
+			f, err := v.Open(t.Context(), is.Node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			shown[is.Name], _ = contentOf(t.Context(), f)
+			f.Close()
+		}
+		if !maps.Equal(shown, now) {
+			t.Errorf("volume %d shows %q, and the server has %q", i, shown, now)
+		}
+	}
+	if t.Failed() {
+		slices.Sort(everything)
+		t.Logf("%s\nThe server has\n%s", strings.Join(said, "\n"), strings.Join(everything, "\n"))
 	}
 }

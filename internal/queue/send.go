@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -213,7 +214,7 @@ func (s *Service) whatToReplace(ctx context.Context, r *run, t transfer, it *ite
 		return old, err
 	}
 	if !isTaken {
-		return old, s.needPlace(ctx, r, c, base != nil)
+		return old, s.needPlace(ctx, r, c, base != nil && !c.Base.WasTaken)
 	}
 	if base != nil {
 		isBase, err := s.isBase(ctx, r, u.Target, *base, found)
@@ -352,14 +353,15 @@ func (s *Service) hasContent(ctx context.Context, r *run, at wire.Location, foun
 
 // needPlace returns path_not_found if the folder of a change is not there, or can be another one than that in which the program has saved:
 // after a restart of the server, a disk can be missing, and an empty folder is in its place. hadFile says that the file itself was there
-// and is not any more. Whether the folder is there at all, Upload finds out as well, and it makes none.
+// and is not any more, and that nobody here has taken it away. Whether the folder is there at all, Upload finds out as well, and it makes none.
 func (s *Service) needPlace(ctx context.Context, r *run, c changes.Change, hadFile bool) error {
-	if c.IsForced || len(c.Neighbours) == 0 && !hadFile {
+	mustBeThere := func(name string) bool { return !strings.HasPrefix(name, changes.WasTaken) }
+	if c.IsForced || !hadFile && !slices.ContainsFunc(c.Neighbours, mustBeThere) {
 		return nil
 	}
 	folder := above(c.At)
 	for _, name := range c.Neighbours {
-		if isLeft, err := s.has(ctx, r, wire.Location{Connection: folder.Connection, Path: join(folder.Path, name)}); isLeft || err != nil {
+		if isLeft, err := s.has(ctx, r, wire.Location{Connection: folder.Connection, Path: join(folder.Path, strings.TrimPrefix(name, changes.WasTaken))}); isLeft || err != nil {
 			return err
 		}
 	}

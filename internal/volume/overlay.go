@@ -717,16 +717,21 @@ func (w *writable) neighbours(at wire.Location) (some []string) {
 		return nil
 	}
 	l := is.known()
+	var perhaps []string // if one of these is there, it is the same folder, and if not, that says nothing
 	for i, e := range l.entries {
 		place := wire.Location{Connection: at.Connection, Path: join(folder.Path, e.Name)}
 		isLeaving := slices.ContainsFunc(c.leaving, func(step *leaving) bool { return step.isAt(place) }) // perhaps it has gone already
-		if _, isThere := c.at(folder, l, l.shown[i], e.Name); isThere && !isLeaving && e.Name != own {
-			if some = append(some, e.Name); len(some) == most {
-				break
+		if _, isThere := c.at(folder, l, l.shown[i], e.Name); !isThere || isLeaving || e.Name == own {
+			continue
+		} else if _, isOther := is.others[l.shown[i]]; isOther { // people have taken it away since, or have put something there
+			if len(perhaps) < most {
+				perhaps = append(perhaps, changes.WasTaken+e.Name)
 			}
+		} else if some = append(some, e.Name); len(some) == most {
+			return some
 		}
 	}
-	return some
+	return append(some, perhaps[:min(len(perhaps), most-len(some))]...)
 }
 
 // hasChanged reports whether a step of ours has brought something else to a place since the server was asked what it has there, or has taken it

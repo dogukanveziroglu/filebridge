@@ -92,13 +92,14 @@ type packed struct {
 	Version int64  `json:"version,omitempty"`
 	Unknown bool   `json:"unknown,omitempty"`
 	Mode    uint32 `json:"mode,omitempty"`
+	Taken   bool   `json:"taken,omitempty"`
 }
 
 func packBase(b *Base) any {
 	if b == nil {
 		return nil
 	}
-	p := packed{Size: b.Size, SHA256: b.SHA256, IsWeak: b.IsWeak, Version: b.Version, Unknown: b.Unknown, Mode: uint32(b.Mode)}
+	p := packed{Size: b.Size, SHA256: b.SHA256, IsWeak: b.IsWeak, Version: b.Version, Unknown: b.Unknown, Mode: uint32(b.Mode), Taken: b.WasTaken}
 	if b.MTime != nil {
 		p.MTime = packTime(b.MTime).(string)
 	}
@@ -114,7 +115,7 @@ func unpackBase(text sql.NullString) (*Base, error) {
 		return nil, err
 	}
 	at, err := unpackTime(sql.NullString{String: p.MTime, Valid: p.MTime != ""})
-	return &Base{Size: p.Size, MTime: at, SHA256: p.SHA256, IsWeak: p.IsWeak, Version: p.Version, Unknown: p.Unknown, Mode: fs.FileMode(p.Mode)}, err
+	return &Base{Size: p.Size, MTime: at, SHA256: p.SHA256, IsWeak: p.IsWeak, Version: p.Version, Unknown: p.Unknown, Mode: fs.FileMode(p.Mode), WasTaken: p.Taken}, err
 }
 
 func packNames(names []string) string {
