@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
@@ -384,11 +385,13 @@ func rootBelow(c store.Connection) (string, error) {
 		return "/", nil
 	case c.Type == "local":
 		root, err := rootOf(c)
+		root = ourNames.Usual(root)
 		own, below, _ := encodingsOf(c.Type, c.Options["encoding"])
 		if own != localEncoding { // rclone turns it then where the engine opens the connection, see setNames
 			root = folderOf(root, own)
 		}
-		return turnNames(PathFromDisk(filepath.ToSlash(root)), localEncoding, below), err
+		drive := filepath.VolumeName(root) // its colon is no part of a name, as in PathFromDisk
+		return filepath.ToSlash(drive) + turnNames(PathFromDisk(filepath.ToSlash(root[len(drive):])), localEncoding, below), err
 	}
 	return readPath(c, rootPath(c.Root)), nil
 }

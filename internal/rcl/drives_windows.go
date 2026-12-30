@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
+
 	"golang.org/x/sys/windows"
 )
 
@@ -32,3 +34,5 @@ func (systemDrives) System() string {
 }
 
 func (systemDrives) Root(drive string) string { return drive + "/" }
+
+func (systemDrives) Path(full string) (path string, ok bool) { return ourNames.InBuiltIn(full, true) }

@@ -1,9 +1,12 @@
 package rcl
 
 import (
+	"path"
+	"path/filepath"
 	"strings"
 
 	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -20,6 +23,8 @@ type Drives interface {
 	System() string
 	// Root returns the folder of a drive as rclone opens it. The drive need not be there.
 	Root(drive string) string
+	// Path returns the path that a full one of this computer has in the built-in connection. ok is false if it is on none of the drives.
+	Path(full string) (path string, ok bool)
 }
 
 // beforeDrive begins the id of a drive. No saved connection has a slash in its id, see store.Sealed.
@@ -60,6 +65,43 @@ func (p Place) Entry(e wire.Entry) wire.Entry {
 	return WithPath(e, p.Back(e.Path))
 }
 
+// Listing is Entry for everything in a list that names something.
+func (p Place) Listing(l wire.Listing) wire.Listing {
+	if p.drive == "" {
+		return l
+	}
+	for i, entry := range l.Entries {
+		l.Entries[i] = p.Entry(entry)
+	}
+	for i, warning := range l.Warnings {
+		l.Warnings[i] = p.Text(warning)
+	}
+	l.Lost = p.Text(l.Lost)
+	return l
+}
+
+// Text returns a text for people with the paths of the built-in connection in place of those on the drive. others are more places that it
+// can name, and can be on another one. If both drives have what it names, it is about p.
+func (p Place) Text(text string, others ...Place) string {
+	var all []lens.Place
+	for _, one := range append([]Place{p}, others...) {
+		if one.drive != "" { // the thing itself, what is beside it, and everything else that begins in the same folder
+			for _, folder := range []string{one.Path, path.Dir("/" + one.Path)[1:], ""} {
+				all = append(all, lens.Renamed(one.Path, one.Back(one.Path), folder))
+			}
+		}
+	}
+	if len(all) == 0 {
+		return text
+	}
+	return lens.Place{}.Text(ourNames.PathsIn(text), all...)
+}
+
+// Error is Text for an error.
+func (p Place) Error(err error, others ...Place) error {
+	return lens.WithText(err, func(text string) string { return p.Text(text, others...) })
+}
+
 // HasDrives reports whether the built-in connection begins with a list of drives.
 func (r *Runtime) HasDrives() bool { return r.drives != nil }
 
@@ -81,6 +123,31 @@ func (r *Runtime) OnDrive(at wire.Location) (Place, error) {
 	return Place{}, wire.Errorf(wire.CodeBadRequest, "%q does not begin with a drive of this computer, as C:/Users does", at.Path).WithField("path")
 }
 
+// FromDisk returns where a file of this computer is in the built-in connection. ok is false if it is on none of its drives.
+func (r *Runtime) FromDisk(full string) (at wire.Location, ok bool) {
+	path, ok := strings.CutPrefix(filepath.ToSlash(full), "/")
+	if r.drives != nil {
+		path, ok = r.drives.Path(full)
+	}
+	if !ok {
+		return wire.Location{}, false
+	}
+	return wire.Location{Connection: wire.LocalID, Path: PathFromDisk(path)}, true
+}
+
+// pathOnDrive returns the full path of one in the built-in connection, see lens.Table.OnDisk.
+func (r *Runtime) pathOnDrive(path string) (string, error) {
+	place, err := r.OnDrive(wire.Location{Connection: wire.LocalID, Path: path})
+	if err != nil {
+		return "", err
+	}
+	if place.IsList() {
+		return "", wire.Errorf(wire.CodeBadRequest, "rclone cannot open all drives of this computer as one folder; choose one of them, or a folder on it")
+	}
+	root, _ := r.rootOfDrive(place.Connection)
+	return strings.TrimSuffix(root, "/") + "/" + place.Path, nil // with the slash also for a whole drive, or it would be the folder in which that was left
+}
+
 // NetworkPath says why the path of a shared folder does not lead anywhere in the built-in connection.
 func NetworkPath(path string) string {
 	return path + " is not on a drive of this computer. For a shared folder of another one, make a connection of the type SMB, or give the folder a drive letter in Windows"
@@ -94,10 +161,10 @@ func (r *Runtime) Anywhere(connection string) string {
 	return connection
 }
 
-// Somewhere returns the path, with a slash at its end, of a folder in which things can be, or "" if that is the root of the connection. The root
-// of the built-in one has only drives on Windows.
-func (r *Runtime) Somewhere(connection string) string {
-	if connection == wire.LocalID && r.drives != nil {
+// Somewhere returns the path below a folder, with a slash at its end, of one in which things can be, or "" if they can be in the folder
+// itself. Only drives can be in the root of the built-in connection on Windows.
+func (r *Runtime) Somewhere(folder wire.Location) string {
+	if folder == (wire.Location{Connection: wire.LocalID}) && r.drives != nil {
 		return r.drives.System() + "/"
 	}
 	return ""

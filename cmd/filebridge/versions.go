@@ -84,10 +84,11 @@ func newFileAt(arg string) (folder, name string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	if info, err := os.Stat(full); (err != nil || !info.IsDir()) && !strings.HasSuffix(arg, "/") {
+	if info, err := os.Stat(full); (err != nil || !info.IsDir()) && !os.IsPathSeparator(arg[len(arg)-1]) {
 		full, name = filepath.Dir(full), filepath.Base(full)
 	}
-	return "/" + toEngine(strings.TrimPrefix(filepath.ToSlash(full), "/")), toEngine(name), nil
+	at, err := onComputer(full)
+	return "/" + at.Path, toEngine(name), err
 }
 
 func (a *app) listVersions(ctx context.Context, at wire.Location) error {

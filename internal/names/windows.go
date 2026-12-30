@@ -1,6 +1,7 @@
 package names
 
 import (
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode/utf8"
@@ -37,6 +38,33 @@ func CutDrive(path string) (drive, rest string, ok bool) {
 		return "", "", false
 	}
 	return string(letter) + ":", rest, true
+}
+
+// InBuiltIn returns the path that a folder of this computer has in the built-in connection. ok is false if nothing says where it begins,
+// or if it is on no drive. With drives, there can be a slash in front of one, as in wire.Connection.DownloadTo.
+func InBuiltIn(folder string, hasDrives bool) (path string, ok bool) {
+	if !hasDrives {
+		return strings.CutPrefix(folder, "/")
+	}
+	drive, rest, ok := CutDrive(strings.TrimPrefix(strings.ReplaceAll(Usual(strings.ReplaceAll(folder, "/", `\`)), `\`, "/"), "/"))
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSuffix(drive+"/"+rest, "/"), true
+}
+
+// longForm is what comes in front of a full path in an error of Windows, see Usual, and fullPath one or more of these paths. In quotes, each \ can be
+// there twice. No name on a disk has one of the characters at which a path ends.
+var (
+	longForm = regexp.MustCompile(`\\{2,4}\?\\{1,2}([A-Za-z]:\\)`)
+	fullPath = regexp.MustCompile(`\b[A-Za-z]:\\(?: [A-Za-z]:\\|[^:"“”<>|?*\n])*`)
+)
+
+// PathsIn returns a text of the system with the paths on a drive as the built-in connection has them.
+func PathsIn(text string) string {
+	return fullPath.ReplaceAllStringFunc(longForm.ReplaceAllString(text, "$1"), func(path string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(path, `\\`, "/"), `\`, "/")
+	})
 }
 
 // Usual returns a full path of Windows without the \\?\ in front, with which the system takes long paths, and leaves all others alone.

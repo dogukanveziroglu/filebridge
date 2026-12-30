@@ -288,6 +288,18 @@ test('the dialog names the folder for downloads as it is, also if another window
   await within(lines()[1] as HTMLElement).findByText(/^Saved as “\/home\/user\/Desktop\/index \(/)
 })
 
+test('a folder on a drive of Windows has no slash in front', async () => {
+  show()
+  await row('index.html')
+  const bucket = fake.connections.find(({ id }) => id === website)
+  if (bucket) bucket.download_to = '/D:/Work'
+  await versionsOf('index.html')
+  await waitFor(() => expect(dialog().textContent).toContain('What you save goes into D:/Work, with'))
+  vi.spyOn(store.client, 'saveVersion').mockResolvedValueOnce({ file: '/D:/Work/index.html' })
+  await user.click(saveIn(lines()[1]))
+  await within(lines()[1] as HTMLElement).findByText('Saved as “D:/Work/index.html”.')
+})
+
 test('once the connection leads somewhere else, nothing of the list can be saved any more', async () => {
   const asked = vi.spyOn(store.client, 'saveVersion')
   show()

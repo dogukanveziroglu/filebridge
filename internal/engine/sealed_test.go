@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/testvault"
@@ -1520,5 +1521,36 @@ func TestVaultWithAWrongPassword(t *testing.T) {
 	}
 	if after := tree(t, filepath.Join(d.folder, "vault")); !slices.Equal(before, after) {
 		t.Errorf("the server has %q, want %q", after, before)
+	}
+}
+
+// shortNamed is a disk of Windows that has given a second name to a folder. No list shows that.
+type shortNamed struct{ servers }
+
+func (s shortNamed) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if lastName(at.Path) == "LONGFO~1" {
+		return wire.Entry{}, wire.Errorf(wire.CodeBadRequest, "%w", names.ShortName{Name: "LONGFO~1", Long: "long folder"})
+	}
+	return s.servers.Look(ctx, at)
+}
+
+// With readable names, a file and a folder with one name have two at the server. If one of these is only the short name of something else, the
+// other one is free, and what is there is found.
+func TestFileWithTheShortNameOfAFolder(t *testing.T) {
+	d := newDisk(t)
+	l := d.withVaults(t)
+	d.files.files = shortNamed{d.files.files}
+	at := wire.Location{Connection: "c_readable", Path: "LONGFO~1"}
+	if _, err := l.Look(t.Context(), at); !lens.IsShort(err) {
+		t.Errorf("before the file is there: %v", err)
+	}
+	if e, err := l.NewFile(t.Context(), at, nil); err != nil || e.Path != at.Path {
+		t.Errorf("a new file: %+v, %v", e, err)
+	}
+	if e, err := l.Look(t.Context(), at); err != nil || e.Kind != wire.File || e.Path != at.Path {
+		t.Errorf("the file: %+v, %v", e, err)
+	}
+	if err := l.CanMove(t.Context(), at, ""); err != nil {
+		t.Errorf("a move of it: %v", err)
 	}
 }

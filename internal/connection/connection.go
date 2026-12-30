@@ -101,16 +101,16 @@ type Service struct {
 	Alone func(id string, save func(volumes []string) error) error
 	// Names writes paths as rclone does. Without it, they stay as they are.
 	Names Names
+	// HasDrives says that the built-in connection begins with a list of drives, as on Windows, and not with one root folder.
+	HasDrives bool
 
 	store   store.Store
 	runtime Runtime
 	catalog Catalog
 	queue   Queue
-	// hasDrives says that the built-in connection begins with a list of drives, as on Windows, and not with one root folder.
-	hasDrives bool
-	readKey   func(path string) ([]byte, error) // of an SSH key; tests replace it
-	drafts    drafts
-	key       [32]byte // see where
+	readKey func(path string) ([]byte, error) // of an SSH key; tests replace it
+	drafts  drafts
+	key     [32]byte // see where
 	// saving is held while a connection is added, changed or deleted, so that none is saved whose way is just being deleted.
 	saving sync.Mutex
 }
@@ -118,7 +118,7 @@ type Service struct {
 // New returns a Service.
 func New(s store.Store, r Runtime, c Catalog, q Queue) *Service {
 	service := &Service{
-		Names: sameNames{}, store: s, runtime: r, catalog: c, queue: q, hasDrives: names.HasDrives,
+		Names: sameNames{}, store: s, runtime: r, catalog: c, queue: q, HasDrives: names.HasDrives,
 		drafts: drafts{limits: defaultDraftLimits, byID: make(map[string]*draft)},
 	}
 	service.readKey = service.readKeyFile
@@ -476,7 +476,7 @@ func isLocal(id string) bool { return id == wire.LocalID }
 // drives it has none, and a path as people write it is one of the connection.
 func (s *Service) local() wire.Connection {
 	root := "/"
-	if s.hasDrives {
+	if s.HasDrives {
 		root = ""
 	}
 	return wire.Connection{
@@ -503,21 +503,8 @@ func (s *Service) homeFolder() string {
 	if err != nil || !filepath.IsAbs(folder) {
 		return ""
 	}
-	home, _ := inBuiltIn(filepath.Clean(folder), s.hasDrives)
+	home, _ := names.InBuiltIn(filepath.Clean(folder), s.HasDrives)
 	return home
-}
-
-// inBuiltIn returns the path that a folder of this computer has in the built-in connection. ok is false if nothing says where it begins,
-// or if it is on no drive. With drives, there can be a slash in front of one, as in wire.Connection.DownloadTo.
-func inBuiltIn(folder string, hasDrives bool) (path string, ok bool) {
-	if !hasDrives {
-		return strings.CutPrefix(folder, "/")
-	}
-	drive, rest, ok := names.CutDrive(strings.TrimPrefix(strings.ReplaceAll(names.Usual(folder), `\`, "/"), "/"))
-	if !ok {
-		return "", false
-	}
-	return strings.TrimSuffix(drive+"/"+rest, "/"), true
 }
 
 // view is c as clients may see it.

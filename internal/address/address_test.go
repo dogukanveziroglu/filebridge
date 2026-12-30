@@ -407,3 +407,12 @@ func TestWriteAndRead(t *testing.T) {
 		}
 	}
 }
+
+// One letter is a drive of Windows and no scheme. Otherwise nobody could write C://Users, and %41 in a name would be a code.
+func TestDriveIsNoScheme(t *testing.T) {
+	for text, want := range map[string]bool{"C://Users": false, "c://a%41/": false, "s3://bucket": true, "sftp://nas.example": true} {
+		if HasScheme(text) != want {
+			t.Errorf("%q has a scheme: %v, want %v", text, !want, want)
+		}
+	}
+}

@@ -71,7 +71,7 @@ func cutConnection(arg string) (id, path string, found bool) {
 // checkSlash refuses a path on this computer if it can be the name of a connection too, as in Work/Home:x.
 func (a *app) checkSlash(ctx context.Context, arg string) error {
 	name, _, found := strings.Cut(arg, ":")
-	if !found || !strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, "/") || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "~/") {
+	if !found || filepath.VolumeName(arg) != "" || !strings.ContainsAny(name, `/\`) || strings.HasPrefix(name, "/") || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "~/") {
 		return nil
 	}
 	all, err := a.saved(ctx)

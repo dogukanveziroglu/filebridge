@@ -109,6 +109,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
 	c.Service.MayOpen, c.Service.LastUsed, c.Service.Alone, c.Service.Names = shown.mayOpen, c.uses.at, c.alone, rcl.Names{}
+	c.Service.HasDrives = c.runtime.HasDrives()
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -364,7 +365,7 @@ func (c *realCore) mayCreate(ctx context.Context, n *wire.NewTransfer) error {
 		if err := know("sources", source.Connection); err != nil {
 			return err
 		}
-		if err := c.checkDrive("sources", source.Location, true); err != nil {
+		if err := c.checkDrive(asking, "sources", source.Location, true); err != nil {
 			return err
 		}
 	}
@@ -372,7 +373,7 @@ func (c *realCore) mayCreate(ctx context.Context, n *wire.NewTransfer) error {
 		if err := know("target", n.Target.Connection); err != nil {
 			return err
 		}
-		if err := c.checkDrive("target", *n.Target, false); err != nil {
+		if err := c.checkDrive(asking, "target", *n.Target, false); err != nil {
 			return err
 		}
 	}

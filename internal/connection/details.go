@@ -52,10 +52,10 @@ func (s *Service) tidy(typ string, change *wire.ConnectionChange) error {
 		}
 	}
 	if to := change.DownloadTo; to != nil && *to != "" {
-		folder, ok := inBuiltIn(*to, s.hasDrives)
+		folder, ok := names.InBuiltIn(*to, s.HasDrives)
 		if !ok {
 			begin := "/"
-			if s.hasDrives {
+			if s.HasDrives {
 				begin = "a drive, such as C:/Users"
 			}
 			return wire.Errorf(wire.CodeBadRequest, "the download folder must be a whole path on this computer, which begins with %s", begin).WithField("download_to")

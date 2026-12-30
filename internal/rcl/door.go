@@ -3,7 +3,6 @@ package rcl
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
@@ -409,18 +409,12 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 	return entry, nil
 }
 
-// ShortName is the error of Look for a name that is only the short one of something, such as LONGNA~1.TXT for "long name.txt" on Windows. No
-// list shows it, and whoever has a file with that name, for example on a server, does not mean this one. So nothing may replace, delete or
-// rename it, and nothing else can have the name as long as it is there.
-type ShortName struct{ Name, Long string }
-
-func (s ShortName) Error() string {
-	return fmt.Sprintf("%q is the short name that Windows has given to %q, so nothing else there can be called so; if you mean that one, write its own name", s.Name, s.Long)
-}
+// ShortName is the error of Look for a name that is only the short one of something, see names.ShortName.
+type ShortName = ourNames.ShortName
 
 func checkShort(f *local.Fs, path string) error {
 	if long := lookForLongName(pathOnDisk(f, path)); long != "" {
-		return wire.Errorf(wire.CodeBadRequest, "%w", ShortName{path[strings.LastIndex(path, "/")+1:], long})
+		return wire.Errorf(wire.CodeBadRequest, "%w", ShortName{Name: path[strings.LastIndex(path, "/")+1:], Long: long})
 	}
 	return nil
 }

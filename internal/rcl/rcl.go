@@ -170,6 +170,9 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 	r.config = newStorage(cfg.Store, learn, limits.resave)
 	r.lenses = lens.New(cfg.Store, func(c store.Connection) { r.learnAll(c.Type, c.Options) })
 	r.lenses.RootOf, r.lenses.ReadPath, r.lenses.PlaceOfRead = rootBelow, readPath, placeOfRead
+	if r.drives != nil {
+		r.lenses.OnDisk = r.pathOnDrive
+	}
 	r.config.written = r.lenses.Written
 	r.keys = newHostKeys(r.running, cfg.Store, limits)
 	r.ways = way.New(limits.ways, func(secret string) { r.redactor.Add(secret) }, func(text string) { fs.Debugf(nil, "%s", text) })
@@ -466,16 +469,13 @@ func (r *Runtime) list(ctx context.Context, id, path string) (wire.Listing, erro
 		return err
 	})
 	if err != nil {
-		return wire.Listing{}, err
-	}
-	for i, entry := range listing.Entries {
-		listing.Entries[i] = at.Entry(entry)
+		return wire.Listing{}, at.Error(err)
 	}
 	for i, warning := range listing.Warnings {
 		listing.Warnings[i] = wire.Shorten(r.redactor.String(warning)) // as in explain
 	}
 	listing.Lost = wire.Shorten(r.redactor.String(listing.Lost))
-	return listing, nil
+	return at.Listing(listing), nil
 }
 
 // Stat returns the entry of one file or folder of a connection, as List shows it. It reads
@@ -517,7 +517,7 @@ func (r *Runtime) stat(ctx context.Context, id, path string) (wire.Entry, error)
 		return err
 	})
 	if err != nil {
-		return wire.Entry{}, err
+		return wire.Entry{}, at.Error(err)
 	}
 	return at.Entry(entry), nil
 }

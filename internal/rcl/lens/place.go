@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -33,6 +34,11 @@ type Place struct {
 	keys      []*Key // the outermost first
 	disk      string // on this computer, what comes before the path in an error of the disk; only for an encrypted place
 	plainBase string // Base with the names that its folders have in an encrypted one
+}
+
+// Renamed is the place of something that the user knows by another path, for its texts. base is the folder in which the two paths go on alike.
+func Renamed(path, shown, base string) Place {
+	return Place{Location: wire.Location{Path: path}, Asked: wire.Location{Path: shown}, Base: base, plainBase: base}
 }
 
 // IsSealed reports whether a file there is written with a key. With settings that encrypt only the names, Open and NewSeal change nothing.
@@ -274,6 +280,9 @@ func (p Place) Above(path string) string {
 // An FTP server never says that it has nothing at one of them, only that it does not show it. That is enough if the thing is at the other one.
 // The same goes for a server that cannot have one of them, because it is too long: with readable names, only that of a file has an ending.
 //
+// On a disk of Windows, one of them can be the short name of something else. That is not the thing either, but nothing new can have the name, so it
+// is the error if the thing is at none of them.
+//
 // What a server shows at one of them can be something else: with readable names, a file "report" belongs to somebody else, and "report.bin"
 // is no folder but the file "report". That does not count.
 func Find(forms []Place, look func(Place) (wire.Entry, error)) (at Place, found wire.Entry, err error) {
@@ -292,9 +301,9 @@ func Find(forms []Place, look func(Place) (wire.Entry, error)) (at Place, found 
 			return Place{}, wire.Entry{}, wire.Errorf(wire.CodeChanged, "there is a file and a folder with the name %q, and nobody has said which one is meant; give one of them another name with another program first", p.Path)
 		case err == nil:
 			at, found, isThere = p, p.Entry(e), true
-		case wire.CodeOf(err) != wire.CodePathNotFound && !IsUnseen(err) && !errors.Is(p.Error(err), syscall.ENAMETOOLONG):
+		case wire.CodeOf(err) != wire.CodePathNotFound && !IsUnseen(err) && !IsShort(err) && !errors.Is(p.Error(err), syscall.ENAMETOOLONG):
 			return Place{}, wire.Entry{}, err
-		case missing == nil || IsUnseen(err): // then nobody can say that nothing is there
+		case missing == nil || IsUnseen(err) || IsShort(err): // then nobody can say that nothing is there
 			missing = err
 		}
 	}
@@ -306,6 +315,9 @@ func Find(forms []Place, look func(Place) (wire.Entry, error)) (at Place, found 
 
 // IsUnseen reports whether the server does not show something, but does not say that it is missing either.
 func IsUnseen(err error) bool { return errors.As(err, new(wire.Unseen)) }
+
+// IsShort reports whether something is only found under a name because Windows has given it that one for old programs, see names.ShortName.
+func IsShort(err error) bool { return errors.As(err, new(names.ShortName)) }
 
 // isAsked reports whether what the server shows at the place has the name that somebody has asked for.
 func (p Place) isAsked(e wire.Entry) bool {
@@ -356,9 +368,13 @@ func (p Place) Error(err error, others ...Place) error {
 		return err
 	}
 	shown := was
+	message := was.Message
+	for _, one := range append([]Place{p}, others...) {
+		message = one.withShortName(message, err)
+	}
 	if long := tooLong(was, append([]Place{p}, others...)); long != nil {
 		shown = long
-	} else if text := p.Text(was.Message, others...); text != was.Message {
+	} else if text := p.Text(message, others...); text != was.Message {
 		shown = was.WithMessage(text)
 	}
 	if p.Connection != p.Asked.Connection && isAboutConnection(was.Code) && (was.Details == nil || was.Details.Connection == "") {
@@ -370,6 +386,36 @@ func (p Place) Error(err error, others ...Place) error {
 		with.Details = &details
 		shown = &with
 	}
+	return inPlaceOf(err, was, shown)
+}
+
+// withShortName returns the text of an error that has a names.ShortName about the place, with the two names that the user knows. With readable
+// names, Text leaves a name alone if nothing says in which folder it is.
+func (p Place) withShortName(text string, err error) string {
+	short, ok := errors.AsType[names.ShortName](err)
+	if !ok || !p.IsSealed() || p.Path == p.Base || lastOf(p.Path) != short.Name {
+		return text
+	}
+	behind := after(p.Path, deep(p.Base))
+	long, _ := p.opened(lastOf(cut(behind, deep(behind)-1)), short.Long, "")
+	return strings.ReplaceAll(text, short.Error(), names.ShortName{Name: lastOf(p.Asked.Path), Long: long}.Error())
+}
+
+// WithText returns an error with another text in its wire.Error, if it has one. Everything that code compares stays.
+func WithText(err error, turn func(text string) string) error {
+	was, ok := errors.AsType[*wire.Error](err)
+	if !ok {
+		return err
+	}
+	shown := was
+	if text := turn(was.Message); text != was.Message {
+		shown = was.WithMessage(text)
+	}
+	return inPlaceOf(err, was, shown)
+}
+
+// inPlaceOf returns an error that has another wire.Error in place of its own one.
+func inPlaceOf(err error, was, shown *wire.Error) error {
 	if shown == was {
 		return err
 	}
@@ -399,7 +445,7 @@ func tooLong(err *wire.Error, places []Place) *wire.Error {
 			text = strings.ReplaceAll(text, name, "")
 		}
 	}
-	isVague := IsUnseen(err) || strings.Contains(text, "object name is invalid")
+	isVague := IsUnseen(err) || strings.Contains(text, "object name is invalid") || isInvalidOnWindows(err)
 	if !isVague && !errors.Is(err, syscall.ENAMETOOLONG) && !strings.Contains(text, "too long") && !strings.Contains(text, "bad message") && !strings.Contains(text, "fx_bad_message") {
 		return nil
 	}
@@ -418,6 +464,11 @@ func tooLong(err *wire.Error, places []Place) *wire.Error {
 		return wire.Errorf(wire.CodeBadRequest, "“%s” is too long for an encrypted folder: encrypted it has %d bytes, and this server takes fewer. %s%w", lastOf(p.Asked.Path), size, advice, silent{errors.Join(err, syscall.ENAMETOOLONG)})
 	}
 	return nil
+}
+
+// isInvalidOnWindows reports whether Windows has refused a name. It says ERROR_INVALID_NAME for one that is too long, and for some others.
+func isInvalidOnWindows(err error) bool {
+	return runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(123))
 }
 
 // fitsOnDisks reports whether some disk can have the name of the place. Some count bytes, and others characters in the way of UTF-16.

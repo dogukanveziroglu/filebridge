@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
@@ -182,10 +183,15 @@ func (s services) folderFor(ctx context.Context, folder string) (string, error) 
 			return refuse(wire.CodePathNotFound, "nobody knows the folder for downloads of this computer (%v); choose a folder", err)
 		}
 	}
-	path, isWhole := strings.CutPrefix(folder, "/")
+	path, isWhole := names.InBuiltIn(folder, s.core.HasDrives)
 	if !isWhole {
-		return refuse(wire.CodeBadRequest, "the folder must be a whole path on this computer, which begins with /")
+		begin := "/"
+		if s.core.HasDrives {
+			begin = "a drive, such as C:/Users"
+		}
+		return refuse(wire.CodeBadRequest, "the folder must be a whole path on this computer, which begins with %s", begin)
 	}
+	folder = names.OnThisComputer(path)
 	if err := checkFolder("folder", path); err != nil {
 		return "", err
 	}
@@ -217,7 +223,7 @@ func downloads() (string, error) {
 		return "", err
 	}
 	folder := filepath.Join(home, "Downloads")
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		text, _ := os.ReadFile(filepath.Join(cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config")), "user-dirs.dirs"))
 		for line := range strings.Lines(string(text)) {
 			value, isIt := strings.CutPrefix(strings.TrimSpace(line), `XDG_DOWNLOAD_DIR="`)

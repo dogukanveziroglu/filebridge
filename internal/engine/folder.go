@@ -56,7 +56,7 @@ func (c *realCore) checkNew(ctx context.Context, id, path string, kind wire.Entr
 		err = checkPath("path", path)
 	}
 	if err == nil {
-		err = c.checkDrive("path", n.at, false)
+		err = c.checkDrive(ctx, "path", n.at, false)
 	}
 	if err == nil {
 		err = c.notInVolume(ctx, id, path)

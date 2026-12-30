@@ -340,8 +340,24 @@ func (t *Files) SaveVersion(ctx context.Context, v Saving) (string, error) {
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	saved := ""
-	err := t.runtime.Use(ctx, []string{v.At.Connection, wire.LocalID}, func(ctx context.Context, b []*rcl.Backend) error {
-		sum := sha256.Sum256([]byte(v.At.Connection + "\x00" + v.At.Path + "\x00" + v.Version))
+	sum := sha256.Sum256([]byte(v.At.Connection + "\x00" + v.At.Path + "\x00" + v.Version))
+	from, err := t.runtime.OnDrive(v.At)
+	if err != nil {
+		return "", err
+	}
+	trash, err := t.runtime.OnDrive(wire.Location{Connection: v.At.Connection, Path: v.Place}) // on the same drive, or there is none
+	if err != nil {
+		return "", err
+	}
+	to, err := t.runtime.OnDrive(wire.Location{Connection: wire.LocalID, Path: v.Folder})
+	if err == nil && to.IsList() {
+		err = wire.Errorf(wire.CodeBadRequest, "only drives can be there; choose a folder on one of them").WithField("folder")
+	}
+	if err != nil {
+		return "", err
+	}
+	v.At, v.Place, v.Folder = from.Location, trash.Path, to.Path
+	err = t.runtime.Use(ctx, []string{v.At.Connection, to.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
 		id := strings.ToLower(base32.StdEncoding.EncodeToString(sum[:]))[:26]
 		goesOn := rcl.Pause(ctx)
 		_, leave, err := t.take(ctx, "version "+id)
@@ -390,9 +406,9 @@ func (t *Files) SaveVersion(ctx context.Context, v Saving) (string, error) {
 	if open := (*rcl.OpenError)(nil); errors.As(err, &open) {
 		return "", open.Err
 	} else if err != nil {
-		return "", err // fn may still be running
+		return "", to.Error(err, from, trash) // fn may still be running
 	}
-	return saved, nil
+	return to.Back(saved), nil
 }
 
 func (t *Files) openOld(ctx context.Context, b *rcl.Backend, v Saving, waits func(isWaiting bool)) (*oldFile, error) {
@@ -487,8 +503,11 @@ func (t *Files) nameVersion(ctx context.Context, disk *rcl.Backend, v Saving, te
 	}
 	for number := 1; ; number++ {
 		to, err := disk.Path(below(v.Folder, savedAs(name, mark, number)))
+		if err == nil {
+			err = mayBeNew(disk, to)
+		}
 		if err != nil {
-			return "", err
+			return "", wire.AboutField(err, "name")
 		}
 		if err = disk.RenameOnDisk(temp, to); err == nil {
 			return to, nil

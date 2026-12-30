@@ -32,6 +32,14 @@ func (f foldersAsDrives) Names() (drives []string, err error) {
 }
 func (foldersAsDrives) System() string             { return "C:" }
 func (f foldersAsDrives) Root(drive string) string { return f[drive] }
+func (f foldersAsDrives) Path(full string) (path string, ok bool) {
+	for drive, folder := range f {
+		if rest, isIn := strings.CutPrefix(full+"/", folder+"/"); isIn {
+			return strings.TrimSuffix(drive+"/"+rest, "/"), true
+		}
+	}
+	return "", false
+}
 
 // onTwoDrives is an engine on a computer with drives, and a folder on each of two. On Windows they are real, and elsewhere two folders are in
 // their place, so that the same tests run everywhere.
@@ -54,8 +62,15 @@ func newOnTwoDrives(t *testing.T) *onTwoDrives {
 		t.Fatal(err)
 	}
 	cfg := rcl.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: connections, Redactor: redact.New(), Logger: slog.New(slog.NewTextHandler(t.Output(), nil))}
+	folder := func() string { // the way to those of the tests can have a link in it, or a short name
+		real, err := names.RealPath(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return real
+	}
 	if names.HasDrives {
-		first := t.TempDir()
+		first := folder()
 		d.disk[0], d.folder[0] = first, own(first)
 		for letter := 'C'; letter <= 'Z' && d.disk[1] == ""; letter++ {
 			if drive := string(letter) + ":"; !strings.EqualFold(drive, filepath.VolumeName(first)) {
@@ -69,7 +84,7 @@ func newOnTwoDrives(t *testing.T) *onTwoDrives {
 			t.Skip("this computer has only one drive")
 		}
 	} else {
-		drives := foldersAsDrives{"C:": t.TempDir(), "D:": t.TempDir(), "E:": filepath.Join(t.TempDir(), "no disk")}
+		drives := foldersAsDrives{"C:": folder(), "D:": folder(), "E:": filepath.Join(t.TempDir(), "no disk")}
 		for i, drive := range []string{"C:", "D:"} {
 			d.disk[i], d.folder[i] = filepath.Join(drives[drive], "Users", "me"), drive+"/Users/me"
 			if err := os.MkdirAll(d.disk[i], 0o700); err != nil {

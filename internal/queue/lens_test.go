@@ -1954,7 +1954,9 @@ func TestNothingReadableGetsIntoAnEncryptedFolder(t *testing.T) {
 			isAbout(t, "put back", one(t, b.items(tr.ID, wire.ItemFailed)).Error)
 			none(t, b, "put back")
 
-			// What was deleted there as everybody sees it goes back as it was.
+			// What was deleted there as everybody sees it goes back as it was, if it was deleted after the folder was made: not in the same moment, as
+			// the clock of this test can have it.
+			time.Sleep(time.Second)
 			b.files.set(func() { b.files.servers["c_1"].put("v/x", "#x") })
 			after := b.finish(b.remove(at("c_1", "v/x")).ID)
 			if tr := b.finish(b.putBack(after.ID).ID); tr.Files.Done != 1 {

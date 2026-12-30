@@ -253,3 +253,30 @@ func TestCreateWithAStartFolder(t *testing.T) {
 	_, err = s.CreateDraft(t.Context(), wire.NewDraft{Connection: all[0].ID, Start: "x"})
 	wantCode(t, err, wire.CodeBadRequest)
 }
+
+// On Windows, a folder of this computer begins with a drive, however somebody writes it. As in a command, that is so also if a connection has
+// the name of the drive.
+func TestAddressOnADrive(t *testing.T) {
+	s, _ := withSaved(t, sftpAt("c_letter", "C", "anna", "/"))
+	for _, test := range []struct{ text, withDrives, without string }{
+		{`C:\Users\me`, "local:C:/Users/me", `c_letter:\Users\me`},
+		{"c:/Users//me/", "local:C:/Users/me", ""},
+		{"D:", "local:D:", ""},
+		{"file:///D:/a%20b", "local:D:/a b", "local:D:/a b"},
+		{`\\?\C:\Users`, "local:C:/Users", ""},
+	} {
+		for hasDrives, want := range map[bool]string{true: test.withDrives, false: test.without} {
+			if s.HasDrives = hasDrives; want == "" {
+				continue
+			}
+			found, err := s.Address(wire.TypedAddress{Address: test.text})
+			if err != nil || len(found.Matches) != 1 || found.Matches[0].Connection+":"+found.Matches[0].Path != want {
+				t.Errorf("%s with drives %v: got %+v, %v; want %s", test.text, hasDrives, found.Matches, err, want)
+			}
+		}
+	}
+	s.HasDrives = true
+	if found, err := s.Address(wire.TypedAddress{Address: `C:\Users\..\me`}); wire.CodeOf(err) != wire.CodeOptionInvalid {
+		t.Errorf("the folder above: %+v, %v", found, err)
+	}
+}

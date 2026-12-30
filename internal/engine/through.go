@@ -278,7 +278,7 @@ func (t *through) isFree(ctx context.Context, p lens.Place) error {
 		}
 		if _, _, err := t.looksAt(ctx, other); err == nil {
 			return queue.ErrExists
-		} else if wire.CodeOf(err) != wire.CodePathNotFound && !lens.IsUnseen(err) {
+		} else if wire.CodeOf(err) != wire.CodePathNotFound && !lens.IsUnseen(err) && !lens.IsShort(err) { // the last one has another name in a list
 			if err = t.errorAt(ctx, err, other); !errors.Is(err, syscall.ENAMETOOLONG) { // or nothing can be there
 				return err
 			}

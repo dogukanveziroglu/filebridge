@@ -590,6 +590,9 @@ func stepsOf(all []wire.Connection, at wire.Location, isPast bool, depth int) []
 	}
 	if all[i].Type == "local" {
 		root := filepath.FromSlash(all[i].Root)
+		if root != "" && root == filepath.VolumeName(root) {
+			root += string(filepath.Separator) // for the engine, D: is the whole drive
+		}
 		if home, err := os.UserHomeDir(); err == nil && !filepath.IsAbs(root) {
 			root = filepath.Join(home, root)
 		}
@@ -622,12 +625,12 @@ func below(connection, folder, path string) wire.Location {
 
 // here returns the place of a path of this computer.
 func here(path string) wire.Location {
-	return wire.Location{Connection: wire.LocalID, Path: toEngine(strings.Trim(filepath.ToSlash(path), "/"))}
+	return wire.Location{Connection: wire.LocalID, Path: toEngine(strings.Trim(filepath.ToSlash(filenames.Usual(path)), "/"))}
 }
 
 // realPath returns a path of this computer without the links on the way, if it leads somewhere.
 func realPath(path string) string {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+	if resolved, err := filenames.RealPath(path); err == nil {
 		return resolved
 	}
 	return path

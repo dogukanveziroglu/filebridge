@@ -84,3 +84,21 @@ func TestIsDevice(t *testing.T) {
 		}
 	}
 }
+
+func TestPathsInATextOfWindows(t *testing.T) {
+	for text, want := range map[string]string{
+		`open \\?\C:\Users\me\a b.txt: Access is denied.`:  `open C:/Users/me/a b.txt: Access is denied.`,
+		`rename \\?\C:\a \\?\C:\b c: it is in use`:         `rename C:/a C:/b c: it is in use`,
+		`rename C:\a D:\b: the disks are not the same`:     `rename C:/a D:/b: the disks are not the same`,
+		`"\\\\?\\C:\\Users\\me" was not found`:             `"C:/Users/me" was not found`,
+		`"C:\\Users" and “D:\x y” are two`:                 `"C:/Users" and “D:/x y” are two`,
+		`"C:/Users/me/a.txt" is a file, and \ in it stays`: `"C:/Users/me/a.txt" is a file, and \ in it stays`,
+		`\\server\share\a is not here`:                     `\\server\share\a is not here`,
+		`nas:docs\a, abc:\x and the disk C: stay`:          `nas:docs\a, abc:\x and the disk C: stay`,
+		"": "",
+	} {
+		if got := PathsIn(text); got != want {
+			t.Errorf("%s\nis   %s\nwant %s", text, got, want)
+		}
+	}
+}

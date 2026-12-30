@@ -7,6 +7,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/dogukanveziroglu/filebridge/internal/address"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -29,6 +30,13 @@ func (sameNames) ToServer(_, path string) string   { return path }
 func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 	found := wire.Address{Matches: []wire.Match{}, OtherRoot: []string{}, Types: []string{}, Options: map[string]string{}, LeftOut: []string{}, Notes: []wire.ImportNote{}}
 	text := strings.TrimSpace(typed.Address)
+	if path, ok := names.InBuiltIn(text, true); ok && s.HasDrives && !strings.HasPrefix(text, "/") {
+		place, err := address.Read("/" + path) // as in a command, C:/x is a folder also if a connection has the name C
+		if err != nil {
+			return wire.Address{}, err
+		}
+		return s.here(found, place), nil
+	}
 	if place, err := address.Read(text); err == nil && address.HasScheme(text) && place.Connection == wire.LocalID {
 		return s.here(found, place), nil // no saved connection can be meant, so this works while the store is locked
 	}

@@ -20,7 +20,7 @@ func mayBeNew(b *rcl.Backend, path string) error {
 	if _, isLocal := b.Fs.(*local.Fs); !isLocal || !hasDevices || !names.IsDevice(nameOf(path)) {
 		return nil
 	}
-	return refuse(wire.CodeBadRequest, "nothing on this computer can be called %q, because Windows keeps that name for a device", nameOf(path))
+	return refuse(wire.CodeBadRequest, "there can be no %q on this computer, because Windows keeps that name for a device", path)
 }
 
 // mayBePut is mayBeNew for a file and for the folders above it that are not there. Nobody could make those, and otherwise the file would only

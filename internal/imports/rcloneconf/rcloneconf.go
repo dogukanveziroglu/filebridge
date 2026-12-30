@@ -190,6 +190,7 @@ func (f *file) follow(c *found.Connection, key string) {
 		if name != "" {
 			one.Path = strings.TrimPrefix(target[len(name):], ":")
 		}
+		one.Path = filepath.ToSlash(one.Path) // on Windows, rclone takes a backslash for a slash in every path, also at a server
 		if c.Type == "union" {
 			one.Path = withoutRule(one.Path)
 		}

@@ -17,6 +17,8 @@ import (
 // onDrives are the connections for the queue on a computer whose files are on several drives, which is one with Windows. For the backends
 // each drive is a connection of its own, see rcl.Runtime.OnDrive. So this translates the places on the way there, and the paths in the
 // answers on the way back.
+//
+// It is behind ownFiles and through: a place has gone through all connections that are built on others when it comes here.
 type onDrives struct {
 	files   disks // not embedded, so that a new method does not get past the translation unseen
 	runtime *rcl.Runtime
@@ -35,12 +37,6 @@ func withDrives(files disks, r *rcl.Runtime) disks {
 		return files
 	}
 	return onDrives{files, r}
-}
-
-// isDrive reports whether a place is a whole drive of this computer.
-func isDrive(r *rcl.Runtime, at wire.Location) bool {
-	place, err := r.OnDrive(at)
-	return err == nil && place.IsDrive()
 }
 
 // errBesideDrives is about the list of the drives.
@@ -82,7 +78,7 @@ func (o onDrives) Stat(ctx context.Context, at wire.Location) (wire.Entry, error
 func entryOn(place rcl.Place) func(wire.Entry, error) (wire.Entry, error) {
 	return func(entry wire.Entry, err error) (wire.Entry, error) {
 		if err != nil {
-			return wire.Entry{}, err
+			return wire.Entry{}, place.Error(err)
 		}
 		return place.Entry(entry), nil
 	}
@@ -95,13 +91,7 @@ func (o onDrives) List(ctx context.Context, at wire.Location) (wire.Listing, err
 		return wire.Listing{}, err
 	}
 	listing, err := o.files.List(ctx, place.Location)
-	if err != nil || place.IsList() {
-		return listing, err
-	}
-	for i, entry := range listing.Entries {
-		listing.Entries[i] = place.Entry(entry)
-	}
-	return listing, nil
+	return place.Listing(listing), place.Error(err)
 }
 
 // Folder implements queue.Files.
@@ -110,7 +100,8 @@ func (o onDrives) Folder(ctx context.Context, at wire.Location) (mount string, e
 	if err != nil || place.IsList() {
 		return "", err
 	}
-	return o.files.Folder(ctx, place.Location)
+	mount, err = o.files.Folder(ctx, place.Location)
+	return mount, place.Error(err)
 }
 
 // HasFolder implements queue.Files.
@@ -119,7 +110,8 @@ func (o onDrives) HasFolder(ctx context.Context, at wire.Location) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	return o.files.HasFolder(ctx, place.Location)
+	isThere, err := o.files.HasFolder(ctx, place.Location)
+	return isThere, place.Error(err)
 }
 
 // Has implements queue.Files.
@@ -128,7 +120,8 @@ func (o onDrives) Has(ctx context.Context, at wire.Location) (bool, error) {
 	if err != nil || place.IsList() {
 		return err == nil, err
 	}
-	return o.files.Has(ctx, place.Location)
+	isThere, err := o.files.Has(ctx, place.Location)
+	return isThere, place.Error(err)
 }
 
 // MakeFolder implements queue.Files.
@@ -137,7 +130,7 @@ func (o onDrives) MakeFolder(ctx context.Context, at wire.Location) error {
 	if err != nil || place.IsList() {
 		return err
 	}
-	return o.files.MakeFolder(ctx, place.Location)
+	return place.Error(o.files.MakeFolder(ctx, place.Location))
 }
 
 // NewFile implements queue.Files.
@@ -149,24 +142,23 @@ func (o onDrives) NewFile(ctx context.Context, at wire.Location, content []byte)
 	return entryOn(place)(o.files.NewFile(ctx, place.Location, content))
 }
 
-// upload returns an upload as the backends know it, and where its target is.
-func (o onDrives) upload(u queue.Upload) (queue.Upload, rcl.Place, error) {
-	source, err := o.runtime.OnDrive(u.Source) // a marker has none
-	if err != nil {
-		return u, source, err
+// upload returns an upload as the backends know it, and where its source and its target are.
+func (o onDrives) upload(u queue.Upload) (turned queue.Upload, from, to rcl.Place, err error) {
+	if from, err = o.runtime.OnDrive(u.Source); err != nil { // a marker has none
+		return u, from, to, err
 	}
-	target, err := o.thing(u.Target)
-	u.Source, u.Target = source.Location, target.Location
-	return u, target, err
+	to, err = o.thing(u.Target)
+	u.Source, u.Target = from.Location, to.Location
+	return u, from, to, err
 }
 
 // Mark implements queue.Files.
 func (o onDrives) Mark(ctx context.Context, u queue.Upload) error {
-	u, _, err := o.upload(u)
+	u, _, to, err := o.upload(u)
 	if err != nil {
 		return err
 	}
-	return o.files.Mark(ctx, u)
+	return to.Error(o.files.Mark(ctx, u))
 }
 
 // Names implements queue.Files. The list of the drives has the rules of all of them.
@@ -178,7 +170,8 @@ func (o onDrives) Names(ctx context.Context, at wire.Location) (queue.Names, err
 	if place.IsList() {
 		place.Connection = o.runtime.Anywhere(at.Connection)
 	}
-	return o.files.Names(ctx, place.Location)
+	rules, err := o.files.Names(ctx, place.Location)
+	return rules, place.Error(err)
 }
 
 // IsLocal implements queue.Files.
@@ -186,7 +179,7 @@ func (o onDrives) IsLocal(at wire.Location) bool { return o.files.IsLocal(at) }
 
 // Upload implements queue.Files.
 func (o onDrives) Upload(ctx context.Context, u queue.Upload, progress func(queue.Progress)) (queue.Receipt, error) {
-	on, _, err := o.upload(u)
+	on, from, to, err := o.upload(u)
 	if err != nil {
 		return queue.Receipt{}, err
 	}
@@ -194,20 +187,20 @@ func (o onDrives) Upload(ctx context.Context, u queue.Upload, progress func(queu
 	if about, ok := errors.AsType[*queue.ConnectionError](err); ok && about.Connection != "" {
 		at := u.Target.Connection
 		if about.Connection == on.Source.Connection {
-			at = u.Source.Connection
+			at, from, to = u.Source.Connection, to, from
 		}
 		err = &queue.ConnectionError{Connection: at, Err: about.Err}
 	}
-	return receipt, err
+	return receipt, to.Error(err, from)
 }
 
 // Commit implements queue.Files.
 func (o onDrives) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
-	u, _, err := o.upload(u)
+	u, from, to, err := o.upload(u)
 	if err != nil {
 		return err
 	}
-	return o.files.Commit(ctx, u, r)
+	return to.Error(o.files.Commit(ctx, u, r), from)
 }
 
 // otherDrive is the error for two places on two drives, between which nothing can be renamed.
@@ -224,7 +217,7 @@ func (o onDrives) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, 
 	if err != nil {
 		return queue.Kept{}, err
 	}
-	u, target, err := o.upload(u)
+	u, from, target, err := o.upload(u)
 	if err != nil {
 		return queue.Kept{}, err
 	}
@@ -237,25 +230,27 @@ func (o onDrives) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, 
 		entry := place.Entry(*kept.Old)
 		kept.Old = &entry
 	}
-	return kept, err
+	kept.Warning = target.Text(kept.Warning, place)
+	return kept, target.Error(err, place, from)
 }
 
 // TimeStep implements queue.Files.
 func (o onDrives) TimeStep(ctx context.Context, marker queue.Upload) (time.Duration, error) {
-	marker, _, err := o.upload(marker)
+	marker, _, to, err := o.upload(marker)
 	if err != nil {
 		return 0, err
 	}
-	return o.files.TimeStep(ctx, marker)
+	step, err := o.files.TimeStep(ctx, marker)
+	return step, to.Error(err)
 }
 
 // Discard implements queue.Files.
 func (o onDrives) Discard(ctx context.Context, u queue.Upload) error {
-	u, _, err := o.upload(u)
+	u, from, to, err := o.upload(u)
 	if err != nil {
 		return err
 	}
-	return o.files.Discard(ctx, u)
+	return to.Error(o.files.Discard(ctx, u), from)
 }
 
 // SHA256 implements queue.Files.
@@ -264,7 +259,8 @@ func (o onDrives) SHA256(ctx context.Context, at wire.Location, seen wire.Entry)
 	if err != nil {
 		return "", err
 	}
-	return o.files.SHA256(ctx, place.Location, seen)
+	sum, err := o.files.SHA256(ctx, place.Location, seen)
+	return sum, place.Error(err)
 }
 
 // Look implements queue.Files.
@@ -285,7 +281,8 @@ func (o onDrives) IsLink(ctx context.Context, at wire.Location, child string) (b
 	if err != nil || place.IsList() {
 		return false, err
 	}
-	return o.files.IsLink(ctx, place.Location, child)
+	isLink, err := o.files.IsLink(ctx, place.Location, child)
+	return isLink, place.Error(err)
 }
 
 // SetMode implements queue.Files.
@@ -294,7 +291,8 @@ func (o onDrives) SetMode(ctx context.Context, at wire.Location, mode changes.Mo
 	if err != nil {
 		return 0, err
 	}
-	return o.files.SetMode(ctx, place.Location, mode)
+	now, err := o.files.SetMode(ctx, place.Location, mode)
+	return now, place.Error(err)
 }
 
 // SetsTimes implements queue.Files.
@@ -303,7 +301,7 @@ func (o onDrives) SetsTimes(ctx context.Context, at wire.Location) error {
 	if err != nil {
 		return err
 	}
-	return o.files.SetsTimes(ctx, place.Location)
+	return place.Error(o.files.SetsTimes(ctx, place.Location))
 }
 
 // SetTime implements queue.Files.
@@ -312,8 +310,9 @@ func (o onDrives) SetTime(ctx context.Context, at wire.Location, seen wire.Entry
 	if err != nil {
 		return wire.Entry{}, wire.Entry{}, err
 	}
-	if before, now, err = o.files.SetTime(ctx, place.Location, seen, to); err != nil {
-		return wire.Entry{}, wire.Entry{}, err
+	before, now, err = o.files.SetTime(ctx, place.Location, seen, to)
+	if err != nil {
+		return wire.Entry{}, wire.Entry{}, place.Error(err)
 	}
 	return place.Entry(before), place.Entry(now), nil
 }
@@ -332,7 +331,7 @@ func (o onDrives) Move(ctx context.Context, m queue.Move) error {
 		return errOtherDrive()
 	}
 	m.Connection, m.From, m.To = from.Connection, from.Path, to.Path
-	return o.files.Move(ctx, m)
+	return from.Error(o.files.Move(ctx, m), to)
 }
 
 // CanMove implements queue.Files.
@@ -341,7 +340,7 @@ func (o onDrives) CanMove(ctx context.Context, at wire.Location, kind wire.Entry
 	if err != nil {
 		return &queue.Refused{Err: err, Lasting: true}
 	}
-	return o.files.CanMove(ctx, place.Location, kind)
+	return place.Error(o.files.CanMove(ctx, place.Location, kind))
 }
 
 // TrashFolder implements queue.Files.
@@ -352,7 +351,7 @@ func (o onDrives) TrashFolder(ctx context.Context, folder wire.Location, operati
 	}
 	path, err := o.files.TrashFolder(ctx, place.Location, operation)
 	if err != nil {
-		return "", err
+		return "", place.Error(err)
 	}
 	return place.Back(path), nil
 }
@@ -371,7 +370,9 @@ func (o onDrives) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) er
 		return err
 	}
 	e.Folder = place.Location
-	return o.files.Erase(ctx, e, on)
+	turned := on
+	turned.Ended = func(name string, partly bool, err error) { on.Ended(name, partly, place.Error(err)) }
+	return place.Error(o.files.Erase(ctx, e, turned))
 }
 
 // Store implements queue.Files. No disk is an object store, and those have no drives.
@@ -383,7 +384,8 @@ func (o onDrives) Store(ctx context.Context, at wire.Location) (queue.Store, err
 	if place.IsList() {
 		return queue.Store{}, errors.ErrUnsupported
 	}
-	return o.files.Store(ctx, place.Location)
+	keeps, err := o.files.Store(ctx, place.Location)
+	return keeps, place.Error(err)
 }
 
 // Relocate implements queue.Files. See Store.
@@ -398,7 +400,7 @@ func (o onDrives) Open(ctx context.Context, at wire.Location, seen wire.Entry, f
 		return nil, wire.Entry{}, err
 	}
 	stream, now, err := o.files.Open(ctx, place.Location, seen, from)
-	return stream, place.Entry(now), err
+	return stream, place.Entry(now), place.Error(err)
 }
 
 // Whole implements volume.Files.
@@ -408,7 +410,7 @@ func (o onDrives) Whole(ctx context.Context, at wire.Location, most int64) ([]by
 		return nil, wire.Entry{}, err
 	}
 	content, now, err := o.files.Whole(ctx, place.Location, most)
-	return content, place.Entry(now), err
+	return content, place.Entry(now), place.Error(err)
 }
 
 // Space implements volume.Files. The list of the drives has no room of its own.
@@ -417,7 +419,8 @@ func (o onDrives) Space(ctx context.Context, at wire.Location) (wire.Space, erro
 	if err != nil || place.IsList() {
 		return wire.Space{}, err
 	}
-	return o.files.Space(ctx, place.Location)
+	space, err := o.files.Space(ctx, place.Location)
+	return space, place.Error(err)
 }
 
 // Room implements volume.Files. All drives share that of the built-in connection.
@@ -429,7 +432,7 @@ func (o onDrives) Read(ctx context.Context, at wire.Location, seen wire.Entry, r
 	if err != nil {
 		return err
 	}
-	return o.files.Read(ctx, place.Location, seen, read)
+	return place.Error(o.files.Read(ctx, place.Location, seen, read))
 }
 
 // Size implements objects. No disk is an object store, see Store.
@@ -441,7 +444,8 @@ func (o onDrives) Size(ctx context.Context, at wire.Location, kind wire.EntryKin
 	if place.IsList() {
 		return wire.Size{}, errors.ErrUnsupported
 	}
-	return o.files.Size(ctx, place.Location, kind, operation)
+	size, err := o.files.Size(ctx, place.Location, kind, operation)
+	return size, place.Error(err)
 }
 
 // NewFolder implements objects.
@@ -450,7 +454,7 @@ func (o onDrives) NewFolder(ctx context.Context, at wire.Location) error {
 	if err != nil {
 		return err
 	}
-	return o.files.NewFolder(ctx, place.Location)
+	return place.Error(o.files.NewFolder(ctx, place.Location))
 }
 
 // CanBeFolder implements objects.
@@ -459,7 +463,7 @@ func (o onDrives) CanBeFolder(ctx context.Context, at wire.Location) error {
 	if err != nil {
 		return err
 	}
-	return o.files.CanBeFolder(ctx, place.Location)
+	return place.Error(o.files.CanBeFolder(ctx, place.Location))
 }
 
 // Conditions implements objects. Nobody asks a disk for any.

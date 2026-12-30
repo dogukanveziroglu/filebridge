@@ -1,5 +1,6 @@
 import type { ImportEntry, ImportNote } from '../../engine/types'
 import { formatCount } from '../../lib/format'
+import { folderText } from '../../lib/paths'
 import { sentence, visibleText } from '../../lib/text'
 
 /** The program that a file with settings belongs to. */
@@ -33,7 +34,7 @@ export function foldersOf({ type, builds_on: folders, leads_to: leads }: ImportE
     // For a server on the way, there is a note.
     return leads.length > 0 && !['sftp', 'ssh'].includes(type) ? `leads to ${someOf(leads)}` : ''
   }
-  const all = folders.map(({ entry, path }) => (entry === '' ? `/${path} on this computer` : path === '' ? entry : `${entry}: ${path}`))
+  const all = folders.map(({ entry, path }) => (entry === '' ? `${folderText(`/${path}`)} on this computer` : path === '' ? entry : `${entry}: ${path}`))
   return `in ${someOf(all)}`
 }
 

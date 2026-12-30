@@ -12,6 +12,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -196,7 +197,7 @@ func leadsTo(e wire.ImportEntry, form wire.Provider) []string {
 	for i, folder := range e.BuildsOn {
 		on := folder.Entry + ": " + folder.Path
 		if folder.Entry == "" {
-			on = "/" + folder.Path + " on this computer"
+			on = ourNames.OnThisComputer(folder.Path) + " on this computer"
 		}
 		if folder.Name != "" {
 			on = folder.Name + " = " + on

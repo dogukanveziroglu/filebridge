@@ -526,8 +526,8 @@ type leads struct {
 	until time.Time
 }
 
-// withoutLinks returns a place on this computer as it is in the built-in connection, without the links on the way. A place at a server stays
-// as it is, and so does one of which nobody can say that now.
+// withoutLinks returns a place on this computer as it is in the built-in connection, without the links on the way, and on Windows without short
+// names. A place at a server stays as it is, and so does one of which nobody can say that now.
 //
 // Every step asks for the folders of all connections, so a network drive whose server is off would hold up copies that have nothing to do
 // with it. So nobody asks a second time before the disk has answered, also not for something below, and after a slow answer not for a minute.
@@ -569,7 +569,18 @@ func (o *ownFiles) withoutLinks(ctx context.Context, at wire.Location) wire.Loca
 			}
 		}
 		here, rest := follow(name, func(fs.FileInfo) {})
-		to = onThisComputer(filepath.Join(here, rest))
+		ways := []string{here}
+		if names.HasDrives { // where a folder on the way can have a second name for old programs, as in C:/Users/ANNAMA~1
+			if long, err := names.RealPath(here); err == nil {
+				ways = []string{long, names.WithLongNames(here, long)}
+			}
+		}
+		for _, way := range ways {
+			if real, ok := o.runtime.FromDisk(filepath.Join(way, rest)); ok { // or a drive stands for a shared folder, and then it is only on that one
+				to = real
+				return
+			}
+		}
 	}()
 	select {
 	case to := <-answer:
@@ -581,11 +592,6 @@ func (o *ownFiles) withoutLinks(ctx context.Context, at wire.Location) wire.Loca
 		o.slow.Delete(at)
 	}
 	return at
-}
-
-// onThisComputer is the place of a file in the built-in connection.
-func onThisComputer(file string) wire.Location {
-	return wire.Location{Connection: wire.LocalID, Path: rcl.PathFromDisk(strings.TrimPrefix(filepath.ToSlash(file), "/"))}
 }
 
 // readBelow returns where some paths of a union, a chunker or a compress are in the connections on which it is built. rclone opens these with

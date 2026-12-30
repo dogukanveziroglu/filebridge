@@ -9,6 +9,7 @@ import type { Connection, FileVersion, Location } from '../../engine/types'
 import { versionNotes, whatVersion } from '../../engine/versions'
 import { useKeptFocus } from '../../lib/focus'
 import { formatBytes, formatSecond } from '../../lib/format'
+import { folderText } from '../../lib/paths'
 import { visibleText } from '../../lib/text'
 import { useRead } from '../connections/read'
 import { useChoice } from '../unsent/dialogs'
@@ -61,7 +62,7 @@ export function VersionsDialog({ at: { connection, path }, onSaved, onClose }: {
     let end: string | EngineError
     try {
       const { file } = await client.saveVersion(connection, { path, version: id, ...(folder !== '' && { folder }) }, request.signal)
-      end = `Saved as “${visibleText(file)}”.`
+      end = `Saved as “${visibleText(folderText(file))}”.`
       onSaved(file)
     } catch (err) {
       end = isAbort(err) ? 'Stopped. If all of it was here already, the version is in the folder all the same.' : toEngineError(err)
@@ -95,7 +96,7 @@ export function VersionsDialog({ at: { connection, path }, onSaved, onClose }: {
           {data && data.versions.length > 0 && (
             <>
               <p>
-                What you save goes into {visibleText(folder || downloads)}, with the time of the version in its name. It replaces nothing there.
+                What you save goes into {visibleText(folderText(folder || downloads))}, with the time of the version in its name. It replaces nothing there.
               </p>
               {here && (
                 <div>

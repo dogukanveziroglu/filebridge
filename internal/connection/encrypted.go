@@ -375,7 +375,7 @@ func (s *Service) Recovery(id string) (wire.Recovery, error) {
 	return recovery, err
 }
 
-// topOf returns what the names in a folder are the names of, if nobody can choose them there: "bucket", "share", or "part" for the root of a
+// topOf returns what the names in a folder are the names of, if nobody can choose them there: "bucket", "share", "drive", or "part" for the root of a
 // combine. For every other folder it is "". It asks no server, and a path that is encrypted can stay as it is, because only the number of
 // names in it counts.
 func (s *Service) topOf(at wire.Reference, together []store.Connection) (what string, err error) {
@@ -385,10 +385,13 @@ func (s *Service) topOf(at wire.Reference, together []store.Connection) (what st
 			return "", err
 		}
 		if !policy.IsLens(c.Type) || len(c.BuildsOn) == 0 {
-			if strings.Trim(c.Root, "/") == "" && at.Path == "" {
-				return policy.TopOf(c.Type), nil
+			switch {
+			case strings.Trim(c.Root, "/") != "" || at.Path != "":
+				return "", nil
+			case isLocal(c.ID) && s.HasDrives:
+				return "drive", nil
 			}
-			return "", nil
+			return policy.TopOf(c.Type), nil
 		}
 		next, path := c.BuildsOn[0], at.Path
 		if c.Type == "combine" {

@@ -331,9 +331,13 @@ func (s *search) read(ctx context.Context, e *seen, most int64) ([]byte, error) 
 	} else if err != nil {
 		return nil, place.Error(err)
 	}
+	on, err := s.r.OnDrive(place.Location)
+	if err != nil {
+		return nil, place.Error(err)
+	}
 	var stored []byte
-	err = s.r.UseSoon(ctx, place.Connection, func(ctx context.Context, b *Backend) error {
-		o, _, err := b.Find(ctx, place.Path)
+	err = s.r.UseSoon(ctx, on.Connection, func(ctx context.Context, b *Backend) error {
+		o, _, err := b.Find(ctx, on.Path)
 		if err != nil {
 			return err
 		}
@@ -356,7 +360,7 @@ func (s *search) read(ctx context.Context, e *seen, most int64) ([]byte, error) 
 		}
 	}
 	if err != nil {
-		return nil, place.Error(err)
+		return nil, place.Error(on.Error(err))
 	}
 	plain, err := place.Open(bytes.NewReader(stored))
 	if err != nil {

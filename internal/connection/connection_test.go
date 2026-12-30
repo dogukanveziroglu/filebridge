@@ -23,6 +23,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -291,7 +292,7 @@ func newService() (*Service, *fake) {
 		return options, nil
 	}
 	s := New(f, fakeRuntime{f}, f, fakeQueue{f})
-	s.hasDrives = false
+	s.HasDrives = false
 	return s, f
 }
 
@@ -567,6 +568,7 @@ func TestFolderInTheBuiltInConnection(t *testing.T) {
 		`c:\Users\me`:          {none, "C:/Users/me"},
 		`C:/Users/me/`:         {none, "C:/Users/me"},
 		`\\?\C:\Users\me`:      {none, "C:/Users/me"},
+		`//?/D:/a`:             {"/?/D:/a", "D:/a"},
 		`D:\`:                  {none, "D:"},
 		"D:":                   {none, "D:"},
 		"/C:/Users/me":         {"C:/Users/me", "C:/Users/me"},
@@ -578,7 +580,7 @@ func TestFolderInTheBuiltInConnection(t *testing.T) {
 		"":                     {none, none},
 	} {
 		for i, hasDrives := range []bool{false, true} {
-			got, ok := inBuiltIn(folder, hasDrives)
+			got, ok := names.InBuiltIn(folder, hasDrives)
 			if !ok {
 				got = none
 			}
@@ -591,7 +593,7 @@ func TestFolderInTheBuiltInConnection(t *testing.T) {
 
 func TestBuiltInConnectionWithDrives(t *testing.T) {
 	s, f := newService()
-	s.hasDrives = true
+	s.HasDrives = true
 	if got, err := s.Get(wire.LocalID); err != nil || got.Root != "" || !got.BuiltIn {
 		t.Errorf("got %+v, %v", got, err)
 	}

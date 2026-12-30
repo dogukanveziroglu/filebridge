@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -177,12 +176,7 @@ func hasEnded(dirs home.Dirs) bool {
 	if err != nil {
 		return false
 	}
-	process, err := os.FindProcess(f.PID)
-	if err != nil {
-		return false
-	}
-	defer process.Release()
-	return errors.Is(process.Signal(syscall.Signal(0)), os.ErrProcessDone)
+	return isGone(f.PID)
 }
 
 // lock makes sure that there is one engine for each folder with something that only one may change. The folders can be chosen

@@ -196,7 +196,10 @@ func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
 	}
 	renewed, failed := c.queue.Renewed(root), c.queue.Past(id)
 	check, err := c.Service.Check(ctx, id)
-	at := wire.Location{Connection: id, Path: c.runtime.Somewhere(id) + anyName}
+	at := wire.Location{Connection: id, Path: anyName}
+	if p, err := c.files.Below(ctx, root, wire.Folder); err == nil {
+		at.Path = c.runtime.Somewhere(p.Location) + anyName
+	}
 	if c.queue.Renewed(root) != renewed {
 		return check, err // it can be about the password from before, and each more question would send the new one
 	}

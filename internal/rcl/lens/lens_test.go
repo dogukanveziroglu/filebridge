@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -585,7 +586,8 @@ func TestErrors(t *testing.T) {
 
 func TestFind(t *testing.T) {
 	missing, broken := wire.Errorf(wire.CodePathNotFound, "missing"), errors.New("broken")
-	unseen := wire.Errorf(wire.CodeRemoteError, "%w", wire.Unseen("nobody can tell")) // over FTP
+	unseen := wire.Errorf(wire.CodeRemoteError, "%w", wire.Unseen("nobody can tell"))                       // over FTP
+	short := wire.Errorf(wire.CodeBadRequest, "%w", names.ShortName{Name: "LONGFO~1", Long: "long folder"}) // of something else on Windows
 	file, folder := Place{Location: at("s:f"), Asked: at("c:x")}, Place{Location: at("s:d"), Asked: at("c:x")}
 	for what, test := range map[string]struct {
 		file, folder error
@@ -602,6 +604,8 @@ func TestFind(t *testing.T) {
 		"nothing over FTP":             {unseen, unseen, "", wire.CodeRemoteError},
 		"nothing, or perhaps a folder": {missing, unseen, "", wire.CodeRemoteError},
 		"nothing, or perhaps a file":   {unseen, missing, "", wire.CodeRemoteError},
+		"a file, and a short name":     {nil, short, "f", ""},
+		"only a short name":            {missing, short, "", wire.CodeBadRequest},
 	} {
 		p, _, err := Find([]Place{file, folder}, func(p Place) (wire.Entry, error) {
 			if p.Path == "f" {
@@ -687,6 +691,22 @@ func TestWritten(t *testing.T) {
 		c, _ := s.Connection(id)
 		if _, _, err := table.Written(c); wire.CodeOf(err) != code || err == nil {
 			t.Errorf("%s: got %v", id, err)
+		}
+	}
+}
+
+// A clock can stand still for some milliseconds, as that of Windows does. What happens in the same moment as something else counts as later.
+func TestEncryptedFolderOfTheSameMoment(t *testing.T) {
+	table, s := newTable(t)
+	now := time.Now()
+	if err := s.Add(store.Connection{ID: "new", Type: "crypt", CreatedAt: now, BuildsOn: on("nas:letters"), Options: map[string]string{"password": obscure.MustObscure("a password")}}); err != nil {
+		t.Fatal(err)
+	}
+	for since, want := range map[time.Time]string{now.Add(-time.Second): "new", now: "new", now.Add(time.Second): ""} {
+		id, err := table.Past(at("nas:letters/a"), wire.File, since)
+		held, holdsErr := table.Holds(at("nas:"), since)
+		if err != nil || holdsErr != nil || id != want || slices.Contains(held, "new") != (want != "") {
+			t.Errorf("since %v: past %q, holds %q, %v, %v; want %q", since.Sub(now), id, held, err, holdsErr, want)
 		}
 	}
 }

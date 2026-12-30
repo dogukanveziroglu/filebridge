@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs"
@@ -99,6 +101,9 @@ func (r *Runtime) do(ctx context.Context, openings []*opening, fn func(ctx conte
 		if err != nil && ctx.Err() == nil {
 			// Here and not below, because it can wait for a server.
 			err = r.explain(ctx, err, openings...)
+			if r.drives != nil { // or whoever turns a path in the text would not find it
+				err = lens.WithText(err, ourNames.PathsIn)
+			}
 			switch wire.CodeOf(err) {
 			case wire.CodeTrustRequired:
 				// Until the user has decided, the guard now answers without connecting.
