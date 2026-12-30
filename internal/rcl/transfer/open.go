@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/textproto"
+	"os"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -102,7 +103,7 @@ func (t *Files) read(ctx context.Context, b *rcl.Backend, at wire.Location, o op
 			err = fillStream(ctx, f, o.from, *now.Size, o.stream)
 			break
 		}
-		if !staysOpen || now.Kind != wire.File {
+		if !staysOpen || now.Kind != wire.File || !onSFTP.isDescribed(ctx, o.seen) {
 			break
 		}
 		next, isNext := t.hold(ctx, b, at, now, o)
@@ -111,10 +112,15 @@ func (t *Files) read(ctx context.Context, b *rcl.Backend, at wire.Location, o op
 			return nil
 		}
 		o = next
+		was := now
 		if now, err = onSFTP.look(o.seen); err != nil {
 			break
 		}
-		if !isSeen(b, now, o.seen) { // another one has got the name since then
+		isIt := isSeen(b, now, o.seen)
+		if isIt && o.seen.Size != nil && *o.seen.Size != *was.Size { // somebody has seen more than this file had
+			isIt = onSFTP.isDescribed(ctx, was)
+		}
+		if !isIt { // another one has got the name since then
 			f.close(nil)
 			if f, now, err = openFile(ctx, b, at.Path); err != nil {
 				return whyNot(ctx, b, at.Path, o, err)
@@ -141,7 +147,7 @@ type held struct {
 
 // hold says that a file is another one than somebody was shown, and keeps it open for a moment for the next Open, which comes at once: the kernel looks
 // once more by itself. A log into which somebody writes all the time would be another one again by then. But the open file is the same one
-// for certain, and what has become longer still has the content that was promised.
+// for certain, see isDescribed, and what has become longer still has the content that was promised.
 func (t *Files) hold(ctx context.Context, b *rcl.Backend, at wire.Location, now wire.Entry, o opening) (next opening, isNext bool) {
 	comes := make(chan opening, 1)
 	t.mu.Lock()
@@ -240,6 +246,10 @@ func whyNot(ctx context.Context, b *rcl.Backend, path string, o opening, err err
 	if lookErr != nil {
 		if code := b.CodeOf(lookErr); code == wire.CodePathNotFound || code.Retryable() {
 			return lookErr
+		}
+		if errors.Is(err, os.ErrNotExist) { // the name was away and is back, so it has another file, which nobody has seen yet
+			o.learn(wire.Entry{})
+			return errIsAnother
 		}
 		return err
 	}
@@ -361,6 +371,37 @@ func (f *sftpFile) look(seen wire.Entry) (wire.Entry, error) {
 		now.Size, now.MTime = seen.Size, seen.MTime
 	}
 	return now, nil
+}
+
+// isDescribed reports whether the server has just described this open file, which is another one than somebody was shown. Many servers look for the name
+// once more when they are asked for an open file, such as all that are made with the package sftp of Go. If somebody has replaced it since it was opened,
+// they describe the new file, and this is still the old one. The old one has another size, so it does not end where the server says. If both have
+// the same size, nobody can tell.
+func (f *sftpFile) isDescribed(ctx context.Context, seen wire.Entry) bool {
+	if f.now.Size == nil || seen.Size == nil || *f.now.Size == *seen.Size {
+		return false
+	}
+	size := *f.now.Size
+	last := min(size, 1)
+	n, err := f.ReadAt(make([]byte, last+1), size-last)
+	if err != nil && !errors.Is(err, io.EOF) || int64(n) < last {
+		return false
+	}
+	rcl.Progress(ctx)
+	if int64(n) == last {
+		return true
+	}
+	// It goes on there. If that is more than somebody was shown, it is not the old one, so somebody is writing into it. Then it reaches as far as the
+	// server says now. Otherwise the name can have got a third file.
+	if size < *seen.Size {
+		return false
+	}
+	now, err := f.Describe()
+	if err != nil || now.Size == nil || *now.Size <= size {
+		return false
+	}
+	n, _ = f.ReadAt(make([]byte, 1), *now.Size-1)
+	return n == 1
 }
 
 // isLonger reports whether somebody can have added something to a file, and done nothing else. An empty one is not meant: programs
