@@ -1160,3 +1160,32 @@ func (n *numbered) starts(b *writeBench) {
 		f.number = ""
 	}
 }
+
+// A program renames something, and before all of that is in memory, another program looks at it: while the old name is still there, it has its number, or a
+// shell that stands in the folder would be somewhere else.
+func TestNumberUntilTheEndOfARename(t *testing.T) {
+	for name, path := range map[string]string{"a file": "docs/a", "a folder": "docs"} {
+		t.Run(name, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				b.putsOld(map[string]string{"docs/a": "in a", "b": "in b"})
+				was, looks := b.number(path), 0
+				tells := b.tellsLate(func() {
+					b.common.writes.moment = func() {
+						n, err := b.find(path)
+						if looks++; err == nil && n.File != was {
+							t.Errorf("before the end of the rename, the old name has the number %q and not %q", n.File, was)
+						}
+					}
+					b.renames(program(1), path, "c", "")
+					b.common.writes.moment = nil
+				})
+				if looks == 0 {
+					t.Error("nobody has looked")
+				}
+				b.is("the number of the new name", b.number("c"), was)
+				tells()
+				b.is("the number after the news", b.number("c"), was)
+			})
+		})
+	}
+}

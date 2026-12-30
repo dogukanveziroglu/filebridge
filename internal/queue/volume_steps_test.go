@@ -665,6 +665,11 @@ func (m *volumeModel) setsMode(u *modelUser, path string) bool {
 	} else {
 		t.mode, t.also = mode, nil
 	}
+	for _, h := range m.open { // of whoever goes on with what was there before, the next version is not open to more people either, see setModeThere
+		if mode == secret && h.thing.lost == "somebody" && h.thing.was == path && !slices.Contains(h.thing.also, mode) {
+			h.thing.also = append(h.thing.also, mode)
+		}
+	}
 	return true
 }
 

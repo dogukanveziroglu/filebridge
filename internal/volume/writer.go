@@ -532,10 +532,12 @@ func (w *writes) hasNotSeen(folders ...wire.Location) error {
 func (w *writes) reads(ctx context.Context, numbers ...int64) error {
 	w.stepping.Lock()
 	defer w.stepping.Unlock()
-	return w.readsRows(ctx, nil, numbers...)
+	return w.readsRows(ctx, nil, nil, numbers...)
 }
 
-func (w *writes) readsRows(ctx context.Context, news *changes.News, numbers ...int64) error {
+// readsRows puts some rows into memory, with what a step has done at the server. first is called with the lock of Common right before that, also if the
+// tables cannot be read. Both can be nil.
+func (w *writes) readsRows(ctx context.Context, news *changes.News, first func(), numbers ...int64) error {
 	var now []*rowNow
 	err := w.with.DB.Read(ctx, func(tx *sql.Tx) (err error) {
 		now, err = statesOf(tx, numbers)
@@ -546,6 +548,9 @@ func (w *writes) readsRows(ctx context.Context, news *changes.News, numbers ...i
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if first != nil {
+		first()
+	}
 	isDeleted := func(s *rowNow) bool {
 		e := w.edits[s.number]
 		return news != nil && e != nil && slices.ContainsFunc(news.Gone, func(at wire.Location) bool {
@@ -554,7 +559,9 @@ func (w *writes) readsRows(ctx context.Context, news *changes.News, numbers ...i
 	}
 	var deleted, others []*rowNow
 	for _, s := range now {
-		if !s.isThere && isDeleted(s) {
+		if news != nil && w.isAhead(news, s) {
+			continue
+		} else if !s.isThere && isDeleted(s) {
 			deleted = append(deleted, s)
 		} else {
 			others = append(others, s)
@@ -566,6 +573,20 @@ func (w *writes) readsRows(ctx context.Context, news *changes.News, numbers ...i
 	w.knows(deleted, true)
 	w.knows(others, false)
 	return err
+}
+
+// isAhead reports whether a row has gone along with a rename of which the queue has not told yet, because what it tells now is older. That comes in a moment
+// and names the row too. With the new place alone, the file that the server had before would be at the old one until then. The caller holds the lock.
+func (w *writes) isAhead(news *changes.News, s *rowNow) bool {
+	e := w.edits[s.number]
+	return e != nil && s.isThere && slices.ContainsFunc(w.leaving, func(step *leaving) bool {
+		if len(step.places) != 2 || slices.Contains(news.Gone, step.places[0]) || !isIn(e.row.At.Path, step.places[0].Path) {
+			return false
+		}
+		from, to := step.places[0], step.places[1]
+		folder, name := folderAndName(from)
+		return e.row.At.Connection == from.Connection && s.At == wire.Location{Connection: to.Connection, Path: to.Path + e.row.At.Path[len(from.Path):]} && !w.own[folder][name].isGone
+	})
 }
 
 // takesPlace notes what a step of the queue has done at the server. The queue tells of it, and the program that has waited for it does too.
@@ -599,7 +620,7 @@ func (w *writes) takesPlace(news *changes.News, rows []*rowNow) {
 		}
 		if entry.Kind == wire.Folder {
 			w.forgetsBelow(at, true, time.Now())
-		} else if e := w.places[at]; e != nil { // the version before it can have had others
+		} else if e := w.places[at]; e != nil && len(news.Gone) == 0 { // the version before it can have had others
 			entry.Mode = cmp.Or(entry.Mode, uint32(e.mode))
 		}
 		w.notes(at, own{entry: entry, at: news.When})
@@ -618,11 +639,11 @@ func (w *writes) takesPlace(news *changes.News, rows []*rowNow) {
 	}
 }
 
-// follows puts what a step has done into memory. If the tables cannot be read, that is tried again, because the step has happened.
-func (w *writes) follows(news *changes.News) error {
+// follows puts what a step has done into memory. If the tables cannot be read, that is tried again, because the step has happened. first is as in readsRows.
+func (w *writes) follows(news *changes.News, first func()) error {
 	w.stepping.Lock()
 	defer w.stepping.Unlock()
-	err := w.readsRows(context.Background(), news, news.Changes...)
+	err := w.readsRows(context.Background(), news, first, news.Changes...)
 	if err != nil && !w.isOver() {
 		time.AfterFunc(againPause, func() { w.told(changes.News{Changes: news.Changes}) })
 	}
@@ -639,7 +660,7 @@ func (w *writes) isOver() bool {
 // told is for Steps.Tell, and for whatever else changes rows outside of this file.
 func (w *writes) told(news changes.News) {
 	w.touchesAfter(&news)
-	err := w.follows(&news)
+	err := w.follows(&news, nil)
 	w.deletes(news.Files)
 	if err != nil {
 		return
@@ -1050,13 +1071,11 @@ func (e *edit) divert(ctx context.Context, through *writable, empties bool) erro
 		at := was.At
 		at.Path = join(above, changes.ConflictNameUpTo(w.Common.files.Room(at).longest(), name, began, number))
 		_, isInside := through.inside(at)
-		if isInside {
-			w.mu.Lock()
-			_, isTaken := through.listedAt(at) // the tables know only what was not sent yet
-			w.mu.Unlock()
-			if isTaken && number < 1000 {
-				continue
-			}
+		w.mu.Lock()
+		isTaken := w.isTaken(at) // the tables know only what was not sent yet
+		w.mu.Unlock()
+		if isTaken && number < 1000 {
+			continue
 		}
 		err := w.step(func(tx *sql.Tx) (_, _ []int64, err error) {
 			var beside []string // and not those of before, because programs can have taken them away since

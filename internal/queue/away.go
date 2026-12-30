@@ -114,8 +114,8 @@ func (s *Service) forProgram(ctx context.Context, volume string, it item, to wir
 			}
 			if sending, err = atWork(tx, below); err != nil || len(sending) > 0 {
 				for _, c := range below {
-					if c.N == it.change && slices.Contains(sending, c.N) {
-						own = c.Whole
+					if err == nil && c.N == it.change && slices.Contains(sending, c.N) {
+						own, err = versionAtWork(tx, c)
 					}
 				}
 				return err
@@ -218,6 +218,15 @@ func atWork(tx *sql.Tx, some []changes.Change) (sending []int64, err error) {
 		}
 	}
 	return sending, nil
+}
+
+// versionAtWork is the version of a change with which a step of the queue works, or is about to. A newer one can wait behind it.
+func versionAtWork(tx *sql.Tx, c changes.Change) (int64, error) {
+	versions, err := list(tx, scanNumber, "SELECT version FROM uploads WHERE version <> 0 AND item IN (SELECT n FROM items WHERE change = ? AND how = 'copy' AND state <> 'done')", c.N)
+	if err != nil || len(versions) == 0 {
+		return c.Whole, err
+	}
+	return versions[0], nil
 }
 
 // isFreeFor returns exists if a program has written something at the new place of a rename. The server is asked later. What goes along is

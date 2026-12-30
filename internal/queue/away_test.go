@@ -1449,6 +1449,52 @@ func TestProgramDeletesWhileTheVersionBeforeGetsItsName(t *testing.T) {
 	}
 }
 
+// As above, and the program has seen what the server had before both versions. The deletion takes the first one as soon as that has its name, and the
+// second one never gets to the server.
+func TestProgramDeletesBetweenTwoVersions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := withPrograms(t)
+		p.put(there, "a.txt", "old")
+		isNamed, uploads := make(chan bool, 9), 0
+		p.files.set(func() {
+			p.files.hook = func(_ context.Context, call string) error {
+				switch {
+				case strings.HasPrefix(call, "first c_1:a.txt"):
+					isNamed <- true
+					time.Sleep(3 * time.Second)
+				case strings.HasPrefix(call, "after upload c_1:a.txt"):
+					uploads++
+				}
+				return nil
+			}
+		})
+		p.save("a.txt", "one", p.base("a.txt"))
+		seen := p.thing("a.txt")
+		<-isNamed
+		p.save("a.txt", "two", p.base("a.txt"))
+		if err := p.steps.Trash(t.Context(), theVolume, seen); err != nil {
+			t.Fatal(err)
+		}
+		p.settled()
+		if uploads != 1 {
+			t.Errorf("%d versions were sent", uploads)
+		}
+		var texts []string
+		p.files.set(func() {
+			for path, d := range p.files.servers[there].files {
+				if texts = append(texts, d.text); !isInTrash(path) {
+					t.Errorf("the server has %q at %s", d.text, path)
+				}
+			}
+		})
+		if slices.Sort(texts); !slices.Equal(texts, []string{"old", "one"}) {
+			t.Errorf("the trash has %q", texts)
+		}
+		p.wantList("the last version", "deleted a.txt")
+		p.tidyAtLast(t)
+	})
+}
+
 // A large file is on its way for ten minutes. Nine minutes before its end, a program saves it once more. While the copy is just getting its
 // name, a program deletes the file: what was closed nine minutes ago can come back.
 func TestProgramDeletesWhatHasWaitedForALongCopy(t *testing.T) {

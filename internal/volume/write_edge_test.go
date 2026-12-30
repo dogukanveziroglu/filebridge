@@ -612,6 +612,31 @@ func TestWriteAfterItLostItsPlace(t *testing.T) {
 	})
 }
 
+// A program has a file open through a volume that shows only its old folder, and another volume has moved it out of there. If it loses its place there, what
+// the program writes gets a name that nothing has: the file of an earlier conflict stays where programs have seen it.
+func TestConflictOutsideOfItsVolume(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.put("docs/a.txt", "old")
+		f, err := b.opensIn(b.volume("docs"), program(1), "a.txt", toAppend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.renames(program(2), "docs/a.txt", "a.txt", "")
+		b.saves(program(2), "b.txt", "new")
+		b.renames(program(2), "b.txt", "a.txt", "")
+		first := changes.ConflictName("a.txt", time.Now(), 1)
+		b.put(first, "of an earlier conflict")
+		time.Sleep(10 * time.Second)
+		b.is("the file of the earlier conflict", b.readsAs(program(3), first), "of an earlier conflict")
+		b.writes(f, " and more", 0)
+		b.is("the file of the earlier conflict after the write", b.readsAs(program(3), first), "of an earlier conflict")
+		b.closes(f)
+		time.Sleep(changes.Settle)
+		b.send()
+		b.is("the texts", []string{b.at("a.txt"), b.at(first), b.at(changes.ConflictName("a.txt", time.Now(), 2))}, []string{"new", "of an earlier conflict", "old and more"})
+	})
+}
+
 // The user gives a change up while a program has the file open. What that program writes afterwards is not lost, also if it is faster than
 // the news.
 func TestWriteAfterItWasGivenUp(t *testing.T) {

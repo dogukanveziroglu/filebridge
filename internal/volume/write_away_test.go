@@ -502,7 +502,7 @@ func TestWriteRenameOfAFolderThatTheQueueTellsFirst(t *testing.T) {
 				hasBegun = w.isFrom(news.Gone[0], news.When) // the program has noted the time of its step, and waits for its turn
 				w.mu.Unlock()
 			}
-			if err := w.readsRows(context.Background(), &news, news.Changes...); err != nil {
+			if err := w.readsRows(context.Background(), &news, nil, news.Changes...); err != nil {
 				t.Error(err)
 			}
 		}()
@@ -700,4 +700,78 @@ func TestWriteSentRightAfterAList(t *testing.T) {
 			}
 		}))
 	}
+}
+
+// The queue has given a file another name, or the folder above it, and before it tells of that, the core hears of something older about the version of a
+// program that has gone along. The older version that the server has is not at the old name for this moment.
+func TestOlderNewsDuringARename(t *testing.T) {
+	for name, c := range map[string]struct{ from, to, now string }{
+		"a file":   {"docs/a.txt", "docs/b.txt", "docs/b.txt"},
+		"a folder": {"docs", "more", "more/a.txt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				p := program(1)
+				b.put("docs/a.txt", "old")
+				b.saves(p, "docs/a.txt", "old and new")
+				b.is("the file", b.readsAs(p, "docs/a.txt"), "old and new")
+				told, hasLooked := b.writeSteps.told, false
+				b.writeSteps.set(func() {
+					b.writeSteps.told = func(news changes.News) {
+						if len(news.Gone) > 0 && !hasLooked {
+							hasLooked = true
+							told(changes.News{Changes: news.Changes})
+							if got, err := b.content("docs/a.txt"); err != nil || got != "old and new" {
+								t.Errorf("before the news of the rename, the old name has %q, %v", got, err)
+							}
+						}
+						told(news)
+					}
+				})
+				b.writeSteps.isExact = true
+				b.renames(p, c.from, c.to, "")
+				b.is("somebody has looked", hasLooked, true)
+				b.is("at the new name", b.readsAs(p, c.now), "old and new")
+				time.Sleep(changes.Settle)
+				b.is("sent", b.send(), []string{c.now})
+				b.is("the server", b.at(c.now), "old and new")
+			})
+		})
+	}
+}
+
+// A version of a file gets its name while a program waits to rename the file, and the next one is waiting already. Until the rename is over, the queue may
+// not begin with that, or it would go to the old name, and the program would have an error if that is there before it looks again.
+func TestRenameBetweenTwoVersions(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		p := program(1)
+		b.put("docs/a.txt", "old")
+		b.saves(p, "docs/a.txt", "one")
+		f := b.mustOpen(program(2), "docs/a.txt", toSave)
+		b.writes(f, "two", 0)
+		time.Sleep(2 * time.Minute) // after one, the queue does not wait for the next version any more
+		stops, lets, isOver := 0, 0, false
+		b.stops = func(context.Context) error {
+			if stops++; stops == 1 {
+				b.is("sent first", b.send(), []string{"docs/a.txt"})
+				b.closes(f)
+			}
+			return nil
+		}
+		b.lets = func() {
+			if lets++; !isOver && b.at("docs/a.txt") != "(nothing)" {
+				t.Error("the queue can send the next version to the old name")
+			}
+		}
+		b.renames(p, "docs/a.txt", "docs/b.txt", "")
+		isOver = true
+		b.is("the times that the program has looked", stops, 2)
+		time.Sleep(changes.Settle)
+		b.is("sent", b.send(), []string{"docs/b.txt"})
+		b.is("the server", b.at("docs/b.txt"), "two")
+		b.is("the server at the old name", b.at("docs/a.txt"), "(nothing)")
+		if lets == 0 {
+			t.Error("nothing was held back")
+		}
+	})
 }

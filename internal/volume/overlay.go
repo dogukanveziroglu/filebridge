@@ -702,6 +702,22 @@ func (w *writable) listedAt(at wire.Location) (is known, isThere bool) {
 	return c.at(folder, l, w.shown(name), name)
 }
 
+// isTaken reports whether the server has something at a place, as far as any volume knows that shows it: another one can have moved a file to where the one
+// through which a program has it open shows nothing. The caller holds the lock.
+func (w *writes) isTaken(at wire.Location) bool {
+	folder, name := folderAndName(at)
+	for l := range w.listed[folder] {
+		if l.key.name != "" {
+			continue
+		}
+		if _, isThere := w.at(folder, l.known(), l.key.view.shown(name), name); isThere {
+			return true
+		}
+	}
+	_, isThere := w.at(folder, nil, name, name)
+	return isThere
+}
+
 // neighbours returns some names that a folder at the server has beside one: if none of them is there later, it is another folder. It is for a
 // transaction: a step that takes one of them away takes it off again too, see changes.Moved, or it has begun already.
 func (w *writable) neighbours(at wire.Location) (some []string) {

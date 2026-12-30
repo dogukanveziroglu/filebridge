@@ -43,6 +43,7 @@ type writeSteps struct {
 	arrives     func()                          // happens once, as soon as a step waits for a version that is complete at the server and only gets its name
 	woken       int
 	held, freed int               // how often the queue had to leave a change alone, and could go on
+	lets        func()            // happens each time when nobody holds a change back any more; can be nil
 	holds       map[int64]int     // those that it has to leave alone at the moment
 	trash       map[string]string // what was deleted at the server, by the place where it was
 	// The model hears of each content that goes there, because somebody has replaced or deleted it. Both can be nil.
@@ -163,10 +164,15 @@ func (s *writeSteps) Hold(change int64) (free func()) {
 		s.holds[change]++
 	})
 	return func() {
+		isFree := false
 		s.set(func() {
 			s.freed++
 			s.holds[change]--
+			isFree = s.holds[change] == 0
 		})
+		if isFree && s.lets != nil {
+			s.lets()
+		}
 	}
 }
 

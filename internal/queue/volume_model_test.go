@@ -345,6 +345,11 @@ func (m *volumeModel) restarts(isCrash bool) {
 		}
 		m.cutsOff(path, t)
 	}
+	for _, s := range m.steps {
+		if s.visit != nil { // as for what is on the disk: the next engine can give the file another number
+			s.visit.is.number = ""
+		}
+	}
 	m.notesSecrets()
 	m.files.set(func() { m.files.dead = false })
 	m.bench.open()
@@ -372,7 +377,7 @@ func (m *volumeModel) cutsOff(path string, t *modelThing) {
 			}
 		})
 		for _, s := range m.steps {
-			if s.visit != nil && s.paths[0] == path && s.visit.isThere && s.visit.had == t.text {
+			if s.visit != nil && s.paths[0] == path && s.visit.isThere && s.visit.had == t.text && s.visit.whole == t.whole {
 				s.visit.count = t.count // that is what the server had
 			}
 		}
@@ -1047,23 +1052,23 @@ func (m *volumeModel) findsOut(s *modelStep) bool {
 		}
 	}
 	switch {
-	case len(before) == 0 && len(after) == 0 && len(s.paths) == 2 && m.disk[s.paths[0]] == nil:
-		// A crash has cut off what was being written there, so it says nothing that it is gone. What is at the new place was there before.
-		m.say("“%s” had nothing to rename any more", s.what)
-		m.hasDone(s, false)
 	case len(before) == 0 && len(after) == 0: // another step is at work there too, so only the server can say it
 		isThere := m.count("SELECT count(*) FROM changes WHERE path = ? AND state IN ('open', 'settling', 'queued', 'failed')", m.place(s.paths[0]).Path) > 0
 		m.files.set(func() {
 			_, isAtServer := m.entryAt(s.paths[0])
-			for _, other := range m.inFlux(s.paths[0]) { // what somebody has saved there after the rename says nothing about it
-				if d := m.server().files[s.paths[0]]; other.visit != nil && !other.visit.isThere && other.paths[0] == s.paths[0] && d != nil && d.text == other.visit.is.text {
-					isAtServer = false
-				}
-			}
-			isThere = isThere || isAtServer
+			d := m.server().files[s.paths[0]]
+			isLater := d != nil && slices.ContainsFunc(m.steps, func(other *modelStep) bool { // somebody else has saved that where nothing was any more
+				return other.visit != nil && other.paths[0] == s.paths[0] && !other.visit.isThere && other.visit.is.text == d.text
+			})
+			isThere = isThere || isAtServer && !isLater
 		})
 		m.say("“%s” has left something at its place: %v", s.what, isThere)
-		m.hasDone(s, isThere == (s.after(m.disk)[s.paths[0]] != nil))
+		hasHappened := isThere == (s.after(m.disk)[s.paths[0]] != nil)
+		if len(s.paths) == 2 && m.disk[s.paths[0]] == nil { // a crash has cut off what had the old name, so only what it was to replace can say it
+			_, isWaiting := m.changeAt(s.paths[1])
+			hasHappened = !isWaiting && m.isDiverted(s.paths[1], m.disk[s.paths[1]]) == ""
+		}
+		m.hasDone(s, hasHappened)
 	case len(before) == 0:
 		m.say("“%s” has not happened", s.what)
 		m.hasDone(s, false)

@@ -46,6 +46,8 @@ type modelThing struct {
 	// whole is the last version whose last writer has gone, or nil.
 	whole *modelVersion
 	since time.Time // when it was closed
+	// earlier are the contents of the versions that were whole before.
+	earlier []string
 }
 
 // secret are the permissions of a file that nobody else may read.
@@ -192,6 +194,9 @@ func (t *modelThing) writes(h *modelHandle, text string) {
 }
 
 func (t *modelThing) isWhole() {
+	if t.whole != nil {
+		t.earlier = append(t.earlier, t.whole.text)
+	}
 	t.whole, t.since = &modelVersion{t.text, t.time, t.isOurs}, time.Now()
 	clear(t.writers)
 }
