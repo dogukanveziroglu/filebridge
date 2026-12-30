@@ -73,4 +73,16 @@ test('what is in a folder that was taken away has gone with it', () => {
   const taken = takenBy([aDelete({ sources: [at('photos/a')] })], null, place)
   expect(markTaken(rows, taken).map(({ leaving }) => leaving)).toEqual(['deleted', 'deleted', undefined, undefined])
   expect(markTaken(rows, new Map())).toBe(rows)
+
+  // Somebody makes the folder anew, and brings one thing back into it. The others are still gone, until all of it is there again.
+  const wordsOf = (...all: Transfer[]) => markTaken(toRows(['photos/a/b', 'photos/a/b/c', 'photos/a/d'].map(entry)), takenBy(all, null, place)).map(({ leaving }) => leaving)
+  const time = (second: number) => `2026-01-01T00:00:0${second}Z`
+  const far = { connection: 'c_1', path: 'far' }
+  const away = aMove({ id: 't_1', sources: [at('photos/a')], target: far, created_at: time(1) })
+  const back = aMove({ id: 't_2', sources: [at('far/a/b')], target: at('photos/a'), created_at: time(2) })
+  expect(wordsOf(away)).toEqual(['moved', 'moved', 'moved'])
+  expect(wordsOf(away, back)).toEqual([undefined, undefined, 'moved'])
+  expect(wordsOf(away, back, aDelete({ id: 't_3', sources: [at('photos/a')], created_at: time(3) }))).toEqual(['deleted', 'deleted', 'deleted'])
+  expect(wordsOf(away, back, aDelete({ id: 't_3', sources: [at('photos/a/b/c')], created_at: time(3) }))).toEqual([undefined, 'deleted', 'moved'])
+  expect(wordsOf(away, back, aMove({ id: 't_3', sources: [at('far/a')], target: place, created_at: time(3) }))).toEqual([undefined, undefined, undefined])
 })

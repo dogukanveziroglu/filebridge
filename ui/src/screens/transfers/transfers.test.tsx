@@ -286,7 +286,7 @@ test('a refused sign-in waits for the user, who can try again', async () => {
   expect(detail()).toContain('enter the new one under Connections')
   expect(screen.getByRole('link', { name: 'Open Connections' }).getAttribute('href')).toBe(`/connections?at=${nas.connection}`)
   await user.click(screen.getByRole('button', { name: 'Try again' }))
-  expect(resume.mock.calls).toEqual([[expect.any(String), 'resume']])
+  expect(resume.mock.calls.map(([id, action]) => [id, action])).toEqual([[expect.any(String), 'resume']])
 })
 
 test('a transfer whose client id was refused leads to the fields for another one', async () => {

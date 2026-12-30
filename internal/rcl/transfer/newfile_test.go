@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
@@ -402,6 +403,38 @@ func TestNewFileWithoutAnAnswer(t *testing.T) {
 	if err := second(files.NewFile(t.Context(), store.at("other"))); !errors.As(err, new(*queue.Refused)) {
 		t.Errorf("a store that says nothing before the file was sent: got %v", err)
 	}
+
+	// The caller hears that nothing has happened while the call still waits for an answer. When that comes, nothing is sent any more.
+	for n := 1; ; n++ {
+		ctx, cancel := context.WithCancel(t.Context())
+		var left, sent atomic.Int64
+		left.Store(int64(n))
+		goOn := make(chan struct{})
+		f.set(func(r *http.Request) mishap {
+			if r.Method == http.MethodPut {
+				sent.Add(1)
+			} else if left.Add(-1) == 0 {
+				cancel()
+				<-goOn
+			}
+			return noMishap
+		})
+		err := second(files.NewFile(ctx, store.at("late")))
+		isEarly := left.Load() <= 0 && sent.Load() == 0
+		close(goOn)
+		time.Sleep(20 * time.Millisecond)
+		cancel()
+		if isEarly && (!errors.As(err, new(*queue.Refused)) || sent.Load() > 0) {
+			t.Errorf("given up at question %d: got %v, and %d files were sent", n, err, sent.Load())
+		}
+		if !isEarly {
+			if n == 1 {
+				t.Error("no question came before the file, so this proves nothing")
+			}
+			break
+		}
+	}
+	wantObjects(t, f.server, map[string]string{"new": "", "late": ""})
 }
 
 // The store has the file, and then it refuses one of the looks at it. An empty file with the name is what the caller wants, so

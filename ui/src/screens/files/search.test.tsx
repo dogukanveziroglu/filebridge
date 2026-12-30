@@ -6,10 +6,10 @@ import { FilesScreen } from '.'
 import { navigate } from '../../app/router'
 import { Toasts } from '../../components/Toast'
 import { EngineProvider } from '../../engine/hooks'
-import type { EngineStore } from '../../engine/store'
+import { EngineStore } from '../../engine/store'
 import type { FakeEngine } from '../../fake/engine'
 import { type FakeFolder, file, find, folder } from '../../fake/tree'
-import { signedIn } from '../../test/engine'
+import { memorySession, signedIn } from '../../test/engine'
 
 const backup = 'c_k3v7m2q9ab4x'
 const media = 'c_w5t2hn6p3rzd'
@@ -482,6 +482,36 @@ test('what was deleted is no normal hit after a look into another folder, also w
   await isDeleted()
   await user.click(await row('Left', 'reports 2024.txt'))
   expect(button('Left', /^Delete/)).toHaveProperty('disabled', true)
+})
+
+test('what was deleted before the search is a normal hit, also if the page hears of the deletion only later', async () => {
+  reports()
+  await store.client.createTransfer({ operation: 'delete', sources: [{ connection: 'local', path: 'srv/2025/reports.txt', kind: 'file' }] })
+  await work(5)
+  node('local', 'srv/2025').children.set('reports.txt', file(8))
+  // The page is loaded again.
+  store.stop()
+  store = new EngineStore({ session: memorySession(), fetch: fake.fetch, retryFirst: 5, retryMost: 20 })
+  let answer = () => {}
+  const isSlow = new Promise<void>((resolve) => (answer = resolve))
+  const real = store.client.transfers.bind(store.client)
+  vi.spyOn(store.client, 'transfers').mockImplementation(async (signal) => {
+    await isSlow
+    return real(signal)
+  })
+  await store.signIn(fake.ticket())
+  show('local:srv', `${backup}:daily`)
+  await search('reports')
+  await hasEnded()
+  expect(store.getState().transfers.data).toBeNull()
+  await act(async () => answer())
+  await waitFor(() => expect(store.getState().transfers.data).toHaveLength(1))
+  expect((await row('Left', 'reports\\.txt')).textContent).not.toContain('deleted')
+  // One that comes after that counts.
+  await user.click(await row('Left', 'reports\\.txt'))
+  await user.keyboard('{Delete}')
+  await work(5)
+  await waitFor(async () => expect((await row('Left', 'reports\\.txt')).textContent).toMatch(/, deleted/))
 })
 
 test('a deletion that did not work, or that nobody knows of any more, leaves a doubt and no lie', async () => {

@@ -355,7 +355,8 @@ func (t *Files) NewFolder(ctx context.Context, at wire.Location) error {
 }
 
 // inStore makes something new in an object store, if nothing has the name: otherwise the error is queue.ErrExists. What fails before
-// put is a queue.Refused. The error is errors.ErrUnsupported if the connection is no object store that filebridge can change.
+// put is a queue.Refused, also if nobody waits for the call any more: its context has ended then, and nothing is sent with that. The error is
+// errors.ErrUnsupported if the connection is no object store that filebridge can change.
 func (t *Files) inStore(ctx context.Context, at wire.Location, put func(ctx context.Context, s *bucket, key string) error) error {
 	var isSent atomic.Bool
 	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {

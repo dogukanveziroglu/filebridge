@@ -97,6 +97,25 @@ test('a file counts also if its disk is gone before the engine has said that it 
   expect(Object.keys(arrived()).toSorted()).toEqual(['a.txt', 'film.mov'])
 })
 
+test('it counts too if only the beginning of its last piece has got an answer, and nothing is read twice for that', async () => {
+  const film = file('film.mov', 3 << 20)
+  const gone = changed('film.mov').file
+  const original = store.client.sendPiece.bind(store.client)
+  const sizes: number[] = []
+  vi.spyOn(store.client, 'sendPiece').mockImplementation(async (id, piece, bytes, signal) => {
+    sizes.push(bytes.byteLength >> 10)
+    await original(id, piece, bytes, signal)
+    if (piece.path !== 'film.mov' || sizes.length > 1) return
+    film.file.slice = () => gone.slice()
+    throw lost
+  })
+  store.handOvers.begin({ target }, given([film, file('a.txt')]))
+  await ended()
+  expect(now()).toMatchObject({ state: 'sent', files: 2, lost: [] })
+  expect(sizes).toEqual([3072, 2048, 1024, 0])
+  expect(Object.keys(arrived()).toSorted()).toEqual(['a.txt', 'film.mov'])
+})
+
 test('a line that is too slow for a piece in a minute gets smaller ones', async () => {
   const original = store.client.sendPiece.bind(store.client)
   const sizes: number[] = []
@@ -279,6 +298,26 @@ test('cancelled when the engine has just begun to copy, the transfer is cancelle
   expect(now().state).toBe('sent')
   expect(now().transfer?.state).toBe('cancelled')
   expect(list().map(({ state }) => state)).toEqual(['cancelled'])
+})
+
+test('an engine that says nothing more about the transfer does not hold up the end', async () => {
+  store.handOvers.waits.end = 20
+  const silent = (signal?: AbortSignal) => new Promise<never>((_, no) => signal?.addEventListener('abort', () => no(signal.reason)))
+  vi.spyOn(store.client, 'controlTransfer').mockImplementation((_id, _action, signal) => silent(signal))
+  vi.spyOn(store.client, 'transfer').mockImplementation((_id, signal) => silent(signal))
+  const original = store.client.sendDrop.bind(store.client)
+  const refused = new EngineError({ code: 'internal', message: 'broken', retryable: false })
+  for (const isCancelled of [true, false]) {
+    vi.spyOn(store.client, 'sendDrop').mockImplementationOnce(async (...args) => {
+      await original(...args)
+      if (isCancelled) now().cancel()
+      throw isCancelled ? lost : refused
+    })
+    store.handOvers.begin({ target }, given([file('a.txt')]))
+    await ended()
+    expect(now()).toMatchObject({ state: isCancelled ? 'cancelled' : 'failed', mayRun: true })
+    store.handOvers.forget(now().id)
+  }
 })
 
 test('if the session ends before the last answer, nobody says that nothing was copied', async () => {

@@ -511,13 +511,15 @@ func TestStartOfAWalk(t *testing.T) {
 			b.single["c_1:film"] = wire.Entry{Name: "film", Path: "film", Kind: wire.File, Size: new(int64(7))}
 			b.single["c_1:link"] = wire.Entry{Name: "link", Path: "link", Kind: wire.Link}
 			b.single["c_1:pipe"] = wire.Entry{Name: "pipe", Path: "pipe", Kind: wire.Special}
+			b.single["c_store:film"] = b.single["c_1:film"] // which has an empty list too if the key may not ask about single files
 			b.stores["c_store"] = true
+			b.fails["look c_store:closed"] = wire.Errorf(wire.CodeRemoteDenied, "nobody may look")
 		})
 		b.put("c_store:empty/", 0)
 		for place, want := range map[string]struct {
 			files int64
 			code  wire.Code
-		}{"c_1:film": {1, ""}, "c_1:link": {0, wire.CodeNotAFolder}, "c_1:pipe": {0, wire.CodeNotAFolder}, "c_1:gone": {0, wire.CodePathNotFound}, "c_store:gone": {0, wire.CodePathNotFound}, "c_store:empty": {0, ""}, "c_store:": {0, ""}} {
+		}{"c_1:film": {1, ""}, "c_1:link": {0, wire.CodeNotAFolder}, "c_1:pipe": {0, wire.CodeNotAFolder}, "c_1:gone": {0, wire.CodePathNotFound}, "c_store:gone": {0, wire.CodePathNotFound}, "c_store:empty": {0, ""}, "c_store:": {0, ""}, "c_store:film": {1, ""}, "c_store:closed": {0, wire.CodeRemoteDenied}} {
 			w, _ := b.finish(b.start(count(place)))
 			if w.State != wire.WalkDone || w.Files != want.files || w.Bytes != 7*want.files || (w.Unread == 1) != (want.code != "") || w.Unread == 1 && w.Problems[0].Error.Code != want.code ||
 				w.Unread == 1 && strings.Contains(w.Problems[0].Error.Message, "link") != (place == "c_1:link") {
@@ -531,8 +533,10 @@ func TestStartOfAWalk(t *testing.T) {
 		if w, _ = b.finish(w); w.Unread != 1 || w.Problems[0].Error.Code != wire.CodePathNotFound {
 			t.Errorf("with a lost connection: %+v", w)
 		}
-		if w, _ := b.finish(b.start(find(wire.Find{}, "c_1:film"))); w.Unread != 1 || w.Problems[0].Error.Code != wire.CodeNotAFolder {
-			t.Errorf("a search in a file: %+v", w)
+		for _, file := range []string{"c_1:film", "c_store:film"} {
+			if w, _ := b.finish(b.start(find(wire.Find{}, file))); w.Unread != 1 || w.Problems[0].Error.Code != wire.CodeNotAFolder {
+				t.Errorf("a search in the file %s: %+v", file, w)
+			}
 		}
 		for name, n := range map[string]wire.NewWalk{
 			"no place": {Count: true}, "neither": {At: locations([]string{"c_1:"})}, "both": {At: locations([]string{"c_1:"}), Count: true, Find: &wire.Find{}},

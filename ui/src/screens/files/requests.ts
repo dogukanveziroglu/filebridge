@@ -1,8 +1,10 @@
+import { keyOfName } from '../../engine/handover'
 import { isTemporary, isTrash } from '../../engine/trash'
 import type { Entry, Location, NewTransfer, Source } from '../../engine/types'
 import { formatCount } from '../../lib/format'
 import { isWithin } from '../../lib/paths'
 import { visibleText } from '../../lib/text'
+import { isReplacing } from '../transfers/words'
 import { parentOf, placeText, samePlace, stepsTo } from './place'
 import type { Row } from './rows'
 import type { Rule, SafeRule } from './saved'
@@ -59,7 +61,7 @@ export function areIn({ from, rows }: Picked, target: Location): boolean {
 const mostFolders = 100
 
 /** Why this cannot be done with these rows, or null if it can. */
-export function refusal(picked: Picked, task: Pick<Task, 'operation'> & { target?: Location | null }): string | null {
+export function refusal(picked: Picked, task: Pick<Task, 'operation'> & { target?: Location | null; onConflict?: Rule }): string | null {
   const { from, partial } = picked
   const { plain, past } = verbs[task.operation]
   const { target } = task
@@ -76,6 +78,13 @@ export function refusal(picked: Picked, task: Pick<Task, 'operation'> & { target
   // They would only get other names there.
   const there = isMove && target ? rows.find(({ entry }) => samePlace(folderOf(from, entry), target)) : undefined
   if (there) return `"${visibleText(there.entry.name)}" is in this folder already. Leave it out to move the others.`
+  if (target && task.onConflict && isReplacing({ operation: task.operation, on_conflict: task.onConflict })) {
+    // It gets a second copy, and that would be one of whatever has its name by then.
+    const isThere = ({ entry }: Row) => samePlace(folderOf(from, entry), target)
+    const own = new Set(rows.filter(isThere).map(({ entry }) => keyOfName(entry.name)))
+    const other = own.size > 0 ? rows.find((row) => !isThere(row) && own.has(keyOfName(row.entry.name))) : undefined
+    if (other) return `You have selected "${visibleText(other.entry.name)}" in this folder too, and one would replace the other. Copy them one after the other.`
+  }
   const itself =
     from.connection === target?.connection &&
     rows.find(({ entry }) => entry.kind === 'folder' && isWithin(entry.path, target.path))

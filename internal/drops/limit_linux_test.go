@@ -39,3 +39,28 @@ func TestWriteThatFails(t *testing.T) {
 	_, err = w.Send(t.Context(), id, 1)
 	w.must(err)
 }
+
+// What had arrived before a write failed has its room already, and the same bytes do not take the room of those that are still to come.
+func TestRoomAfterAWriteThatFails(t *testing.T) {
+	w := newWorld(t)
+	w.room = leave + 100<<20
+	d, err := w.Create(wire.NewDrop{Files: 1, Bytes: 60 << 20})
+	w.must(err)
+	first := func() error {
+		return w.Write(t.Context(), d.ID, piece(1, "a", 0, 60<<20), make([]byte, 4<<20))
+	}
+	w.must(first())
+	w.room -= 4 << 20
+	var before syscall.Rlimit
+	w.must(syscall.Getrlimit(syscall.RLIMIT_FSIZE, &before))
+	w.must(syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 3 << 20, Max: before.Max}))
+	err = first()
+	w.must(syscall.Setrlimit(syscall.RLIMIT_FSIZE, &before))
+	want(t, "the same piece on a full disk", err, wire.CodeCannotWrite)
+	w.must(first())
+	_, err = w.Create(wire.NewDrop{Files: 1, Bytes: 40<<20 + 1})
+	want(t, "the room for the rest of the first one", err, wire.CodeNoRoom)
+	if _, err = w.Create(wire.NewDrop{Files: 1, Bytes: 40 << 20}); err != nil {
+		t.Error(err)
+	}
+}

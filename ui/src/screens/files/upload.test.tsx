@@ -449,6 +449,23 @@ test('files in the clipboard go nowhere without a question, and win over what wa
   expect(await screen.findByRole('dialog', { name: /^Upload "photo\\u202egpj\.exe" to/ })).toBeTruthy()
 })
 
+test('a folder that is just being deleted takes no files, and they do not go into the one around it either', async () => {
+  show(documents, `${backup}:photos`)
+  await user.click(await row('Right', '2023 Garden'))
+  await user.keyboard('{Delete}')
+  await waitFor(async () => expect((await row('Right', '2023 Garden')).textContent).toContain('being deleted'))
+  const garden = await row('Right', '2023 Garden')
+  const data = dataWith(aFile('a.txt'))
+  expect(drag('dragOver', garden, data)).toBe('none')
+  drag('drop', garden, data)
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
+  expect(list().map(({ operation }) => operation)).toEqual(['delete'])
+  expect(fake.drops.kept).toEqual([])
+  // A file takes nothing, so what is dropped there is meant for the folder.
+  dropOn(await row('Left', 'empty.txt'), aFile('a.txt'))
+  await waitFor(() => expect(goals()[0]).toEqual(['keep_both', documents, 'a.txt', 'drop:']))
+})
+
 test('among the hits of a search, only a folder takes files', async () => {
   show(`${backup}:photos`, documents)
   await row('Left', '2023 Garden')

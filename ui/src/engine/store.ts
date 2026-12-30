@@ -330,7 +330,7 @@ export class EngineStore {
 
   pauseTransfer = (id: string): Promise<Transfer> => this.control(id, 'pause')
   resumeTransfer = (id: string): Promise<Transfer> => this.control(id, 'resume')
-  cancelTransfer = (id: string): Promise<Transfer> => this.control(id, 'cancel')
+  cancelTransfer = (id: string, signal?: AbortSignal): Promise<Transfer> => this.control(id, 'cancel', signal)
   /** Puts the failed files of a transfer back into the queue. */
   retryTransfer = (id: string): Promise<Transfer> => this.control(id, 'retry')
 
@@ -347,8 +347,8 @@ export class EngineStore {
     return cleared
   }
 
-  private control(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry'): Promise<Transfer> {
-    return this.replaying(() => this.client.controlTransfer(id, action), this.putTransfer)
+  private control(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry', signal?: AbortSignal): Promise<Transfer> {
+    return this.replaying(() => this.client.controlTransfer(id, action, signal), this.putTransfer)
   }
 
   private connect(): void {

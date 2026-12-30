@@ -55,13 +55,18 @@ type found struct {
 func (f *finder) read(ctx context.Context, files Files, dir *folder, isStore bool, starts named) (*found, error) {
 	listing, err := files.List(ctx, dir.at)
 	is := &found{folder: dir, names: len(listing.Entries), starts: map[wire.Location]bool{}}
-	if isStart := dir.above == nil && dir.at.Path != ""; isStart && err == nil && len(listing.Entries) == 0 {
-		// An object store has an empty list for every name.
-		_, lookErr := files.Look(ctx, dir.at)
-		if code := wire.CodeOf(lookErr); lookErr != nil && (code == wire.CodePathNotFound || code.Retryable()) {
+	isStart := dir.above == nil && dir.at.Path != ""
+	if isStart && err == nil && len(listing.Entries) == 0 {
+		// An object store has an empty list for every name, also for that of a file if the key may not ask about single ones.
+		entry, lookErr := files.Look(ctx, dir.at)
+		if lookErr != nil { // also if the server lets nobody look: then nobody knows whether anything is there
 			return nil, lookErr
 		}
-	} else if isStart && f == nil && wire.CodeOf(err) == wire.CodeNotAFolder {
+		if entry.Kind == wire.File {
+			err = wire.Errorf(wire.CodeNotAFolder, "%q is a file and not a folder", dir.at.Path)
+		}
+	}
+	if isStart && f == nil && wire.CodeOf(err) == wire.CodeNotAFolder {
 		entry, lookErr := files.Look(ctx, dir.at)
 		switch {
 		case lookErr != nil:

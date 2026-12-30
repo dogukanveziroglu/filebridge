@@ -104,7 +104,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	c.walks = walk.New(walked{c.files, c.Service}, c.queue)
+	c.walks = walk.New(walked{c.files, c.Service, &mountTable{}}, c.queue)
 	if c.drops, err = c.openDrops(cfg.Logger, c.files.incoming, stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
@@ -299,6 +299,9 @@ func (c *realCore) mayCreate(ctx context.Context, n *wire.NewTransfer) error {
 	}
 	if n.Target != nil {
 		if err := know("target", n.Target.Connection); err != nil {
+			return err
+		}
+		if err := c.files.mayKeep(asking, *n.Target); err != nil {
 			return err
 		}
 	}

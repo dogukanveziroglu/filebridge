@@ -221,6 +221,8 @@ export function Pane({
   const spring = useSpring()
   /** The last event of a drag that was about a row. The pane gets it too. */
   const overRow = useRef<Event | null>(null)
+  /** The last one that was about a folder which cannot take it. */
+  const refused = useRef<Event | null>(null)
 
   // Also in the hits of a search, and in the folder of a hit.
   const cut = clip?.operation === 'move' && clip.picked.from.connection === place?.connection ? clip : null
@@ -344,7 +346,8 @@ export function Pane({
     if (!row) return search ? null : view.folder && place
     return row.entry.kind === 'folder' && row.problem === null && row.leaving === undefined ? { ...place, path: row.entry.path } : null
   }
-  // First the row gets the event, and then the pane, if the row has not taken it. A folder that cannot take it is meant all the same.
+  // First the row gets the event, and then the pane, if the row has not taken it. A folder that cannot take it is meant all the same, also
+  // one that is just being moved. The event still has to get to the window, or the browser would open a dropped file in place of the page.
   const hover = (event: DragEvent, row: Row | null) => {
     const held = drag.get()
     const target = targetOf(row)
@@ -352,7 +355,7 @@ export function Pane({
     if (held && (row || overRow.current !== event.nativeEvent)) {
       spring(held.pointer, event, isDrag(event, held) && row && target && canLead(held, target) ? opener(held, row) : null)
     }
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || refused.current === event.nativeEvent) return
     const operation = dropFor(event)
     const isOurs = isDrag(event, held)
     if (isOurs && target && canDrop(held, operation, target)) {
@@ -361,9 +364,9 @@ export function Pane({
       setOver(row?.key ?? '')
       setHint(held.type === 'Files' ? (row ? `Copy to "${visibleText(row.entry.name)}"` : 'Copy here') : null)
     } else if (!row) setOver(null)
-    else if (isOurs && target) {
+    else if (isOurs && row.entry.kind === 'folder') {
       setOver(null)
-      event.stopPropagation()
+      refused.current = event.nativeEvent
     }
   }
   const opener = (held: Drag, row: Row) => ({
@@ -375,13 +378,13 @@ export function Pane({
     },
   })
   const drop = (event: DragEvent, row: Row | null) => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || refused.current === event.nativeEvent) return
     const held = drag.get()
     const target = targetOf(row)
     const operation = dropFor(event)
-    if (!isDrag(event, held) || !target) return
-    if (!canDrop(held, operation, target)) {
-      event.stopPropagation()
+    if (!isDrag(event, held)) return
+    if (!target || !canDrop(held, operation, target)) {
+      if (row?.entry.kind === 'folder') refused.current = event.nativeEvent
       return
     }
     event.preventDefault()

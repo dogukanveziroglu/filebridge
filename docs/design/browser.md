@@ -173,12 +173,12 @@ The right to be started counts for nothing: on disks with exFAT or NTFS every fi
 | Route | Result |
 |---|---|
 | `POST /v1/connections/{id}/files` `{path}` | 201 with the entry; 409 `exists` |
-| `POST /v1/walks` `{at: [location], find, count, digest}` | 201 with the walk; one of the last three; 409 `in_use` with 16 walks |
+| `POST /v1/walks` `{at: [location], find, count}` | 201 with the walk; one of the last two (`digest` comes with slice 5, and until then it is `bad_request`); 409 `in_use` with 16 walks |
 | `GET /v1/walks/{id}?cursor=` | the walk with one page of 500 hits; clients ask every half second while it works |
 | `POST /v1/walks/{id}/go_on`, `DELETE /v1/walks/{id}` | after its question; its end, 204 |
 | `POST /v1/drops` `{target, target_has, on_conflict, files, bytes}` | 201 with the drop; `on_conflict` is `keep_both`, `skip`, `replace` or `update`, and `target_has` is that of `POST /v1/transfers`; 507 `no_room` |
 | `PUT /v1/drops/{id}/content?n=&path=&from=&size=&mtime=` | 204; the body is a piece, `application/octet-stream`, at most 4 MiB, 60 seconds for it. `n` is the number of the file, from 1, `size` that of all of it, and `mtime` a time as in all routes. 409 `changed` for a gap, `exists` if another `n` has this name |
-| `POST /v1/drops/{id}/folders` `{path}`, `/send` `{files}`; `DELETE /v1/drops/{id}` | 204, for empty folders; 201 with the transfer, or 409 `changed` if a file is missing or not whole; 204, or 409 `in_use` with `details.transfer` if it was sent |
+| `POST /v1/drops/{id}/folders` `{path}`, `/send` `{files}`; `DELETE /v1/drops/{id}` | 204, for empty folders; 201 with the transfer, or 409 `changed` if there is another number of whole files than `files` says; those that are not whole go; 204, or 409 `in_use` with `details.transfer` if it was sent |
 | `GET /v1/edits`, `/{id}`; `POST /v1/edits` `{connection, path, read_only, start}` | `{edits, strays}`, the newest first, and the folders that no edit has; one; 201, or 200 with the one that is there. With `start`, the engine opens the program when the copy is there; the commands do that themselves. 422 `cannot_write`, `cannot_open`, the second with `details.missing: ["desktop"]` if there is none |
 | `POST /v1/edits/{id}/open` `{folder}` | 204; starts the program again, or shows the folder of the copy |
 | `POST /v1/edits/{id}/answer` `{question, choice, seen}` | 200 with the edit, for `theirs` and `again` with the new one; `choice` is `both`, `mine` (also "Put mine there", "Send it" and "Send the empty file"), `theirs` (also "Get the last version back"), `again` or `retry`. 409 `changed` if the question is another one by now |

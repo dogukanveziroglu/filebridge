@@ -5,6 +5,7 @@ import { listText } from './listText'
 import { useMoved } from './moved'
 import type { Side } from './place'
 import { type Picked, refusal } from './requests'
+import type { Row } from './rows'
 
 /** What was copied or cut in this tab. It counts only as long as the clipboard of the system still has it. */
 export interface Clip {
@@ -55,22 +56,28 @@ function whyNot(clip: Clip | null, data: DataTransfer | null): string | null {
 
 /**
  * Cut, copy and paste. The keys work in the pane whose list has the focus, which `focused` tells, and if the user has
- * marked a text, that is copied. `pickedIn` is what is selected in a pane. The result of `onPaste` is true if all of
- * it has started. `onFiles` gets files that were copied in another program.
+ * marked a text, that is copied. `pickedIn` is what is selected in a pane. The result of `onPaste` says whether all of
+ * it has started, and with which rows. `onFiles` gets files that were copied in another program.
  */
 export function useClipboard(
   focused: () => Side | undefined,
   pickedIn: (side: Side) => Picked | null,
-  onPaste: (clip: Clip, side: Side) => Promise<boolean>,
+  onPaste: (clip: Clip, side: Side) => Promise<{ isWhole: boolean; rows: readonly Row[] }>,
   onFiles: (sources: Source[], side: Side) => void,
 ) {
   const [clip, setClip] = useState<Clip | null>(null)
   useMoved([clip?.picked.from.connection], () => setClip(null))
   /** Forgets a clip, unless there is another one by now. */
   const forget = (old: Clip) => setClip((now) => (now === old ? null : now))
+  /** Leaves only what has not started, or the next try would end at the rows that are on their way. */
+  const keepRest = (old: Clip, started: readonly Row[]) => {
+    const gone = new Set(started)
+    const rows = old.picked.rows.filter((row) => !gone.has(row))
+    setClip((now) => (now === old ? { ...old, picked: { ...old.picked, rows } } : now))
+  }
 
-  // What was cut is pasted once. Until the engine has answered, a second key finds it here.
-  const moving = useRef(new Set<Clip>())
+  // What was cut is pasted once. A second key finds it here, unless nothing of it has started.
+  const moving = useRef(new WeakSet<Clip>())
   const paste = async (what: Clip, side: Side) => {
     if (what.operation === 'copy') {
       await onPaste(what, side)
@@ -78,10 +85,14 @@ export function useClipboard(
     }
     if (moving.current.has(what)) return
     moving.current.add(what)
+    let hasStarted = false
     try {
-      if (await onPaste(what, side)) forget(what)
+      const { isWhole, rows } = await onPaste(what, side)
+      hasStarted = isWhole || rows.length > 0
+      if (isWhole) forget(what)
+      else if (hasStarted) keepRest(what, rows)
     } finally {
-      moving.current.delete(what)
+      if (!hasStarted) moving.current.delete(what)
     }
   }
 

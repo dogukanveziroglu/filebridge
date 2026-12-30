@@ -227,6 +227,19 @@ func TestDropsAreChecked(t *testing.T) {
 	if err := create(wire.Location{Connection: "c_gone"}); wire.CodeOf(err) != wire.CodeNotFound {
 		t.Errorf("a connection that does not exist: %v", err)
 	}
+	// What is copied to where the drops are would be deleted with one of them.
+	if err := os.Symlink("filebridge/.incoming", filepath.Join(n.home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"filebridge/.incoming", "filebridge/.incoming/d_1", "link", "link/d_1/more"} {
+		wantField(t, path, create(n.here(path)), wire.CodeBadRequest, "target")
+		target := n.here(path)
+		_, err := n.Transfers().Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(wire.Location{Connection: "c_nas", Path: "docs"}), Target: &target})
+		wantField(t, "a transfer to "+path, err, wire.CodeBadRequest, "target")
+	}
+	if err := os.Remove(filepath.Join(n.home, "link")); err != nil {
+		t.Fatal(err)
+	}
 	if all, err := os.ReadDir(filepath.Join(n.home, "filebridge")); err != nil || len(all) != 1 {
 		t.Errorf("there is %v %v", all, err)
 	}

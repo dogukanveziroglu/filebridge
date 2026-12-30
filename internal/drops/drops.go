@@ -101,6 +101,7 @@ type drop struct {
 type file struct {
 	wire.DropPiece       // the first one
 	have           int64 // how much of the file is here
+	counted        int64 // how much of it was taken off Service.rest
 	// isWhole is true if all of it is here, with its time, and survives a failure of the power. Of an empty file, nothing is ever missing.
 	isWhole bool
 }

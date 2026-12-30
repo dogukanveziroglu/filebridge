@@ -120,9 +120,18 @@ test('a second copy goes beside each original, with a transfer for each folder',
   ])
   // What is in the target already can only get a second copy, whatever is chosen for names that exist. That is not about the others.
   const into = (path: string): Task => ({ operation: 'copy', target: { connection: 'local', path }, onConflict: 'replace' })
-  expect(wants(rows.slice(0, 2), into('home/a'))).toEqual([['home/a/x.txt', 'home/a', 'keep_both'], ['home/b/x.txt', 'home/a', 'replace']])
+  expect(wants(rows.slice(1, 5), into('home/a'))).toEqual([['home/b/x.txt,home/c', 'home/a', 'replace'], ['home/a/y.txt', 'home/a', 'keep_both']])
   // Being in the folder that was searched is not enough for that: these are further below.
   expect(wants(rows.slice(0, 2), into('home'))).toEqual([['home/a/x.txt,home/b/x.txt', 'home', 'replace']])
+
+  // If one of the others has the same name, the second copy could be one of that. Not if each of them gets a name of its own.
+  const both = (names: string[], task: Task) => refusal({ from, rows: toRows(names.map((path) => entry(path))) }, task)
+  const refused = 'You have selected "X.txt" in this folder too, and one would replace the other. Copy them one after the other.'
+  expect(both(['home/b/X.txt', 'home/a/x.txt'], into('home/a'))).toBe(refused)
+  expect(both(['home/a/x.txt', 'home/b/X.txt'], { ...into('home/a'), onConflict: 'update' } as Task)).toBe(refused)
+  expect(both(['home/a/x.txt', 'home/b/X.txt'], { ...into('home/a'), onConflict: 'keep_both' } as Task)).toBeNull()
+  expect(both(['home/a/x.txt', 'home/b/y.txt'], into('home/a'))).toBeNull()
+  expect(both(['home/a/x.txt', 'home/b/X.txt'], into('home'))).toBeNull()
 
   const many = (count: number) => toRows(Array.from({ length: count }, (_, n) => entry(`home/${n}/x.txt`)))
   expect(refusal({ from, rows: many(100) }, { operation: 'copy', target: null })).toBeNull()

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
@@ -27,6 +28,26 @@ var _ walk.Files = walked{}
 type walked struct {
 	*ownFiles
 	connections *connection.Service
+	table       *mountTable
+}
+
+// mountTable is the table of the mounts as it was a moment ago at most. A walk asks for it at each folder, and the system writes it anew each time.
+type mountTable struct {
+	mu   sync.Mutex
+	all  []mount
+	read time.Time
+}
+
+func (m *mountTable) get() []mount {
+	if m == nil {
+		return mounts()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.read.IsZero() || time.Since(m.read) >= time.Second {
+		m.all, m.read = mounts(), time.Now()
+	}
+	return m.all
 }
 
 // List implements walk.Files.
@@ -34,7 +55,7 @@ func (w walked) List(ctx context.Context, at wire.Location) (wire.Listing, error
 	asking, cancel := context.WithTimeout(ctx, 10*w.patience) // a disk can have to wake up, and a dead mount never answers
 	defer cancel()
 	err := w.onDisk(asking, at.Connection, []string{at.Path}, func(_ context.Context, now *places, names []string) error {
-		if here, _ := follow(names[0], func(fs.FileInfo) {}); isOfSystem(mounts(), here) {
+		if here, _ := follow(names[0], func(fs.FileInfo) {}); isOfSystem(w.table.get(), here) {
 			return wire.Errorf(wire.CodeBadRequest, "%q only shows what the system does, and has no files, so nobody searches or counts there", names[0])
 		}
 		if info, err := os.Stat(names[0]); err == nil && !info.IsDir() && !info.Mode().IsRegular() { // who opens a pipe can wait for ever

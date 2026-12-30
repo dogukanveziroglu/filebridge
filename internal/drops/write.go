@@ -78,8 +78,9 @@ func (s *Service) Write(ctx context.Context, id string, p wire.DropPiece, conten
 	}
 	f.have, f.isWhole = has, has == p.Size
 	s.mu.Lock()
-	s.rest[id] = max(0, s.rest[id]-(has-had))
+	s.rest[id] = max(0, s.rest[id]-max(0, has-f.counted)) // what is written once more after an error has its room already
 	s.mu.Unlock()
+	f.counted = max(f.counted, has)
 	return nil
 }
 

@@ -143,7 +143,8 @@ export class HandOvers {
     } catch (err) {
       const id = toEngineError(err).details?.transfer
       if (id === undefined) return undefined
-      return (isCancelled ? this.engine.cancelTransfer(id) : this.engine.client.transfer(id)).catch(() => undefined)
+      const limit = AbortSignal.timeout(this.waits.end)
+      return (isCancelled ? this.engine.cancelTransfer(id, limit) : this.engine.client.transfer(id, limit)).catch(() => undefined)
     }
   }
 
@@ -210,7 +211,9 @@ export class HandOvers {
   private async handPiece(work: Work, piece: DropPiece, file: File, read: Read, signal: AbortSignal): Promise<number> {
     const to = Math.min(piece.size, piece.from + work.size)
     const length = to - piece.from
-    if (read.from !== piece.from || read.bytes.byteLength < length) {
+    // What was read for a larger piece still counts after only the beginning of it has got an answer.
+    const isRead = read.from >= 0 && read.from <= piece.from && to <= read.from + read.bytes.byteLength
+    if (!isRead) {
       // Read first: as the body of a request, a file that is gone looks like an engine that is gone.
       const reading = file.slice(piece.from, to).arrayBuffer().catch(() => null)
       const bytes = await unlessAborted(reading, signal).catch((err: unknown) => {
@@ -221,8 +224,9 @@ export class HandOvers {
       if (bytes?.byteLength !== length) throw new LeftOut(unreadable)
       Object.assign(read, { from: piece.from, bytes })
     }
+    const begin = piece.from - read.from
     try {
-      await this.engine.client.sendPiece(work.drop, piece, read.bytes.byteLength === length ? read.bytes : read.bytes.slice(0, length), signal)
+      await this.engine.client.sendPiece(work.drop, piece, read.bytes.byteLength === length ? read.bytes : read.bytes.slice(begin, begin + length), signal)
     } catch (err) {
       const { code, message, details } = toEngineError(err)
       const isSlow = code === 'bad_request' && details?.field === undefined && work.size > smallest

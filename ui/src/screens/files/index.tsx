@@ -137,10 +137,9 @@ export function FilesScreen() {
     if (!target || !view.folder || search) {
       const why = search ? notHere : 'this folder has not been read'
       toast({ text: `Nothing was pasted, because ${why}.`, tone: 'danger' })
-      return false
+      return { isWhole: false, rows: [] }
     }
-    const { isWhole } = await tasks.run(picked, operation === 'copy' ? { operation, target, onConflict } : { operation, target, onConflict, seen: seenIn(side) })
-    return isWhole
+    return tasks.run(picked, operation === 'copy' ? { operation, target, onConflict } : { operation, target, onConflict, seen: seenIn(side) })
   }, (sources, side) => {
     const { place: target, search } = panes[side]
     if (target && !search) uploads.giveTo(target, true)(sources)

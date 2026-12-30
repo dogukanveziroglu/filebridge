@@ -292,13 +292,42 @@ func (o *ownFiles) outside(ctx context.Context, connection string, paths ...stri
 	return err
 }
 
+// isIncoming reports whether a place is in the folder for files that a page hands over, also if a link leads there. What is in it goes when
+// it has been copied.
+func (o *ownFiles) isIncoming(place string) bool {
+	if o.incoming == "" {
+		return false
+	}
+	folder, more := follow(o.incoming, func(fs.FileInfo) {})
+	here, rest := follow(place, func(fs.FileInfo) {})
+	return isWithin(filepath.Join(here, rest), filepath.Join(folder, more))
+}
+
+// mayKeep refuses a target that isIncoming. Without an answer of the disk it says nothing.
+func (o *ownFiles) mayKeep(ctx context.Context, target wire.Location) error {
+	if ctx.Err() != nil { // as in refused
+		return nil
+	}
+	var refused error
+	err := o.onDisk(ctx, target.Connection, []string{target.Path}, func(_ context.Context, _ *places, names []string) error {
+		if o.isIncoming(names[0]) {
+			refused = wire.Errorf(wire.CodeBadRequest, "%q is the folder for files that a page hands over, or in it, and what is there is deleted afterwards; choose another folder", target.Path).WithField("target")
+		}
+		return nil
+	})
+	if err != nil { // the function can still be running, so refused cannot be read
+		return nil
+	}
+	return refused
+}
+
 // mayShow refuses a place of the engine as that of a volume.
 func (o *ownFiles) mayShow(_ context.Context, place string) error {
 	now, err := o.look()
 	if err == nil {
 		err = now.mayUse(place)
 	}
-	if here, rest := follow(o.incoming, func(fs.FileInfo) {}); o.incoming != "" && isWithin(place, filepath.Join(here, rest)) {
+	if o.isIncoming(place) {
 		err = wire.Errorf(wire.CodeBadRequest, "in the folder for files that a page hands over")
 	}
 	for _, own := range o.places() { // one that is not there for now, such as a key file on a disk, would be looked for in the volume

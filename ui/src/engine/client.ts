@@ -269,8 +269,8 @@ export class EngineClient {
     return this.json('POST', '/v1/transfers', { body })
   }
 
-  controlTransfer(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry'): Promise<Transfer> {
-    return this.json('POST', path`/v1/transfers/${id}/` + action)
+  controlTransfer(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry', signal?: AbortSignal): Promise<Transfer> {
+    return this.json('POST', path`/v1/transfers/${id}/` + action, { signal })
   }
 
   /** Makes a transfer that brings back what another one has put into the trash. */

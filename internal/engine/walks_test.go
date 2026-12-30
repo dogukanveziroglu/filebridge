@@ -89,7 +89,7 @@ func TestWhereAWalkLeads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	files := walked{d.files, connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{})}
+	files := walked{d.files, connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), nil}
 	const all = "c_secret c_dav c_drive c_jotta c_zoho"
 	follow := func() (isSame func() bool) {
 		var each []func() (bool, error)
@@ -170,6 +170,22 @@ func TestFileSystemsOfTheSystem(t *testing.T) {
 	}
 	if runtime.GOOS == "linux" && !slices.ContainsFunc(mounts(), func(m mount) bool { return m.at == "/proc" && m.kind == "proc" }) {
 		t.Errorf("/proc is not in %+v", mounts())
+	}
+}
+
+// A walk through 100,000 folders does not read the table of the mounts 100,000 times, and still hears of a new one.
+func TestMountTable(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("there is no such table")
+	}
+	table := &mountTable{}
+	first, second := table.get(), table.get()
+	if len(first) == 0 || &first[0] != &second[0] {
+		t.Errorf("the table with %d mounts was read twice", len(first))
+	}
+	table.read = table.read.Add(-time.Second)
+	if third := table.get(); len(third) == 0 || &third[0] == &first[0] {
+		t.Errorf("after a second, the table with %d mounts is still the old one", len(third))
 	}
 }
 
