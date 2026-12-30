@@ -246,7 +246,7 @@ func (s *writeSteps) MakeFolder(ctx context.Context, at wire.Location) error {
 	return nil
 }
 
-func (s *writeSteps) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (fs.FileMode, error) {
+func (s *writeSteps) SetMode(ctx context.Context, at wire.Location, _ wire.EntryKind, mode changes.Mode) (fs.FileMode, error) {
 	if err := s.begin(ctx, at.Path); err != nil {
 		return 0, err
 	}

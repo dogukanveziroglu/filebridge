@@ -1099,7 +1099,7 @@ func (w *writable) MakeFolder(ctx context.Context, folder Node, name string, mod
 	var refused error
 	if made := changes.NewMode(mode, changes.ModeMade); made.Shuts() {
 		var now fs.FileMode
-		if now, refused = w.with.Steps.SetMode(ctx, at, *made); errors.Is(refused, errors.ErrUnsupported) {
+		if now, refused = w.with.Steps.SetMode(ctx, at, wire.Folder, *made); errors.Is(refused, errors.ErrUnsupported) {
 			refused = nil
 		}
 		is.Mode = uint32(now)
@@ -1983,7 +1983,7 @@ func (w *writable) setModeThere(ctx context.Context, at wire.Location, what Node
 	if err := w.mayChange(ctx, what.Path, by); err != nil {
 		return err
 	}
-	now, err := w.with.Steps.SetMode(ctx, at, mode)
+	now, err := w.with.Steps.SetMode(ctx, at, what.Kind, mode)
 	if errors.Is(err, errors.ErrUnsupported) {
 		return nil
 	} else if err != nil {
