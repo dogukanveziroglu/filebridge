@@ -56,28 +56,26 @@ func (f *finder) read(ctx context.Context, files Files, dir *folder, isStore boo
 	listing, err := files.List(ctx, dir.at)
 	is := &found{folder: dir, names: len(listing.Entries), starts: map[wire.Location]bool{}}
 	isStart := dir.above == nil && dir.at.Path != ""
-	if isStart && err == nil && len(listing.Entries) == 0 {
-		// An object store has an empty list for every name, also for that of a file if the key may not ask about single ones.
+	// An object store has an empty list for every name, also for that of a file if the key may not ask about single ones.
+	isDoubtful := err == nil && len(listing.Entries) == 0
+	if isStart && (isDoubtful || f == nil && wire.CodeOf(err) == wire.CodeNotAFolder) {
 		entry, lookErr := files.Look(ctx, dir.at)
-		if lookErr != nil { // also if the server lets nobody look: then nobody knows whether anything is there
-			return nil, lookErr
-		}
-		if entry.Kind == wire.File {
+		if isDoubtful && entry.Kind == wire.File {
 			err = wire.Errorf(wire.CodeNotAFolder, "%q is a file and not a folder", dir.at.Path)
 		}
-	}
-	if isStart && f == nil && wire.CodeOf(err) == wire.CodeNotAFolder {
-		entry, lookErr := files.Look(ctx, dir.at)
 		switch {
-		case lookErr != nil:
+		case lookErr != nil: // also if the server lets nobody look: then nobody knows whether anything is there
 			return nil, lookErr
+		case err == nil || f != nil:
+			// a folder, or a search, which needs one
 		case entry.Kind == wire.Link:
 			return nil, wire.Errorf(wire.CodeNotAFolder, "this is a link to a file; name that file")
 		case entry.Kind != wire.File:
 			return nil, err
+		default:
+			is.adds(entry)
+			return is, nil
 		}
-		is.adds(entry)
-		return is, nil
 	}
 	if err != nil {
 		return nil, err

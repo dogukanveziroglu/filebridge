@@ -1217,7 +1217,7 @@
   - A search on this computer read the table of the mounts at each folder. It does that once a second now.
 - **In the screens:**
   - If only a part of a cut had started, the next key began with that part again and got no further. What has started leaves the clipboard now.
-  - Of two search hits with the same name, one in the target and one to replace it, the second copy could be one of the wrong file. The page refuses both together.
+  - Of two search hits with the same name, one in the target and one to replace it, the second copy could be one of the wrong file. The page refuses both together if they need two transfers. Within one, the engine leaves out the second one and says so.
   - Files that were dropped on a folder which was just being moved or deleted went into the folder around it.
   - A search that began before the list of transfers had come marked hits for old deletions, and something that was moved back into a new folder stayed marked with the old one.
   - After a lost answer, the end of a file was read twice, and a disk that was gone by then let the whole handing over fail. And an engine that said nothing more kept a cancelled one in the list for ever.

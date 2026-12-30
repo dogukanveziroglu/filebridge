@@ -21,12 +21,13 @@ func TestDropsOnAFullDisk(t *testing.T) {
 	}
 	e, target := prepare(t), t.TempDir()
 	e.init()
-	folder := filepath.Join(e.dirs.Root, ".incoming")
+	folder, disk := filepath.Join(e.dirs.Root, ".incoming"), t.TempDir()
 	if err := os.Mkdir(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	withDisk := func(c *exec.Cmd) {
-		c.Args = append([]string{"sh", "-c", `mount -t tmpfs -o size=1100m,mode=700 tmpfs "$0" && exec "$@"`, folder, c.Path}, c.Args[1:]...)
+	withDisk := func(c *exec.Cmd) { // which has another folder too
+		const mount = `mount -t tmpfs -o size=1100m,mode=700 tmpfs "$0" && mkdir "$0/drops" "$0/beside" && mount --bind "$0/drops" "$1" && shift && exec "$@"`
+		c.Args = append([]string{"sh", "-c", mount, disk, folder, c.Path}, c.Args[1:]...)
 		c.Path = "/bin/sh"
 		c.SysProcAttr = &syscall.SysProcAttr{
 			Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
@@ -44,7 +45,7 @@ func TestDropsOnAFullDisk(t *testing.T) {
 	resize := func(size string) {
 		t.Helper()
 		// With "none", mount does not repeat the old options, and one of those is not allowed here.
-		c := exec.Command(nsenter, "-t", fmt.Sprint(e.process.Process.Pid), "-U", "-m", "--preserve-credentials", "mount", "-i", "-o", "remount,size="+size, "none", folder)
+		c := exec.Command(nsenter, "-t", fmt.Sprint(e.process.Process.Pid), "-U", "-m", "--preserve-credentials", "mount", "-i", "-o", "remount,size="+size, "none", disk)
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("the disk of the engine does not change: %v %s", err, out)
 		}
@@ -57,7 +58,7 @@ func TestDropsOnAFullDisk(t *testing.T) {
 	if resp.StatusCode != 507 || refused.Error.Code != wire.CodeNoRoom || !strings.Contains(refused.Error.Message, "These files have 80.0 MiB, and there is only room for 76.0 MiB") {
 		t.Errorf("too much: %s %+v", resp.Status, refused.Error)
 	}
-	beside := wire.Location{Connection: wire.LocalID, Path: folder[1:]}
+	beside := wire.Location{Connection: wire.LocalID, Path: disk[1:] + "/beside"}
 	resp = page.do("POST", "/v1/drops", nil, wire.NewDrop{Target: beside, Files: 1, Bytes: 40 << 20}, &refused)
 	if resp.StatusCode != 507 || !strings.Contains(refused.Error.Message, "These files need 80.0 MiB, twice their size") {
 		t.Errorf("too much for a folder on the same disk: %s %+v", resp.Status, refused.Error)

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { Entry } from '../../engine/types'
-import { leftOutText, nameProblem, refusal, requestsFor, type Task, targetHas } from './requests'
+import { clashOf, leftOutText, nameProblem, refusal, requestsFor, type Task, targetHas } from './requests'
 import { toRows } from './rows'
 
 const entry = (path: string, more: Partial<Entry> = {}): Entry => ({
@@ -124,14 +124,18 @@ test('a second copy goes beside each original, with a transfer for each folder',
   // Being in the folder that was searched is not enough for that: these are further below.
   expect(wants(rows.slice(0, 2), into('home'))).toEqual([['home/a/x.txt,home/b/x.txt', 'home', 'replace']])
 
-  // If one of the others has the same name, the second copy could be one of that. Not if each of them gets a name of its own.
-  const both = (names: string[], task: Task) => refusal({ from, rows: toRows(names.map((path) => entry(path))) }, task)
-  const refused = 'You have selected "X.txt" in this folder too, and one would replace the other. Copy them one after the other.'
-  expect(both(['home/b/X.txt', 'home/a/x.txt'], into('home/a'))).toBe(refused)
-  expect(both(['home/a/x.txt', 'home/b/X.txt'], { ...into('home/a'), onConflict: 'update' } as Task)).toBe(refused)
+  // If one of the others has the same name, the second copy could be one of that. In one transfer, the engine leaves out the second one.
+  const both = (names: string[], task: Task, limit?: number) => clashOf(requestsFor({ from, rows: toRows(names.map((path) => entry(path))) }, task, limit).requests)
+  const refused = (name: string) => `You have selected two with the name "${name}", and one could replace the other. Copy them one after the other.`
+  expect(both(['home/b/X.txt', 'home/a/x.txt'], into('home/a'))).toBe(refused('x.txt'))
+  expect(both(['home/a/x.txt', 'home/b/X.txt'], { ...into('home/a'), onConflict: 'update' } as Task)).toBe(refused('X.txt'))
   expect(both(['home/a/x.txt', 'home/b/X.txt'], { ...into('home/a'), onConflict: 'keep_both' } as Task)).toBeNull()
   expect(both(['home/a/x.txt', 'home/b/y.txt'], into('home/a'))).toBeNull()
-  expect(both(['home/a/x.txt', 'home/b/X.txt'], into('home'))).toBeNull()
+  expect(both(['home/a/x.txt', 'home/b/x.txt', 'home/c/y.txt'], into('home'))).toBeNull()
+  // So many that they need several transfers.
+  expect(both(['home/a/x.txt', 'home/b/y.txt', 'home/b/x.txt'], into('home'), 100)).toBe(refused('x.txt'))
+  expect(both(['home/a/x.txt', 'home/b/y.txt', 'home/b/x.txt'], { ...into('home'), onConflict: 'skip' } as Task, 100)).toBeNull()
+  expect(both(['home/a/x.txt', 'home/b/x.txt'], { operation: 'delete' }, 100)).toBeNull()
 
   const many = (count: number) => toRows(Array.from({ length: count }, (_, n) => entry(`home/${n}/x.txt`)))
   expect(refusal({ from, rows: many(100) }, { operation: 'copy', target: null })).toBeNull()

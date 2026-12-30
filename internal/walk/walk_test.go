@@ -181,6 +181,7 @@ func (s *servers) Look(_ context.Context, where wire.Location) (wire.Entry, erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := where.Connection + ":" + where.Path
+	s.asked["look "+key]++
 	if err := s.fails["look "+key]; err != nil {
 		return wire.Entry{}, err
 	}
@@ -525,6 +526,10 @@ func TestStartOfAWalk(t *testing.T) {
 				w.Unread == 1 && strings.Contains(w.Problems[0].Error.Message, "link") != (place == "c_1:link") {
 				t.Errorf("%s: got %+v", place, w)
 			}
+		}
+		// Services take money for each question.
+		if n := b.askedFor("look c_store:film"); n != 1 {
+			t.Errorf("the file in the store was looked at %d times", n)
 		}
 		// The connection is lost between the two answers of the store.
 		b.fails["look c_store:gone"] = wire.Errorf(wire.CodeRemoteUnreachable, "lost")

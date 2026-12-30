@@ -12,7 +12,7 @@ import { sentence, visibleText } from '../../lib/text'
 import { hasEnded, isAtOriginals, isBeingFinished, isReplacing, isTooEarly, oldVersionsOf, unsettledOf } from '../transfers/words'
 import { mustBeSame } from './moved'
 import { pathIn, placeText, stepsTo } from './place'
-import { leftOutText, type Picked, refusal, requestsFor, sourceOf, type Task, verbs } from './requests'
+import { clashOf, leftOutText, type Picked, refusal, requestsFor, sourceOf, type Task, verbs } from './requests'
 import type { Row } from './rows'
 import { useSizeQuestion } from './SizeQuestion'
 
@@ -122,6 +122,11 @@ export function useTasks() {
     }
     const started: Transfer[] = []
     const wanted = requestsFor(picked, task)
+    const clash = clashOf(wanted.requests)
+    if (clash !== null) {
+      toast({ text: clash, tone: 'danger' })
+      return nothingBegun
+    }
     // It can wait for others or for an answer, and is only about what the user has seen.
     const look = lookAt([picked.from, 'target' in task ? task.target : null])
     const turn = inTurn(wishFor(picked, task), () => start(picked, task, wanted, started, look))
