@@ -845,8 +845,15 @@ func (j *job) accounted() {
 			want = want.after(j.t, nil, rename{at, "there/" + path.Base(at)})
 		}
 	}
+	isLate := false // one request was cut off, and the server can do it after everything else
 	for key, content := range now {
-		if _, isWanted := want[key]; !isWanted && isTwinOf(j.before, key, content) {
+		if _, isWanted := want[key]; isWanted {
+			continue
+		}
+		if isTwinOf(j.before, key, content) {
+			delete(now, key)
+		} else if !isLate && isTwinInTrash(j.before, key, content) {
+			isLate = true
 			delete(now, key)
 		}
 	}
@@ -861,6 +868,14 @@ func isTwinOf(before tree, key, content string) bool {
 	}
 	was, ok := before["home/"+rest]
 	return ok && was == content
+}
+
+// isTwinInTrash reports the same for the place to which a deletion copies it.
+func isTwinInTrash(before tree, key, content string) bool {
+	_, rest, isInTrash := strings.Cut(key, "home/.filebridge-trash/")
+	_, rest, _ = strings.Cut(rest, "/") // the folder of the operation
+	was, ok := before["home/"+rest]
+	return isInTrash && ok && was == content
 }
 
 // Many transfers begin at once and want the same things and the same names. Some of them fail, and that is fine. But every

@@ -1160,3 +1160,9 @@
   - The question before a connection leads elsewhere said of deleted files that they go to the new place.
 - **Left:** whoever types in the search of the list just when such a question comes can lose letters there.
 - **Files:** `ui/src/screens/connections/`, `ui/src/screens/unsent/`, `internal/connection/change.go`
+
+## 2026-12-30 11:48 — Two tests on a slow computer
+- **Found** in the CI of the pull request before. `TestCancelledInAnObjectStore`: a copy to the trash whose answer was lost came half a second after the deletion was cancelled and removed, right before the test looked at the bucket. The engine warns of such a copy, and the original is at its place, but the check knew that only for a move and for putting back.
+- `TestVolumeOfAnEngineKilledWhileProgramsSave`: a program needed half a second to start, and the engine had unmounted the folder by then. With all rights, as in this test, it saved in the empty folder below for ever. Everybody else gets "Permission denied" there.
+- **Done:** the check allows one late copy in the trash, and the program ends if its folder is no mount. Both failures were made on purpose first, and are gone.
+- **Files:** `internal/acceptance/{objectfaults,volumewriting}_test.go`

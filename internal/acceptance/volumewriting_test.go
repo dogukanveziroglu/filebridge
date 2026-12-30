@@ -202,8 +202,10 @@ func programsSave(t *testing.T, serves func(dir string) map[string]string) {
 const saver = `
 import os, random, shutil, subprocess, sys, time
 folder, log, me = sys.argv[1:4]
-# As a shell that stands in it. By its whole path, a program with all rights finds the empty folder below, as soon as the volume has gone.
+# As a shell that stands in it. By its whole path, a program with all rights finds the empty folder below, as soon as the volume has gone. That
+# can be so already, if this computer is slow, and then it would save there for ever.
 os.chdir(folder)
+if not os.path.ismount("."): sys.exit(1)
 done = open(log, "a")
 source = log + ".source"
 programs = { # $1 is a file with the text, $2 the new file
