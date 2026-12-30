@@ -424,11 +424,14 @@ func (r *Runtime) Invalidate(id string) {
 	r.retireIf(func(o *opening) bool { return o.id == id || o.refersTo(id) })
 }
 
-// Replace gives a connection new options that the user has entered, such as a password or a new sign-in. Backends that are
-// open already cannot write over them, and the next use opens a new one.
-func (r *Runtime) Replace(id string, options map[string]string) error {
-	if err := r.config.replace(id, options); err != nil {
+// Edit saves a change by the user, such as a new password, a new sign-in or a new address, with the keys that the user trusts then, see
+// store.Store. Backends that are open already cannot write over it, and the next use opens a new one.
+func (r *Runtime) Edit(id string, keys []store.TrustedKey, change func(*store.Connection) error) error {
+	if err := r.config.edit(id, keys, change); err != nil {
 		return err
+	}
+	for _, key := range keys {
+		r.keys.settle(key.Address)
 	}
 	r.Invalidate(id)
 	return nil

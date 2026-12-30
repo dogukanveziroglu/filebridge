@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
@@ -26,18 +25,20 @@ const (
 )
 
 func (a *app) connectionsCommand() *cobra.Command {
-	list := func(cmd *cobra.Command, _ []string) error { return a.listConnections(cmd.Context()) }
 	c := &cobra.Command{
 		Use:   "connections",
-		Short: "List, add, check, change and remove connections, and sign in again",
-		Args:  usage(cobra.NoArgs),
-		RunE:  list,
+		Short: "List, add, check, change, copy and remove connections, and sign in again",
+		Long: `List, add, check, change, copy and remove connections, and sign in again.
+
+Where a command wants the ID of a connection here, its whole name does it too.`,
+		Args: usage(cobra.NoArgs),
+		RunE: func(cmd *cobra.Command, _ []string) error { return a.listConnections(cmd.Context(), "", "") },
 	}
 	var force bool
 	rm := &cobra.Command{
 		Use:   "rm ID",
 		Short: "Remove a connection; files on the server are not touched",
-		Long: `Remove a connection. Files on the server are not touched.
+		Long: `Remove a connection, with its password and its note. Files on the server are not touched.
 
 This is refused while a transfer uses the connection, while the engine still has to delete an
 unfinished copy there, and while something is in the trash of the connection. With --force,
@@ -49,22 +50,26 @@ it. Such folders that are unmounted are taken off the list too, and the lock fil
 which are only on this computer, are deleted.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := a.idOf(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
 			rest := ""
 			if force {
 				rest = "?force=true"
 			}
 			var volumes []wire.Volume
 			_, _ = a.call(cmd.Context(), http.MethodGet, "/v1/volumes", nil, &volumes) // nobody can ask for them afterwards
-			if !slices.ContainsFunc(volumes, func(v wire.Volume) bool { return v.Connection == args[0] && v.State != wire.VolumeOff }) {
-				if err := a.sayKept(cmd.Context(), wire.Volume{Connection: args[0]}, "connection"); err != nil {
+			if !slices.ContainsFunc(volumes, func(v wire.Volume) bool { return v.Connection == id && v.State != wire.VolumeOff }) {
+				if err := a.sayKept(cmd.Context(), wire.Volume{Connection: id}, "connection"); err != nil {
 					return err
 				}
 			}
-			err := a.show(cmd.Context(), http.MethodDelete, connectionPath(args[0], rest), nil, nil)
+			err = a.show(cmd.Context(), http.MethodDelete, connectionPath(id, rest), nil, nil)
 			if err == nil {
 				a.done("Removed.")
 				for _, v := range volumes {
-					if v.Connection == args[0] {
+					if v.Connection == id {
 						a.done(fmt.Sprintf("The folder “%s” in %s is off the list too.", v.Name, v.Place))
 					}
 				}
@@ -72,7 +77,7 @@ which are only on this computer, are deleted.`,
 			// A transfer that uses the connection has to end first.
 			if e := (*wire.Error)(nil); errors.As(err, &e) && e.Code == wire.CodeInUse && e.Details == nil {
 				hinted := *e
-				hinted.Message = strings.TrimSuffix(e.Message, ".") + ". To remove the connection anyway and leave everything there as it is, use: " + a.command("connections", "rm", "--force", args[0])
+				hinted.Message = strings.TrimSuffix(e.Message, ".") + ". To remove the connection anyway and leave everything there as it is, use: " + a.command("connections", "rm", "--force", id)
 				return &hinted
 			}
 			return err
@@ -80,45 +85,25 @@ which are only on this computer, are deleted.`,
 	}
 	rm.Flags().BoolVar(&force, "force", false, "also if an unfinished copy or something in the trash stays on the server")
 	c.AddCommand(
-		&cobra.Command{Use: "list", Short: "List all connections", Args: usage(cobra.NoArgs), RunE: list},
+		a.connectionsListCommand(),
 		a.connectionsAddCommand(),
 		a.connectionsChangeCommand(),
+		a.connectionsCopyCommand(),
 		a.connectionsSignInCommand(),
 		&cobra.Command{
 			Use:   "check ID",
 			Short: "Contact the server and read the first folder",
 			Args:  usage(cobra.ExactArgs(1)),
-			RunE:  func(cmd *cobra.Command, args []string) error { return a.checkConnection(cmd.Context(), args[0]) },
+			RunE: func(cmd *cobra.Command, args []string) error {
+				id, err := a.idOf(cmd.Context(), args[0])
+				if err != nil {
+					return err
+				}
+				return a.checkConnection(cmd.Context(), id)
+			},
 		},
 		rm)
 	return c
-}
-
-func (a *app) listConnections(ctx context.Context) error {
-	var all []wire.Connection
-	if err := a.show(ctx, http.MethodGet, "/v1/connections", nil, &all); err != nil || a.json {
-		return err
-	}
-	labels, hasWays := map[string]string{}, false
-	for _, c := range all {
-		labels[c.ID] = c.Label
-		hasWays = hasWays || c.Options[jumpOption].Value != ""
-	}
-	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	if !hasWays {
-		say(w, "ID\tTYPE\tROOT\tLABEL\n")
-	} else {
-		say(w, "ID\tTYPE\tROOT\tTHROUGH\tLABEL\n")
-	}
-	for _, c := range all {
-		say(w, "%s\t%s\t%s\t", c.ID, c.Type, c.Root)
-		if hasWays {
-			way := c.Options[jumpOption].Value
-			say(w, "%s\t", cmp.Or(labels[way], way, "-"))
-		}
-		say(w, "%s\n", c.Label)
-	}
-	return w.Flush()
 }
 
 // sayNeededBy names the connections that lead through one that cannot be removed for that.
@@ -212,89 +197,15 @@ Adding a connection does not test it; "filebridge connections check" does.`,
 	}
 	c.Flags().StringVar(&n.Label, "label", "", "the `name` shown to people (required)")
 	c.Flags().StringVar(&n.Root, "root", "", "the `path` to start from (default: the provider's own)")
+	c.Flags().BoolVar(&n.MakePublic, "make-public", false, makePublicHelp)
 	// Not a StringSlice, which would split values at commas.
 	c.Flags().StringArrayVarP(&options, "option", "o", nil, "set an option, as `name=value`; can be repeated")
 	flags.add(c)
 	return c
 }
 
-func (a *app) connectionsChangeCommand() *cobra.Command {
-	var options []string
-	var flags setupFlags
-	c := &cobra.Command{
-		Use:   "change ID",
-		Short: "Enter a new password, another secret or the user name of a connection",
-		Long: `Give a connection a new password, another secret or a new user name, for example after the
-password was changed at the server. Transfers that wait for it go on by themselves, also those at
-servers that are reached through it.
-
-All other options stay as they are: another server is another connection, and so is the same server
-through another one. As in "filebridge connections add", the program asks for the value of each
---secret. If somebody has taken the passphrase off an SSH key, give an empty key_file_pass.
-
-Some services want a new sign-in or ask a question then, such as iCloud for a code. It works as in
-"filebridge connections sign-in", and nothing is changed before the end.`,
-		Example: `  filebridge connections change c_abcdefghijkl --secret pass
-  filebridge connections change c_abcdefghijkl -o user=me --secret pass`,
-		Args: usage(cobra.ExactArgs(1)),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.changeConnection(cmd.Context(), args[0], options, flags)
-		},
-	}
-	c.Flags().StringArrayVarP(&options, "option", "o", nil, "set the user name, or the client ID of a service, as `name=value`")
-	flags.add(c)
-	return c
-}
-
-func (a *app) changeConnection(ctx context.Context, id string, options []string, flags setupFlags) error {
-	a.about = id
-	c, form, err := a.connection(ctx, id)
-	if err != nil {
-		return err
-	}
-	signIn := a.command("connections", "sign-in", id)
-	switch given, canSignIn := signInOf(c); {
-	case len(options)+len(flags.secrets) == 0 && canSignIn:
-		return usageError{fmt.Errorf("nothing to change; use --secret or -o, or to sign in again: %s", signIn)}
-	case len(options)+len(flags.secrets) == 0:
-		return usageError{errors.New("nothing to change; use --secret or -o")}
-	case canSignIn && slices.Contains(flags.secrets, given.Option):
-		return usageError{fmt.Errorf("nobody can enter the %s, because it comes from the sign-in; use: %s", given.Option, signIn)}
-	}
-	if err := secretWithoutID(c, options, flags); err != nil {
-		return err
-	}
-	answers, err := parseAnswers(flags.answers)
-	if err != nil {
-		return err
-	}
-	values, err := a.readOptions(ctx, form, options, &flags)
-	if err != nil {
-		return err
-	}
-	var changed wire.Connection
-	err = a.show(ctx, http.MethodPatch, connectionPath(id, ""), wire.ConnectionChange{Options: values}, &changed)
-	if needsSignIn(err, c.Type) {
-		say(a.errOut, "This needs a new sign-in. Nothing is changed before that.\n")
-		changed, err = a.setUp(ctx, wire.NewDraft{Connection: id, Options: values}, flags)
-	} else if err == nil {
-		a.sayUnused(answers, flags.secrets)
-	}
-	if err != nil || a.json {
-		return err
-	}
-	say(a.out, "Changed %s (%s). Test it with: %s\n", changed.ID, changed.Label, a.command("connections", "check", changed.ID))
-	return nil
-}
-
 // keyPassphrase is the option for the passphrase of a key file. The SSH agent can take its place.
 const keyPassphrase = "key_file_pass"
-
-// needsSignIn reports whether a connection can be changed in the way that was refused, but only by a new sign-in.
-func needsSignIn(err error, typ string) bool {
-	code := wire.CodeOf(err)
-	return code == wire.CodeSetupRequired || code == wire.CodeOptionDenied && isAboutClientID(err) && usesBrowser(typ)
-}
 
 func isAboutClientID(err error) bool {
 	e, ok := errors.AsType[*wire.Error](err)
@@ -415,16 +326,16 @@ func (a *app) readOptions(ctx context.Context, form wire.Provider, options []str
 		}
 	}
 	flags.secrets = questions
-	return values, a.askSecrets(ctx, form, values, names)
-}
-
-// askSecrets asks for the options of a provider that are secret, and adds them to the values of the others.
-func (a *app) askSecrets(ctx context.Context, form wire.Provider, values map[string]string, secrets []string) error {
 	for _, f := range form.Fields {
 		if value, ok := values[f.Name]; ok && isSecret(f, value) {
-			return usageError{fmt.Errorf("the value of %s is secret and must not be an argument; use --secret %s", f.Name, f.Name)}
+			return nil, usageError{fmt.Errorf("the value of %s is secret and must not be an argument; use --secret %s", f.Name, f.Name)}
 		}
 	}
+	return values, a.askSecrets(ctx, values, names)
+}
+
+// askSecrets asks for options that are secret, and adds them to the values of the others.
+func (a *app) askSecrets(ctx context.Context, values map[string]string, secrets []string) error {
 	for _, name := range secrets {
 		if _, ok := values[name]; ok {
 			return usageError{fmt.Errorf("the option %s is given twice", name)}

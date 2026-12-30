@@ -1,13 +1,14 @@
 import { useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { navigate, useQuery } from '../../app/router'
 import type { Sort } from '../../components/VirtualList'
-import { type Folder, type FolderView, useFolder } from '../../engine/folder'
+import { type Folder, type FolderView, hasGone, useFolder } from '../../engine/folder'
 import { useConnections, useEngineState, useTransfers } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
 import type { Connection, Location, Transfer } from '../../engine/types'
 import { isWithin } from '../../lib/paths'
 import { cancelledInStore, copiesFiles, isLeaving, unsettledOf } from '../transfers/words'
-import { cameFrom, follow, placeAt, placeText, readPlace, type Side, startOf, step, visit } from './place'
+import { useMoved } from './moved'
+import { cameFrom, follow, placeAt, placeText, readPlace, samePlace, type Side, startOf, step, visit, without } from './place'
 import { keyFor, type Leaving, leavingFrom, markLeaving, nameOrder, type Row, sortRows, toRows, type Visible, visibleRows } from './rows'
 import type { SavedPane } from './saved'
 
@@ -20,6 +21,8 @@ export interface PaneState {
   /** The connection in words, also when it is not in the list. */
   server: string
   view: FolderView & { reload: () => void }
+  /** The folder that the connection should show first, if it does not exist. Then the pane has the one where the connection begins. */
+  lostStart: string | null
   /** What is visible, sorted. */
   list: Visible
   selected: ReadonlySet<string>
@@ -81,7 +84,13 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     if (placeAt(trail) !== placeAt(next)) setTrail(next)
   }
 
-  const view = useFolder(place?.connection ?? null, place?.path ?? '')
+  const [moves, setMoves] = useState(0)
+  useMoved([place?.connection, readPlace(selection.place)?.connection], () => {
+    setMoves(moves + 1)
+    setSelection({ place: '', keys: nothing, all: false })
+  })
+
+  const view = useFolder(place?.connection ?? null, place?.path ?? '', moves)
   const entries = view.folder?.entries
   const rows = useMemo(() => toRows(entries ?? []), [entries])
   const sorted = useMemo(() => sortRows(rows, sort, compareNames), [rows, sort])
@@ -110,6 +119,26 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   }
 
   const connection = connections?.find((each) => each.id === place?.connection)
+  const isLost = place !== null && place.path !== '' && place.path === connection?.start && view.error !== null && hasGone(view.error)
+  const [lost, setLost] = useState<(Location & { unlisted?: true }) | null>(null)
+  if (isLost && !samePlace(lost, place)) setLost(place)
+  const leaveLost = useEffectEvent(() => {
+    if (!place) return
+    // The other pane can have gone on in the same moment.
+    const present = Object.fromEntries(new URLSearchParams(window.location.search))
+    navigate('files', { ...present, [side]: placeText({ ...place, path: '' }) }, { replace: true })
+  })
+  useEffect(() => {
+    if (isLost) leaveLost()
+  }, [isLost])
+  const isAtBeginning = lost !== null && place !== null && samePlace(place, { ...lost, path: '' })
+  if (isAtBeginning && trail.places.some((each) => samePlace(each, lost))) setTrail(without(trail, lost, place))
+  // It can come back, for example because the user makes it. A server that lists it but does not open it has it no more than before.
+  const isListed = isAtBeginning && entries?.some(({ kind, path }) => kind === 'folder' && path === lost.path) === true
+  if (isAtBeginning && entries && !view.partial && !isListed && !lost.unlisted) setLost({ ...lost, unlisted: true })
+  const isBack = lost !== null && (samePlace(place, lost) ? entries !== undefined && view.error === null : isListed && lost.unlisted)
+  if (lost !== null && (isBack || (!isAtBeginning && !samePlace(place, lost)))) setLost(null)
+
   useReloads(here, place, connection?.counts ?? false, view)
 
   const go = (to: Location) => {
@@ -145,6 +174,8 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     connection,
     server,
     view,
+    // The user can have chosen another one meanwhile.
+    lostStart: isAtBeginning && connection?.start === lost.path ? lost.path : null,
     list,
     selected,
     select: (keys) => select(keys),

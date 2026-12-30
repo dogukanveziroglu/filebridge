@@ -1132,3 +1132,49 @@
 - **Also:** the random test did not know in one of its branches that what is written to a file during its deletion stays (scenario 25334, a fault of the test).
 - **Result:** a new test holds the database up in that moment, for reading, changing and appending, and fails without the correction. All 312 tests of the package pass, and 3,000 new random scenarios.
 - **Files:** `internal/volume/{writable.go,write_together_test.go}`, `internal/queue/volume_full_test.go`, `docs/design/volumes.md`
+## 2026-12-28 21:07 — Connections that can change
+- **Done:** names, notes, groups and two folders for each connection, a search and four orders for the list, and second connections with the same sign-in; and another server, user, folder or key for one that is there.
+- **Rules:** a saved password goes only to the server for which it was entered. What depends on a connection, such as a transfer or something in the trash, goes to no other place without a question. Nothing becomes public without a clear yes.
+- **How:** both parts were built, read line by line twice, corrected, and joined.
+- **Found by the first complete run:** "Try again" for a saved file went on if its request had just ended, and could send a file before all of it was on the disk (`internal/volume/unsent.go`). That correction is part of the work on saving through folders.
+- **Result:** 1,475 tests of the screens and 84 browser tests pass, and so do all parts of `scripts/test.sh` but for two tests that depend on the speed of the computer (`TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestRealBackend`), which pass alone.
+- **Open:** the server on the way to another one cannot change yet. No real online service was asked.
+- **Files:** `internal/{store,connection,policy}/`, `internal/rcl/hostkeys.go`, `cmd/filebridge/{details,change}.go`, `ui/src/screens/connections/`, `docs/design/connections.md`
+
+## 2026-12-29 13:12 — Connections that can change, read line by line once more
+- **Found:** six readers went through the three parts about connections and files, and hostile ones through the corrections. The heaviest about connections:
+  - If a connection was led to another server while it was just being opened, the old server could get the new password. What is being opened reads all of its options as they were now.
+  - A change of the root or of a part size threw away a sign-in that had been renewed, and a new sign-in at Jottacloud left a connection that could not be opened.
+  - Nobody was asked about files that a program had deleted before they were sent, about a link that was just being made, and about files that a page was still handing over.
+  - A password that somebody took out of an address stayed in the backup copy of the store.
+  - While one change was being saved on a slow disk, no other connection could be opened.
+- **In the screens:** a late answer took the focus, so that a note could end up in the field for the password, or led people back from another page. A sign-in that was seen elsewhere lost the note, groups and folders of the new connection. "Was not changed" was said although something was saved.
+- **Result:** each correction has a test that fails without it.
+- **Files:** `internal/rcl/{storage,guard}.go`, `internal/connection`, `internal/store`, `internal/volume/unsent.go`, `cmd/filebridge/change.go`, `ui/src/screens/connections`
+
+## 2026-12-29 17:55 — Connections that can change, together with the mounted folders
+- **Found** by two readers who looked at how the corrections of this part and of the mounted folders work together, and corrected:
+  - The question about the key of a server could open late, over another dialog, and take letters out of the password that somebody was typing there. The damaged password was saved. It waits now until the other dialog is closed.
+  - The questions about a file that was not sent, and the choice of a folder for a mounted one, went on showing the folders of the server to which the connection led before.
+  - "Go to the connections" led to a list that could hide the connection with the problem. The address names it now (`?at=`), and the list shows it.
+  - The question before a connection leads elsewhere said of deleted files that they go to the new place.
+- **Left:** whoever types in the search of the list just when such a question comes can lose letters there.
+- **Files:** `ui/src/screens/connections/`, `ui/src/screens/unsent/`, `internal/connection/change.go`
+
+## 2026-12-30 11:48 — Two tests on a slow computer
+- **Found** in the CI of the pull request before. `TestCancelledInAnObjectStore`: a copy to the trash whose answer was lost came half a second after the deletion was cancelled and removed, right before the test looked at the bucket. The engine warns of such a copy, and the original is at its place, but the check knew that only for a move and for putting back.
+- `TestVolumeOfAnEngineKilledWhileProgramsSave`: a program needed half a second to start, and the engine had unmounted the folder by then. With all rights, as in this test, it saved in the empty folder below for ever. Everybody else gets "Permission denied" there.
+- **Done:** the check allows one late copy in the trash, and the program ends if its folder is no mount. Both failures were made on purpose first, and are gone.
+- **Files:** `internal/acceptance/{objectfaults,volumewriting}_test.go`
+
+## 2026-12-30 14:22 — What the reviews of the changing connections have found
+- **Connections:**
+  - A new API key or passphrase of a Storj connection makes another access grant, and nobody was asked about what still waits there. The question comes now, as for a grant that somebody enters.
+  - Whoever was just opening a connection while a change of it was being saved could get "the server did not answer in time". Now they open it once more, as it is by then.
+  - The question before a connection leads elsewhere left out files that were deleted before they were sent, although people can put them back. An address with a password in it now needs the same `where` as a password.
+  - A sign-in whose connection was only found by its name deletes nothing any more: it says that the old connection is still there.
+- **In the screens:** a connection whose secret address changes counts as one that leads elsewhere. A dialog for another name closes then, and a question that is still open starts nothing at the new place.
+- **Mounted folders:** right after a rename of a folder, a second program that opened a file there to write to it could get a file of its own, so the first one did not see what it wrote. That was one run in 200 of `TestVolumeOpenFiles`, and none in 1,400 now.
+- **Tests:** in `TestProgramChangesTheModeOfAFileThatGoes`, the copy could be over before the program looked. It is on its way now for certain.
+- **Result:** each correction has a test that fails without it.
+- **Files:** `internal/connection/change.go`, `internal/rcl/{open,storage}.go`, `internal/engine/core.go`, `internal/volume/{writable,overlay}.go`, `cmd/filebridge/change.go`, `ui/src/screens/{connections,files}/`

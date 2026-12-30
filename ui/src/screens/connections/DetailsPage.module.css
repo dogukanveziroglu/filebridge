@@ -1,0 +1,55 @@
+.form {
+  display: grid;
+  gap: var(--s4);
+  align-content: start;
+  max-width: 560px;
+}
+
+.form h2 {
+  font-size: var(--large);
+}
+
+.groups {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.groups legend {
+  padding: 0 0 var(--s1);
+  font-weight: var(--medium);
+}
+
+/* There can be very many of them. */
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s4);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.choices:empty {
+  display: none;
+}
+
+.newGroup {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s2);
+  align-items: start;
+}
+
+/* On the line of the field, below its label. */
+.newGroup > button {
+  margin-top: calc(1lh + var(--s1));
+}
+
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}

@@ -48,6 +48,11 @@ async function show() {
 
 const row = (name: string) => screen.findByRole('listitem', { name })
 const button = (name: string | RegExp, inside: HTMLElement = document.body) => within(inside).getByRole<HTMLButtonElement>('button', { name })
+/** Opens the question before a connection goes, from the menu of its row. */
+const askToDelete = async (name: string) => {
+  await user.click(button(`More for ${name}`))
+  await user.click(screen.getByRole('menuitem', { name: 'Delete…' }))
+}
 const connection = (label: string) => {
   const found = fake.connections.find((each) => each.label === label)
   if (!found) throw new Error(`the fake engine has no ${label}`)
@@ -486,7 +491,7 @@ test('a refused sign-in at the jump server leads to its password, and those behi
   await user.type(await within(dialog).findByLabelText('Password'), 'right{Enter}')
   await within(files).findByText('Works')
   await within(await row('Old gateway')).findByText('Works')
-  expect(requests(`PATCH /v1/connections/${connection('Old gateway').id}`)).toEqual([{ options: { pass: 'right' } }])
+  expect(requests(`PATCH /v1/connections/${connection('Old gateway').id}`)).toEqual([{ options: { pass: 'right' }, where: 'w_1' }])
   expect(requests(`PATCH /v1/connections/${connection('Customer files').id}`)).toEqual([])
 })
 
@@ -515,8 +520,8 @@ test('the passphrase that is missing for the key of a jump server can be entered
   await user.type(await within(await dialog()).findByLabelText('Passphrase of the private key'), 'again{Enter}')
   await within(behind).findByText('Works')
   expect(requests(`PATCH /v1/connections/${gate.id}`)).toEqual([
-    { options: { key_file_pass: 'open it' } },
-    { options: { key_file_pass: 'again' } },
+    { options: { key_file_pass: 'open it' }, where: 'w_1' },
+    { options: { key_file_pass: 'again' }, where: 'w_1' },
   ])
 })
 
@@ -746,19 +751,19 @@ test('a pane and a transfer lead to the password of the jump server too', async 
 
 test('a connection that others need cannot be deleted, and the question says who they are', async () => {
   await show()
-  await user.click(button('Delete Office gateway'))
+  await askToDelete('Office gateway')
   const dialog = await screen.findByRole('dialog', { name: '“Office gateway” is still needed' })
   expect(dialog.textContent).toContain('“Database server”, “Lab gateway” and “Measurements” are reached through it. Delete them first.')
   expect(within(dialog).queryByRole('button', { name: /Delete/ })).toBeNull()
   await user.keyboard('{Enter}')
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(requests('DELETE')).toEqual([])
-  await user.click(button('Delete Lab gateway'))
+  await askToDelete('Lab gateway')
   const inner = await screen.findByRole('dialog', { name: '“Lab gateway” is still needed' })
   expect(inner.textContent).toContain('“Measurements” is reached through it. Delete “Measurements” first.')
   await user.keyboard('{Escape}')
   // The last one of a chain can go.
-  await user.click(button('Delete Measurements'))
+  await askToDelete('Measurements')
   await user.click(button('Delete connection', await screen.findByRole('dialog')))
   await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Measurements' })).toBeNull())
 })
@@ -766,7 +771,7 @@ test('a connection that others need cannot be deleted, and the question says who
 test('if the list is old, the engine says that others need the connection, and nothing deletes it anyway', async () => {
   await show()
   connection('Lab gateway').options['jump'] = { value: connection('Backup server').id }
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   await user.click(button('Delete connection', await screen.findByRole('dialog', { name: 'Delete “Backup server”?' })))
   const dialog = await screen.findByRole('dialog', { name: '“Backup server” is still needed' })
   expect(within(dialog).queryByRole('button', { name: /anyway/ })).toBeNull()

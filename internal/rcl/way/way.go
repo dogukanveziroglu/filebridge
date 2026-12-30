@@ -55,7 +55,7 @@ var DefaultLimits = Limits{
 // Server is an SSH server that leads to others.
 type Server struct {
 	ID      string            // of its connection
-	Label   string            // the same
+	Label   func() string     // its name at the moment, for errors: with another one, it is the same way
 	Address string            // as host:port
 	Version string            // what we say to be, such as SSH-2.0-rclone
 	Options map[string]string // of its connection, with obscured passwords as in rclone
@@ -209,7 +209,7 @@ func (ws *Ways) Get(server Server) (*Way, error) {
 	}
 	w := ws.byID[server.ID]
 	// Whoever has read the options before a change must not get the way of those who come later, and the other way round.
-	if w == nil || w.Before != server.Before || w.Address != server.Address || w.Label != server.Label || !maps.Equal(w.Options, server.Options) {
+	if w == nil || w.Before != server.Before || w.Address != server.Address || !maps.Equal(w.Options, server.Options) {
 		ws.forget(server.ID)
 		ws.made++
 		w = &Way{Server: server, ways: ws, name: fmt.Sprintf("way%d", ws.made), password: rand.Text() + rand.Text(), failures: make(map[string]failure)}

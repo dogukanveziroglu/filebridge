@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -304,6 +305,45 @@ func TestKeyWithoutItsCertificate(t *testing.T) {
 		wantCode(t, err, wire.CodeRemoteAuthFailed)
 		if n := server.WrongPasswords(); n != 1 {
 			t.Errorf("the wrong password was sent %d times", n)
+		}
+	})
+	// Another connection shows the same certificate at that moment, so this one has to wait. Meanwhile somebody enters another server for it.
+	t.Run("another server while it waits", func(t *testing.T) {
+		r, s := testRuntime(t, nil)
+		began, goOn := make(chan struct{}, 9), make(chan struct{})
+		server := trustedServer(t, s, "c_first", testssh.Config{OnLogin: func() {
+			began <- struct{}{}
+			<-goOn
+		}})
+		c, _ := s.Memory.Connection("c_first")
+		maps.Copy(c.Options, map[string]string{"key_file": id, "pubkey_file": certFile})
+		s.add("c_first", "sftp", c.Options)
+		s.add("c_nas", "sftp", c.Options)
+		var lists sync.WaitGroup
+		list := func(id string) { lists.Go(func() { _, _ = r.List(context.Background(), id, "") }) }
+		list("c_first")
+		<-began
+		list("c_nas")
+		var g *generation
+		eventually(t, "the second one to know its server", func() bool {
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			g = r.generations["c_nas"]
+			return g != nil && g.opening != nil && g.opening.connectsTo(server.Addr())
+		})
+		err := r.Edit("c_nas", nil, withOptions(map[string]string{"host": "127.0.0.9", "pass": obscure.MustObscure("only-for-the-new-server")}))
+		close(goOn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lists.Wait()
+		eventually(t, "the attempt from before the change to end", func() bool { // nobody waits for it, but it goes on
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			return len(g.abandoned) == 0
+		})
+		if n := server.WrongPasswords(); n != 0 {
+			t.Errorf("the old server got the new password %d times", n)
 		}
 	})
 	// As one that a company gives out for a day: it ends while the connection is in use. ssh goes on with the key.

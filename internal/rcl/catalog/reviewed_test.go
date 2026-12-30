@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"bufio"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -99,5 +100,83 @@ func TestHiddenProvidersAreAliases(t *testing.T) {
 		if ri.Hide && !slices.Contains(aliases, ri.Name) {
 			t.Errorf("provider %s is hidden and not an alias", ri.Name)
 		}
+	}
+}
+
+// TestReviewedEffects compares what a change of each option does to a saved connection with the reviewed list. An option that nobody has
+// looked at could send a saved password to another server, or lead transfers and the trash to other files, without a question.
+func TestReviewedEffects(t *testing.T) {
+	const file = "../../policy/testdata/effects.txt"
+	reviewed, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{} // by provider, effect and option
+	for line := range strings.Lines(string(reviewed)) {
+		line, _, _ = strings.Cut(line, "#")
+		row, names, _ := strings.Cut(line, ":")
+		for name := range strings.FieldsSeq(names) {
+			provider, effect, _ := strings.Cut(strings.TrimSpace(row), " = ")
+			name, again := strings.CutSuffix(name, "*")
+			if want[provider+"."+name] = effect; again {
+				want[provider+"."+name] += "*"
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, ri := range fs.Registry {
+		for i := range ri.Options {
+			o := &ri.Options[i]
+			key, class := ri.Name+"."+o.Name, classify(ri.Name, o)
+			if ri.Hide || slices.Contains(onOthers, ri.Name) || seen[key+string(class)] {
+				continue // a name can be there several times
+			}
+			seen[key+string(class)] = true
+			effect := string(policy.EffectOf(class, ri.Name, o.Name))
+			if policy.NeedsSignIn(ri.Name, o.Name) {
+				effect += "*"
+			}
+			if effect != want[key] {
+				t.Errorf("a change of %s: %s, reviewed as %q", key, effect, want[key])
+			}
+			delete(want, key)
+		}
+	}
+	for key := range want {
+		t.Errorf("%s is in %s, but not in rclone", key, file)
+	}
+}
+
+// onOthers are built on other connections. Nobody can save one of them yet.
+var onOthers = []string{"alias", "archive", "cache", "chunker", "combine", "compress", "crypt", "hasher", "union"}
+
+// TestReviewedAccess compares the options that say who can read what is uploaded, and their values, with those of rclone.
+func TestReviewedAccess(t *testing.T) {
+	isAbout := regexp.MustCompile(`(?i)(^|_)acl|public`)
+	names, open := map[string]bool{}, map[string]bool{}
+	for _, ri := range fs.Registry {
+		for i := range ri.Options {
+			o := &ri.Options[i]
+			if key := ri.Name + "." + o.Name; !ri.Hide && isAbout.MatchString(o.Name) {
+				names[key] = policy.EffectOf(classify(ri.Name, o), ri.Name, o.Name) == policy.Opens
+				for _, e := range o.Examples {
+					if policy.MakesPublic(ri.Name, o.Name, e.Value) {
+						open[key+"="+e.Value] = true
+					}
+				}
+			}
+		}
+	}
+	if want := map[string]bool{"azureblob.public_access": true, "google cloud storage.bucket_acl": true, "google cloud storage.object_acl": true, "s3.acl": true, "s3.bucket_acl": true,
+		"filen.public_key": false, "imagekit.public_key": false}; !maps.Equal(names, want) {
+		t.Errorf("the options are %v, want %v", names, want)
+	}
+	want := []string{"azureblob.public_access=blob", "azureblob.public_access=container",
+		"google cloud storage.bucket_acl=authenticatedRead", "google cloud storage.bucket_acl=publicRead", "google cloud storage.bucket_acl=publicReadWrite",
+		"google cloud storage.object_acl=authenticatedRead", "google cloud storage.object_acl=publicRead",
+		"s3.acl=authenticated-read", "s3.acl=public-read", "s3.acl=public-read-write",
+		"s3.bucket_acl=authenticated-read", "s3.bucket_acl=public-read", "s3.bucket_acl=public-read-write"}
+	if got := slices.Sorted(maps.Keys(open)); !slices.Equal(got, want) {
+		t.Errorf("open to everybody are %q, want %q", got, want)
 	}
 }

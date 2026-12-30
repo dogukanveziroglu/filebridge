@@ -75,6 +75,11 @@ export function canSignInAgain({ type, options }: Pick<Connection, 'type' | 'opt
   return asks(type, (name) => options[name]?.value ?? (options[name]?.set ? 'secret' : undefined))
 }
 
+/** Whether only one connection can use its sign-in, so that a duplicate has none. The engine has the same rule (internal/policy/imports.go). */
+export function hasOneHolder(connection: Pick<Connection, 'type' | 'options'>): boolean {
+  return ['box', 'jottacloud'].includes(connection.type) && canSignInAgain(connection)
+}
+
 /** Whether nobody has signed in to an online service yet: a connection from another program can come without that. */
 export function lacksSignIn(connection: Pick<Connection, 'type' | 'options'>): boolean {
   return usesBrowser(connection.type) && canSignInAgain(connection) && connection.options['token']?.set !== true

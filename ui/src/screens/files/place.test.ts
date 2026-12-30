@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest'
+import { noDetails } from '../../fake/world'
 import {
   cameFrom,
   fieldText,
@@ -10,10 +11,12 @@ import {
   placeText,
   readField,
   readPlace,
+  startOf,
   step,
   stepsTo,
   type Trail,
   visit,
+  without,
 } from './place'
 
 test('a place in the address keeps every character of the path', () => {
@@ -113,4 +116,23 @@ describe('back and forward', () => {
     expect(cameFrom(walk('ab/c', 'a'))).toBeNull()
     expect(cameFrom(visit(walk('a/b'), at('a', 'c_other')))).toBeNull()
   })
+})
+
+test('a connection begins at the folder that the user has chosen, and this computer at the home folder', () => {
+  const connection = { id: 'c_1', label: 'NAS', type: 'sftp', root: '/srv', options: {}, ...noDetails, built_in: false, counts: false, created_at: null }
+  expect(startOf(connection)).toEqual({ connection: 'c_1', path: '' })
+  expect(startOf({ ...connection, start: 'photos/2026' })).toEqual({ connection: 'c_1', path: 'photos/2026' })
+  expect(startOf({ ...connection, home: 'home/user' }).path).toBe('home/user')
+})
+
+test('the way back does not lead to a folder that is gone', () => {
+  const at = (path: string) => ({ connection: 'c_1', path })
+  const [other, gone, root] = [{ connection: 'local', path: 'srv' }, at('photos'), at('')]
+  const trail = (places: Trail['places'], now: number): Trail => ({ places, at: now, from: null })
+  const left = without(trail([other, gone], 1), gone, root)
+  expect(left).toEqual(trail([other, root], 1))
+  // The address can have changed first.
+  expect(without(trail([other, gone, root], 2), gone, root)).toEqual(left)
+  expect(without(trail([gone, at('a'), gone, other], 2), gone, root)).toEqual(trail([root, at('a'), root, other], 2))
+  expect(without(noTrail, gone, root)).toEqual(noTrail)
 })

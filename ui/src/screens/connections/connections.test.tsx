@@ -51,6 +51,11 @@ async function show() {
 
 const row = (name: string) => screen.findByRole('listitem', { name })
 const button = (name: string | RegExp, inside: HTMLElement = document.body) => within(inside).getByRole<HTMLButtonElement>('button', { name })
+/** Opens the question before a connection goes, from the menu of its row. */
+const askToDelete = async (name: string) => {
+  await user.click(button(`More for ${name}`))
+  await user.click(screen.getByRole('menuitem', { name: 'Delete…' }))
+}
 
 async function fillIn(label: string, text: string) {
   const field = screen.getByLabelText(new RegExp(`^${label}( \\(required\\))?$`))
@@ -83,7 +88,7 @@ test('the list says what each connection is, where it leads, and that nobody has
   expect(server.textContent).toContain('/srv/backup')
   expect(server.textContent).toContain('Not checked yet')
   expect(screen.queryByText('No servers yet')).toBeNull()
-  expect(within(await row('This computer')).queryByRole('button', { name: /^Delete/ })).toBeNull()
+  expect(within(await row('This computer')).queryByRole('button', { name: /^More/ })).toBeNull()
 })
 
 test('a list that cannot be read is not an empty one', async () => {
@@ -174,12 +179,13 @@ test('a connection opens in Files', async () => {
 
 test('deleting needs a confirmation, and Enter alone is not one', async () => {
   await show()
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   const dialog = await screen.findByRole('dialog', { name: 'Delete “Backup server”?' })
+  expect(dialog.textContent).toContain('forgets the connection, its password and your note about it.')
   await user.keyboard('{Enter}')
   expect(requests('DELETE')).toEqual([])
 
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   await user.click(button('Delete connection', await screen.findByRole('dialog')))
   await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Backup server' })).toBeNull())
   expect(dialog.isConnected).toBe(false)
@@ -193,14 +199,14 @@ test('deleting warns about transfers that still need the connection', async () =
     sources: [{ connection: 'local', path: 'home/user/Documents' }],
     target: { connection: 'c_w5t2hn6p3rzd', path: '' },
   })
-  await user.click(button('Delete Media archive'))
+  await askToDelete('Media archive')
   const dialog = await screen.findByRole('dialog')
   expect(dialog.textContent).toContain('1 unfinished transfer still needs it, so it cannot be deleted yet.')
   await user.click(button('Delete connection'))
   expect((await screen.findByRole('alert')).textContent).toContain('It is still in use')
   expect(fake.connections.some((each) => each.label === 'Media archive')).toBe(true)
   await user.click(button('Cancel'))
-  await user.click(button('Delete Team documents'))
+  await askToDelete('Team documents')
   expect((await screen.findByRole('dialog')).textContent).not.toContain('transfer')
 })
 
@@ -212,7 +218,7 @@ test('deleting says what becomes of the trash, and asks once more', async () => 
     fake.transfers.step(1)
   })
   await waitFor(() => expect(store.getState().transfers.data?.[0]?.state).toBe('finished'))
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   const dialog = await screen.findByRole('dialog')
   await waitFor(() => expect(dialog.textContent).toContain('2 entries that you have deleted or moved away there are still in the trash. They stay on the server'))
   expect(dialog.textContent).toContain('filebridge can neither put them back any more nor delete them for good')
@@ -225,14 +231,14 @@ test('deleting says what becomes of the trash, and asks once more', async () => 
   await user.click(button('Delete anyway', dialog))
   await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Backup server' })).toBeNull())
   // Nothing was deleted at the others, so there is nothing to say.
-  await user.click(button('Delete Team documents'))
+  await askToDelete('Team documents')
   expect((await screen.findByRole('dialog')).textContent).not.toContain('trash')
 })
 
 test('from the question before a connection goes, one can empty its trash first', async () => {
   await show()
   fake.trash.put('c_k3v7m2q9ab4x', 'photos/a.jpg', file(5), daysAgo(3))
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   const dialog = await screen.findByRole('dialog')
   expect((await within(dialog).findByText(/^1 entry that you have deleted or moved away there is still in the trash\. It stays/)).textContent).toContain('neither put it back')
   await user.click(within(dialog).getByRole('link', { name: 'empty the trash of this connection' }))
@@ -244,7 +250,7 @@ test('the question before a connection goes names its old versions too, and lead
   await show()
   const [server, days] = ['c_k3v7m2q9ab4x', daysAgo(3)]
   for (const name of ['a.jpg', 'b.jpg']) fake.trash.put(server, `photos/${name}`, file(5), days, true)
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   const dialog = await screen.findByRole('dialog')
   await within(dialog).findByText(/^2 entries that you have replaced there are still in the trash\./)
   // Emptying the other list would leave them where they are.
@@ -252,7 +258,7 @@ test('the question before a connection goes names its old versions too, and lead
   await user.click(button('Cancel', dialog))
 
   fake.trash.put(server, 'photos/c.jpg', file(5), days)
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   const next = await screen.findByRole('dialog')
   await waitFor(() => expect(next.textContent).toContain('3 entries that you have deleted, moved away or replaced there are still in the trash.'))
   expect(next.textContent).toContain('If you do not need them, empty the trash of this connection and delete its old versions first.')
@@ -265,7 +271,7 @@ test('what a transfer works with can be deleted or replaced, and the question do
   const server = 'c_k3v7m2q9ab4x'
   const old = fake.trash.put(server, 'photos/a.jpg', file(5), daysAgo(3), true)
   fake.transfers.control(fake.transfers.restoreTrash([old]).id, 'pause')
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   const dialog = await screen.findByRole('dialog')
   await within(dialog).findByText(/^1 entry that you have deleted, moved away or replaced there is still in the trash\. It stays/)
   expect(within(dialog).getAllByRole('link').map((link) => link.textContent)).toEqual(['empty the trash of this connection', 'delete its old versions'])
@@ -273,7 +279,7 @@ test('what a transfer works with can be deleted or replaced, and the question do
 
   // The same holds if nobody knows what is there.
   vi.spyOn(store.client, 'trash').mockRejectedValue(new Error('broken'))
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   const next = await screen.findByRole('dialog')
   await within(next).findByText(/^If something that you have deleted, moved away or replaced there is still in the trash, it stays/)
   expect(within(next).getAllByRole('link')).toHaveLength(2)
@@ -286,7 +292,7 @@ test('where nothing can be deleted for good, the question does not send anybody 
   await waitFor(() => expect(store.getState().connections.data?.some(({ type }) => type === 'drive')).toBe(true))
   await show()
   fake.trash.put('c_w5t2hn6p3rzd', 'masters/flyer.pdf', file(5), daysAgo(3))
-  await user.click(button('Delete Media archive'))
+  await askToDelete('Media archive')
   const dialog = await screen.findByRole('dialog')
   await within(dialog).findByText(/cannot delete things for good on this kind of server yet\. If you do not need it, delete these folders with another program\./)
   expect(within(dialog).queryByRole('link')).toBeNull()
@@ -299,7 +305,7 @@ test('if the answer is lost, the list says whether the connection is gone', asyn
     await deleteConnection(...which)
     throw new EngineError({ code: 'engine_unreachable', message: 'the engine does not answer', retryable: true })
   })
-  await user.click(button('Delete Media archive'))
+  await askToDelete('Media archive')
   await user.click(button('Delete connection'))
   await screen.findByText(/^It may have happened all the same/)
   await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Media archive', hidden: true })).toBeNull())
@@ -308,7 +314,7 @@ test('if the answer is lost, the list says whether the connection is gone', asyn
 test('a connection that somebody else has deleted simply goes away', async () => {
   await show()
   fake.connections.splice(1, 1)
-  await user.click(button('Delete Backup server'))
+  await askToDelete('Backup server')
   await user.click(button('Delete connection'))
   await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Backup server' })).toBeNull())
   expect(screen.queryByRole('dialog')).toBeNull()
@@ -544,6 +550,47 @@ test('a new connection that does not work can be entered again, without its pass
   expect(fake.connections.at(-1)?.id).not.toBe(first)
 })
 
+test('what somebody has written about a connection that has never worked goes along to the one in its place', async () => {
+  const change = async () => {
+    await user.click(await within(await row('Scans')).findByRole('button', { name: 'Change the settings' }))
+    await screen.findByRole('heading', { name: 'Saving replaces “Scans”' })
+    await fillIn('Password', 'x')
+  }
+  const now = () => fake.connections.filter(({ label }) => label === 'Scans').map(({ note, groups, start, download_to }) => ({ note, groups, start, download_to }))
+  const check = vi.spyOn(store.client, 'check')
+  check.mockRejectedValue(new EngineError({ code: 'remote_auth_failed', message: 'wrong password', retryable: false }))
+  await show()
+  await openForm('smb')
+  await fillIn('Name', 'Scans')
+  await fillIn('Server', 'nas.example.com')
+  await fillIn('Password', 'x')
+  await user.click(button('Save and check'))
+  await change()
+  // Another window can write something, so what the list says is old.
+  const written = { note: 'The door code\nis 4711', groups: ['Attic'], start: 'public', download_to: '/home/user' }
+  Object.assign(fake.connections.at(-1) ?? {}, written)
+  await user.click(button('Save and check'))
+  await waitFor(() => expect(requests('DELETE')).toHaveLength(1))
+  expect(now()).toEqual([written])
+
+  // Below another folder there is another first folder, and a description is no reason to forget the note.
+  await change()
+  await fillIn('Folder', '/other')
+  await user.click(button(/^Advanced settings/))
+  await fillIn('Description', 'New')
+  await user.click(button('Save and check'))
+  await waitFor(() => expect(requests('DELETE')).toHaveLength(2))
+  expect(now()).toEqual([{ ...written, note: `New\n${written.note}`, start: '' }])
+
+  // The old one is the only one that still has it, so it stays.
+  await change()
+  vi.spyOn(store.client, 'changeConnection').mockRejectedValueOnce(new EngineError({ code: 'store_save_failed', message: 'disk full', retryable: false }))
+  await user.click(button('Save and check'))
+  expect(await screen.findByText(/The new connection was saved, but the old “Scans” is still there\./)).toBeTruthy()
+  expect(requests('DELETE')).toHaveLength(2)
+  expect(now()).toHaveLength(2)
+})
+
 test('an imported connection that has never worked can be corrected like one that was typed in', async () => {
   await show()
   await user.click(button('Import'))
@@ -616,7 +663,7 @@ test('a password that was changed at the server is entered again, and the connec
   await user.click(button('Save and check', dialog))
   await within(broken).findByText('Works')
   expect(screen.queryByRole('dialog')).toBeNull()
-  expect(requests('PATCH /v1/connections/')).toEqual([{ options: { pass: 'new one' } }])
+  expect(requests('PATCH /v1/connections/')).toEqual([{ options: { pass: 'new one' }, where: 'w_1' }])
   expect(requests('DELETE')).toEqual([])
   expect(document.body.innerHTML).not.toContain('new one')
 })

@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import type { Check, Field, OptionValue } from '../../engine/types'
 import { providers } from '../../fake/providers'
-import { helpOf, keepsText, labelOf, searchProviders, serverOf, shownValue } from './texts'
+import { copyName, firstLine, helpOf, keepsText, labelOf, searchProviders, serverOf, shownValue } from './texts'
 
 test('labels are words, and what they stand for keeps its capitals', () => {
   expect(['pass', 'secret_access_key', 'sse_kms_key_id', 'disable_tls13', '_auth_session'].map(labelOf)).toEqual([
@@ -91,4 +91,21 @@ test('how a connection keeps what is deleted, and nothing where the trash says i
   expect(text('versions')).toContain('nobody could read them (s3:GetLifecycleConfiguration)')
   expect(text('copy')).toContain('it copies every file for that')
   expect(text('none')).toBe('filebridge can neither delete nor rename anything there.')
+})
+
+test('the list shows the first line of a note, and never very much of it', () => {
+  expect(firstLine('')).toBe('')
+  expect(firstLine('\n  \nIn the cellar  \nThe password of the door is')).toBe('In the cellar')
+  expect(firstLine('🎞'.repeat(200))).toBe('🎞'.repeat(200))
+  expect(firstLine('🎞'.repeat(201))).toBe(`${'🎞'.repeat(200)}…`)
+})
+
+test('a second connection gets a free name', () => {
+  expect(copyName('NAS', ['NAS'])).toBe('NAS 2')
+  expect(copyName('NAS', ['NAS', 'NAS 2', 'NAS 3'])).toBe('NAS 4')
+  expect(copyName('NAS 2', ['NAS', 'NAS 2'])).toBe('NAS 3')
+  // A number that belongs to the name.
+  expect(copyName('Backup 2024', ['Backup 2024'])).toBe('Backup 2024 2')
+  // No name can be longer than 100 characters.
+  expect(copyName('a'.repeat(100), ['a'.repeat(100)])).toBe(`${'a'.repeat(98)} 2`)
 })

@@ -84,26 +84,24 @@ func (v *VolumeSteps) IsLink(ctx context.Context, at wire.Location, child string
 
 // namesAt is rules for a program.
 func (s *Service) namesAt(ctx context.Context, at wire.Location) (Names, error) {
-	find := func() (names Names, known bool) {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		names, known = s.names[at.Connection]
-		return names, known
-	}
-	if names, known := find(); known {
+	s.mu.Lock()
+	names, known := s.names[at.Connection]
+	s.mu.Unlock()
+	if known {
 		return names, nil
 	}
+	answer := make(chan Names, 1) // the call can go on when nobody waits for it any more
 	err := s.Ask(ctx, at, func(ctx context.Context) error {
-		names, err := s.files.Names(ctx, at.Connection)
+		names, err := s.learnNames(ctx, at.Connection)
 		if err == nil {
-			s.mu.Lock()
-			defer s.mu.Unlock()
-			s.names[at.Connection] = names
+			answer <- names
 		}
 		return err
 	})
-	names, _ := find()
-	return names, err
+	if err != nil {
+		return Names{}, err
+	}
+	return <-answer, nil
 }
 
 // Busy implements volume.Steps.
@@ -424,12 +422,35 @@ func folderNamed(name string) string {
 // refuseChanges returns in_use if the request works at a place where a program has saved something that is not at the server yet, above it
 // or below it.
 func (q *request) refuseChanges(tx *sql.Tx) error {
+	return refuseUnsent(tx, func(at wire.Location) bool {
+		_, isMet := q.touches.meet(at)
+		return isMet
+	})
+}
+
+// IsFree returns the same for a new file or a new folder that somebody makes without a transfer. What the program has saved would get the name
+// of a conflict, although nobody else has changed anything. But the folder in which it has saved something can be missing at the server, and
+// everybody may make that.
+func (s *Service) IsFree(ctx context.Context, at wire.Location, kind wire.EntryKind) error {
+	var it places
+	it.add(at)
+	return s.db.Read(ctx, func(tx *sql.Tx) error {
+		return refuseUnsent(tx, func(other wire.Location) bool {
+			_, isMet := it.meet(other)
+			_, isAbove := it.around[placeOf(other)]
+			return isMet && (kind == wire.File || isAbove || placeOf(other) == placeOf(at))
+		})
+	})
+}
+
+// refuseUnsent returns in_use if isMet is true for the place of something that was not sent.
+func refuseUnsent(tx *sql.Tx, isMet func(at wire.Location) bool) error {
 	all, err := changes.Unsent(tx)
 	if err != nil {
 		return err
 	}
 	for _, c := range all {
-		if _, isMet := q.touches.meet(c.At); isMet {
+		if isMet(c.At) {
 			err := wire.Errorf(wire.CodeInUse, "a program has saved %q in a mounted folder, and that is not at the server yet; wait until it was sent, or look at what was not sent and decide there", shown(c.At))
 			err.Details = &wire.Details{Changes: []string{c.ID}}
 			return err

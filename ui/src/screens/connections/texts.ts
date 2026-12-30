@@ -1,5 +1,8 @@
+import { type EngineError, errorTitle, isUnsure } from '../../engine/errors'
 import type { Check, Connection, Field, OptionValue, ProviderSummary } from '../../engine/types'
 import { plural } from '../../lib/format'
+import { sentence, visibleText } from '../../lib/text'
+import { withEnd } from './volumeWords'
 
 /** The providers that most people look for, in the order in which they are offered first. */
 export const common: readonly { type: string; name: string; about: string }[] = [
@@ -142,6 +145,19 @@ export function refusedBecause(field: Field): string | null {
   }
 }
 
+// What an empty "Folder" means differs, and a wrong guess ends in a confusing error.
+const rootHints: Record<string, string> = {
+  sftp: 'Empty for your home folder. A path with / at the start begins at the top of the server.',
+  s3: 'A bucket, or a bucket and a folder, such as photos/2026. Empty for all buckets.',
+  smb: 'A share, or a share and a folder, such as public/scans. Empty for all shares.',
+  local: 'Empty for your home folder.',
+}
+
+/** What to say below the field for the folder in which a connection begins. */
+export function rootHint(type: string): string {
+  return rootHints[type] ?? 'Where the connection begins. Empty for the start that the provider sets.'
+}
+
 // Options that hold an address, the most telling first.
 const places = ['host', 'url', 'endpoint', 'namenode', 'site', 'auth', 'api_url', 'provider', 'region']
 const people = ['user', 'username', 'email', 'account', 'apple_id']
@@ -159,6 +175,42 @@ export function serverOf({ options }: Pick<Connection, 'options'>): string {
   const port = options['host']?.value === place ? options['port']?.value : undefined
   const host = place.includes(':') && port ? `[${place}]` : place
   return [person, host && host + (port ? `:${port}` : '')].filter(Boolean).join('@')
+}
+
+/** Where a connection leads by now, for somebody who has typed a secret for the place of before. */
+export function movedText(connection: Pick<Connection, 'options'>): string {
+  const place = serverOf(connection)
+  const now = place && `It is ${visibleText(place)} now. `
+  return `${now}What you have typed was for the server or the user of before, so it is gone. Enter it again if this one is right.`
+}
+
+/** Why something was not saved, for somebody who has left its page. Of a change, the name can be saved before a sign-in begins. */
+export function leftText({ label }: Pick<Connection, 'label'>, failure: EngineError, what: 'new' | 'copy' | 'change'): string {
+  const [name, refused] = {
+    new: [`“${label}”`, `“${label}” was not saved`],
+    copy: [`a second connection like “${label}”`, `There is no second connection like “${label}”`],
+    change: [`the change of “${label}”`, `Not everything that is new for “${label}” was saved`],
+  }[what]
+  return `${isUnsure(failure) ? `It is not certain whether ${name} was saved` : refused}: ${errorTitle(failure)}. ${sentence(failure.message)}`
+}
+
+/** What the field for the secret of a client id says as soon as that is another one: the engine drops the old secret with the old id. */
+export const oldSecret = 'The saved one belongs to the old client id and is not used with this one.'
+
+/** What a list shows of a note: its first line, and no more than fits on a wide screen. */
+export function firstLine(note: string): string {
+  const [line = ''] = note.trimStart().split('\n', 1)
+  const letters = Array.from(line.trimEnd())
+  return letters.length > 200 ? `${letters.slice(0, 200).join('')}…` : letters.join('')
+}
+
+/** A free name for a second connection: "NAS 2" beside "NAS", and "NAS 3" if both are there. */
+export function copyName(label: string, taken: readonly string[]): string {
+  const [, before = ''] = /^(.+) \d+$/.exec(label) ?? []
+  const name = taken.includes(before) ? before : label
+  let n = 2
+  while (taken.includes(withEnd(name, ` ${n}`))) n++
+  return withEnd(name, ` ${n}`)
 }
 
 /** The value of a stored option as text. A secret is never in it. */

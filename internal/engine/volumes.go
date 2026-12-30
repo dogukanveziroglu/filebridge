@@ -78,11 +78,8 @@ func volumesFolder() string {
 
 // shows implements volume.Config.Shows. No connection can be built on a folder of this computer yet.
 func (c *realCore) shows(at wire.Location) (onDisk string, err error) {
-	if err := checkPath("path", at.Path); err != nil {
+	if err := checkFolder("path", at.Path); err != nil {
 		return "", err
-	}
-	if at.Path != "" && strings.Contains("/"+at.Path+"/", "//") {
-		return "", wire.Errorf(wire.CodeBadRequest, "the path must not contain empty names, or begin or end with /").WithField("path")
 	}
 	if at.Connection != wire.LocalID && c.files.store.State() != store.Ready {
 		return "", nil // to ask once more could be one more question for the user. Whoever looks into the folder hears of it.
@@ -120,7 +117,11 @@ func (v volumes) Create(ctx context.Context, n wire.NewVolume) (wire.Volume, err
 func (v volumes) Mount(ctx context.Context, id string) (wire.Volume, error) {
 	v.core.using.RLock()
 	defer v.core.using.RUnlock()
-	return v.Service.Mount(ctx, id)
+	one, err := v.Service.Mount(ctx, id)
+	if err == nil {
+		v.core.uses.now(one.Connection)
+	}
+	return one, err
 }
 
 // VolumeSupport says whether this computer can show volumes, and where they would be.
@@ -403,13 +404,33 @@ func (c *realCore) notInVolume(ctx context.Context, id, path string) error {
 	return err
 }
 
-// Delete refuses while a transfer uses the connection. Also with force, it refuses while a volume of it is not off, because programs can have
-// files open there, and while something that they have written was not sent yet.
-func (c *realCore) Delete(id string, force bool) error {
-	// To wait for the lock would keep every new transfer waiting too, until the last mount is done. That can take long.
+// lockUsing takes using alone. To wait in its line would keep every new transfer waiting too, until the last mount is done. That can take
+// long.
+func (c *realCore) lockUsing() {
 	for !c.using.TryLock() {
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// alone implements connection.Service.Alone.
+func (c *realCore) alone(id string, save func(volumes []string) error) error {
+	c.lockUsing()
+	defer c.using.Unlock()
+	all, err := c.volumes.Of(id)
+	if err != nil {
+		return err
+	}
+	ids := make([]string, len(all))
+	for i, v := range all {
+		ids[i] = v.ID
+	}
+	return save(ids)
+}
+
+// Delete refuses while a transfer uses the connection. Also with force, it refuses while a volume of it is not off, because programs can have
+// files open there, and while something that they have written was not sent yet.
+func (c *realCore) Delete(id string, force bool) error {
+	c.lockUsing()
 	defer c.using.Unlock()
 	if c.volumes == nil {
 		return c.Service.Delete(id, force)
@@ -440,6 +461,7 @@ func (c *realCore) Delete(id string, force bool) error {
 	if err := c.Service.Delete(id, force); err != nil {
 		return err
 	}
+	c.uses.forget(id)
 	if err := c.volumes.Forget(context.Background(), id); err != nil {
 		return errors.Join(wire.Errorf(wire.CodeInternal, "the connection is deleted, but its folders on this computer are still in the list"), err)
 	}

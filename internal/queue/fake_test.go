@@ -53,6 +53,8 @@ type fakeFiles struct {
 	wished, erased map[*data]bool
 	// mayGo is asked before a file is deleted for good, with the lock held, and returns what speaks against it.
 	mayGo func(v *server, path string) string
+	// lateNames runs between the look at the names of a server and the answer.
+	lateNames func()
 }
 
 // server is one connection.
@@ -377,7 +379,7 @@ func (f *fakeFiles) List(ctx context.Context, at wire.Location) (wire.Listing, e
 	defer f.mu.Unlock()
 	asked := at.Path
 	at.Path = v.actual(v.follow(at.Path))
-	l := wire.Listing{Complete: true}
+	l := wire.Listing{Complete: true, FollowsLinks: len(v.links) > 0}
 	if v.files[at.Path] != nil && !v.folders[at.Path] && (v.storing.way == "" || len(v.objects(at.Path, wire.Folder)) == 0) {
 		return l, wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
 	}
@@ -553,8 +555,12 @@ func (f *fakeFiles) Names(ctx context.Context, connection string) (Names, error)
 	if err != nil {
 		return Names{}, err
 	}
-	defer f.mu.Unlock()
-	return v.names, nil
+	names, late := v.names, f.lateNames
+	f.mu.Unlock()
+	if late != nil {
+		late()
+	}
+	return names, nil
 }
 
 // places returns the final and the temporary path of an upload, in the folder as the server

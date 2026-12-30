@@ -299,8 +299,8 @@ func TestPasswordChangesDuringACopy(t *testing.T) {
 	e.halfWay(id, 5)
 
 	// For the engine it is the same whether the server or the connection has another password.
-	var changed wire.Connection
-	if err := e.do(http.MethodPatch, "/v1/connections/"+to, wire.ConnectionChange{Options: map[string]string{"pass": wrong}}, &changed); err != nil {
+	changed, err := e.change(to, wire.ConnectionChange{Options: map[string]string{"pass": wrong}})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if changed.ID != to || changed.Options["pass"] != (wire.OptionValue{Set: true}) {
@@ -325,8 +325,8 @@ func TestPasswordChangesDuringACopy(t *testing.T) {
 	compareTrees(t, "the server", server.Tree("/"), want)
 
 	// Another address would get the password.
-	err := e.do(http.MethodPatch, "/v1/connections/"+to, wire.ConnectionChange{Options: map[string]string{"host": "192.0.2.1"}}, nil)
-	wantCode(t, err, wire.CodeOptionDenied)
+	_, err = e.change(to, wire.ConnectionChange{Options: map[string]string{"host": "192.0.2.1"}, SameFiles: true})
+	wantCode(t, err, wire.CodeSecretsRequired)
 }
 
 func TestServerKeyChangesDuringACopy(t *testing.T) {

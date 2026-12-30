@@ -113,7 +113,7 @@ export function lacksClientSecret(form: Provider, values: Draft['values']): bool
   return needsOwnClient(form) && Boolean(values['client_id']?.trim()) && !values['client_secret']
 }
 
-export const secretIsMissing = 'Google shows a secret with the client id, and mostly wants it too. If yours has none, press Continue again.'
+export const secretIsMissing = 'Google shows a secret with the client id, and mostly wants it too. If yours has none, press the button again.'
 
 /**
  * Whether the provider has a sign-in or questions after the form, as far as anybody can tell before. PikPak signs in with
@@ -198,6 +198,11 @@ export function problemsOf(form: Provider, draft: Draft, sharedClient = false): 
   return problems
 }
 
+/** The problems without the one of a field that has changed since. */
+export function without(problems: Problems, key: string): Problems {
+  return Object.fromEntries(Object.entries(problems).filter(([each]) => each !== key))
+}
+
 /** The key of the visible field that an error of the engine is about, or null. */
 export function placeOf(error: EngineError, form: Provider, values: Draft['values']): string | null {
   const name = error.details?.field
@@ -210,7 +215,7 @@ export function placeOf(error: EngineError, form: Provider, values: Draft['value
 
 /** Whether an option names the one who signs in. The engine has the same rule (internal/connection). */
 function saysWho(type: string, name: string): boolean {
-  return ['user', 'username', 'email'].includes(name) || (type === 'b2' && name === 'account')
+  return ['user', 'username', 'email', 'apple_id'].includes(name) || (type === 'b2' && name === 'account')
 }
 
 /**
@@ -249,6 +254,11 @@ export function newClientProblems(form: Provider, connection: Connection, values
   return id && lacksClientSecret(form, values) ? { client_secret: secretIsMissing } : {}
 }
 
+/** Whether a form has another client id than the connection, for a service where people sign in. */
+export function takesNewID({ type, options }: Pick<Connection, 'type' | 'options'>, values: Draft['values']): boolean {
+  return takesClient(type) && (values['client_id'] ?? '').trim() !== (options['client_id']?.value ?? '')
+}
+
 /** The new values among those that were entered. */
 export function changesOf(fields: readonly Field[], connection: Pick<Connection, 'options'>, values: Draft['values']): Record<string, string> {
   return Object.fromEntries(
@@ -273,21 +283,45 @@ function asShown({ kind }: Field, value: string): string {
   return value === 'unset' ? '' : String(isOn(value))
 }
 
+/** What a saved connection has in the fields of its form, without its secrets. */
+export function valuesOf(form: Provider, { options }: Pick<Connection, 'options'>): Draft['values'] {
+  const variant = options['provider']?.value ?? variantOf(form, {})
+  return Object.fromEntries(
+    form.fields.flatMap((field) => {
+      const value = matches(field.provider, variant) && options[field.name]?.value
+      return value ? [[keyOf(field), asShown(field, value)]] : []
+    }),
+  )
+}
+
+/** The options that are new between two states of a form. An empty value takes one away, also one that the new variant does not have. */
+export function newOptions(form: Provider, before: Draft['values'], after: Draft['values']): Record<string, string> {
+  const [old, now] = [optionsOf(form, before), optionsOf(form, after)]
+  return Object.fromEntries(
+    Object.keys({ ...old, ...now })
+      .filter((name) => old[name] !== now[name])
+      .map((name) => [name, now[name] ?? '']),
+  )
+}
+
+/** The fields that a saved connection shows for a change, as in `sectionsOf`. The way to it stays, and its description is the note. */
+export function changeableOf(form: Provider, values: Draft['values']): Pick<Sections, 'main' | 'advanced'> {
+  const { main, advanced } = sectionsOf(form, values)
+  const canChange = (field: Field) => !isWay(field) && !isGiven(form.type, field.name) && field.name !== 'description'
+  return { main: main.filter(canChange), advanced: [...ownClientFields(form), ...advanced].filter(canChange) }
+}
+
 /**
  * The form of a connection that is made again with changes. `secrets` are the fields that have
  * to be entered again, because the engine never gives a password back. What the sign-in gives is not among them.
  */
 export function draftOf(form: Provider, connection: Connection): { draft: Draft; secrets: Field[] } {
-  const values: Draft['values'] = {}
-  const secrets: Field[] = []
+  const values = valuesOf(form, connection)
+  // Google asks for the shared drive after the sign-in, but not if there is one already.
+  if (form.type === 'drive') delete values['team_drive']
   const variant = connection.options['provider']?.value ?? variantOf(form, {})
-  for (const field of form.fields) {
-    const option = connection.options[field.name]
-    if (!option || !matches(field.provider, variant)) continue
-    // Google asks for the shared drive after the sign-in, but not if there is one already.
-    if (form.type === 'drive' && field.name === 'team_drive') continue
-    if (option.value) values[keyOf(field)] = asShown(field, option.value)
-    if (option.set && !isGiven(form.type, field.name)) secrets.push(field)
-  }
+  const secrets = form.fields.filter(
+    ({ name, provider }) => connection.options[name]?.set && matches(provider, variant) && !isGiven(form.type, name),
+  )
   return { draft: { label: connection.label, root: connection.root, values }, secrets }
 }

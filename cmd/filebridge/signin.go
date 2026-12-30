@@ -52,6 +52,7 @@ func (f *setupFlags) add(c *cobra.Command) {
 }
 
 func (a *app) connectionsSignInCommand() *cobra.Command {
+	var n wire.NewDraft
 	var options []string
 	var flags setupFlags
 	c := &cobra.Command{
@@ -73,10 +74,17 @@ For a server with a password, use "filebridge connections change".`,
   filebridge connections sign-in c_abcdefghijkl -o client_id=ID --secret client_secret`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.signInAgain(cmd.Context(), args[0], options, flags)
+			id, err := a.idOf(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			n.Connection = id
+			return a.signInAgain(cmd.Context(), n, options, flags)
 		},
 	}
 	c.Flags().StringArrayVarP(&options, "option", "o", nil, "sign in with another client ID or user name, as `name=value`; can be repeated")
+	c.Flags().BoolVar(&n.SameFiles, "same-files", false, sameFilesHelp)
+	c.Flags().BoolVar(&n.MakePublic, "make-public", false, makePublicHelp)
 	flags.add(c)
 	return c
 }
@@ -94,8 +102,8 @@ func secretWithoutID(c wire.Connection, options []string, flags setupFlags) erro
 	return usageError{errors.New("this connection has no client ID of its own; add the one that belongs to the secret: -o client_id=ID")}
 }
 
-func (a *app) signInAgain(ctx context.Context, id string, options []string, flags setupFlags) error {
-	n := wire.NewDraft{Connection: id}
+func (a *app) signInAgain(ctx context.Context, n wire.NewDraft, options []string, flags setupFlags) error {
+	id := n.Connection
 	// Ask only when the rest is right.
 	if _, err := parseAnswers(flags.answers); err != nil {
 		return err
@@ -112,6 +120,7 @@ func (a *app) signInAgain(ctx context.Context, id string, options []string, flag
 		return err
 	}
 	if len(options)+len(flags.secrets) > 0 {
+		n.Where = before.Where
 		if n.Options, err = a.readOptions(ctx, form, options, &flags); err != nil {
 			return err
 		}

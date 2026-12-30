@@ -29,6 +29,7 @@ function entry(key: string, rest: Partial<ImportEntry> = {}): ImportEntry {
     type: 'sftp',
     root: '',
     options: { host: { value: `${key}.example.com` } },
+    note: '',
     state: 'ready',
     suggested: (rest.state ?? 'ready') === 'ready',
     needs: [],

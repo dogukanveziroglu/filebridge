@@ -51,7 +51,7 @@ func start(t *testing.T, id string, before *Way, config testssh.Config) (*testss
 	options := server.Options()
 	options["pass"] = obscure.MustObscure(options["pass"])
 	return server, after(before, Server{
-		ID: id, Label: id, Address: server.Addr(), Version: "SSH-2.0-test", Options: options,
+		ID: id, Label: func() string { return id }, Address: server.Addr(), Version: "SSH-2.0-test", Options: options,
 		Key: func(context.Context) (ssh.PublicKey, []string, error) {
 			return key.PublicKey(), []string{ssh.KeyAlgoED25519}, nil
 		},
@@ -325,14 +325,13 @@ func TestForget(t *testing.T) {
 	if err := talk(socks, target); err == nil {
 		t.Error("the password of an old way still works")
 	}
-	two.Label = "new name"
-	renamed := get(t, ws, two)
-	if renamed == newInner {
-		t.Error("the errors would have the old name of the connection")
+	two.Label = func() string { return "new name" }
+	if get(t, ws, two) != newInner {
+		t.Error("another name, and another way")
 	}
 	// Somebody who has read the options before a change gets no way of those who come later.
 	two.Options = map[string]string{"user": testssh.User}
-	if get(t, ws, two) == renamed {
+	if get(t, ws, two) == newInner {
 		t.Error("other options, and the same way")
 	}
 }

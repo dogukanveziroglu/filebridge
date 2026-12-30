@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -376,4 +376,13 @@ CREATE TABLE volumes (
 	created_at        INTEGER NOT NULL
 ) STRICT;
 CREATE INDEX volumes_by_connection ON volumes (connection);
+`
+
+// usesTable is for the order "last used", see docs/design/connections.md.
+const usesTable = `
+-- When somebody has last used a connection. Nothing depends on it.
+CREATE TABLE connection_uses (
+	connection TEXT PRIMARY KEY,
+	used_at    INTEGER NOT NULL
+) STRICT;
 `

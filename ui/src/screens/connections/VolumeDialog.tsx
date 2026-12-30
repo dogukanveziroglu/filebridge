@@ -11,7 +11,9 @@ import { useFolder } from '../../engine/folder'
 import { useEngine, useEngineState, useVolumes } from '../../engine/hooks'
 import type { EngineStore } from '../../engine/store'
 import type { Connection, ErrorPayload, NewVolume, Volume } from '../../engine/types'
+import { isElsewhere } from '../../lib/focus'
 import { sentence, visibleText } from '../../lib/text'
+import { useMoves } from '../files/moved'
 import { outsideText } from '../files/place'
 import { FolderChoice } from './FolderChoice'
 import { atStartLabel, newName, writeLabel } from './volumeWords'
@@ -150,7 +152,7 @@ function VolumeForm({
   const [isRead, setIsRead] = useState(false)
   // After a refused sign-in, no other folder is opened before the user tries again: each would only be one more wrong password.
   const [readPath, setReadPath] = useState('')
-  const view = useFolder(isRead ? connection.id : null, readPath)
+  const view = useFolder(isRead ? connection.id : null, readPath, useMoves(connection.id))
   const isRefused = view.error?.code === 'remote_auth_failed'
   if (readPath !== chosen.path && !isRefused) setReadPath(chosen.path)
   const reload = () => {
@@ -166,11 +168,12 @@ function VolumeForm({
     setPart(next === 'all' ? 'all' : 'folder')
     if (next !== 'all') setIsRead(true)
   }
-  const refuse = (field: Field, text: string) => {
+  /** Leads to the field. After an answer, `from` is what had the focus when the user has asked. */
+  const refuse = (field: Field, text: string, from = document.activeElement) => {
     if (!isOpen.current) return toast({ text: `${title}: ${text}`, tone: 'danger' })
     setProblem({ field, text })
     const fields = { folder: folderField, name: nameField, place: placeField }
-    fields[field].current?.focus()
+    if (!isElsewhere(from)) fields[field].current?.focus()
   }
   const problemOf = (field: Field) => (problem?.field === field ? problem.text : undefined)
   const forget = (field: Field) => {
@@ -186,6 +189,7 @@ function VolumeForm({
   }
 
   const make = async () => {
+    const from = document.activeElement
     setError(null)
     // Leaving the field opens what was typed, unless it is outside of the connection.
     if (part === 'folder' && chosen.text !== chosen.path) return refuse('folder', outsideText(connection.root))
@@ -195,7 +199,7 @@ function VolumeForm({
     const wrong = path === '' || view.folder || isRefused ? null : await problemAt(engine.client, connection.id, path)
     if (wrong !== null) {
       setMaking(null)
-      return refuse('folder', wrong)
+      return refuse('folder', wrong, from)
     }
     // Of its own place, the engine also makes the folder above.
     const wanted = { connection: connection.id, path, name, place: place === ownPlace ? '' : place, read_only: !canWrite, at_start: atStart }
@@ -210,7 +214,7 @@ function VolumeForm({
     setDoubtful(!isGone && isUnsure(failure))
     const { details } = failure
     if (details?.missing) void engine.readEngine() // then the text about it takes the place of this form
-    if (details?.field === 'name' || details?.field === 'place') refuse(details.field, sentence(failure.message))
+    if (details?.field === 'name' || details?.field === 'place') refuse(details.field, sentence(failure.message), from)
     else if (isOpen.current) setError(failure)
     else toastError(failure)
   }

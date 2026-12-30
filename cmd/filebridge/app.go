@@ -252,6 +252,12 @@ func (a *app) report(ctx context.Context, err error) int {
 			say(a.errOut, "%s\n", tooLate)
 		}
 	}
+	if e.Details != nil {
+		a.sayWhatHelps(e.Details)
+	}
+	if e.Details != nil && e.Details.SameFiles {
+		return exitError // nothing has to go first
+	}
 	if e.Details != nil && len(e.Details.Connections) > 0 {
 		a.sayNeededBy(ctx, e.Details.Connections)
 	}

@@ -38,8 +38,14 @@ type Runtime interface {
 	List(ctx context.Context, id, path string) (wire.Listing, error)
 	// Invalidate closes what is open of a connection, and of all that lead through it, and forgets a refused sign-in.
 	Invalidate(id string)
-	// Replace saves new options, and does the same.
-	Replace(id string, options map[string]string) error
+	// Edit saves a change and trusts the keys, see store.Store, and does the same.
+	Edit(id string, keys []store.TrustedKey, change func(*store.Connection) error) error
+	// KeysAt reads the key of an SSH connection's server at the address in options, without a sign-in there. If it is the one that the user
+	// trusts at the address in c, it returns that key for the new address, and then those of the servers behind it. Otherwise, and without
+	// an answer, there are none.
+	KeysAt(ctx context.Context, c store.Connection, options map[string]string) []store.TrustedKey
+	// KeysAdded ends open questions about servers whose keys were saved in another way.
+	KeysAdded(addresses []string)
 	Answer(ctx context.Context, challengeID string, replace bool) error
 }
 
@@ -61,6 +67,8 @@ type Queue interface {
 	InTrash(ctx context.Context, connection string) (int, error)
 	// ForgetTrash removes them from the list of the trash, and touches no file.
 	ForgetTrash(ctx context.Context, connection string) error
+	// Uses says what names a place in the connection.
+	Uses(ctx context.Context, connection string) (wire.Uses, error)
 	// Changed lets transfers go on that wait for the user to sign in again.
 	Changed(connection string)
 }
@@ -69,6 +77,10 @@ type Queue interface {
 type Service struct {
 	// MayOpen, if set, refuses the path of a key file, see rcl.Config.
 	MayOpen func(path string) error
+	// LastUsed, if set, says when somebody has used a connection for the last time, or nil.
+	LastUsed func(id string) *time.Time
+	// Alone, if set, calls save while no transfer and no volume can begin to use a connection, with the ids of the volumes that show it.
+	Alone func(id string, save func(volumes []string) error) error
 
 	store   store.Store
 	runtime Runtime
@@ -79,7 +91,8 @@ type Service struct {
 	hasLocal bool
 	readKey  func(path string) ([]byte, error) // of an SSH key; tests replace it
 	drafts   drafts
-	// saving is held while a connection is added or deleted, so that none is saved whose way is just being deleted.
+	key      [32]byte // see where
+	// saving is held while a connection is added, changed or deleted, so that none is saved whose way is just being deleted.
 	saving sync.Mutex
 }
 
@@ -90,6 +103,7 @@ func New(s store.Store, r Runtime, c Catalog, q Queue) *Service {
 		drafts: drafts{limits: defaultDraftLimits, byID: make(map[string]*draft)},
 	}
 	service.readKey = service.readKeyFile
+	rand.Read(service.key[:])
 	return service
 }
 
@@ -154,11 +168,19 @@ func (s *Service) checked(n wire.NewConnection) (store.Connection, error) {
 	if err != nil {
 		return store.Connection{}, err
 	}
-	if strings.ContainsRune(n.Root, 0) {
-		return store.Connection{}, wire.Errorf(wire.CodeBadRequest, "the root path contains a NUL character").WithField("root")
+	if err := checkRoot(n.Type, n.Root); err != nil {
+		return store.Connection{}, err
 	}
-	if n.Root != "" && n.Type == onlyAWay {
-		return store.Connection{}, wire.Errorf(wire.CodeBadRequest, "this connection has no folders, because it only leads to other servers; leave the root out").WithField("root")
+	note, err := CleanNote(n.Options[store.NoteOption])
+	if e, ok := errors.AsType[*wire.Error](err); ok {
+		return store.Connection{}, e.WithField(store.NoteOption)
+	}
+	n.Options = maps.Clone(n.Options)
+	delete(n.Options, store.NoteOption)
+	for _, name := range slices.Sorted(maps.Keys(n.Options)) {
+		if err := mayBePublic(n.Type, name, n.Options[name], n.MakePublic); err != nil {
+			return store.Connection{}, err
+		}
 	}
 	if err := s.catalog.Validate(n.Type, n.Options); err != nil {
 		return store.Connection{}, err
@@ -168,91 +190,19 @@ func (s *Service) checked(n wire.NewConnection) (store.Connection, error) {
 	if _, err := s.store.Connections(); err != nil {
 		return store.Connection{}, err
 	}
-	c := store.Connection{Label: label, Type: n.Type, Root: n.Root, Options: n.Options}
+	c := store.Connection{Label: label, Type: n.Type, Root: n.Root, Options: n.Options, Details: store.Details{Note: note}}
 	return c, s.checkWay(c)
 }
 
-// Update gives a connection new values for the user name and for secrets, such as a password that
-// was changed at the server. All other options say where the connection leads: with another address,
-// the saved password would go to another server.
-func (s *Service) Update(ctx context.Context, id string, change wire.ConnectionChange) (wire.Connection, error) {
-	if s.isLocal(id) {
-		return wire.Connection{}, wire.Errorf(wire.CodeBadRequest, "the built-in connection has no sign-in")
+// checkRoot refuses a root that no connection of the type can have.
+func checkRoot(typ, root string) error {
+	if strings.ContainsRune(root, 0) {
+		return wire.Errorf(wire.CodeBadRequest, "the root path contains a NUL character").WithField("root")
 	}
-	if len(change.Options) == 0 {
-		return wire.Connection{}, wire.Errorf(wire.CodeBadRequest, "there is nothing to change").WithField("options")
+	if root != "" && typ == onlyAWay {
+		return wire.Errorf(wire.CodeBadRequest, "this connection has no folders, because it only leads to other servers; leave the root out").WithField("root")
 	}
-	c, err := s.store.Connection(id)
-	if err != nil {
-		return wire.Connection{}, err
-	}
-	whole, err := s.changed(ctx, c, change.Options, false)
-	if err != nil {
-		return wire.Connection{}, err
-	}
-	losesPassphrase := c.Options[keyPassphrase] != "" && whole[keyPassphrase] == ""
-	if err := s.checkWay(c); err != nil {
-		return wire.Connection{}, err
-	}
-	// The saved passwords are obscured already, and Prepare would do it once more.
-	classes := s.classes(c.Type)
-	maps.DeleteFunc(whole, func(name, _ string) bool { return classes[name] == policy.Secret && change.Options[name] == "" })
-	prepared, err := s.runtime.Prepare(ctx, store.Connection{ID: c.ID, Type: c.Type, Root: c.Root, Options: whole})
-	if wire.CodeOf(err) == wire.CodeSetupRequired {
-		return wire.Connection{}, wire.Errorf(wire.CodeSetupRequired,
-			"%s asks something before it takes a new value, so this needs a new sign-in with the same values: POST /v1/drafts with the connection and these options", c.Type)
-	}
-	if err != nil {
-		return wire.Connection{}, err
-	}
-	// Only what is new, because rclone can have renewed something else meanwhile.
-	maps.DeleteFunc(prepared, func(name, value string) bool { return c.Options[name] == value })
-	if losesPassphrase {
-		prepared[keyPassphrase] = ""
-	}
-	if err := s.runtime.Replace(id, prepared); err != nil {
-		return wire.Connection{}, err
-	}
-	s.signsInAnew(id)
-	return s.Get(id)
-}
-
-// changed returns the options of a saved connection with new values. They must not lead it somewhere else, because transfers
-// and the trash belong to it. A client id belongs to the sign-in, so it can only be new together with that.
-func (s *Service) changed(ctx context.Context, c store.Connection, values map[string]string, signsIn bool) (map[string]string, error) {
-	classes := s.classes(c.Type)
-	for name, value := range values {
-		if class, ok := classes[name]; !ok {
-			return nil, wire.Errorf(wire.CodeOptionInvalid, "%s has no option %s", c.Type, name).WithField(name)
-		} else if class != policy.Secret && !saysWho(c.Type, name) && !(signsIn && name == "client_id") {
-			return nil, wire.Errorf(wire.CodeOptionDenied, "%s", cannotChange(c.Type, name)).WithField(name)
-		} else if value == "" && name != keyPassphrase {
-			return nil, wire.Errorf(wire.CodeOptionInvalid, "the new value of %s is empty", name).WithField(name)
-		}
-	}
-	// Backends also save values that are in no form. Validate would not know them.
-	whole := maps.Clone(c.Options)
-	maps.DeleteFunc(whole, func(name, _ string) bool { return classes[name] == "" })
-	maps.Copy(whole, values)
-	if err := s.catalog.Validate(c.Type, whole); err != nil {
-		return nil, err
-	}
-	if key := values["key_pem"]; key != "" && isOpen(PEM(key)) {
-		delete(whole, keyPassphrase) // it belongs to the old key, and rclone uses none for a key that needs none
-	} else if _, typed := values[keyPassphrase]; typed {
-		if err := s.takesPassphrase(ctx, whole, c.Options[keyPassphrase] != ""); err != nil {
-			return nil, err
-		}
-	}
-	return whole, nil
-}
-
-// cannotChange says why an option of a saved connection stays as it is, and what helps.
-func cannotChange(typ, name string) string {
-	if signIn, _ := policy.SignInOf(typ); signIn.Browser && name == "client_id" {
-		return "another client_id needs a new sign-in with it: POST /v1/drafts with the connection and these options"
-	}
-	return fmt.Sprintf("only the user name and secrets can be changed; for another %s, add a new connection", name)
+	return nil
 }
 
 // keyPassphrase is the option with the passphrase of an SSH key.
@@ -266,7 +216,7 @@ const keyPassphrase = "key_file_pass"
 // the saved one away. hasOne says that there is one.
 func (s *Service) takesPassphrase(ctx context.Context, options map[string]string, hasOne bool) error {
 	refused := func(why string) error {
-		return wire.Errorf(wire.CodeOptionInvalid, "%s; if the SSH agent has the key, give the passphrase to the agent with ssh-add, or add a new connection with the key file", why).
+		return wire.Errorf(wire.CodeOptionInvalid, "%s; if the SSH agent has the key, give the passphrase to the agent with ssh-add, or enter the key file too", why).
 			WithField(keyPassphrase)
 	}
 	file, inOptions := options["key_file"], options["key_pem"] != ""
@@ -286,7 +236,7 @@ func (s *Service) takesPassphrase(ctx context.Context, options map[string]string
 	case open && hasOne:
 		delete(options, keyPassphrase)
 	case open:
-		return wire.Errorf(wire.CodeOptionInvalid, "the key of this connection needs no passphrase; to use it without one, add a new connection with the key file").
+		return wire.Errorf(wire.CodeOptionInvalid, "the key of this connection needs no passphrase, so leave it out").
 			WithField(keyPassphrase)
 	case options[keyPassphrase] == "":
 		return wire.Errorf(wire.CodeOptionInvalid, "the new value of %s is empty, but the key of this connection has a passphrase", keyPassphrase).WithField(keyPassphrase)
@@ -320,13 +270,17 @@ func (s *Service) keyInTime(ctx context.Context, options map[string]string) ([]b
 	}
 }
 
-// saysWho reports whether an option names the one who signs in, and no server. ui/ has the same rule.
+// saysWho reports whether an option names the one who signs in, and no server. ui/ has the same rule for those that are no secrets.
 func saysWho(typ, name string) bool {
 	switch name {
-	case "user", "username", "email":
+	case "user", "username", "email", "apple_id":
 		return true
 	case "account":
 		return typ == "b2" // the id of the key; for Azure, the server is named after it
+	case "permanent_token":
+		return typ == "filefabric" // nothing else says whose session it is
+	case "api_key":
+		return typ == "shade" // the same
 	}
 	return false
 }
@@ -449,6 +403,7 @@ func local() wire.Connection {
 		Type:    "local",
 		Root:    "/",
 		Options: map[string]wire.OptionValue{},
+		Groups:  []string{},
 		BuiltIn: true,
 		Home:    homeFolder(),
 	}
@@ -471,15 +426,24 @@ func (s *Service) view(c store.Connection) wire.Connection {
 	for name, value := range c.Options {
 		options[name] = maskValue(classes[name], name, value)
 	}
-	return wire.Connection{
-		ID:        c.ID,
-		Label:     c.Label,
-		Type:      c.Type,
-		Root:      c.Root,
-		Options:   options,
-		Counts:    c.Type == "s3", // not for a wrapper over it, where filebridge cannot delete anything
-		CreatedAt: &c.CreatedAt,
+	v := wire.Connection{
+		ID:         c.ID,
+		Label:      c.Label,
+		Type:       c.Type,
+		Root:       c.Root,
+		Options:    options,
+		Note:       c.Note,
+		Groups:     append([]string{}, c.Groups...),
+		Start:      c.Start,
+		DownloadTo: c.DownloadTo,
+		Where:      s.whereWith(c, classes),
+		Counts:     c.Type == "s3", // not for a wrapper over it, where filebridge cannot delete anything
+		CreatedAt:  &c.CreatedAt,
 	}
+	if s.LastUsed != nil {
+		v.UsedAt = s.LastUsed(c.ID)
+	}
+	return v
 }
 
 // classes returns the class of every option of a provider. It is empty for a
@@ -499,6 +463,22 @@ func (s *Service) classes(typ string) map[string]policy.Class {
 		classes[f.Name] = class
 	}
 	return classes
+}
+
+// defaults returns the values that count for options that nobody has set, but for those that depend on another option.
+func (s *Service) defaults(typ string) map[string]string {
+	provider, err := s.catalog.Provider(typ)
+	if err != nil {
+		return nil
+	}
+	defaults := make(map[string]string, len(provider.Fields))
+	for _, f := range provider.Fields {
+		if other, ok := defaults[f.Name]; ok && other != f.Default {
+			f.Default = ""
+		}
+		defaults[f.Name] = f.Default
+	}
+	return defaults
 }
 
 // maskValue shows only values of classes that are known to be harmless. Backends
@@ -521,21 +501,29 @@ func maskValue(class policy.Class, name, value string) wire.OptionValue {
 // cleanLabel removes surrounding spaces and checks the rest. Labels do not have to
 // be unique, because the id identifies a connection.
 func cleanLabel(label string) (string, error) {
-	label = strings.TrimSpace(label)
+	if strings.TrimSpace(label) == "" {
+		return "", wire.Errorf(wire.CodeBadRequest, "a connection needs a label").WithField("label")
+	}
+	return cleanName("the label", "label", label, maxLabel)
+}
+
+// cleanName is cleanLabel for a name of up to so many characters. An error says what it is, and in which field.
+func cleanName(what, field, name string, most int) (string, error) {
+	name = strings.TrimSpace(name)
 	problem := ""
 	switch {
-	case label == "":
-		problem = "a connection needs a label"
-	case utf8.RuneCountInString(label) > maxLabel:
-		problem = "the label is too long"
-	case strings.ContainsFunc(label, unicode.IsControl):
-		problem = "the label contains a control character"
-	case strings.ContainsRune(label, utf8.RuneError):
-		problem = "the label is not valid text"
+	case name == "":
+		problem = "is empty"
+	case utf8.RuneCountInString(name) > most:
+		problem = fmt.Sprintf("is too long; it can have %d characters", most)
+	case strings.ContainsFunc(name, unicode.IsControl):
+		problem = "contains a control character"
+	case strings.ContainsRune(name, utf8.RuneError):
+		problem = "is not valid text"
 	default:
-		return label, nil
+		return name, nil
 	}
-	return "", wire.Errorf(wire.CodeBadRequest, "%s", problem).WithField("label")
+	return "", wire.Errorf(wire.CodeBadRequest, "%s %s", what, problem).WithField(field)
 }
 
 // newID returns "c_" and 12 random base32 characters. rclone uses the id as the name

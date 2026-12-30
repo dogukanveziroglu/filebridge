@@ -30,6 +30,7 @@ const (
 	CodeOptionInvalid      Code = "option_invalid"
 	CodeOptionDenied       Code = "option_denied"
 	CodeSetupRequired      Code = "setup_required"
+	CodeSecretsRequired    Code = "secrets_required" // another server would get them
 	CodeStoreLocked        Code = "store_locked"
 	CodeStoreWrongKey      Code = "store_wrong_key"
 	CodeStoreDamaged       Code = "store_damaged"
@@ -62,7 +63,7 @@ func (c Code) Status() int {
 		return http.StatusNotFound
 	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
 		return http.StatusConflict
-	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
+	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeSecretsRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
 		CodeCannotWrite:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
@@ -121,6 +122,23 @@ type Details struct {
 	Volumes  []string  `json:"volumes,omitempty"`
 	// Changes are the ids of files that were not sent yet and are in the way, for in_use.
 	Changes []string `json:"changes,omitempty"`
+	// Fields are the names of the secrets that somebody has to enter again, for secrets_required.
+	Fields []string `json:"fields,omitempty"`
+	// Uses, Volumes and Connections say what depends on a connection that is to lead somewhere else, for in_use. SameFiles is true if
+	// the change works once ConnectionChange has it too. Of one that is to be deleted, Uses only has the files that a page is still handing
+	// over, as Transfers.
+	Uses      *Uses `json:"uses,omitempty"`
+	SameFiles bool  `json:"same_files,omitempty"`
+	// MakePublic is true if an option is denied only because ConnectionChange does not have it.
+	MakePublic bool `json:"make_public,omitempty"`
+}
+
+// Uses are the numbers of things that name places in a connection.
+type Uses struct {
+	Transfers  int `json:"transfers"`  // that have not ended or can be tried again
+	Unfinished int `json:"unfinished"` // copies and moves that no transfer in the list goes on with
+	InTrash    int `json:"in_trash"`
+	Unsent     int `json:"unsent"` // files that programs have saved in volumes, and that the server does not have yet
 }
 
 // Errorf builds an Error. A %w verb in format sets the cause.

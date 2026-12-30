@@ -283,7 +283,7 @@ func TestCodeAfterTheKeyOnTheWay(t *testing.T) {
 		if n := first.Connections(); n != 1 {
 			t.Errorf("%s: %d connections, want 1", question, n)
 		}
-		if err := r.Replace("c_first", map[string]string{"pass": obscure.MustObscure(testssh.Password)}); err != nil {
+		if err := r.Edit("c_first", nil, withOptions(map[string]string{"pass": obscure.MustObscure(testssh.Password)})); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(question, "Password") {

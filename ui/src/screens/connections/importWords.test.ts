@@ -8,6 +8,7 @@ const entry: ImportEntry = {
   type: 'sftp',
   root: '',
   options: {},
+  note: '',
   state: 'ready',
   suggested: true,
   needs: [],

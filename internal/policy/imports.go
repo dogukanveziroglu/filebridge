@@ -38,7 +38,7 @@ func ImportOption(class Class, provider, name, value string) Import {
 			return LeaveOut
 		}
 	}
-	if RunsOnServer(provider, name) && !usualCommand(name, value) {
+	if RunsOnServer(provider, name) && !usualCommand(name, value) || MakesPublic(provider, name, value) {
 		return LeaveOut
 	}
 	return Keep

@@ -31,10 +31,9 @@ import (
 // sshServer is a server and the way to it, as the sftp backend sees them.
 type sshServer struct {
 	sshOptions
-	address string     // as in store.TrustedKey
-	before  *way.Way   // the way to it over other servers, or nil
-	via     []wire.Hop // these servers, from the outside in
-	leads   string     // the id of its connection if it leads to the one that somebody has asked for, or ""
+	address string   // as in store.TrustedKey
+	before  *way.Way // the way to it over other servers, or nil
+	leads   string   // the id of its connection if it leads to the one that somebody has asked for, or ""
 }
 
 // sshOptions are the options of the sftp backend that matter before the login. The
@@ -221,7 +220,7 @@ func (k *hostKeys) ask(server sshServer, offered ssh.PublicKey) error {
 		KeyType:     offered.Type(),
 		Fingerprint: ssh.FingerprintSHA256(offered),
 		ExpiresAt:   time.Now().Add(k.limits.challenge).UTC().Truncate(time.Second),
-		Via:         server.via,
+		Via:         server.via(),
 	}
 	if found {
 		s.challenge.OldFingerprint = fingerprint(old)
@@ -281,6 +280,89 @@ func (k *hostKeys) settle(address string) {
 	if _, found, err := k.store.TrustedKey(address); err == nil && found {
 		delete(k.servers, address)
 	}
+}
+
+// KeysAt asks the server of an SSH connection for its key at the address in options, which has not been saved yet. Nobody signs in there,
+// so it gets no password. If the server shows the key that the user trusts at the address in c, it is the same one, because only that has
+// the private half. Then this returns the key for the new address, and after it those of all servers behind the connection, whose
+// addresses change with it. Otherwise, and without an answer in time, there are none.
+func (r *Runtime) KeysAt(ctx context.Context, c store.Connection, options map[string]string) []store.TrustedKey {
+	moved := c
+	moved.Options = options
+	key, found := r.trustedOnTheWay(c.ID, c)
+	if !found {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.limits.probe)
+	defer cancel()
+	shown := make(chan ssh.PublicKey, 1) // after an error of Do, the function can still be running
+	err := r.Do(ctx, func(ctx context.Context) error {
+		o := &opening{} // it holds the way
+		defer o.releaseWays()
+		server, err := newSSHServer(configmap.Simple(options))
+		if err == nil && options[jumpOption] != "" {
+			err = r.lead(ctx, o, &server, options[jumpOption])
+		}
+		if err != nil {
+			return err
+		}
+		offered, err := r.keys.offered(ctx, server, key.Type)
+		shown <- offered
+		return err
+	})
+	if err != nil || encodeKey(<-shown) != key.Key {
+		return nil
+	}
+	if key.Address, err = r.addressOf(c.ID, moved); err != nil {
+		return nil
+	}
+	keys := []store.TrustedKey{key}
+	all, _ := r.store.Connections() // whoever is missing here is only asked once more
+	for _, behind := range all {
+		chain, err := r.chain(behind.ID)
+		if err != nil || behind.ID == c.ID || !slices.ContainsFunc(chain, func(other store.Connection) bool { return other.ID == c.ID }) {
+			continue
+		}
+		if key, found := r.trustedOnTheWay(behind.ID, c); found {
+			if key.Address, err = r.addressOf(behind.ID, moved); err == nil {
+				keys = append(keys, key)
+			}
+		}
+	}
+	return keys
+}
+
+// trustedOnTheWay returns the key that the user trusts at the server of an SSH connection. as has the options of one on the way there.
+func (r *Runtime) trustedOnTheWay(id string, as store.Connection) (store.TrustedKey, bool) {
+	address, err := r.addressOf(id, as)
+	if err != nil {
+		return store.TrustedKey{}, false
+	}
+	key, found, err := r.store.TrustedKey(address)
+	return key, found && err == nil
+}
+
+// addressOf returns the address under which the store has the key of the server of a connection, as if one on the way there had other
+// options.
+func (r *Runtime) addressOf(id string, as store.Connection) (address string, err error) {
+	chain, err := r.chain(id)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range chain {
+		if c.ID == as.ID {
+			c = as
+		}
+		server, err := newSSHServer(configmap.Simple(c.Options))
+		if err != nil {
+			return "", err
+		}
+		if address != "" {
+			server.address += " via " + address
+		}
+		address = server.address
+	}
+	return address, nil
 }
 
 func trustRequired(c wire.Challenge) error {

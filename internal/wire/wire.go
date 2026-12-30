@@ -108,12 +108,43 @@ type NewConnection struct {
 	Type    string            `json:"type"`
 	Root    string            `json:"root"`
 	Options map[string]string `json:"options"`
+	// MakePublic says that everybody may read what is uploaded, if the options say so.
+	MakePublic bool `json:"make_public,omitzero"`
 }
 
-// ConnectionChange is the body of PATCH /v1/connections/{id}. It has new values for the user name and
-// for secrets. All other options stay as they are.
+// ConnectionChange is the body of PATCH /v1/connections/{id}. What is missing stays as it is. If two windows change the same field, the
+// last one wins, but see Where.
 type ConnectionChange struct {
-	Options map[string]string `json:"options"`
+	Label *string `json:"label,omitzero"`
+	Note  *string `json:"note,omitzero"`
+	// Groups are all groups of the connection. An empty list takes it out of all of them.
+	Groups     *[]string `json:"groups,omitzero"`
+	Start      *string   `json:"start,omitzero"`
+	DownloadTo *string   `json:"download_to,omitzero"`
+	Root       *string   `json:"root,omitzero"`
+	// Options are only those that are new. An empty value takes one away.
+	Options map[string]string `json:"options,omitzero"`
+	// Where is Connection.Where as the client has shown it. A secret needs it, so that a password which was typed for one server never
+	// goes to another one.
+	Where string `json:"where,omitzero"`
+	// SameFiles says that the same files are at the new place. Without it, nobody can lead a connection somewhere else as long as
+	// something depends on it, such as a transfer.
+	SameFiles bool `json:"same_files,omitzero"`
+	// MakePublic is as in NewConnection.
+	MakePublic bool `json:"make_public,omitzero"`
+}
+
+// NewCopy is the body of POST /v1/connections/{id}/copies: how the copy differs from the connection. Nothing depends on a copy, so
+// SameFiles says nothing there.
+type NewCopy struct {
+	ConnectionChange
+	Label string `json:"label"`
+}
+
+// ConnectionCopy is the answer to NewCopy.
+type ConnectionCopy struct {
+	Connection Connection   `json:"connection"`
+	Notes      []ImportNote `json:"notes"` // what the copy does not have, and why
 }
 
 // Connection is a stored connection as clients see it. It never holds a secret.
@@ -123,13 +154,28 @@ type Connection struct {
 	Type    string                 `json:"type"`
 	Root    string                 `json:"root"`
 	Options map[string]OptionValue `json:"options"`
-	BuiltIn bool                   `json:"built_in"`
+	// Note is a text of up to 10,000 characters that the user has written. It can have several lines, and people write secrets into it.
+	Note string `json:"note"`
+	// Groups are up to 10 names of up to 50 characters. A group exists as long as a connection has it, and all of them spell it in the
+	// same way.
+	Groups []string `json:"groups"`
+	// Start is the folder that a client shows first, as a path relative to the root. It can be gone, and the root is no less open.
+	Start string `json:"start"`
+	// DownloadTo is a folder of this computer into which downloads go: a slash, and its path in the built-in connection. It can be gone.
+	DownloadTo string `json:"download_to"`
+	// Where changes whenever the connection leads to another server or another user, see ConnectionChange. It is another one after each
+	// start of the engine.
+	Where   string `json:"where"`
+	BuiltIn bool   `json:"built_in"`
 	// Counts is true for an object store: before a client moves or deletes something there, it asks for the Size.
 	Counts bool `json:"counts"`
 	// Home is the folder that a client shows first, as a path relative to the root. Only the
 	// built-in connection has one.
 	Home      string     `json:"home,omitempty"`
 	CreatedAt *time.Time `json:"created_at"`
+	// UsedAt is when somebody has opened a folder of the connection, made a transfer with it or mounted it for the last time, or null.
+	// It can be a minute old, and it gets lost with the list of transfers.
+	UsedAt *time.Time `json:"used_at"`
 }
 
 // OptionValue is a stored option. For a secret only Set is filled in. For an
@@ -183,6 +229,9 @@ type Listing struct {
 	// Dead are the names of links that lead nowhere and of special files, which Entries leaves out. It is only set if
 	// nothing else can be missing. Only the engine itself needs that.
 	Dead []string `json:"-"`
+	// FollowsLinks is true if a folder in it can be a link, and the server does not tell, see names.LeadsBack. Object stores and most
+	// services have no links. Only the engine itself needs that.
+	FollowsLinks bool `json:"-"`
 }
 
 // Check answers POST /v1/connections/{id}/check.

@@ -8,6 +8,7 @@ import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
 import type { Code, Details, ImportChoice, ImportEntry } from '../../engine/types'
 import { FakeEngine } from '../../fake/engine'
+import { noDetails } from '../../fake/world'
 import { memorySession } from '../../test/engine'
 import { ConnectionsScreen } from '.'
 import { type Checked, inTurn } from './checks'
@@ -145,9 +146,21 @@ test('a file with a password is opened, and what works comes over without a chec
   expect(sent.filter(({ route }) => route.startsWith('DELETE'))).toEqual([])
   // They stand first, and nobody has tried them.
   const rows = screen.getAllByRole('listitem').filter((each) => each.hasAttribute('aria-label'))
-  expect(rows[0]?.textContent).toMatch(/^nasNew/)
+  expect(rows.slice(0, 11).map((each) => each.textContent.includes('New'))).toEqual([...Array<boolean>(10).fill(true), false])
+  expect(rows[10]?.getAttribute('aria-label')).toBe('This computer')
   expect(sent.filter(({ route }) => route.endsWith('/check'))).toEqual([])
   expect(window.location.search).toBe('')
+})
+
+test('the description of a connection in rclone is shown before the import, and is its note afterwards', async () => {
+  changeEntries((all) => all.filter(({ key }) => key === 'nas').map((each) => ({ ...each, note: 'In the cellar\nSecond line' })))
+  await openRclone()
+  expect(entry('nas').textContent).toContain('Note: In the cellar')
+  expect(entry('nas').textContent).not.toContain('Second line')
+  await user.click(button('Import 1 connection'))
+  await screen.findByRole('group', { name: 'Imported connections' })
+  expect(fake.connections.find(({ label }) => label === 'nas')?.note).toBe('In the cellar\nSecond line')
+  expect(screen.getByRole('listitem', { name: 'nas' }).textContent).toContain('In the cellar')
 })
 
 test('a service whose sign-in stays with the other program gets one of its own', async () => {
@@ -1094,7 +1107,7 @@ test('a server that waits for an approval is not counted with what does not work
   const textOf = (which: Checked[]) => {
     const { container, unmount } = render(
       <Imported
-        connections={which.map((_, n) => ({ id: `c_${n}`, label: 'nas', type: 'sftp', root: '', options: {}, built_in: false, counts: false, created_at: at }))}
+        connections={which.map((_, n) => ({ id: `c_${n}`, label: 'nas', type: 'sftp', root: '', options: {}, ...noDetails, built_in: false, counts: false, created_at: at }))}
         ways={new Map()}
         checks={Object.fromEntries(which.map((each, n) => [`c_${n}`, each]))}
         arrived={false}
@@ -1118,7 +1131,7 @@ test('a server that waits for an approval is not counted with what does not work
 
 test('what works without a sign-in needs none', () => {
   const at = new Date().toISOString()
-  const cloud = { id: 'c_1', label: 'cloud', type: 'google cloud storage', root: '', options: {}, built_in: false, counts: false, created_at: at }
+  const cloud = { id: 'c_1', label: 'cloud', type: 'google cloud storage', root: '', options: {}, ...noDetails, built_in: false, counts: false, created_at: at }
   const shown = (checked: Record<string, Checked>) => (
     <Imported
       connections={[cloud]}

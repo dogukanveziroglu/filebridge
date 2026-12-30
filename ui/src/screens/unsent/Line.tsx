@@ -93,7 +93,7 @@ export const Line = memo(function Line({
         ))}
         {isAboutConnection(change) && (
           <p>
-            <a {...linkTo('connections', {})}>Go to the connections</a> to solve this. The file is sent afterwards.
+            <a {...linkTo('connections', { at: reason?.details?.connection ?? connection })}>Go to the connections</a> to solve this. The file is sent afterwards.
           </p>
         )}
         {blocking !== undefined && (

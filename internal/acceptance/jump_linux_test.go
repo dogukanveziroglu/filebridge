@@ -288,7 +288,7 @@ func TestServerBehindTwoOthers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.wantRun(0, "connections", "change", toSecond, "-o", "user="+me.Username)
+	e.wantRun(0, "connections", "change", toSecond, "-o", "user="+me.Username) // the same one
 	e.wantRun(0, "connections", "check", toInner)
 
 	first.stop()

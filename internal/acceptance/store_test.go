@@ -59,6 +59,15 @@ func (e *engine) info() wire.Engine {
 	return info
 }
 
+// savedConnections are those of connections without what is another one after each start of the engine.
+func (e *engine) savedConnections() []wire.Connection {
+	all := e.connections()
+	for i := range all {
+		all[i].Where = ""
+	}
+	return all
+}
+
 func (e *engine) connections() []wire.Connection {
 	e.t.Helper()
 	var all []wire.Connection
@@ -77,6 +86,8 @@ func (e *engine) needStore() map[string]error {
 		"get":    e.do(http.MethodGet, "/v1/connections/c_1", nil, nil),
 		"delete": e.do(http.MethodDelete, "/v1/connections/c_1", nil, nil),
 		"check":  e.do(http.MethodPost, "/v1/connections/c_1/check", nil, nil),
+		"change": e.do(http.MethodPatch, "/v1/connections/c_1", wire.ConnectionChange{Label: new("x")}, nil),
+		"copy":   e.do(http.MethodPost, "/v1/connections/c_1/copies", wire.NewCopy{Label: "x"}, nil),
 		"create": create, "files": files,
 	}
 }
@@ -140,7 +151,7 @@ func TestCriterion4ConnectionsSurviveARestart(t *testing.T) {
 	if _, err := e.list(ssh, ""); err != nil {
 		t.Fatal(err)
 	}
-	before := e.connections()
+	before := e.savedConnections()
 	if len(before) != 3 {
 		t.Fatalf("%d connections", len(before))
 	}
@@ -168,7 +179,7 @@ func TestCriterion4ConnectionsSurviveARestart(t *testing.T) {
 		e.stop(end)
 		check("after " + end.String())
 		e.launch()
-		if after := e.connections(); !reflect.DeepEqual(before, after) {
+		if after := e.savedConnections(); !reflect.DeepEqual(before, after) {
 			t.Errorf("after %v: %+v, want %+v", end, after, before)
 		}
 		// The password and the approved key are there too.
@@ -227,7 +238,7 @@ func TestCriterion5WrongKeyAndDamage(t *testing.T) {
 		{"truncated header", func() { write(t, e.sealed(), good[:header/2]) }, store.Damaged, wire.CodeStoreDamaged, e.copyOfSealed()},
 		{"empty", func() { write(t, e.sealed(), nil) }, store.Damaged, wire.CodeStoreDamaged, e.copyOfSealed()},
 		{"newer version", func() {
-			write(t, e.sealed(), bytes.Replace(good, []byte(`"version":1`), []byte(`"version":3`), 1))
+			write(t, e.sealed(), bytes.Replace(good, []byte(`"version":1`), []byte(`"version":99`), 1))
 		}, store.Damaged, wire.CodeStoreDamaged, "a newer version of filebridge"},
 	} {
 		reset()
@@ -323,11 +334,11 @@ func (e *engine) checkFailedSave(damage, repair func()) {
 	ssh := e.add("sftp", "", server.Options())
 	_, err := e.list(ssh, "")
 	challenge := wantChallenge(e.t, err)
-	before, file := e.connections(), read(e.t, e.sealed())
+	before, file := e.savedConnections(), read(e.t, e.sealed())
 	damage()
 	unchanged := func(when string) {
 		e.t.Helper()
-		if after := e.connections(); !reflect.DeepEqual(before, after) {
+		if after := e.savedConnections(); !reflect.DeepEqual(before, after) {
 			e.t.Errorf("%s: %+v, want %+v", when, after, before)
 		}
 	}
@@ -335,6 +346,8 @@ func (e *engine) checkFailedSave(damage, repair func()) {
 	wantCode(e.t, err, wire.CodeStoreSaveFailed)
 	wantCode(e.t, e.do(http.MethodDelete, "/v1/connections/"+before[1].ID, nil, nil), wire.CodeStoreSaveFailed)
 	wantCode(e.t, e.trust(challenge, wire.DecisionAccept), wire.CodeStoreSaveFailed)
+	wantCode(e.t, e.do(http.MethodPatch, "/v1/connections/"+before[1].ID, wire.ConnectionChange{Label: new("x"), Note: new("x")}, nil), wire.CodeStoreSaveFailed)
+	wantCode(e.t, e.do(http.MethodPost, "/v1/connections/"+before[1].ID+"/copies", wire.NewCopy{Label: "x"}, nil), wire.CodeStoreSaveFailed)
 	unchanged("after the failure")
 	_, err = e.list(ssh, "")
 	wantChallenge(e.t, err)

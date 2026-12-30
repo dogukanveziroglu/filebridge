@@ -44,10 +44,42 @@
   margin-right: var(--s2);
 }
 
+.chosen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+  margin-top: 2px;
+  color: var(--text-muted);
+}
+
+/* The name of a group can be longer than a narrow window. */
+.chosen > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .state {
   display: grid;
   gap: 2px;
   justify-items: end;
+}
+
+.row[data-short] {
+  row-gap: 0;
+  padding: var(--s1) 0;
+}
+
+.row[data-short] .state {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+/* The space that is not there between the lines. */
+.row[data-short] .more > * {
+  margin: var(--s1) 0;
 }
 
 .muted {
@@ -127,6 +159,27 @@
 
 .settings dd {
   overflow-wrap: anywhere;
+}
+
+@media (min-width: 720px) {
+  .row[data-short] .what {
+    display: flex;
+    align-items: center;
+    gap: var(--s3);
+  }
+
+  .row[data-short] h2 {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .row[data-short] .where {
+    flex: 1 1 40%;
+  }
+
+  .row[data-short] .state {
+    justify-content: flex-end;
+  }
 }
 
 @media (max-width: 719px) {

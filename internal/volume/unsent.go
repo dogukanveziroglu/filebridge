@@ -419,6 +419,21 @@ func (u *Unsent) ConnectionMayGo(ctx context.Context, label, connection string) 
 	return u.mayGo(ctx, label, func(c changes.Change) bool { return c.At.Connection == connection })
 }
 
+// Count returns how many files a connection has that can still get to its server, also those that were deleted before that: people can put
+// them back.
+func (u *Unsent) Count(ctx context.Context, connection string) (n int, err error) {
+	err = u.service.cfg.DB.Read(ctx, func(tx *sql.Tx) error {
+		all, err := changes.All(tx)
+		for _, c := range all {
+			if c.At.Connection == connection && isForPeople(c) && c.State != wire.ChangeKept {
+				n++
+			}
+		}
+		return err
+	})
+	return n, err
+}
+
 // forgetKept is for the end of a volume or of a connection. It deletes the files that stay on this computer in that place, and that no volume
 // shows any more. If a program still writes to one, that stays in the list, where people can give it up.
 func (u *Unsent) forgetKept(from wire.Location) {

@@ -76,7 +76,7 @@ func (quiet) InTrash(context.Context, string) (int, error)       { return 0, nil
 func (quiet) ForgetTrash(context.Context, string) error          { return nil }
 
 func (d *disk) core() (*realCore, *transfers, *asked) {
-	c := &realCore{Service: connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), runtime: d.runtime, files: d.files, objects: transfer.New(d.runtime)}
+	c := &realCore{Service: connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), runtime: d.runtime, files: d.files, objects: transfer.New(d.runtime), uses: d.uses}
 	a := &asked{during: func() {}}
 	return c, &transfers{core: c, behind: a}, a
 }
@@ -409,6 +409,7 @@ func TestNewFolder(t *testing.T) {
 	d := newDisk(t)
 	d.files.files = transfer.New(d.runtime)
 	c, _, _ := d.core()
+	c.queue = d.idleQueue(t)
 	if err := errors.Join(
 		d.connections.Add(store.Connection{ID: "c_objects", Type: "memory"}),
 		os.WriteFile(filepath.Join(d.folder, "docs", "ü"), nil, 0o600), // one character
@@ -509,6 +510,7 @@ func (s *vagueServer) MakeFolder(_ context.Context, at wire.Location) error {
 func TestNewFolderAtAVagueServer(t *testing.T) {
 	d := newDisk(t)
 	c, _, _ := d.core()
+	c.queue = d.idleQueue(t)
 	unclear, missing := wire.Errorf(wire.CodeRemoteError, "cannot tell"), wire.Errorf(wire.CodePathNotFound, "it does not exist")
 	photos := wire.Listing{Entries: []wire.Entry{{Name: "Photos", Path: "Photos", Kind: wire.Folder}}}
 	for name, test := range map[string]struct {
@@ -540,4 +542,12 @@ func TestNewFolderAtAVagueServer(t *testing.T) {
 	if entry, err := c.NewFolder(t.Context(), "c_home", wire.NewFolder{Path: "photos", Parents: true}); err != nil || entry.Path != "Photos" {
 		t.Errorf("a folder that exists: %+v, %v", entry, err)
 	}
+}
+
+// newSecret is a change of options with a secret, from somebody who has just looked at the connection.
+func newSecret(of interface {
+	Get(id string) (wire.Connection, error)
+}, id string, options map[string]string) wire.ConnectionChange {
+	c, _ := of.Get(id)
+	return wire.ConnectionChange{Options: options, Where: c.Where}
 }

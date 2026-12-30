@@ -316,44 +316,40 @@ func TestSignInAgainWithNewValues(t *testing.T) {
 
 // The command says what it needs, so nobody has to begin again with another one.
 func TestChangeWithASignIn(t *testing.T) {
-	for name, refusal := range map[string]*wire.Error{
-		"setup":     wire.Errorf(wire.CodeSetupRequired, "this needs a sign-in"),
-		"client ID": wire.Errorf(wire.CodeOptionDenied, "only the user name and secrets can be changed").WithField("client_id"),
-	} {
-		f := startFake(t)
-		f.typ, f.fields = "onedrive", []wire.Field{{Name: "client_id", Class: "plain"}, {Name: "client_secret", Class: "secret"}}
-		f.noChange = refusal
-		f.steps = []wire.Draft{secretQuestion("config_2fa"), signInStep(), done}
-		r := f.run(t, "hunter2\n123456\n"+lastAddress+"\n", "connections", "change", "c_1", "-o", "client_id=ID", "--secret", "client_secret", "--secret", "config_2fa")
-		f.wantDraft(t, r, exitOK, "123456", lastAddress)
-		if n := f.begun; n.Connection != "c_1" || !maps.Equal(n.Options, map[string]string{"client_id": "ID", "client_secret": "hunter2"}) {
-			t.Errorf("%s: sent %+v", name, *n)
-		}
-		contains(t, name, r.errOut+r.out, "This needs a new sign-in.", "Changed c_1 (NAS).", "!hunter2")
-
-		// The service would refuse a secret without its ID, but only at the end.
-		for _, options := range [][]string{nil, {"-o", "client_id="}} {
-			f.begun = nil
-			r = f.run(t, "hunter2\n", append([]string{"connections", "change", "c_1", "--secret", "client_secret"}, options...)...)
-			if r.code != exitUsage || f.begun != nil {
-				t.Errorf("%s, a secret without its ID and %q: %+v", name, options, r)
-			}
-			contains(t, name, r.errOut, "add the one that belongs to the secret: -o client_id=ID")
-		}
-	}
-
 	f := startFake(t)
-	// Azure has a client ID too, and no page to sign in.
-	for option, typ := range map[string]string{"host": "sftp", "client_id": "azureblob"} {
-		f.typ, f.noChange = typ, wire.Errorf(wire.CodeOptionDenied, "only the user name and secrets can be changed").WithField(option)
-		r := f.run(t, "", "connections", "change", "c_1", "-o", option+"=other")
-		if r.code != exitError || f.begun != nil {
-			t.Errorf("another %s: %+v", option, r)
-		}
-		contains(t, option, r.errOut, "(option_denied)", "!new sign-in")
+	f.typ, f.fields = "onedrive", []wire.Field{{Name: "client_id", Class: "plain"}, {Name: "client_secret", Class: "secret"}}
+	f.noChange = wire.Errorf(wire.CodeSetupRequired, "this needs a sign-in")
+	f.steps = []wire.Draft{secretQuestion("config_2fa"), signInStep(), done}
+	r := f.run(t, "hunter2\n123456\n"+lastAddress+"\n", "connections", "change", "c_1", "-o", "client_id=ID", "--secret", "client_secret", "--secret", "config_2fa", "--same-files")
+	f.wantDraft(t, r, exitOK, "123456", lastAddress)
+	if n := f.begun; n.Connection != "c_1" || !maps.Equal(n.Options, map[string]string{"client_id": "ID", "client_secret": "hunter2"}) || !n.SameFiles {
+		t.Errorf("sent %+v", *n)
 	}
-	f.typ, f.noChange = "", nil
-	r := f.run(t, "x\n", "connections", "change", "c_1", "--secret", "pass", "--answer", "config_a=1", "--secret", "config_2fa")
+	contains(t, "change", r.errOut+r.out, "This needs a new sign-in.", "Changed c_1 (NAS).", "!hunter2")
+
+	// The service would refuse a secret without its ID, but only at the end.
+	for _, options := range [][]string{nil, {"-o", "client_id="}} {
+		f.begun = nil
+		r = f.run(t, "hunter2\n", append([]string{"connections", "change", "c_1", "--secret", "client_secret"}, options...)...)
+		if r.code != exitUsage || f.begun != nil {
+			t.Errorf("a secret without its ID and %q: %+v", options, r)
+		}
+		contains(t, "without the ID", r.errOut, "add the one that belongs to the secret: -o client_id=ID")
+	}
+
+	// The label is saved after the sign-in. If that fails, nobody has to sign in once more.
+	f = startFake(t)
+	f.typ, f.fields = "onedrive", []wire.Field{{Name: "client_id", Class: "plain"}, {Name: "client_secret", Class: "secret"}}
+	f.noChange, f.noDetails = wire.Errorf(wire.CodeSetupRequired, "this needs a sign-in"), wire.Errorf(wire.CodeStoreSaveFailed, "the disk is full")
+	f.steps = []wire.Draft{signInStep(), done}
+	r = f.run(t, "hunter2\n"+lastAddress+"\n", "connections", "change", "c_1", "-o", "client_id=ID", "--secret", "client_secret", "--label", "Work")
+	if r.code == exitOK || f.begun == nil {
+		t.Errorf("without the label: %+v", r)
+	}
+	contains(t, "only the sign-in", r.errOut, "The new sign-in is saved, and the rest is not.", "the disk is full")
+
+	f = startFake(t)
+	r = f.run(t, "x\n", "connections", "change", "c_1", "--secret", "pass", "--answer", "config_a=1", "--secret", "config_2fa")
 	if r.code != exitOK {
 		t.Errorf("got %+v", r)
 	}

@@ -79,7 +79,7 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		return nil, errNested
 	}
 	isTop := isFirst && isOurs
-	access := r.config.newAccess(remote)
+	access := r.config.newAccess(remote, options, m)
 	access.provider = provider
 	o.addAccess(access)
 	if provider == "local" {
@@ -89,6 +89,9 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		}
 	}
 	managed, err := r.check(ctx, o, provider, options, m)
+	if err == nil {
+		err = access.fits()
+	}
 	if err == nil && provider == onlyAWay {
 		_, _, err = r.signInOver(ctx, o, remote)
 	}
@@ -100,8 +103,9 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	if isTop && options.Get("encoding") != nil {
 		root, managed = o.setNames(provider, root, managedMapper{m, managed, access})
 	}
+	seen := managedMapper{m, managed, access} // what the backend gets, also if the user changes the connection at this moment
 	if provider == "protondrive" {
-		account, _ := m.Get("username")
+		account, _ := seen.Get("username")
 		protonAccount.mu.Lock()
 		defer protonAccount.mu.Unlock()
 		if open := protonAccount.name; open != "" && !strings.EqualFold(open, account) {
@@ -120,7 +124,7 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		// Union and combine open their members in new goroutines, where a fatal error would
 		// end the process. A job of its own for each backend turns it into an error.
 		err = runNestedJob(ctx, func(ctx context.Context) (err error) {
-			explicit, _ := m.Get("explicit_tls")
+			explicit, _ := seen.Get("explicit_tls")
 			if on, _ := strconv.ParseBool(explicit); on && provider == "ftp" {
 				// When rclone tries to connect once more, it encrypts from the first byte, which such a server does not understand.
 				// And nobody would learn why the first try has failed.
@@ -144,13 +148,13 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	}
 	certificate := ""
 	if provider == "sftp" {
-		certificate = usedCertificate(managedMapper{m, managed, access})
+		certificate = usedCertificate(seen)
 	}
 	shows, err := r.signInWith(certificate, managed, open)
 	if shows && err == nil {
 		o.showCertificate()
 	}
-	if token, _ := m.Get("auth_token"); provider == "seafile" && token != "" && errors.Is(err, fs.ErrorPermissionDenied) {
+	if token, _ := seen.Get("auth_token"); provider == "seafile" && token != "" && errors.Is(err, fs.ErrorPermissionDenied) {
 		// rclone makes the same error of 401 and 403. These are the first requests with a token that can be old. A password has been
 		// taken before them, so there it has to be the library or the folder that is forbidden.
 		return nil, signInEnded(err, "", withPassword, []*opening{o})

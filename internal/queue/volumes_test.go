@@ -235,6 +235,30 @@ func TestConflictAfterAMove(t *testing.T) {
 	})
 }
 
+// What a server has said of its names counts until somebody changes the connection, also for programs.
+func TestNamesAfterAChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := withPrograms(t)
+		wantIgnores := func(what string, want bool) {
+			t.Helper()
+			if got, err := p.steps.IgnoresCase(t.Context(), at(there, "")); err != nil || got != want {
+				t.Errorf("%s: got %v, %v", what, got, err)
+			}
+		}
+		set := func(ignores bool) { p.files.set(func() { p.files.servers[there].names.IgnoreCase = ignores }) }
+		set(true)
+		wantIgnores("at first", true)
+		set(false)
+		wantIgnores("without a change of the connection", true)
+		p.Changed(there)
+		wantIgnores("after it", false)
+		p.Changed(there)
+		p.files.lateNames = func() { p.files.lateNames = nil; set(true); p.Changed(there) }
+		wantIgnores("with a change before the answer", true)
+		wantIgnores("and later", true)
+	})
+}
+
 // A thousand files at once are sent four at a time, and a rename does not wait for all of them.
 func TestManySaves(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

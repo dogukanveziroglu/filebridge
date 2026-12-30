@@ -628,8 +628,7 @@ func (w *writable) overlaid(folder Node, l *lines) []Named {
 // Now implements Writable.
 func (w *writable) Now(file Node) Node {
 	c, at := w.writes, w.place(file.Path)
-	_ = c.loads(context.Background(), folderOf(at)) // which memory does not have any more after a rename of the folder
-	c.mu.Lock()
+	_ = c.lockWith(context.Background(), folderOf(at)) // memory has forgotten what we have sent into a folder that has another name
 	defer c.mu.Unlock()
 	if e := c.files[file.File]; e != nil && e.isShown() {
 		return w.nodeOfEdit(e, file.Path)

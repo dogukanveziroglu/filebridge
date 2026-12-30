@@ -45,8 +45,8 @@ func TestImportRoutes(t *testing.T) {
 		Entries: []wire.ImportEntry{{Key: "nas", Notes: []wire.ImportNote{{Code: "x", Message: "it said " + password}}}, {Key: "b"}},
 	}
 	const preview = `{"id":"i_1","source":"ssh","path":"","expires_at":"0001-01-01T00:00:00Z","agent":false,"warnings":["line 3 has [redacted]"],"entries":[` +
-		`{"key":"nas","label":"","type":"","root":"","options":{},"state":"","suggested":false,"needs":[],"same_as":"","leads_to":[],"way":"","server_key":null,"notes":[{"code":"x","field":"","message":"it said [redacted]"}]},` +
-		`{"key":"b","label":"","type":"","root":"","options":{},"state":"","suggested":false,"needs":[],"same_as":"","leads_to":[],"way":"","server_key":null,"notes":[]}]}`
+		`{"key":"nas","label":"","type":"","root":"","options":{},"note":"","state":"","suggested":false,"needs":[],"same_as":"","leads_to":[],"way":"","server_key":null,"notes":[{"code":"x","field":"","message":"it said [redacted]"}]},` +
+		`{"key":"b","label":"","type":"","root":"","options":{},"note":"","state":"","suggested":false,"needs":[],"same_as":"","leads_to":[],"way":"","server_key":null,"notes":[]}]}`
 	for _, test := range []struct {
 		method, path, body string
 		status             int

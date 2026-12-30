@@ -41,8 +41,10 @@ type Setup struct {
 	saved map[string]string
 	// given are the saved options that the new sign-in gives anew. The draft begins without them.
 	given []string
-	ctx   context.Context // ends with Close
-	stop  context.CancelFunc
+	// entered are the new values of a connection that signs in again. An empty one takes an option away.
+	entered map[string]string
+	ctx     context.Context // ends with Close
+	stop    context.CancelFunc
 
 	asked *fs.ConfigOut // the last question, or nil
 	// signInState is the state of rclone from which the last sign-in began, until it is done.
@@ -92,8 +94,15 @@ func (r *Runtime) SetupAgain(ctx context.Context, c store.Connection, typed map[
 	}
 	s := r.newSetup(provider)
 	s.saved, s.given = c.Options, givenBySignIn(c)
-	if id := entered[config.ConfigClientID]; id != "" && id != c.Options[config.ConfigClientID] {
-		s.given = append(s.given, config.ConfigClientSecret) // it belongs to the old id, and the new one may have none
+	if id, isTyped := entered[config.ConfigClientID]; isTyped && id != c.Options[config.ConfigClientID] {
+		s.given = append(s.given, config.ConfigClientSecret) // it belongs to the old id, and the new one, or that of rclone, has another or none
+	}
+	if signIn, _ := policy.SignInOf(c.Type); !signIn.Browser && r.leadsElsewhere(provider, entered) {
+		for name := range c.Options {
+			if policy.WrittenBack(c.Type, name) == policy.Passing {
+				s.given = append(s.given, name) // the session of the old account, with which some would just go on
+			}
+		}
 	}
 	r.config.SetValue(s.section, "type", c.Type)
 	for name, value := range c.Options {
@@ -102,13 +111,29 @@ func (r *Runtime) SetupAgain(ctx context.Context, c store.Connection, typed map[
 		}
 	}
 	for name, value := range entered {
-		r.config.SetValue(s.section, name, value)
+		if value != "" {
+			r.config.SetValue(s.section, name, value)
+			continue
+		}
+		r.config.DeleteKey(s.section, name) // or rclone would read it in place of the default
+		s.given = append(s.given, name)
 	}
+	s.entered = entered
 	if err := s.check(ctx); err != nil {
 		s.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// leadsElsewhere reports whether new options name another server or another user.
+func (r *Runtime) leadsElsewhere(provider *fs.RegInfo, entered map[string]string) bool {
+	for name := range entered {
+		if o := provider.Options.Get(name); o != nil && policy.InPlace(policy.Classify(describe(provider.Name, *o)), provider.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // givenBySignIn returns the options of a connection that come from the last sign-in and end with it.
@@ -295,7 +320,7 @@ func (s *Setup) Result() (map[string]string, error) {
 		return options, nil
 	}
 	delete(options, "type")
-	if s.provider.Name == "drive" { // which sets it anew for some permissions, and prefers it to a shared drive
+	if _, isNew := s.entered["root_folder_id"]; s.provider.Name == "drive" && !isNew { // which sets it anew for some permissions, and prefers it to a shared drive
 		delete(options, "root_folder_id")
 	}
 	// Some services give the same token again. It is new all the same.

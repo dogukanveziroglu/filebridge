@@ -181,6 +181,17 @@ func TestCheckTransport(t *testing.T) {
 	}
 }
 
+func TestHasUser(t *testing.T) {
+	for address, want := range map[string]bool{
+		"https://me@nas.example/dav": true, "https://me:pw@nas.example": true, "me@nas.example": true, "me@proxy.example:1080": true, "https://@nas.example": true,
+		"https://nas.example/me@home": false, "nas.example:1080": false, "https://nas.example?a=b@c": false, "": false,
+	} {
+		if HasUser(address) != want {
+			t.Errorf("%q: want %v", address, want)
+		}
+	}
+}
+
 func TestSplitURL(t *testing.T) {
 	tests := []struct{ value, clean, password string }{
 		{"", "", ""},

@@ -162,7 +162,7 @@ function SignInLinks({ transfer, connections }: { transfer: Transfer; connection
           </a>
         )
       })}
-      {(again.length === 0 || again.length < others.length || again.some(hasPassword)) && <a {...linkTo('connections', {})}>Open Connections</a>}
+      {(again.length === 0 || again.length < others.length || again.some(hasPassword)) && <a {...linkTo('connections', { at: others[0]?.id })}>Open Connections</a>}
     </p>
   )
 }

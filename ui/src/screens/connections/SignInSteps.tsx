@@ -34,6 +34,8 @@ interface SignInStepsProps {
   onCancel: () => void
   /** Goes to the list of the connections, where `onCancel` does not. */
   onList?: (() => void) | undefined
+  /** The draft is forgotten, and this is the connection that it has saved before. It comes in place of `onSaved`, and the page stays. */
+  onFound?: ((id: string) => void) | undefined
   /** The connection is saved. `note` is what the service has said at the end, or "". */
   onSaved: (id: string, note: string) => void
 }
@@ -46,7 +48,7 @@ export function SignInSteps(props: SignInStepsProps) {
 
 const nothing = {}
 
-function DraftSteps({ first, name, answers = nothing, onAgain, onBack, onClient, onPassword, onCancel, onList = onCancel, onSaved }: SignInStepsProps) {
+function DraftSteps({ first, name, answers = nothing, onAgain, onBack, onClient, onPassword, onCancel, onList = onCancel, onFound, onSaved }: SignInStepsProps) {
   const engine = useEngine()
   /** The connections that were there before this one, if somebody knows them. */
   const [before] = useState(() => engine.getState().connections.data)
@@ -69,7 +71,7 @@ function DraftSteps({ first, name, answers = nothing, onAgain, onBack, onClient,
       <Button onClick={onCancel}>Cancel</Button>
     </div>
   )
-  if (gone) return <Gone draft={shown} before={before} onAgain={onAgain} onBack={onBack} onLeave={onList} />
+  if (gone) return <Gone draft={shown} before={before} onAgain={onAgain} onBack={onBack} onLeave={onList} onFound={onFound} />
   if (state === 'question' && question) {
     return <QuestionStep key={step} type={shown.type} question={question} note={note} steps={steps} buttons={buttons} />
   }
@@ -428,12 +430,12 @@ function failedTitle(error: EngineError, name: string): string {
   if (error.code === 'remote_auth_failed') return `${name} did not let you in`
   // Also if the service has answered that it is too busy.
   if (error.code === 'remote_unreachable') return `${name} cannot sign you in right now`
-  // The normal title is about a connection or a file that is in use.
-  if (error.code === 'in_use') return 'The sign-in cannot begin'
+  // The normal title is about a connection or a file that is in use, and here too if the sign-in has ended and cannot be saved.
+  if (error.code === 'in_use' && !error.details?.same_files) return 'The sign-in cannot begin'
   return errorTitle(error)
 }
 
-const unchanged = (isNew: boolean) => (isNew ? 'Nothing was saved.' : 'The connection is as it was before.')
+const unchanged = (isNew: boolean) => (isNew ? 'Nothing was saved.' : 'The sign-in is as it was before.')
 
 /** The engine has forgotten the draft. It can have saved the connection before that, so this only says what is known. */
 function Gone({
@@ -442,6 +444,7 @@ function Gone({
   onAgain,
   onBack,
   onLeave,
+  onFound,
 }: {
   /** As it was last seen. */
   draft: Draft
@@ -450,6 +453,7 @@ function Gone({
   onAgain: (() => Promise<void>) | undefined
   onBack: (() => void) | undefined
   onLeave: () => void
+  onFound: ((id: string) => void) | undefined
 }) {
   const engine = useEngine()
   const box = useRef<HTMLDivElement>(null)
@@ -459,6 +463,15 @@ function Gone({
   const isRead = now !== null || unread !== null
   useEffect(() => engine.refresh(), [engine])
   useFirstFocus(box, isRead ? 'notice' : '')
+  // A label is not unique, so only a connection that has come since then can be this one.
+  const saved = before && now?.find((each) => each.type === type && each.label === label && !before.some(({ id }) => id === each.id))?.id
+  const told = useRef(false) // an effect begins again with each visit to this screen
+  const found = useEffectEvent((id: string) => onFound?.(id))
+  useEffect(() => {
+    if (!saved || told.current) return
+    told.current = true
+    found(saved)
+  }, [saved])
   const again = async () => {
     if (busy || !onAgain) return
     setBusy(true)
@@ -471,12 +484,10 @@ function Gone({
     }
   }
   if (!isRead) return <Loading>Reading the connections…</Loading>
-  // A label is not unique, so only a connection that has come since then can be this one.
-  const isSaved = before && now?.some((each) => each.type === type && each.label === label && !before.some(({ id }) => id === each.id))
   return (
     <div ref={box} className={styles['steps']}>
       <Notice first title="This sign-in is over">
-        {isSaved ? (
+        {saved ? (
           <p>“{visibleText(label)}” is saved. You find it in the list of your connections.</p>
         ) : (
           <>
@@ -492,12 +503,12 @@ function Gone({
       {error && <Trouble error={error} />}
       <div className={styles['buttons']}>
         <Button onClick={onLeave}>All connections</Button>
-        {!isSaved && onAgain && (
+        {!saved && onAgain && (
           <Button icon="refresh" busy={busy} onClick={() => void again()}>
             Start again
           </Button>
         )}
-        {!isSaved && onBack && <Button onClick={onBack}>Back to the settings</Button>}
+        {!saved && onBack && <Button onClick={onBack}>Back to the settings</Button>}
       </div>
     </div>
   )

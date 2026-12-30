@@ -16,6 +16,7 @@ import { formatBytes, formatTime, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { FolderChoice } from '../connections/FolderChoice'
 import { someOf } from '../connections/importWords'
+import { useMoves } from '../files/moved'
 import { fieldText, outsideText, pathIn } from '../files/place'
 import { baseName, connectionName, parentOf, placeName } from '../transfers/words'
 import { explain } from './words'
@@ -27,7 +28,7 @@ function useChoice(connection: Connection, start: string) {
   const textOf = (path: string) => (isHere ? fieldText(path, root) : path)
   const [{ path, text }, setChosen] = useState({ path: start, text: textOf(start) })
   const [problem, setProblem] = useState<string>()
-  const view = useFolder(id, path)
+  const view = useFolder(id, path, useMoves(id))
   const field = useRef<HTMLInputElement>(null)
   const refuse = (why: string) => {
     setProblem(why)
@@ -189,7 +190,7 @@ function useAction(refuse: (why: string) => void) {
 export function FolderQuestion({ change: { id, connection, path }, connections, onClose }: Props) {
   const place = placeName({ connection, path: parentOf(path) }, connections)
   const engine = useEngine()
-  const { folder, loading, error, reload } = useFolder(connection, parentOf(path))
+  const { folder, loading, error, reload } = useFolder(connection, parentOf(path), useMoves(connection))
   const names = folder?.entries.map((entry) => entry.name).filter((name) => !isTrash(name)) ?? []
   return (
     <ConfirmDialog

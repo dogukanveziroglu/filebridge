@@ -44,7 +44,7 @@ func TestSignInInTwoWindows(t *testing.T) {
 
 	id := end(begin(wire.NewDraft{Label: "Work", Type: "dropbox", Options: map[string]string{"client_id": "first"}}))
 	first := begin(wire.NewDraft{Connection: id})
-	second := begin(wire.NewDraft{Connection: id, Options: map[string]string{"client_id": "second", "client_secret": "a secret"}})
+	second := begin(wire.NewDraft{Connection: id, Options: map[string]string{"client_id": "second", "client_secret": "a secret"}, Where: e.connection(id).Where})
 	end(second)
 	if client, hasSecret := uses(id); client != "second" || !hasSecret {
 		t.Errorf("after the second one: %s, with a secret: %t", client, hasSecret)

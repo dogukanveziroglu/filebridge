@@ -14,23 +14,30 @@ import { useChanges, useConnections, useEngine, useEngineState, useTransfers, us
 import { asksTheSame, dependentsOf, type Ways, waysOf } from '../../engine/jump'
 import { lacksSignIn } from '../../engine/signin'
 import { canErase } from '../../engine/trash'
-import type { Connection, Transfer } from '../../engine/types'
-import { plural } from '../../lib/format'
-import { visibleText } from '../../lib/text'
+import type { Connection, ConnectionCopy, Transfer } from '../../engine/types'
+import { formatCount, plural } from '../../lib/format'
+import { sentence, visibleText } from '../../lib/text'
+import { placeText, startOf } from '../files/place'
 import { isUnsent } from '../unsent/words'
+import type { Filled, Given } from './change'
 import { challengeIn, type Checked, inTurn, reachedOf, useChecks } from './checks'
 import { ConnectionForm } from './ConnectionForm'
 import { ConnectionRow } from './ConnectionRow'
+import { DetailsPage } from './DetailsPage'
+import { DuplicateDialog } from './DuplicateDialog'
 import { Imported, NoServers } from './Imported'
 import { ImportPage } from './Import'
 import { someOf } from './importWords'
 import styles from './index.module.css'
+import { noFilter } from './order'
 import { ProviderChooser } from './ProviderChooser'
 import { useRead } from './read'
 import { SignInAgain } from './SignInAgain'
 import { SignInDialog } from './SignInDialog'
 import { providerName, shortName } from './texts'
+import { Toolbar } from './Toolbar'
 import { type DraftKeeper, useDraftKeeper } from './useDraftKeeper'
+import { type List, useList } from './useList'
 import { VolumeDialog } from './VolumeDialog'
 import { GoesToo, useReading, Volumes } from './Volumes'
 import { isOnlyHere, volumesOf } from './volumeWords'
@@ -43,8 +50,10 @@ const atOnce = 4
  * form, and "&replace=" names the connection that never worked and is entered again. "?sign_in=" has the id of a
  * connection that signs in again, "&client=new" with another client id, and "&from=files" for who has come from there and
  * goes back afterwards. Both can have "&draft=", the id of a sign-in that is on its way. "?password=" has the id of a
- * connection that gets a new password, in a dialog above the list. "?import=" is the choice of the settings of another
- * program, and "?import=ID" what can be taken over from them.
+ * connection that gets a new password, in a dialog above the list, and "?change=" that of one whose name, notes and
+ * folders are changed. "?at=" has the id of one that the list has to show, whatever is typed in its search.
+ * "?import=" is the choice of the settings of another program, and "?import=ID" what can be taken
+ * over from them.
  */
 export function ConnectionsScreen() {
   const engine = useEngine()
@@ -54,6 +63,7 @@ export function ConnectionsScreen() {
   const signingIn = query.get('sign_in')
   const importing = query.get('import')
   const entering = query.get('password')
+  const changing = query.get('change')
   const { data } = useConnections()
   const [providers, readProviders] = useRead((client, signal) => client.providers(signal))
   const checks = useChecks()
@@ -64,10 +74,13 @@ export function ConnectionsScreen() {
   const due = useRef(new Set<string>())
   const drafts = useDraftKeeper(query)
   // What was entered for a draft before the page of the sign-in has opened.
-  const [typed, setTyped] = useState<{ draft: string; options: Record<string, string> } | null>(null)
+  const [typed, setTyped] = useState<{ draft: string; given: Given } | null>(null)
+  // What was typed for a connection that stays as it is, for the form of a new one beside it.
+  const [filled, setFilled] = useState<{ type: string; form: Filled } | null>(null)
   // The connections that were added on this page and have not worked since.
   const [unproven, setUnproven] = useState<ReadonlySet<string>>(new Set())
-  const [arrived, setArrived] = useState<string | null>(null)
+  const [left, setArrived] = useState<string | null>(null)
+  const arrived = query.get('at') ?? left
   const [asking, setAsking] = useState<string | null>(null)
   const [imported, setImported] = useState<{ ids: ReadonlySet<string>; seen: boolean } | null>(null)
   // A way to new connections was left without one, so the focus goes back to its button.
@@ -75,6 +88,7 @@ export function ConnectionsScreen() {
   const ways = useMemo(() => waysOf(data ?? []), [data])
   const nameOf = useCallback((of: string) => providerName(of, providers.data), [providers.data])
   const previewIsOver = useEndOfPreview(importing)
+  const list = useList(data, { nameOf, fresh: imported?.ids, arrived })
 
   const check = async (id: string, anew = false) => {
     due.current.delete(id)
@@ -109,11 +123,36 @@ export function ConnectionsScreen() {
   // From the list to another page. Where the focus goes afterwards is up to that way, and not to the one before.
   const leaveList = (to: Query) => {
     setReturned(null)
+    setFilled(null)
     navigate('connections', to)
   }
   const backToAdd = () => {
     setReturned('add')
     toList()
+  }
+
+  /** The connection has another password, user or server. */
+  const changed = (id: string) => {
+    // Those behind it have failed only because of it.
+    const isBehind = (result: Checked) => result.state === 'failed' && result.error.details?.connection === id
+    checkOthers(id, isBehind, few(() => checkAndAsk(id), true))
+  }
+  const asked = (id: string, draft: string, given: Given) => {
+    if (drafts.isHere()) {
+      setTyped({ draft, given })
+      setReturned(null)
+    } else tellLeft(`Not everything that is new for “${given.seen.label}” was saved`)
+    drafts.opened(draft, false, { sign_in: id })
+  }
+  const copied = ({ connection, notes }: ConnectionCopy) => {
+    for (const { message } of notes) toast({ text: `“${connection.label}”: ${sentence(message)}` })
+    if (!lacksSignIn(connection)) void checkAndAsk(connection.id)
+  }
+  const fill = (of: string, form: Filled) => {
+    if (!drafts.isHere()) return tellLeft(`“${form.draft.label}” was not saved`)
+    setReturned(null)
+    setFilled({ type: of, form })
+    reset('connections', { add: of }, { replace: false })
   }
 
   if (signingIn !== null) {
@@ -134,7 +173,7 @@ export function ConnectionsScreen() {
         id={signingIn}
         nameOf={(connection) => shortName(providerName(connection.type, providers.data))}
         drafts={drafts}
-        typed={typed?.draft === drafts.id ? typed?.options : undefined}
+        typed={typed?.draft === drafts.id ? typed?.given : undefined}
         refused={query.get('client') === 'new'}
         onSaved={(label) => {
           void checkAndAsk(signingIn)
@@ -152,6 +191,28 @@ export function ConnectionsScreen() {
     )
   }
 
+  if (changing !== null) {
+    const leave = (to = changing) => {
+      setArrived(to)
+      toList()
+    }
+    return (
+      <OneConnection id={changing} title={() => 'Change'}>
+        {(connection) => (
+          <DetailsPage
+            key={changing}
+            connection={connection}
+            onDone={leave}
+            onChanged={() => changed(changing)}
+            onAsked={(draft, given) => asked(changing, draft, given)}
+            onCopied={copied}
+            onFilled={(form) => fill(connection.type, form)}
+          />
+        )}
+      </OneConnection>
+    )
+  }
+
   if (importing !== null) {
     return (
       <ImportPage
@@ -160,6 +221,7 @@ export function ConnectionsScreen() {
         onImported={(connections) => {
           previewIsOver(importing)
           setImported({ ids: new Set(connections.map(({ id }) => id)), seen: false })
+          list.setFilter(noFilter)
           setUnproven((all) => new Set([...all, ...connections.map(({ id }) => id)]))
         }}
         onDone={toList}
@@ -174,6 +236,7 @@ export function ConnectionsScreen() {
   if (type === null) {
     return (
       <ConnectionList
+        list={list}
         nameOf={(connection) => nameOf(connection.type)}
         ways={ways}
         head={
@@ -197,28 +260,31 @@ export function ConnectionsScreen() {
         checks={checks.last}
         unproven={unproven}
         arrived={arrived}
-        onSeen={() => setArrived(null)}
+        onSeen={() => {
+          setArrived(null)
+          if (query.has('at')) toList()
+        }}
         asking={asking}
         onAsk={setAsking}
         onCheck={(id) => void check(id)}
+        onCopied={(made) => {
+          // Whoever has gone on keeps the focus, and what is typed in the search.
+          if (drafts.isHere()) {
+            setArrived(made.connection.id)
+            toList()
+          }
+          copied(made)
+        }}
+        onFilled={fill}
         onReview={(id) => void checkAndAsk(id)}
         entering={entering}
         onEntered={() => {
+          if (!drafts.isHere()) return
           setArrived(entering)
           toList()
         }}
-        onChanged={(id) => {
-          // Those behind it have failed only because of it.
-          const isBehind = (result: Checked) => result.state === 'failed' && result.error.details?.connection === id
-          checkOthers(id, isBehind, few(() => checkAndAsk(id), true))
-        }}
-        onAsked={(id, draft, options) => {
-          if (drafts.isHere()) {
-            setTyped({ draft, options })
-            setReturned(null)
-          }
-          drafts.opened(draft, false, { sign_in: id })
-        }}
+        onChanged={changed}
+        onAsked={asked}
         onAnswered={(id) => {
           setAsking(null)
           // The answer counts for the server. An import can bring many connections to one, and one can lead to many.
@@ -254,15 +320,20 @@ export function ConnectionsScreen() {
       // An address alone must not be enough to have a working connection deleted.
       replaces={data?.find((each) => each.id === replaced && unproven.has(each.id))}
       replaced={replaced}
+      filled={filled?.type === type ? filled.form : null}
       drafts={drafts}
       onCreated={(id) => {
         setUnproven((all) => new Set([...all, id]))
-        setArrived(id)
         void checkAndAsk(id)
       }}
       onAdded={(id) => setUnproven((all) => new Set([...all, id]))}
-      onDone={toList}
+      onDone={(id) => {
+        setFilled(null)
+        setArrived(id)
+        toList()
+      }}
       onCancel={() => {
+        setFilled(null)
         if (data?.some(({ id }) => id === replaced)) setArrived(replaced)
         else setReturned('add')
         toList()
@@ -271,12 +342,21 @@ export function ConnectionsScreen() {
   )
 }
 
-/** Shows the beginning of a connection. The other pane stays where it was, or shows this computer. */
-function openInFiles({ id, built_in: builtIn, home = '' }: Connection) {
-  navigate('files', { [builtIn ? 'left' : 'right']: `${id}:${home}` })
+/**
+ * Shows the beginning of a connection. The other pane has its folder for downloads then, or stays where it was, or shows
+ * this computer.
+ */
+function openInFiles(connection: Connection, local: Connection | undefined) {
+  const place = placeText(startOf(connection))
+  if (connection.built_in) return navigate('files', { left: place })
+  const downloads = local && connection.download_to && placeText({ connection: local.id, path: connection.download_to.slice(1) })
+  navigate('files', { ...(downloads && { left: downloads, side: 'right' }), right: place })
 }
 
 const toList = () => reset('connections')
+
+/** Nobody has seen the question of the service, and without an answer it takes nothing. */
+const tellLeft = (what: string) => toast({ text: `${what}: the service asks something first, and you have left the page.`, tone: 'danger' })
 
 /** A new sign-in for a connection that has one already. */
 function SignInPage({
@@ -293,7 +373,7 @@ function SignInPage({
   id: string
   nameOf: (connection: Connection) => string
   drafts: DraftKeeper
-  typed: Record<string, string> | undefined
+  typed: Given | undefined
   /** The service does not take its client id any more. */
   refused: boolean
   onSaved: (label: string) => void
@@ -301,12 +381,9 @@ function SignInPage({
   onCancel: () => void
   onList: () => void
 }) {
-  const { data, error } = useConnections()
-  const engine = useEngine()
-  const connection = data?.find((each) => each.id === id)
-  if (connection) {
-    return (
-      <Screen title={`${lacksSignIn(connection) ? 'Sign in' : 'Sign in again'}: ${visibleText(connection.label)}`}>
+  return (
+    <OneConnection id={id} title={(connection) => (connection && lacksSignIn(connection) ? 'Sign in' : 'Sign in again')}>
+      {(connection) => (
         <SignInAgain
           connection={connection}
           name={visibleText(nameOf(connection))}
@@ -318,11 +395,28 @@ function SignInPage({
           onCancel={onCancel}
           onList={onList}
         />
-      </Screen>
-    )
-  }
+      )}
+    </OneConnection>
+  )
+}
+
+/** A page about one connection, or what there is to say if that is not in the list. This computer has no such page. */
+function OneConnection({
+  id,
+  title,
+  children,
+}: {
+  id: string
+  /** What the user does here. It does not know yet whether there is such a connection. */
+  title: (connection: Connection | undefined) => string
+  children: (connection: Connection) => ReactNode
+}) {
+  const { data, error } = useConnections()
+  const engine = useEngine()
+  const connection = data?.find((each) => each.id === id && !each.built_in)
+  if (connection) return <Screen title={`${title(connection)}: ${visibleText(connection.label)}`}>{children(connection)}</Screen>
   return (
-    <Screen title="Sign in again" actions={<Button onClick={toList}>All connections</Button>}>
+    <Screen title={title(undefined)} actions={<Button onClick={toList}>All connections</Button>}>
       {data ? (
         <EmptyState icon="server" title="This connection does not exist any more" />
       ) : error ? (
@@ -357,6 +451,7 @@ function FormPage({
   name,
   replaces,
   replaced,
+  filled,
   drafts,
   onCreated,
   onAdded,
@@ -367,10 +462,11 @@ function FormPage({
   name: string
   replaces: Connection | undefined
   replaced: string | null
+  filled: Filled | null
   drafts: DraftKeeper
   onCreated: (id: string) => void
   onAdded: (id: string) => void
-  onDone: () => void
+  onDone: (id: string) => void
   onCancel: () => void
 }) {
   const [{ data: form, error }, retry] = useRead((client, signal) => client.provider(type, signal))
@@ -385,6 +481,7 @@ function FormPage({
           name={visibleText(name)}
           replaces={replaces}
           replaced={replaced}
+          filled={filled}
           drafts={drafts}
           onCreated={onCreated}
           onAdded={onAdded}
@@ -401,6 +498,7 @@ function FormPage({
 }
 
 function ConnectionList({
+  list,
   nameOf,
   ways,
   head,
@@ -414,6 +512,8 @@ function ConnectionList({
   asking,
   onAsk,
   onCheck,
+  onCopied,
+  onFilled,
   onReview,
   entering,
   onEntered,
@@ -421,6 +521,7 @@ function ConnectionList({
   onAsked,
   onAnswered,
 }: {
+  list: List
   nameOf: (connection: Connection) => string
   ways: ReadonlyMap<string, Ways>
   /** What stands above the list. */
@@ -438,6 +539,10 @@ function ConnectionList({
   asking: string | null
   onAsk: (id: string | null) => void
   onCheck: (id: string) => void
+  /** There is a second one like one of these. It closes the dialog that the address has opened. */
+  onCopied: (made: ConnectionCopy) => void
+  /** The second one needs the form of its kind, which has what was typed. */
+  onFilled: (type: string, form: Filled) => void
   /** Checks a connection, and asks about the key of its server if that is new. */
   onReview: (id: string) => void
   /** The connection that gets a new password, because the user has come here for that. */
@@ -447,7 +552,7 @@ function ConnectionList({
   /** It has a new password. */
   onChanged: (id: string) => void
   /** The provider has a question about the new password. */
-  onAsked: (id: string, draft: string, options: Record<string, string>) => void
+  onAsked: (id: string, draft: string, given: Given) => void
   onAnswered: (id: string) => void
 }) {
   const engine = useEngine()
@@ -455,7 +560,9 @@ function ConnectionList({
   const volumes = useVolumes()
   const gone = useEngineState((state) => state.gone)
   const alone = (volumes.data ?? []).filter(({ connection }) => gone.has(connection))
+  const rows = useRef<HTMLUListElement>(null)
   const [deleting, setDeleting] = useState<Connection | null>(null)
+  const [copying, setCopying] = useState<Connection | null>(null)
   const [mounting, setMounting] = useState<Connection | null>(null)
   const [chosen, setChanging] = useState<Connection | null>(null)
   const changing = chosen ?? data?.find((each) => each.id === entering && !each.built_in)
@@ -464,8 +571,16 @@ function ConnectionList({
     if (entering !== null) onEntered()
   }
 
+  // Nobody tells this page that a connection was used, so it asks whenever the user comes to the list.
+  const { order } = list
+  useEffect(() => {
+    if (order === 'used' && !engine.getState().connections.error) engine.refresh()
+  }, [order, engine])
+
   const asked = data?.find((each) => each.id === asking)
   const challenge = asked && challengeIn(checks[asked.id])
+  const isAnother = Boolean(changing || copying || mounting || deleting)
+  const hasServers = data?.some((each) => !each.built_in) ?? false
   return (
     <Screen
       title="Connections"
@@ -511,10 +626,13 @@ function ConnectionList({
         </>
       )}
       {head}
-      {data && data.length > 0 && (
-        <ul className={styles['list']}>
-          {/* The new ones first: in a long list, nobody would see that they have come. */}
-          {data.toSorted((a, b) => Number(fresh?.has(b.id) ?? false) - Number(fresh?.has(a.id) ?? false)).map((connection) => {
+      {data && hasServers && <Toolbar list={list} total={data.length} />}
+      {data && data.length > 0 && list.found === 0 && (
+        <EmptyState icon="search" title="No connection fits" action={<Button onClick={() => list.setFilter(noFilter)}>Show all connections</Button>} />
+      )}
+      {data && list.rows.length > 0 && (
+        <ul ref={rows} className={styles['list']}>
+          {list.rows.map((connection) => {
             const { id } = connection
             const failed = checks[id]?.state === 'failed'
             const own = ways.get(id) ?? { way: [], dependents: [] }
@@ -525,17 +643,20 @@ function ConnectionList({
                 connection={connection}
                 ways={own}
                 volumes={folders}
+                short={list.short}
                 provider={visibleText(nameOf(connection))}
                 checked={checks[id]}
                 reached={reachedOf(own, checks)}
                 arrived={id === arrived}
                 fresh={fresh?.has(id) ?? false}
                 onSeen={onSeen}
-                onOpen={() => openInFiles(connection)}
+                onOpen={() => openInFiles(connection, data.find((each) => each.built_in))}
                 onCheck={() => onCheck(id)}
                 onAsk={() => onAsk(id)}
                 onReview={() => onReview(id)}
                 onFolder={() => setMounting(connection)}
+                onDetails={() => onLeave({ change: id })}
+                onDuplicate={() => setCopying(connection)}
                 onDelete={() => setDeleting(connection)}
                 onSignIn={(client) => onLeave({ sign_in: id, ...(client && { client: 'new' }) })}
                 onPassword={setChanging}
@@ -550,10 +671,26 @@ function ConnectionList({
           })}
         </ul>
       )}
-      {data && data.every((each) => each.built_in) && (
+      {list.found > list.rows.length && (
+        <div className={styles['rest']}>
+          <p>These are the first {formatCount(list.rows.length)} of {formatCount(list.found)}.</p>
+          <Button
+            onClick={() => {
+              // The button goes away, or moves below the new rows. The keys go on with the first of these.
+              flushSync(list.showMore)
+              const next = rows.current?.children[list.rows.length]
+              if (next instanceof HTMLElement) next.focus()
+            }}
+          >
+            Show more
+          </Button>
+        </div>
+      )}
+      {data && !hasServers && (
         <NoServers onAdd={() => onLeave({ add: '' })} onImport={() => onLeave({ import: '' })} />
       )}
-      {asked && challenge && (
+      {/* It can come late, and must not take the keys of somebody who types in another dialog by then. */}
+      {asked && challenge && !isAnother && (
         <TrustDialog
           key={challenge.id}
           challenge={challenge}
@@ -570,13 +707,29 @@ function ConnectionList({
             endChange()
             onChanged(changing.id)
           }}
-          onAsked={(draft, options) => onAsked(changing.id, draft, options)}
+          onAsked={(draft, given) => onAsked(changing.id, draft, given)}
+          onCopied={(made) => {
+            setChanging(null)
+            onCopied(made)
+          }}
+          onFilled={(form) => onFilled(changing.type, form)}
+        />
+      )}
+      {copying && (
+        <DuplicateDialog
+          key={copying.id}
+          connection={copying}
+          onClose={() => setCopying(null)}
+          onMade={(made) => {
+            setCopying(null)
+            onCopied(made)
+          }}
         />
       )}
       {mounting && (
         <VolumeDialog
           key={mounting.id}
-          connection={mounting}
+          connection={data?.find(({ id }) => id === mounting.id) ?? mounting}
           onClose={() => setMounting(null)}
           // The server can have a question. The engine has asked it too, and sends it no wrong password twice.
           onMade={() => onReview(mounting.id)}
@@ -591,7 +744,7 @@ function ConnectionList({
  * Asks before a connection is deleted. The engine refuses if something is left there that only it
  * knows of. Then the dialog shows the reason, and the same button deletes the connection anyway.
  */
-function DeleteDialog({ connection: { id, label, type }, onClose }: { connection: Connection; onClose: () => void }) {
+function DeleteDialog({ connection: { id, label, type, note }, onClose }: { connection: Connection; onClose: () => void }) {
   const engine = useEngine()
   const { data } = useConnections()
   const [anyway, setAnyway] = useState(false)
@@ -648,9 +801,10 @@ function DeleteDialog({ connection: { id, label, type }, onClose }: { connection
         } catch (err) {
           const error = toEngineError(err)
           const { code, details } = error
-          // Nothing gets past a transfer that has not ended, a connection that is reached through this one, a folder that shows it, or a file that was not sent.
+          // Nothing gets past a transfer that has not ended, a connection that is reached through this one, a folder that shows it, a file that
+          // was not sent, or files that a page is still handing over.
           if (code === 'in_use' && (details?.connections || details?.volumes || details?.changes)) engine.refresh()
-          else if (code === 'in_use' && details?.transfer === undefined && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
+          else if (code === 'in_use' && details?.transfer === undefined && !details?.uses && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
           // Another program was faster, so the list is old, or nobody knows whether it is. After an error of its own, the engine can have
           // deleted the connection all the same, but not its folders.
           if (code === 'not_found' || code === 'internal' || isUnsure(error)) engine.refresh()
@@ -658,7 +812,10 @@ function DeleteDialog({ connection: { id, label, type }, onClose }: { connection
         }
       }}
     >
-      <p>filebridge forgets the connection and its password. The files on the server stay as they are.</p>
+      <p>
+        filebridge forgets the connection{note === '' ? ' and its password' : ', its password and your note about it'}. The files on the
+        server stay as they are.
+      </p>
       <InUse id={id} />
       {(known.data === null || known.error) && (
         <p>It is not known at the moment whether folders of this computer show it. filebridge also forgets those that are not mounted.</p>

@@ -34,8 +34,13 @@ func listsBuckets(c wire.Connection) bool { return strings.Trim(c.Root, "/") == 
 // listShown lists a folder of a connection for people. An object store has an empty list for every name, so a folder that has
 // gone with the last thing in it would look like one that is there. The queue does not list folders here: a copy can go to a
 // new name.
-func (c *realCore) listShown(ctx context.Context, id, path string) (wire.Listing, error) {
-	listing, err := c.Service.Files(ctx, id, path)
+func (c *realCore) listShown(ctx context.Context, id, path string) (listing wire.Listing, err error) {
+	defer func() {
+		if err == nil {
+			c.uses.now(id)
+		}
+	}()
+	listing, err = c.Service.Files(ctx, id, path)
 	c.hasRead(id, err)
 	if err != nil || len(listing.Entries) > 0 || path == "" {
 		return listing, err

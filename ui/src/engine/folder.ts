@@ -58,15 +58,16 @@ interface Held extends Omit<FolderView, 'partial'> {
 }
 
 /** What the engine says if there is no such folder. Nobody may think then that the list of before is only old. */
-const hasGone = ({ code }: EngineError) => code === 'path_not_found' || code === 'not_a_folder'
+export const hasGone = ({ code }: EngineError) => code === 'path_not_found' || code === 'not_a_folder'
 
 /**
  * Reads a folder, and again after `reload`. Another folder starts with nothing, and a late
- * answer for the one before is dropped. With `connection` null it reads nothing.
+ * answer for the one before is dropped. With `connection` null it reads nothing. Another number for `moves` says
+ * that the same connection and path are another folder by now.
  */
-export function useFolder(connection: string | null, path: string): FolderView & { reload: () => void } {
+export function useFolder(connection: string | null, path: string, moves = 0): FolderView & { reload: () => void } {
   const { client } = useEngine()
-  const place = connection === null ? null : `${connection}:${path}`
+  const place = connection === null ? null : `${moves}:${connection}:${path}`
   const notRead: Held = { place, whole: false, folder: null, loading: place !== null, error: null }
   const [held, setHeld] = useState(notRead)
   const [round, setRound] = useState(0)

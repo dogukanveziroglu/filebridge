@@ -16,7 +16,7 @@ interface Server {
   target: string
 }
 
-test('sign in, add a server, approve its key, look at its files and copy them', async ({ page }) => {
+test('sign in, add a server, approve its key, copy its files, and give it a note and a second one', async ({ page }) => {
   const problems = watch(page)
   await open(page)
   await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/files\?/)
@@ -94,10 +94,75 @@ test('sign in, add a server, approve its key, look at its files and copy them', 
   await expect(lastCopy(page)).toContainText('1 file copied')
   await expect(left(page).getByRole('row', { name: /^data\.csv/ })).toBeVisible()
 
+  // A note, a group and two folders for it. The engine asks no server about them.
   await page.getByRole('link', { name: 'Connections' }).click()
-  await page.getByRole('button', { name: 'Delete Test server' }).click()
-  await page.getByRole('button', { name: 'Delete connection' }).press('Enter')
+  const more = async (name: string, item: string) => {
+    await page.getByRole('button', { name: `More for ${name}`, exact: true }).click()
+    await page.getByRole('menuitem', { name: item }).click()
+  }
+  const before = (await ask<Server>('server')).logins
+  await more('Test server', 'Change…')
+  await page.getByRole('textbox', { name: 'Name (required)' }).fill('NAS')
+  await page.getByRole('textbox', { name: 'Note' }).fill('In the cellar\nSecond line')
+  await page.getByRole('textbox', { name: 'New group' }).fill('Işık')
+  await page.getByRole('textbox', { name: 'Folder that is shown first' }).fill('links/')
+  await page.getByRole('textbox', { name: 'Folder for downloads' }).fill('Downloads')
+  await page.getByRole('button', { name: 'Save' }).click()
+  // The words of the engine, at the field that they are about.
+  await expect(page.getByRole('textbox', { name: 'Folder for downloads' })).toBeFocused()
+  await expect(page.getByText('The download folder must be a whole path on this computer, which begins with /.')).toBeVisible()
+  await page.getByRole('textbox', { name: 'Folder for downloads' }).fill(server.target)
+  await page.getByRole('button', { name: 'Save' }).click()
+  const nas = page.getByRole('listitem', { name: 'NAS', exact: true })
+  await expect(nas).toBeFocused()
+  await expect(nas).toContainText('In the cellar')
+  await expect(nas).toContainText('Işık')
+  expect((await ask<Server>('server')).logins).toBe(before)
+
+  // A second one works at once, with a password that nobody has typed again.
+  await more('NAS', 'Duplicate…')
+  await page.getByRole('dialog').getByRole('button', { name: 'Duplicate' }).click()
+  const second = page.getByRole('listitem', { name: 'NAS 2' })
+  await expect(second.getByText('Works', { exact: true })).toBeVisible()
+  await page.getByRole('searchbox', { name: 'Search the connections' }).fill('ışık')
+  await expect(page.getByRole('listitem', { name: 'This computer' })).toHaveCount(0)
+  await second.getByRole('button', { name: 'Open NAS 2 in Files' }).click()
+  await expect(right(page).getByRole('row', { name: /^data\.csv/ })).toBeVisible()
+  await expect(left(page).getByRole('row', { name: /^Çalışma notları/ })).toBeVisible()
+
+  await page.getByRole('link', { name: 'Connections' }).click()
+  await page.getByRole('searchbox', { name: 'Search the connections' }).fill('')
+  await page.getByRole('combobox', { name: 'Sort by' }).selectOption('Last used')
+  await expect(page.getByRole('listitem', { name: /^NAS/ }).first()).toHaveAccessibleName('NAS 2')
+  for (const name of ['NAS 2', 'NAS']) {
+    await more(name, 'Delete…')
+    await page.getByRole('button', { name: 'Delete connection' }).press('Enter')
+    await expect(page.getByRole('listitem', { name, exact: true })).toHaveCount(0)
+  }
   await expect(page.getByText('No servers yet')).toBeVisible()
+
+  // One that has never worked is entered again, and what somebody has written about it goes along.
+  await page.getByRole('button', { name: 'Add connection' }).click()
+  await page.getByRole('button', { name: 'SFTP Any server' }).click()
+  await page.getByRole('textbox', { name: /^Name/ }).fill('Attic')
+  await page.getByLabel('Server').fill(server.host)
+  await page.getByLabel('User name').fill(server.user)
+  await page.getByLabel('Port', { exact: true }).fill(server.port)
+  await page.getByLabel('Password', { exact: true }).fill('wrong')
+  await page.getByRole('button', { name: 'Save and check' }).click()
+  const attic = page.getByRole('listitem', { name: 'Attic' })
+  await expect(attic.getByRole('button', { name: 'Change the settings' })).toBeVisible()
+  await more('Attic', 'Change…')
+  await page.getByRole('textbox', { name: 'Note' }).fill('Up the ladder\nSecond line')
+  await page.getByRole('textbox', { name: 'New group' }).fill('Işık')
+  await page.getByRole('button', { name: 'Save' }).click()
+  await attic.getByRole('button', { name: 'Change the settings' }).click()
+  await page.getByLabel('Password', { exact: true }).fill(server.password)
+  await page.getByRole('button', { name: 'Save and check' }).click()
+  await expect(attic.getByText('Works', { exact: true })).toBeVisible()
+  await expect(attic).toHaveCount(1)
+  await expect(attic).toContainText('Up the ladder')
+  await expect(attic).toContainText('Işık')
 
   expect(problems).toEqual([])
 })

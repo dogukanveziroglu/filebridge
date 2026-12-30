@@ -145,7 +145,7 @@ func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error)
 	if err != nil {
 		return nil, err
 	}
-	plain, _, err := w.plain(at, node)
+	plain, _, err := w.plain(ctx, at, node)
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +415,7 @@ func (w *writable) opensToRead(ctx context.Context, h *handle, file Node) error 
 			}
 			continue
 		}
-		plain, is, err := w.plain(at, file)
+		plain, is, err := w.plain(ctx, at, file)
 		if err != nil {
 			return err
 		}
@@ -475,15 +475,18 @@ func (v *view) Opened(ctx context.Context, file Node, r Reader, by Program) {
 }
 
 // plain returns a file as the server shows it. Of what we have sent ourselves, programs see another time and version.
-func (w *writable) plain(at wire.Location, file Node) (Node, known, error) {
+func (w *writable) plain(ctx context.Context, at wire.Location, file Node) (Node, known, error) {
 	c := w.writes
 	is := known{Entry: wire.Entry{Kind: wire.File, Path: at.Path, Size: &file.Size, MTime: file.MTime}, said: time.Now()}
 	if !strings.HasPrefix(file.Version, ours) {
 		return file, is, nil
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	folder, name := folderAndName(at)
+	err := c.lockWith(ctx, folder)
+	defer c.mu.Unlock()
+	if err != nil {
+		return Node{}, is, err
+	}
 	f, isOurs := c.sent[folder][name]
 	if !isOurs || f.text != file.Version {
 		return Node{}, is, errOtherFile
@@ -530,8 +533,8 @@ func (w *writable) opensToWrite(ctx context.Context, h *handle, file Node) error
 		if err != nil {
 			return err
 		}
-		c.stepping.Lock() // whoever begins with the file holds it until everybody can see that
-		c.mu.Lock()
+		c.stepping.Lock()                   // whoever begins with the file holds it until everybody can see that
+		err = c.lockWith(ctx, folderOf(at)) // or a file that we have sent would look like another one
 		var n Node
 		if isThere {
 			n = w.nodeAt(folderOf(at), pathAbove(file.Path), is)
@@ -542,6 +545,8 @@ func (w *writable) opensToWrite(ctx context.Context, h *handle, file Node) error
 		c.mu.Unlock()
 		c.stepping.Unlock()
 		switch {
+		case err != nil:
+			return err
 		case isBegun: // by another program meanwhile
 			continue
 		case e != nil && isSame:
@@ -847,7 +852,7 @@ func (w *writable) opensPlace(ctx context.Context, e *edit, n Node) (Reader, wir
 		return nil, at, errOtherFile // nobody can ask through this volume any more
 	}
 	n.Path = path
-	plain, _, err := w.plain(at, n)
+	plain, _, err := w.plain(ctx, at, n)
 	if err != nil {
 		return nil, at, err
 	}
@@ -872,13 +877,15 @@ func (w *writable) isStill(ctx context.Context, e *edit, n Node) error {
 		if err != nil {
 			return err
 		}
-		c.mu.Lock()
+		err = c.lockWith(ctx, folderOf(at)) // as in opensToWrite
 		hasMoved := e.row.At != at
 		now := w.nodeAt(folderOf(at), pathAbove(path), is)
 		c.mu.Unlock()
 		switch {
 		case hasMoved:
 			continue
+		case err != nil:
+			return err
 		case !isThere || now.Version != n.Version:
 			return errOtherFile
 		}

@@ -5,6 +5,7 @@ import type {
   ClearedTransfers,
   Connection,
   ConnectionChange,
+  ConnectionCopy,
   Draft,
   DraftAddress,
   DraftAnswer,
@@ -24,6 +25,7 @@ import type {
   Listing,
   Location,
   NewConnection,
+  NewCopy,
   NewDraft,
   NewFolder,
   NewImport,
@@ -102,6 +104,11 @@ export class EngineClient {
 
   changeConnection(id: string, body: ConnectionChange): Promise<Connection> {
     return this.json('PATCH', path`/v1/connections/${id}`, { body })
+  }
+
+  /** Makes a second one with the same sign-in. A repeated request makes a third one. */
+  copyConnection(id: string, body: NewCopy): Promise<ConnectionCopy> {
+    return this.json('POST', path`/v1/connections/${id}/copies`, { body })
   }
 
   /** With `force`, it goes also if things are left there that only filebridge knows of. */

@@ -79,11 +79,11 @@ test('one that has failed makes room, but none that somebody can still answer', 
   await expect(client.createDraft(dropbox)).rejects.toMatchObject({ code: 'in_use' })
 })
 
-test('a new sign-in takes new secrets and a client id, and nothing that leads somewhere else', async () => {
+test('a new sign-in takes new secrets and a client id, and another server only with everything that it needs', async () => {
   const { client, fake } = await open()
   const work = fake.connections.find(({ type }) => type === 'onedrive')
   if (!work) throw new Error('there is no OneDrive')
-  const again = (options: Record<string, string>) => client.createDraft({ connection: work.id, options })
+  const again = (options: Record<string, string>) => client.createDraft({ connection: work.id, options, where: work.where })
   const signIn = async (options: Record<string, string>) => {
     const before = { ...work.options }
     const { id } = await again(options)
@@ -91,15 +91,15 @@ test('a new sign-in takes new secrets and a client id, and nothing that leads so
     fake.drafts.browser(true)
     await client.draft(id)
   }
-  await expect(again({ token_url: 'https://evil.example' })).rejects.toMatchObject({ code: 'option_denied' })
   await expect(again({ client_secret: '' })).rejects.toMatchObject({ code: 'option_invalid' })
-  await expect(client.changeConnection(work.id, { options: { client_secret: 'x' } })).rejects.toMatchObject({ code: 'setup_required' })
-  await expect(client.changeConnection(work.id, { options: { client_id: 'x' } })).rejects.toMatchObject({ code: 'option_denied' })
+  await expect(client.changeConnection(work.id, { options: { client_secret: 'x' }, where: work.where })).rejects.toMatchObject({ code: 'setup_required' })
+  await expect(client.changeConnection(work.id, { options: { client_id: 'x' } })).rejects.toMatchObject({ code: 'setup_required' })
   await signIn({ client_id: 'mine', client_secret: 'x' })
   expect(work.options).toMatchObject({ client_id: { value: 'mine' }, client_secret: { set: true } })
   // The same id keeps its secret, and another one does not get it.
   await signIn({ client_id: 'mine' })
   expect(work.options).toHaveProperty('client_secret')
+  await expect(again({ token_url: 'https://other.example' })).rejects.toMatchObject({ code: 'secrets_required', details: { fields: ['client_secret'] } })
   await signIn({ client_id: 'other' })
   expect(work.options).not.toHaveProperty('client_secret')
 })
@@ -116,7 +116,7 @@ test('a service that refuses the client id refuses it until there is another one
   expect(await client.retryDraft(id, 1)).toMatchObject({ state: 'sign_in' })
   fake.drafts.browser(true)
   expect(await client.draft(id)).toMatchObject({ state: 'failed', error: refused })
-  const next = await client.createDraft({ connection: photos.id, options: { client_secret: 'new' } })
+  const next = await client.createDraft({ connection: photos.id, options: { client_secret: 'new' }, where: photos.where })
   fake.drafts.browser(true)
   await client.draft(next.id)
   await client.check(photos.id)

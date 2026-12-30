@@ -889,7 +889,7 @@ func TestNewSignInIsKept(t *testing.T) {
 	signIn := func(id string) string {
 		t.Helper()
 		token := cloud.Token(true, false)
-		if err := r.Replace(id, map[string]string{"token": token}); err != nil {
+		if err := r.Edit(id, nil, withOptions(map[string]string{"token": token})); err != nil {
 			t.Fatal(err)
 		}
 		return token
@@ -942,7 +942,7 @@ func TestNewSignInIsKept(t *testing.T) {
 	}
 
 	// The old backend does not get the new sign-in either, because it could renew it.
-	old := r.config.newAccess("c_late{suffix}")
+	old := r.config.newAccess("c_late{suffix}", nil, nil)
 	m := managedMapper{fs.ConfigMap("onedrive", nil, "c_late", nil), nil, old}
 	if token, _ := m.Get("token"); token != want {
 		t.Errorf("token = %q", token)
@@ -956,16 +956,16 @@ func TestNewSignInIsKept(t *testing.T) {
 		t.Errorf("an old backend has written %q", got)
 	}
 	// Each token that is saved stays in memory until the engine ends.
-	m.access = r.config.newAccess("c_late")
+	m.access = r.config.newAccess("c_late", nil, nil)
 	m.Set("token", strings.Repeat("x", 100<<10))
 	if got := s.token(t, "c_late"); got != want {
 		t.Errorf("a token of %d bytes was saved", len(got))
 	}
 
 	// If the new sign-in cannot be saved, the old one goes on.
-	m.access = r.config.newAccess("c_late")
+	m.access = r.config.newAccess("c_late", nil, nil)
 	s.replaceErr = errors.New("disk full")
-	if err := r.Replace("c_late", map[string]string{"token": "lost"}); err == nil {
+	if err := r.Edit("c_late", nil, withOptions(map[string]string{"token": "lost"})); err == nil {
 		t.Error("no error for a sign-in that was not saved")
 	}
 	m.Set("token", "renewed")
@@ -991,7 +991,7 @@ func TestTokenThatNobodySaves(t *testing.T) {
 		}
 	})
 	for name, end := range map[string]func(id string) error{
-		"a new sign-in": func(id string) error { return r.Replace(id, map[string]string{"token": youngToken}) },
+		"a new sign-in": func(id string) error { return r.Edit(id, nil, withOptions(map[string]string{"token": youngToken})) },
 		"a delete": func(id string) error {
 			defer r.Invalidate(id)
 			return s.Delete(id)
@@ -1091,7 +1091,7 @@ func TestRefusalDuringARenewal(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	s.add("c_1", "onedrive", oneDrive(oldToken))
 	refused := errors.New(`couldn't fetch token: invalid_grant: maybe token expired? - try refreshing with "rclone config reconnect c_1:"`)
-	knows := &opening{id: "c_1", accesses: []*access{{storage: r.config, section: "c_1", token: oldToken}}}
+	knows := &opening{id: "c_1", accesses: []*access{{storage: r.config, section: "c_1", edits: r.config.editsOf("c_1"), token: oldToken}}}
 	for name, test := range map[string]struct {
 		others *generation
 		o      *opening
@@ -1100,7 +1100,7 @@ func TestRefusalDuringARenewal(t *testing.T) {
 		"nobody else":                            {nil, knows, wire.CodeRemoteAuthFailed},
 		"an attempt that nobody waits for":       {&generation{last: knows, abandoned: []*opening{{id: "c_1"}}}, knows, wire.CodeRemoteUnreachable},
 		"a backend that does not answer":         {&generation{last: knows, stuck: 1}, knows, wire.CodeRemoteUnreachable},
-		"a password, which nobody can use up":    {&generation{last: knows, stuck: 1}, &opening{id: "c_1", accesses: []*access{{storage: r.config, section: "c_1"}}}, wire.CodeRemoteAuthFailed},
+		"a password, which nobody can use up":    {&generation{last: knows, stuck: 1}, &opening{id: "c_1", accesses: []*access{r.config.newAccess("c_1", nil, nil)}}, wire.CodeRemoteAuthFailed},
 		"the attempt itself, without any others": {&generation{last: knows, opening: knows}, knows, wire.CodeRemoteAuthFailed},
 	} {
 		r.mu.Lock()
@@ -1117,18 +1117,22 @@ func TestRefusalDuringARenewal(t *testing.T) {
 	delete(r.generations, "c_1")
 }
 
-// An old backend must not get the new sign-in in the moment in which it is saved: it would renew it and could not save that.
+// An old backend must not get the new sign-in in the moment in which it is saved: it would renew it and could not save that. Nor may it
+// write its own over it then.
 func TestOldBackendDuringANewSignIn(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	s.add("c_1", "onedrive", oneDrive(oldToken))
 	saved := make(chan error, 1)
-	token, _ := r.config.newAccess("c_1").get("token", getter(func(string) (string, bool) {
-		go func() { saved <- r.Replace("c_1", map[string]string{"token": youngToken}) }()
+	signInAnew := func() {
+		go func() { saved <- r.Edit("c_1", nil, withOptions(map[string]string{"token": youngToken})) }()
 		select {
 		case err := <-saved:
 			saved <- err
 		case <-time.After(100 * time.Millisecond): // it waits
 		}
+	}
+	token, _ := r.config.newAccess("c_1", nil, nil).get("token", getter(func(string) (string, bool) {
+		signInAnew()
 		return s.token(t, "c_1"), true
 	}))
 	if token == youngToken {
@@ -1137,8 +1141,237 @@ func TestOldBackendDuringANewSignIn(t *testing.T) {
 	if err := <-saved; err != nil {
 		t.Error(err)
 	}
+
+	s.add("c_1", "onedrive", oneDrive(oldToken))
+	r.config.newAccess("c_1", nil, nil).set("token", oldToken, setter(func(key, value string) {
+		signInAnew()
+		r.config.SetValue("c_1", key, value)
+		_ = r.config.Save()
+	}))
+	if err := <-saved; err != nil {
+		t.Error(err)
+	}
+	if got := s.token(t, "c_1"); got != youngToken {
+		t.Errorf("the old backend has written %q over the new sign-in", got)
+	}
+}
+
+// Another size of a part has nothing to do with the sign-in. At a service at which a refresh token works once, the one that a backend has
+// got before the change, or after it, is the only one that works.
+func TestTokenRenewedDuringAnotherChange(t *testing.T) {
+	cloud := useCloud(t)
+	r, s := testRuntime(t, nil)
+	cloud.Change(func(b *testcloud.Behaviour) { b.Rotate = true })
+	otherSize := func(id string) {
+		t.Helper()
+		if err := r.Edit(id, nil, withOptions(map[string]string{"chunk_size": "20Mi"})); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s.add("c_unsaved", "onedrive", oneDrive(cloud.Token(true, true)))
+	s.failSaves(errors.New("disk full"))
+	if _, err := r.List(t.Context(), "c_unsaved", ""); err != nil {
+		t.Fatal(err)
+	}
+	s.failSaves(nil)
+	otherSize("c_unsaved")
+	if _, err := r.List(t.Context(), "c_unsaved", ""); err != nil {
+		t.Errorf("a token that could not be saved is gone: %v", err)
+	}
+	if r.Warnings() != nil {
+		t.Errorf("warnings = %q", r.Warnings())
+	}
+
+	s.add("c_late", "onedrive", oneDrive(cloud.Token(true, true)))
+	hold := make(chan struct{})
+	cloud.Change(func(b *testcloud.Behaviour) { b.Hold = hold })
+	cloud.Requests()
+	listed := make(chan error, 1)
+	go func() {
+		_, err := r.List(context.Background(), "c_late", "")
+		listed <- err
+	}()
+	waitForRequest(t, cloud, renewal)
+	otherSize("c_late")
+	cloud.Change(func(b *testcloud.Behaviour) { b.Hold = nil })
+	close(hold)
+	<-listed // it can have used the old token a second time
+	eventually(t, "the connection to work", func() bool {
+		_, err := r.List(t.Context(), "c_late", "")
+		if wire.CodeOf(err) == wire.CodeRemoteAuthFailed {
+			t.Fatalf("a token that came after the change is gone: %v", err)
+		}
+		return err == nil
+	})
+}
+
+// A long copy goes on with the backend from before a change, and others already use a new one. At Jottacloud, the sign-in of both ends if
+// one of them uses an old token.
+func TestOldAndNewBackendShareASignIn(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	s.add("c_1", "onedrive", map[string]string{"token": "first", "chunk_size": "10Mi"})
+	wantOption := func(who string, m managedMapper, name, want string) {
+		t.Helper()
+		if got, _ := m.Get(name); got != want {
+			t.Errorf("%s: %s = %q, want %q", who, name, got, want)
+		}
+	}
+	edit := func(values map[string]string) {
+		t.Helper()
+		if err := r.Edit("c_1", nil, withOptions(values)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := optionsOf(t, r, "onedrive", "c_1")
+	wantOption("before the change", old, "token", "first")
+	edit(map[string]string{"chunk_size": "20Mi"})
+	next := optionsOf(t, r, "onedrive", "c_1")
+	wantOption("the new one", next, "chunk_size", "20Mi")
+	next.Set("token", "second")
+	wantOption("the old one", old, "token", "second")
+	old.Set("token", "third")
+	wantOption("the new one", next, "token", "third")
+	wantOption("the old one", old, "chunk_size", "10Mi")
+	old.Set("drive_id", "of-the-old-one")
+	wantOption("the new one", next, "drive_id", "")
+
+	edit(map[string]string{"token": "of another sign-in"})
+	for who, m := range map[string]managedMapper{"the old one": old, "the new one": next} {
+		wantOption(who, m, "token", "")
+		m.Set("token", "too late")
+	}
+	if got := s.token(t, "c_1"); got != "of another sign-in" {
+		t.Errorf("the store has %q", got)
+	}
+}
+
+// optionsOf returns the options of a connection as a backend gets them that is opened at this moment.
+func optionsOf(t *testing.T, r *Runtime, provider, id string) managedMapper {
+	t.Helper()
+	ri, err := fs.Find(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fs.ConfigMap(ri.Prefix, ri.Options, id, nil)
+	a := r.config.newAccess(id, ri.Options, m)
+	a.provider = provider
+	return managedMapper{m, nil, a}
+}
+
+// With a saved session, Mega does not look at the user. An old backend can bring that of the last one after the change, also the first that
+// was ever saved.
+func TestSessionOfTheLastUser(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	s.add("c_1", "mega", map[string]string{"user": "anna"})
+	old := optionsOf(t, r, "mega", "c_1")
+	if err := r.Edit("c_1", nil, withOptions(map[string]string{"user": "bert"})); err != nil {
+		t.Fatal(err)
+	}
+	old.Set("session_id", "of anna")
+	optionsOf(t, r, "mega", "c_1").Set("master_key", "of bert")
+	if c, _ := s.Connection("c_1"); !maps.Equal(c.Options, map[string]string{"user": "bert", "master_key": "of bert"}) {
+		t.Errorf("saved %q", c.Options)
+	}
+}
+
+// The disk with the connections can stand still for a while. That holds up only the connection that is being saved.
+func TestOthersDuringASave(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	folder := t.TempDir()
+	for _, id := range []string{"c_changed", "c_other"} {
+		_ = s.Add(store.Connection{ID: id, Label: id, Type: "local", Root: folder, Options: map[string]string{}})
+	}
+	began, goOn := make(chan struct{}), make(chan struct{})
+	s.editing = func(edit func() error) error {
+		close(began)
+		<-goOn
+		return edit()
+	}
+	saved := make(chan error, 1)
+	go func() { saved <- r.Edit("c_changed", nil, withOptions(map[string]string{"nounc": "true"})) }()
+	<-began
+	var lists sync.WaitGroup
+	for id, path := range map[string]string{"c_other": "", wire.LocalID: strings.TrimPrefix(filepath.ToSlash(folder), "/")} {
+		lists.Go(func() {
+			if _, err := r.List(context.Background(), id, path); err != nil {
+				t.Errorf("%s: %v", id, err)
+			}
+		})
+	}
+	lists.Wait()
+	close(goOn)
+	if err := <-saved; err != nil {
+		t.Error(err)
+	}
+	if _, err := r.List(t.Context(), "c_changed", ""); err != nil {
+		t.Error(err)
+	}
+}
+
+// While a backend is being opened, somebody enters another server and its password. Whatever the moment is, neither of the two servers may get
+// the password of the other one.
+func TestPasswordForAnotherServerDuringAnOpening(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	var mu sync.Mutex
+	got := map[string]bool{}
+	serve := func(name string) string {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, password, _ := r.BasicAuth()
+			mu.Lock()
+			got[name+" got "+password] = true
+			mu.Unlock()
+			http.NotFound(w, r)
+		}))
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	first, second := serve("the first server"), serve("the second server")
+	options := func(url, password string) map[string]string {
+		return map[string]string{"url": url, "vendor": "other", "user": "me", "pass": obscure.MustObscure(password)}
+	}
+	_ = s.Add(store.Connection{ID: "c_nas", Label: "NAS", Type: "webdav", Root: "docs", Options: options(first, "one")}) // rclone looks at the root at once
+	for n := 1; ; n++ {
+		// As a user would do it: an attempt of the last round can still be at work, and only this tells it that the connection is another one.
+		if err := r.Edit("c_nas", nil, withOptions(options(first, "one"))); err != nil {
+			t.Fatal(err)
+		}
+		hasHappened := s.beforeRead(n, func() { _ = r.Edit("c_nas", nil, withOptions(options(second, "two"))) })
+		_, _ = r.List(t.Context(), "c_nas", "")
+		if !hasHappened() {
+			break
+		}
+		if n > 5000 {
+			t.Fatal("no end")
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := map[string]bool{"the first server got one": true, "the second server got two": true}; !maps.Equal(got, want) {
+		t.Errorf("%v", slices.Sorted(maps.Keys(got)))
+	}
+
+	// The same for a server that leads to others.
+	for n := 1; ; n++ {
+		s.add("c_gate", onlyAWay, map[string]string{"host": "first.example", "user": "me", "pass": "one"})
+		c, _ := s.Memory.Connection("c_gate")
+		hasHappened := s.beforeRead(n, func() {
+			_ = r.Edit("c_gate", nil, withOptions(map[string]string{"host": "second.example", "pass": "two"}))
+		})
+		server, options, err := r.serverOnTheWay(c)
+		if !hasHappened() {
+			break
+		}
+		if pair := server.Host + " " + options["pass"]; err == nil && pair != "first.example one" && pair != "second.example two" {
+			t.Errorf("a change before read %d: %s", n, pair)
+		}
+	}
 }
 
 type getter func(key string) (string, bool)
 
 func (g getter) Get(key string) (string, bool) { return g(key) }
+
+type setter func(key, value string)
+
+func (s setter) Set(key, value string) { s(key, value) }

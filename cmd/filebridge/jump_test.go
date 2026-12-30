@@ -31,9 +31,9 @@ func TestListOfServersBehindOthers(t *testing.T) {
 	f := startBehind(t)
 	f.listed = append(f.listed, behind("c_lost", "lost", "sftp", "c_gone"))
 	want := "ID       TYPE  ROOT  THROUGH      LABEL\n" +
-		"c_inner  sftp        gate2        inner\n" +
 		"c_gate   ssh         -            gate\\x1b[2J\n" +
 		"c_gate2  sftp        gate\\x1b[2J  gate2\n" +
+		"c_inner  sftp        gate2        inner\n" +
 		"c_lost   sftp        c_gone       lost\n"
 	if r := f.run(t, "", "connections"); r.out != want {
 		t.Errorf("got\n%s\nwant\n%s", r.out, want)

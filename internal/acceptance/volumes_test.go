@@ -683,7 +683,7 @@ func TestVolumeWithANewPassword(t *testing.T) {
 	server.WriteFile("/a", "content")
 	id := e.addTrusted(server)
 	v := e.mounted(id, "--name", "NAS")
-	if err := e.do(http.MethodPatch, "/v1/connections/"+id, wire.ConnectionChange{Options: map[string]string{"pass": wrong}}, nil); err != nil {
+	if _, err := e.change(id, wire.ConnectionChange{Options: map[string]string{"pass": wrong}}); err != nil {
 		t.Fatal(err)
 	}
 	got := sh(t, v, `for i in $(seq 30); do ls "$M" & done; wait; cat "$M/a"`)

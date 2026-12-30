@@ -12,9 +12,10 @@ import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
-import { ListNotes, NoRows } from './Contents'
+import { ListNotes, LostStart, NoRows } from './Contents'
 import { beginDrag, type Drag, isDrag } from './drag'
 import styles from './Files.module.css'
+import { useMoved } from './moved'
 import { NameDialog } from './NameDialog'
 import { PathBar } from './PathBar'
 import { nameOf, parentOf, placeText, samePlace, type Side, startOf } from './place'
@@ -154,6 +155,7 @@ export function Pane({
   const [menu, setMenu] = useState<{ row: Row | null; at: Point } | null>(null)
   // The dialog for another name, or without a row for that of a new folder.
   const [asking, setAsking] = useState<{ row: Row | null; place: Location | null } | null>(null)
+  useMoved([asking?.place?.connection], () => setAsking(null))
 
   // Every folder has a new list, and the focus has to go along to it.
   const follow = useRef(false)
@@ -326,6 +328,7 @@ export function Pane({
           onGo={goTo}
         />
       )}
+      <LostStart pane={pane} />
       <ListNotes pane={pane} />
       <VirtualList
         key={here}

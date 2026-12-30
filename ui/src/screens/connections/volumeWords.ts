@@ -80,7 +80,7 @@ export function newName(path: string, label: string, volumes: readonly Volume[])
 const sameName = (name: string) => name.normalize('NFC').toLowerCase()
 
 /** As much of a name as there is room for in front of its end: 100 characters, and the 255 bytes that a folder can have. */
-function withEnd(name: string, end: string): string {
+export function withEnd(name: string, end: string): string {
   const letters = Array.from(name).slice(0, 100 - end.length)
   const bytes = new TextEncoder()
   while (bytes.encode(letters.join('') + end).length > 255) letters.pop()

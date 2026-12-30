@@ -13,8 +13,8 @@ export function placeText({ connection, path }: Location): string {
 }
 
 /** Where a pane begins when somebody chooses a connection. */
-export function startOf({ id, home = '' }: Connection): Location {
-  return { connection: id, path: home }
+export function startOf({ id, start, home = '' }: Connection): Location {
+  return { connection: id, path: start || home }
 }
 
 export function readPlace(text: string | null): Location | null {
@@ -122,6 +122,18 @@ export function visit(trail: Trail, place: Location): Trail {
 export function step(trail: Trail, by: -1 | 1): Trail {
   const at = trail.at + by
   return trail.places[at] ? { places: trail.places, at, from: placeAt(trail) } : trail
+}
+
+/** Puts another place where one is that does not exist any more, or the way back would always end there. */
+export function without({ places, at, from }: Trail, gone: Location, instead: Location): Trail {
+  const next: Location[] = []
+  let now = -1
+  for (const [n, place] of places.entries()) {
+    const other = samePlace(place, gone) ? instead : place
+    if (!samePlace(next.at(-1) ?? null, other)) next.push(other)
+    if (n === at) now = next.length - 1
+  }
+  return { places: next, at: now, from }
 }
 
 /** Follows a change of the address, which can also be the back button of the browser. */

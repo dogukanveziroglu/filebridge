@@ -38,6 +38,7 @@ const (
 	otherAddress  = "other_address"     // it leads to another server than its main address too
 	signInLater   = "sign_in_later"     // it comes without a sign-in
 	sharedSignIn  = "shared_sign_in"    // the other program has the same one
+	wouldBePublic = "would_be_public"   // everybody could read what is uploaded
 	otherKey      = "other_server_key"  // the user trusts another key of this server already
 	otherSecret   = "other_secret"      // the saved connection has another password or key, which somebody has typed
 	otherSignIn   = "other_sign_in"     // it has another sign-in, because a service or somebody has renewed it
@@ -401,6 +402,15 @@ func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
 		if typ == "sftp" && name == "host_keys" && pinned != nil {
 			continue
 		}
+		if name == store.NoteOption {
+			note, err := connection.CleanNote(value)
+			if err != nil {
+				message, _ := asError(err)
+				e.note(found.LeftOut, name, "The description is left out: %s.", message)
+			}
+			e.view.Note = note
+			continue
+		}
 		switch policy.ImportOption(class, typ, name, value) {
 		case policy.Keep:
 			if slices.Contains(c.unreadable, name) {
@@ -420,6 +430,10 @@ func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
 				}
 			}
 		case policy.LeaveOut:
+			if policy.MakesPublic(typ, name, value) {
+				e.note(wouldBePublic, name, "%s is left out: with %s, everybody on the internet could read what you upload.", name, value)
+				continue
+			}
 			if name == "ask_password" && isOn(value) && all["pass"] == "" {
 				e.need(missing, "pass", "The other program asks for the password each time. Enter it here.")
 				continue
@@ -769,7 +783,7 @@ func (b *builder) sameValue(typ, name, one, other string) bool {
 	form := b.form(typ)
 	class := form.classes[name]
 	one, other = form.oneWord(name, one), form.oneWord(name, other)
-	if one == other || class == "" || class == policy.Secret || class == policy.Through || name == "description" || policy.RunsOnServer(typ, name) {
+	if one == other || class == "" || class == policy.Secret || class == policy.Through || name == store.NoteOption || policy.RunsOnServer(typ, name) {
 		return true
 	}
 	if signIn, _ := policy.SignInOf(typ); signIn.Browser && name == "client_id" { // it says which program asks

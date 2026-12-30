@@ -80,7 +80,7 @@ type call struct {
 type opening struct {
 	id      string
 	started time.Time
-	// done is closed when there is a result, or when the attempt has been forgotten and
+	// done is closed when there is a result, or when the attempt has been forgotten or was overtaken by a change of the connection, and
 	// err is nil. Those who wait then look at the table again.
 	done      chan struct{}
 	err       error
@@ -368,6 +368,7 @@ func (r *Runtime) open(g *generation, o *opening) {
 	switch {
 	case o.forgotten:
 		g.abandoned = slices.DeleteFunc(g.abandoned, func(other *opening) bool { return other == o })
+	case errors.Is(err, errEdited): // and Invalidate is about to come. Those who wait look again, and open the connection as it is now.
 	case err != nil:
 		o.err = err
 	default:

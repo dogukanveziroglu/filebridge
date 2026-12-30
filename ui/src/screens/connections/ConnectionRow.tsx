@@ -2,6 +2,7 @@ import { type ReactNode, useEffectEvent, useLayoutEffect, useRef } from 'react'
 import { Badge } from '../../components/Badge'
 import { Button, IconButton } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
+import { MenuButton } from '../../components/Menu'
 import { Name } from '../../components/Name'
 import { type EngineError, fromPayload } from '../../engine/errors'
 import { askedServer, isOnlyAWay, type Ways } from '../../engine/jump'
@@ -13,7 +14,7 @@ import { sentence, visibleText } from '../../lib/text'
 import { challengeIn, type Checked, isStillAWay } from './checks'
 import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
-import { ignoresConditions, keepsText, labelOf, serverOf, shownValue } from './texts'
+import { firstLine, ignoresConditions, keepsText, labelOf, serverOf, shownValue } from './texts'
 import { Volumes } from './Volumes'
 import { blockedOf, canBeFolder } from './volumeWords'
 
@@ -27,12 +28,15 @@ export function ConnectionRow({
   reached,
   arrived,
   fresh = false,
+  short = false,
   onSeen,
   onOpen,
   onCheck,
   onAsk,
   onReview,
   onFolder,
+  onDetails,
+  onDuplicate,
   onDelete,
   onSignIn,
   onPassword,
@@ -52,6 +56,8 @@ export function ConnectionRow({
   arrived: boolean
   /** It has just come from another program. */
   fresh?: boolean
+  /** On one line, with nothing but what needs the user below it. */
+  short?: boolean
   onSeen: () => void
   onOpen: () => void
   onCheck: () => void
@@ -61,6 +67,10 @@ export function ConnectionRow({
   onReview: () => void
   /** Makes a folder of this computer from it. */
   onFolder: () => void
+  /** Changes its name, its notes and what else a person has chosen for it. */
+  onDetails: () => void
+  /** Makes a second one like it. */
+  onDuplicate: () => void
   onDelete: () => void
   /** Signs in again, for a service that has asked for that before. With `client`, it needs another client id for that. */
   onSignIn: (client: boolean) => void
@@ -78,7 +88,7 @@ export function ConnectionRow({
     seen()
   }, [arrived])
 
-  const { label, root, built_in: builtIn } = connection
+  const { label, root, groups, note, built_in: builtIn } = connection
   const server = serverOf(connection)
   const name = visibleText(label)
   const again = canSignInAgain(connection)
@@ -104,7 +114,7 @@ export function ConnectionRow({
   // For example the store of the connections is locked, and a check asks for its key again. Or the server has asked for a code.
   const isStuck = blocked !== null && !blocked.details?.challenge && !isRefusal(fromPayload(blocked)) && failure === null
   return (
-    <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']}>
+    <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']} data-short={short || undefined}>
       <Icon name={builtIn ? 'computer' : 'server'} />
       <div className={styles['what']}>
         <h2>
@@ -118,6 +128,16 @@ export function ConnectionRow({
           {root && <Name>{root}</Name>}
           {way.length > 0 && <Name>{`through ${way.map((hop) => hop.label).join(', then ')}`}</Name>}
         </div>
+        {!short && (groups.length > 0 || note !== '') && (
+          <div className={styles['chosen']}>
+            {groups.map((group) => (
+              <Badge key={group}>
+                <Name>{group}</Name>
+              </Badge>
+            ))}
+            {note !== '' && <Name>{firstLine(note)}</Name>}
+          </div>
+        )}
       </div>
       <div className={styles['state']} aria-live="polite">
         <LastCheck checked={checked} stillAWay={stillAWay} />
@@ -136,13 +156,24 @@ export function ConnectionRow({
         <IconButton icon="refresh" label={`Check ${name}`} busy={checked?.state === 'checking'} onClick={onCheck} />
         {again && <IconButton icon="key" label={`${lacking ? 'Sign in' : 'Sign in again'} to ${name}`} onClick={() => onSignIn(false)} />}
         {!builtIn && password && <IconButton icon="edit" label={`Change the sign-in of ${name}`} onClick={() => onPassword(connection)} />}
-        {!builtIn && <IconButton icon="trash" label={`Delete ${name}`} onClick={onDelete} />}
+        {!builtIn && (
+          <MenuButton
+            iconOnly
+            label={`More for ${name}`}
+            items={[
+              { label: 'Change…', icon: 'edit', onSelect: onDetails },
+              { label: 'Duplicate…', icon: 'copy', onSelect: onDuplicate },
+              'separator',
+              { label: 'Delete…', icon: 'trash', danger: true, onSelect: onDelete },
+            ]}
+          />
+        )}
       </div>
       <div className={styles['more']}>
         <Outcome checked={checked} way={way} stillAWay={stillAWay} onCheck={onCheck} onAsk={onAsk} />
         <Volumes label={label} volumes={volumes} connections={way} />
         {question && <KeyNotice challenge={question} way={way} busy={checked?.state === 'checking'} onAsk={onReview} />}
-        {checked?.state === 'works' && keepsText(checked) !== null && <p className={styles['muted']}>{keepsText(checked)}</p>}
+        {!short && checked?.state === 'works' && keepsText(checked) !== null && <p className={styles['muted']}>{keepsText(checked)}</p>}
         {checked?.state === 'works' && checked.conditions === false && (
           <Notice tone="warn" title="This server does not protect files that somebody writes meanwhile">
             <p>{ignoresConditions}</p>
@@ -194,7 +225,7 @@ export function ConnectionRow({
             </span>
           </div>
         )}
-        {(onlyAWay || dependents.length > 0) && (
+        {!short && (onlyAWay || dependents.length > 0) && (
           <p className={styles['muted']}>
             {stillAWay
               ? leading(reached.map(quoted), ways.dependents.filter((each) => !reached.includes(each)).map(quoted))
@@ -203,7 +234,7 @@ export function ConnectionRow({
                 : 'No other connection goes through it yet. Choose it in the form of a new SFTP connection.'}
           </p>
         )}
-        {!builtIn && <Settings connection={connection} way={way} provider={provider} />}
+        {!builtIn && !short && <Settings connection={connection} way={way} provider={provider} />}
       </div>
     </li>
   )

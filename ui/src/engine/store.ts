@@ -10,12 +10,14 @@ import type {
   ClearedTransfers,
   Connection,
   ConnectionChange,
+  ConnectionCopy,
   Engine,
   EraseTrash,
   ForgetTrash,
   ForgottenTrash,
   ImportChoice,
   NewConnection,
+  NewCopy,
   NewTransfer,
   NewVolume,
   RemovedChange,
@@ -250,6 +252,10 @@ export class EngineStore {
 
   async changeConnection(id: string, change: ConnectionChange): Promise<Connection> {
     return this.merging(() => this.client.changeConnection(id, change), (changed) => [changed])
+  }
+
+  async copyConnection(id: string, copy: NewCopy): Promise<ConnectionCopy> {
+    return this.merging(() => this.client.copyConnection(id, copy), (made) => [made.connection])
   }
 
   /** Its volumes go with it. The engine refuses it as long as one of them is not off. */

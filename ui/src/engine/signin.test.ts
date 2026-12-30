@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
+import imports from '../../../internal/policy/imports.go?raw'
 import policy from '../../../internal/policy/signin.go?raw'
-import { askingTypes, canSignInAgain, hasPassword, isGiven, needsOtherClient, repairOf, usesBrowser } from './signin'
+import { askingTypes, canSignInAgain, hasOneHolder, hasPassword, isGiven, needsOtherClient, repairOf, usesBrowser } from './signin'
 
 const set = { set: true }
 
@@ -33,6 +34,12 @@ test('the engine has the same rules', () => {
   const names = [...others.matchAll(/"(\w+)"/g)].map(([, name = '']) => name)
   expect(names.length).toBeGreaterThan(5)
   for (const name of names) expect([name, canSignInAgain({ type: 'box', options: { [name]: { value: 'true' } } })]).toEqual([name, false])
+  const [, holders = ''] = /func OneHolder.*\{(.*)\}/.exec(imports) ?? []
+  const alone = [...holders.matchAll(/"(\w+)"/g)].map(([, type = '']) => type)
+  expect(alone).toHaveLength(2)
+  expect(askingTypes.filter((type) => hasOneHolder({ type, options: { token: set } })).toSorted()).toEqual(alone.toSorted())
+  // Whoever has the key of an application gives it to the second one too.
+  expect(hasOneHolder({ type: 'box', options: { box_config_file: { value: '/key.json' } } })).toBe(false)
 })
 
 test('another client id only helps where somebody can sign in with it', () => {

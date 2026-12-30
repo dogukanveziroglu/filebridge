@@ -25,6 +25,7 @@ function entry(key: string, { options = {}, notes = [], ...rest }: Rough): Impor
     label: key,
     type: 'sftp',
     root: '',
+    note: '',
     state: 'ready',
     suggested: true,
     needs: [],
