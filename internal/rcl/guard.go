@@ -147,9 +147,17 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 				ctx, ci = fs.AddConfig(ctx)
 				ci.LowLevelRetries = 1
 			}
-			f, err = original(ctx, remote, root, managedMapper{m, managed, access})
+			m := managedMapper{m, managed, access}
+			if slices.Contains(sharesTransport, provider) {
+				err = withOwnTransport(ctx, func(ctx context.Context) error {
+					f, err = original(ctx, remote, root, m)
+					return err
+				})
+			} else {
+				f, err = original(ctx, remote, root, m)
+			}
 			if provider == "webdav" {
-				err = digestAtTheRoot(ctx, err, root, managedMapper{m, managed, access})
+				err = digestAtTheRoot(ctx, err, root, m)
 			}
 			if err == nil || err == fs.ErrorIsFile {
 				if watchErr := watchLists(provider, f); watchErr != nil {

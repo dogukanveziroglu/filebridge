@@ -219,8 +219,8 @@ var fixedSettings = sync.OnceValue(func() error {
 		original.CloseIdleConnections() // counts as the first use
 		original.TLSNextProto = nil
 	}
-	// Some backends share one transport that keeps the settings of whoever asks first.
-	// It has to be us.
+	// Some backends share one transport that keeps the settings of whoever asks first. Each of them gets one of its own, see
+	// withOwnTransport, and whoever does not come through the guard has to find a strict one.
 	ci.InsecureSkipVerify = false
 	fshttp.NewTransport(context.Background())
 	// The cipher for hidden passwords is made for the first one of them, without a lock. Two connections can be the first at the same time.

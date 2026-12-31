@@ -64,7 +64,7 @@ func digestAtTheRoot(ctx context.Context, refused error, root string, m configma
 	}
 	req.URL.User = nil
 	req.Header.Set("Depth", "0")
-	client := http.Client{Transport: tellDigest{fshttp.NewTransport(ctx)}, CheckRedirect: rest.PreserveMethodRedirectFn}
+	client := http.Client{Transport: tellDigest{fshttp.NewTransportCustom(ctx, nil)}, CheckRedirect: rest.PreserveMethodRedirectFn}
 	resp, err := client.Do(req)
 	if err == nil {
 		_ = resp.Body.Close()
