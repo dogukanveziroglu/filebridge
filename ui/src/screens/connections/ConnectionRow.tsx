@@ -15,7 +15,7 @@ import { Icon } from '../../icons/Icon'
 import { formatTime } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { checkText } from '../encrypted/words'
-import { challengeIn, type Checked, isStillAWay } from './checks'
+import { challengeIn, type Checked, isStillAWay, signInFor } from './checks'
 import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
 import { firstLine, ignoresConditions, keepsText, labelOf, serverOf, shownValue, usersOf } from './texts'
@@ -146,6 +146,7 @@ export function ConnectionRow({
           {isOnOthers && <Name>{placeOf(connection, ways.below, isBelow)}</Name>}
           {server && <Name>{server}</Name>}
           {root && <Name>{root}</Name>}
+          {connection.asks_person && <span>asks you at each sign-in</span>}
           {way.length > 0 && <Name>{`through ${way.map((hop) => hop.label).join(', then ')}`}</Name>}
         </div>
         {!short && (groups.length > 0 || note !== '') && (
@@ -207,7 +208,9 @@ export function ConnectionRow({
             <p>{lookedAt.text}</p>
           </Notice>
         )}
-        {isStuck && (
+        {/* A folder waits for the user, and no check has said it. */}
+        {isStuck && blocked.code === 'code_required' && <ErrorPanel error={fromPayload(blocked)} onRetry={onCheck} />}
+        {isStuck && blocked.code !== 'code_required' && (
           <div className={styles['again']}>
             <Button icon="refresh" busy={checked?.state === 'checking'} onClick={onCheck}>
               Try again
@@ -336,6 +339,10 @@ function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefi
       ) : challenge && !isAnother(challenge) ? (
         <Badge tone="warn" icon="key">
           {challenge.certificate ? 'Certificate not approved' : 'Server not approved'}
+        </Badge>
+      ) : signInFor(checked) !== null ? (
+        <Badge tone="warn" icon="key">
+          Waits for your sign-in
         </Badge>
       ) : stillAWay ? (
         <Badge tone="warn" icon="warning">

@@ -71,6 +71,8 @@ import type {
   TransferSpeed,
   Trash,
   TrustDecision,
+  ServerSignIn,
+  SignInAnswer,
   TypedAddress,
   Volume,
   VolumeChange,
@@ -250,6 +252,24 @@ export class EngineClient {
   /** Forgets the certificates that the user has accepted for a connection. */
   async distrust(id: string): Promise<void> {
     await this.send('DELETE', path`/v1/connections/${id}/certificates`)
+  }
+
+  /** Begins a sign-in to an SSH server that asks the user something, or joins the one that is on its way. Only when the user has asked for it. */
+  beginSignIn(connection: string): Promise<ServerSignIn> {
+    return this.json('POST', path`/v1/connections/${connection}/sign-in`)
+  }
+
+  /** How far it is. The engine waits up to two seconds for news. */
+  signInNow(id: string): Promise<ServerSignIn> {
+    return this.json('GET', path`/v1/sign-ins/${id}`)
+  }
+
+  answerSignIn(id: string, body: SignInAnswer): Promise<ServerSignIn> {
+    return this.json('POST', path`/v1/sign-ins/${id}/answer`, { body })
+  }
+
+  async endSignIn(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/sign-ins/${id}`)
   }
 
   async trust(challenge: string, body: TrustDecision): Promise<void> {

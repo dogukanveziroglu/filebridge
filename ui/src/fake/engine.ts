@@ -47,6 +47,7 @@ import type {
   SaveVersion,
   SendDrop,
   Session,
+  SignInAnswer,
   Size,
   Speed,
   SpeedLimits,
@@ -71,6 +72,7 @@ import { FakeLinks } from './links'
 import { checkName, join, makeFolder, nameOf, parentOf } from './moves'
 import { noFolder, sizeOf, wayOf } from './objects'
 import { FakeTransfers } from './transfers'
+import { SignIns } from './signins'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
 import { FakeVersions } from './versions'
@@ -170,6 +172,10 @@ export class FakeEngine {
   readonly imports = new FakeImports({
     connections: () => this.connections,
     add: (entry, label, trusted, buildsOn) => this.addImported(entry, label, trusted, buildsOn),
+  })
+  readonly signIns = new SignIns(() => {
+    this.volumes.tell()
+    this.changes.tell()
   })
   atSignIn: AtSignIn = { on: false, file: '', notes: [] }
   speed: Speed = { up: 0, down: 0, times: [], off: false, until: null, now: { up: 0, down: 0 }, changes: null }
@@ -393,6 +399,15 @@ export class FakeEngine {
         return { status: 204 }
       case 'DELETE /connections/*/certificates':
         this.connection(id).certificates = []
+        return { status: 204 }
+      case 'POST /connections/*/sign-in':
+        return { status: 200, body: this.signIns.begin(this.connection(id)) }
+      case 'GET /sign-ins/*':
+        return { status: 200, body: this.signIns.get(id) }
+      case 'POST /sign-ins/*/answer':
+        return { status: 200, body: this.signIns.answer(id, fields(body, 'step', 'answers') as unknown as SignInAnswer) }
+      case 'DELETE /sign-ins/*':
+        this.signIns.end(id)
         return { status: 204 }
       case 'POST /trust/*':
         this.trust(id, fields(body, 'decision').decision)
@@ -723,6 +738,7 @@ export class FakeEngine {
       created_at: new Date().toISOString(),
       used_at: null,
       certificates: [],
+      asks_person: false,
     }
     if (change.options) this.takeNew(made, plan)
     this.connections.push(made)
@@ -934,6 +950,11 @@ export class FakeEngine {
             : `the server ${key.address} is not known yet`
         throw new Failure('trust_required', text, { challenge, ...(id !== target.id && { connection: id }) })
       }
+      const { asks } = this.connection(id)
+      if (asks && !asks.isIn) {
+        const text = `“${label}” wants something at the sign-in that only you have, such as a one-time code; sign in to it`
+        throw new Failure('code_required', text, { sign_in: id, asked: asks.text, ...(id !== target.id && { connection: id }) })
+      }
       if (fails && id === target.id) throw new Failure(...fails)
       // Without SFTP, it still leads to others.
       if (fails && givesNoFiles({ code: fails[0], message: fails[1] })) continue
@@ -953,7 +974,7 @@ export class FakeEngine {
     const address = addressOf(connection)
     const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: servers.some((each) => each.counts), can, address }
     const users = dependentsOf(id, this.connections).map((each) => each.id)
-    return { ...seen, ...(home !== undefined && { home }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), certificates: connection.certificates, used_at }
+    return { ...seen, ...(home !== undefined && { home }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), certificates: connection.certificates, asks_person: connection.asks !== undefined, used_at }
   }
 
   private async list(id: string, path: string, cursor: string | null, signal: AbortSignal | null): Promise<Listing> {

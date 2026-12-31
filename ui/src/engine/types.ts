@@ -232,6 +232,8 @@ export interface Connection {
   /** When somebody has used it for the last time. It can be a minute old. */
   used_at: string | null
   certificates: Certificate[]
+  /** Its SSH server has wanted something from a person at the last sign-in, such as a one-time code. */
+  asks_person: boolean
 }
 
 /** What somebody has typed, pasted or dropped. A password can be in it. */
@@ -399,6 +401,39 @@ export interface Hop {
   connection: string
   label: string
   address: string
+}
+
+export type SignInState = 'working' | 'question' | 'done' | 'failed'
+
+/** A sign-in to an SSH server that wants something which only a person has. All texts but that of the error are the words of the server. */
+export interface ServerSignIn {
+  id: string
+  connection: string
+  /** With `working`, the server is asked or checks an answer. It can also wait for a yes on a phone. */
+  state: SignInState
+  /** The server that is asked at the moment, which can be one on the way. */
+  server: Hop | null
+  /** The number of the question. */
+  step: number
+  title: string
+  text: string
+  questions: SignInQuestion[]
+  /** What the server has said last without a question. */
+  said: string
+  expires_at: string | null
+  error: ErrorPayload | null
+}
+
+export interface SignInQuestion {
+  text: string
+  /** Whether others may see what somebody types. */
+  echo: boolean
+}
+
+export interface SignInAnswer {
+  step: number
+  /** One for each question. An empty one means a yes on the phone at some servers. */
+  answers: string[]
 }
 
 export interface TrustDecision {
@@ -790,6 +825,7 @@ export type Code =
   | 'store_save_failed'
   | 'internal'
   | 'remote_auth_failed'
+  | 'code_required'
   | 'remote_denied'
   | 'wrong_password'
   | 'remote_error'
@@ -821,8 +857,10 @@ export interface Details {
   transfer?: string
   connection?: string
   connections?: string[]
-  /** A question of the server that nobody can answer here, for `remote_auth_failed`. A new password does not help then. */
+  /** The last question of the server that is not about the password, for `code_required`. */
   asked?: string
+  /** The connection to whose server the user has to sign in, for `code_required`. */
+  sign_in?: string
   /** The one that an import cannot take over. */
   entry?: string
   /** The number of the line that nobody can read. */

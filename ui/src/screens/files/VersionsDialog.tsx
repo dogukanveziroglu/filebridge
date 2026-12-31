@@ -233,7 +233,7 @@ function Line({
         end && (
           <div key="error" ref={reveal} className={styles['versionEnd']}>
             {/* Whoever has answered the question about the key of the server still wants the version. */}
-            <ErrorPanel error={end} {...(end.code === 'trust_required' && off === undefined && { onRetry: onSave })} />
+            <ErrorPanel error={end} {...((end.code === 'trust_required' || end.code === 'code_required') && off === undefined && { onRetry: onSave })} />
             {isUnsure(end) && <p>Perhaps the version was saved all the same, so look into the folder.</p>}
             {end.details?.field === 'folder' ? (
               onChoose && (
