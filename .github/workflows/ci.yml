@@ -208,7 +208,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Windows has no servers for the tests, no volumes yet, and no programs that start others there, so it runs fewer of them.
+  # Windows has no servers for the tests, and no programs that start others there, so it runs fewer of them.
   windows:
     name: test (windows-latest, ${{ matrix.parts }})
     strategy:
@@ -222,6 +222,7 @@ jobs:
           - { os: windows-latest, parts: rcl-files-2-of-2 }
           - { os: windows-latest, parts: rcl-rest others sign-in }
           - { os: windows-latest, parts: drives }
+          - { os: windows-latest, parts: drives-saving }
     runs-on: ${{ matrix.os }}
     # The same part has taken 13 minutes on one of these computers and 26 on another one.
     timeout-minutes: 45

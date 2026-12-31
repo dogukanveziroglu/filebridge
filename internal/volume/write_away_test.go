@@ -498,6 +498,7 @@ func TestWriteRenameOfAFolderThatTheQueueTellsFirst(t *testing.T) {
 	b.names("")
 	was, w := b.mustFind("docs"), b.common.writes
 	b.told = func(news changes.News) {
+		news.When = news.When.Add(-20 * time.Millisecond) // on Windows, the clock can stand still for so long that the step of the program would have the same time
 		w.stepping.Lock()
 		go func() {
 			defer w.stepping.Unlock()
