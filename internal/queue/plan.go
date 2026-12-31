@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -536,6 +537,35 @@ func newNameText(it item) string {
 		return "" // it has the name of the file at the target, which is only written in another way
 	}
 	return fmt.Sprintf("%q exists already at the target, so the copy is called %q.", name, given)
+}
+
+// newNames finds what newNameText says, and the words of finish for something that has moved. A name has its quotes, and what is in it cannot end them.
+var newNames = regexp.MustCompile(`^"(?:[^"\\]|\\.)*" exists already (?:at the target, so the copy is|there, so it is) called "(?:[^"\\]|\\.)*"(?: now)?\.$`)
+
+// countsOnlyNames reports whether all that the list of warnings had no room for are new names that somebody has asked for. Something else is
+// only counted if there are mostWarnings, and unwarn takes back no more than the names in the list.
+func countsOnlyNames(v wire.Transfer, t transfer) bool {
+	return v.OnConflict == wire.KeepBoth && len(t.warnings) < mostWarnings-mostNewNames
+}
+
+// takeNotes takes out of the warnings what the user has chosen himself: with keep_both, he has said that a name can be another one. Otherwise
+// everything that is copied for a second time would look as if something was wrong. What comes back from the trash has no such rule. The
+// database keeps all of them together.
+func takeNotes(v *wire.Transfer, t transfer) {
+	v.Notes = []string{}
+	if v.OnConflict != wire.KeepBoth {
+		return
+	}
+	v.Warnings = slices.DeleteFunc(slices.Clone(v.Warnings), func(text string) bool {
+		if !newNames.MatchString(text) {
+			return false
+		}
+		v.Notes = append(v.Notes, text)
+		return true
+	})
+	if t.moreWarnings > 0 && countsOnlyNames(*v, t) {
+		v.Notes = append(v.Notes, fmt.Sprintf("New names that are not shown here: %d. All of them are listed by \"filebridge transfers %s\".", t.moreWarnings, t.id))
+	}
 }
 
 // expectOne turns the result of an update that has found nothing into errStale.

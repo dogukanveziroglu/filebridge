@@ -40,13 +40,13 @@ func TestMove(t *testing.T) {
 	f := startFake(t)
 	running := taking(wire.OperationMove, wire.TransferActive, 1)
 	end := taking(wire.OperationMove, wire.TransferFinished, 3)
-	end.Warnings = []string{`"a.txt" is called "a (2).txt" there`}
+	end.Warnings, end.Notes = []string{"something is left"}, []string{`"a.txt" is called "a (2).txt" there`}
 	f.queue.set(running, running, end)
 	r := f.run(t, "", "mv", "c_1:docs", "c_1:a.txt", "c_1:b.txt", "c_1:archive")
 	if r.code != exitOK || r.out != "Moved to c_1:archive: 3\n" {
 		t.Errorf("got %+v", r)
 	}
-	if want := "active, 1 of 3 entries moved\nfinished, 3 of 3 entries moved\nWarning: \"a.txt\" is called \"a (2).txt\" there\n"; r.errOut != want {
+	if want := "active, 1 of 3 entries moved\nfinished, 3 of 3 entries moved\nWarning: something is left\nNote: \"a.txt\" is called \"a (2).txt\" there\n"; r.errOut != want {
 		t.Errorf("progress:\n%s\nwant:\n%s", r.errOut, want)
 	}
 	want := &wire.NewTransfer{Operation: wire.OperationMove, OnConflict: wire.KeepBoth, Target: end.Target, Sources: wire.Sources(end.Sources...)}

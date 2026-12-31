@@ -26,6 +26,7 @@ function transfer(change: Partial<Transfer>): Transfer {
     eta: null,
     speed_limit: 0,
     warnings: [],
+    notes: [],
     created_at: '',
     finished_at: null,
     ...change,

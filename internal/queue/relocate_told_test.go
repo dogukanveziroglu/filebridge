@@ -524,7 +524,7 @@ func TestStoreSaysThatItWaitsForAName(t *testing.T) {
 					t.Errorf("at work: got %+v, %+v", it, it.Error)
 				}
 				copies()
-				if tr := b.finish(second.ID); tr.Files.Done != 1 || !slices.Equal(tr.Warnings, []string{`"new" exists already there, so it is called "new (2)" now.`}) {
+				if tr := b.finish(second.ID); tr.Files.Done != 1 || !slices.Equal(tr.Notes, []string{`"new" exists already there, so it is called "new (2)" now.`}) {
 					t.Errorf("got %+v, %q", tr, b.problems(second.ID))
 				}
 				for _, it := range b.items(second.ID, "") {

@@ -78,7 +78,7 @@ func TestRename(t *testing.T) {
 		if it := one(t, b.items(tr.ID, wire.ItemFailed)); it.Error.Code != wire.CodeExists || it.Attempts != 1 || *it.Kind != wire.File {
 			t.Errorf("got %+v, %+v", it, it.Error)
 		}
-		if tr := rename("d/sub", "link", wire.KeepBoth); tr.Files.Done != 1 || !slices.Equal(tr.Warnings, []string{`"link" exists already there, so it is called "link (2)" now.`}) {
+		if tr := rename("d/sub", "link", wire.KeepBoth); tr.Files.Done != 1 || !slices.Equal(tr.Notes, []string{`"link" exists already there, so it is called "link (2)" now.`}) {
 			t.Errorf("got %+v", tr)
 		}
 		rename("d", "D", "")
@@ -578,7 +578,11 @@ func TestWarningAboutANewName(t *testing.T) {
 					b.crash()
 				}
 				tr = b.finish(tr.ID)
-				if tr.Files.Done != 1 || !slices.Equal(tr.Warnings, []string{`"a" exists already there, so it is called "a (2)" now.`}) || b.outside(there)[taken+" (2)"] != "a" || hasCrashed != crash {
+				said, silent := tr.Notes, tr.Warnings // whoever puts something back has not asked for another name
+				if what == wire.OperationRestore {
+					said, silent = silent, said
+				}
+				if tr.Files.Done != 1 || len(silent) != 0 || !slices.Equal(said, []string{`"a" exists already there, so it is called "a (2)" now.`}) || b.outside(there)[taken+" (2)"] != "a" || hasCrashed != crash {
 					t.Errorf("%s, crash %v (%v): %+v, %q, %v", what, crash, hasCrashed, tr.Files, tr.Warnings, b.outside(there))
 				}
 				b.clean(t)

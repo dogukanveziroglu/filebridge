@@ -126,8 +126,10 @@ type Transfer struct {
 	Speed  int64       `json:"speed"` // bytes per second, 0 when unknown
 	ETA    *int64      `json:"eta"`   // seconds
 	// SpeedLimit is the limit of this transfer alone, for each of the two ways in bytes per second. 0 is none.
-	SpeedLimit int64      `json:"speed_limit"`
-	Warnings   []string   `json:"warnings"`
+	SpeedLimit int64    `json:"speed_limit"`
+	Warnings   []string `json:"warnings"`
+	// Notes are about what the user has chosen himself, such as the new name of something with KeepBoth. Nothing is wrong then.
+	Notes      []string   `json:"notes"`
 	CreatedAt  time.Time  `json:"created_at"`
 	FinishedAt *time.Time `json:"finished_at"`
 }

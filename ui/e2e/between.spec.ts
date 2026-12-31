@@ -48,7 +48,7 @@ test('things go to a server, come back with one key, go again, and then the orig
 
   await test.step('the second copy has another name, and the original can go for good', async () => {
     await move()
-    await expect(last(page, 'move')).toContainText('1 entry moved, with warnings.', { timeout: 60_000 })
+    await expect(last(page, 'move')).toContainText('1 entry moved. The original', { timeout: 60_000 })
     await expect(row(right(page), 'Trip \\(2\\)')).toBeVisible()
     await page.getByRole('button', { name: 'Delete the originals…' }).click()
     const question = page.getByRole('dialog', { name: 'Delete 1 thing for good?' })

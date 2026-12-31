@@ -570,6 +570,8 @@ export interface Transfer {
   /** The limit of this transfer alone, for each of the two ways in bytes per second. 0 is none. */
   speed_limit: number
   warnings: string[]
+  /** What the user has chosen, such as the new names with `keep_both`. Nothing is wrong then. */
+  notes: string[]
   created_at: string
   finished_at: string | null
 }

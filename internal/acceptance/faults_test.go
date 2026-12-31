@@ -632,7 +632,7 @@ func TestNameThatAppearsDuringTheCopy(t *testing.T) {
 		})
 		from := e.addTrusted(server)
 		got := e.finished(e.copy("", wire.Location{Connection: e.add("local", target, nil)}, wire.Location{Connection: from, Path: "a.txt"}))
-		if got.Files.Done != 1 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], `"a (2).txt"`) {
+		if got.Files.Done != 1 || len(got.Warnings) != 0 || len(got.Notes) != 1 || !strings.Contains(got.Notes[0], `"a (2).txt"`) {
 			t.Errorf("got %+v", got)
 		}
 		if entries, err := plain.ReadDir(target); err != nil || len(entries) != 2 {

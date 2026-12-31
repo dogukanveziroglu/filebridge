@@ -817,8 +817,8 @@ func TestNewNamesOfManyFolders(t *testing.T) {
 		}
 		b.files.servers[here].put("d00/inside", "x")
 		tr := b.finish(b.create(wire.KeepBoth, at(there, ""), sources...).ID)
-		if last := tr.Warnings[len(tr.Warnings)-1]; len(tr.Warnings) != mostNewNames+1 || !strings.Contains(last, `"filebridge transfers `+tr.ID+`"`) {
-			t.Errorf("got %q", tr.Warnings)
+		if len(tr.Notes) != mostNewNames+1 || len(tr.Warnings) != 0 || !strings.Contains(tr.Notes[mostNewNames], `"filebridge transfers `+tr.ID+`"`) {
+			t.Errorf("got the notes %q and the warnings %q", tr.Notes, tr.Warnings)
 		}
 		page, err := b.Chosen(t.Context(), tr.ID, "")
 		if err != nil || len(page.Items) != len(sources) || page.Next != nil {

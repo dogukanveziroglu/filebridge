@@ -161,7 +161,7 @@ func TestTransferRoutes(t *testing.T) {
 // secretive returns a transfer in which a server's text repeats the password.
 func secretive() wire.Transfer {
 	return wire.Transfer{ID: "t_1", State: wire.TransferWaiting,
-		Warnings: []string{"warning " + password},
+		Warnings: []string{"warning " + password}, Notes: []string{"note " + password},
 		Reason: &wire.ErrorPayload{Code: wire.CodeTrustRequired, Message: "reason " + password,
 			Details: &wire.Details{Challenge: &wire.Challenge{ID: "ch"}, Asked: "was it " + password}}}
 }
@@ -173,6 +173,7 @@ func TestSecretsInTransfers(t *testing.T) {
 	for path, want := range map[string]string{
 		"/v1/transfers":                       "warning [redacted]",
 		"/v1/transfers/t_1":                   "reason [redacted]",
+		"/v1/transfers/t_1?":                  "note [redacted]", // which was a warning before
 		"/v1/transfers/t_1/items":             "item [redacted]",
 		"/v1/transfers/t_1/items?chosen=true": "item [redacted]",
 	} {

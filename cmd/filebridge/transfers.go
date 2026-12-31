@@ -208,6 +208,7 @@ func (a *app) showTransfer(ctx context.Context, id string) (t wire.Transfer, fai
 		return t, failed, err
 	}
 	a.warn(warningsOf(t))
+	a.sayNotes(t)
 	if err := a.sayNewNames(ctx, t); err != nil {
 		return t, failed, err
 	}
@@ -394,9 +395,22 @@ func (a *app) printItems(ctx context.Context, t wire.Transfer, state wire.ItemSt
 // moreWarnings is how the warning begins that says how many others there are. A warning has no code.
 const moreWarnings = "Warnings that are not shown here: "
 
+// moreNames is the same for the notes.
+const moreNames = "New names that are not shown here: "
+
+// sayNotes prints what the user has chosen himself, and what is no warning because of that.
+func (a *app) sayNotes(t wire.Transfer) {
+	for _, note := range t.Notes {
+		say(a.errOut, "Note: %s\n", note)
+	}
+}
+
 // sayNewNames names everything that has got another name, if the warnings had no room for all of it.
 func (a *app) sayNewNames(ctx context.Context, t wire.Transfer) error {
-	if !slices.ContainsFunc(t.Warnings, func(warning string) bool { return strings.HasPrefix(warning, moreWarnings) }) {
+	hasMore := func(text string) bool {
+		return strings.HasPrefix(text, moreWarnings) || strings.HasPrefix(text, moreNames)
+	}
+	if !slices.ContainsFunc(slices.Concat(t.Warnings, t.Notes), hasMore) {
 		return nil
 	}
 	query, n := url.Values{"chosen": {"true"}}, 0

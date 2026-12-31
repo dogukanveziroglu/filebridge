@@ -26,7 +26,6 @@ import {
   fileWordsFor,
   hasEnded,
   hasLeftTrash,
-  isDuplicate,
   isAtOriginals,
   isFromPage,
   isOriginal,
@@ -38,7 +37,6 @@ import {
   originalsText,
   placeName,
   progressOf,
-  shownWarnings,
   statusOf,
   titleOf,
   unclearOf,
@@ -375,8 +373,8 @@ export function together(parts: readonly Transfer[]): Transfer | null {
     // Of several transfers that work in an object store, the one that is least far says it.
     objects: parts.find((part) => part.objects !== null && part.state === worst.state)?.objects ?? null,
     speed: sum(({ speed }) => speed),
-    // Second copies in several folders are none of the whole.
-    warnings: parts.flatMap((part) => (isDuplicate(part) ? shownWarnings(part) : part.warnings)),
+    warnings: parts.flatMap(({ warnings }) => warnings),
+    notes: parts.flatMap(({ notes }) => notes),
   }
 }
 

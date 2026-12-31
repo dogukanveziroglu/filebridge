@@ -6,6 +6,7 @@ import { wrongPasswordOf } from '../../engine/lens'
 import { canSignInAgain, hasPassword, needsOtherClient, repairAt, repairOf } from '../../engine/signin'
 import type { Connection, Transfer } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
+import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatCount, formatTime, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
@@ -108,6 +109,7 @@ export function TransferDetail({
             ...shownWarnings(transfer),
           ]}
         </Warnings>
+        <Warnings areNotes>{transfer.notes}</Warnings>
         <dl>
           {routeOf(transfer, connections).map(({ word, place }) => (
             <Fact key={word} name={capital(word)}>
@@ -187,8 +189,8 @@ function Fact({ name, children }: { name: string; children: string }) {
   )
 }
 
-/** What the engine warns about. Many of them are folded up, so that they leave room for the files. */
-function Warnings({ children: warnings }: { children: readonly string[] }) {
+/** What the engine warns about, or only notes. Many of them are folded up, so that they leave room for the files. */
+function Warnings({ children: warnings, areNotes = false }: { children: readonly string[]; areNotes?: boolean }) {
   if (warnings.length === 0) return null
   const list: ReactNode = (
     <ul>
@@ -199,13 +201,13 @@ function Warnings({ children: warnings }: { children: readonly string[] }) {
     </ul>
   )
   return (
-    <div className={styles['warnings']}>
-      <Icon name="warning" />
+    <div className={cx(styles['warnings'], areNotes && styles['notes'])}>
+      <Icon name={areNotes ? 'info' : 'warning'} />
       {warnings.length < 4 ? (
         list
       ) : (
         <details>
-          <summary>{plural(warnings.length, 'warning')}</summary>
+          <summary>{plural(warnings.length, areNotes ? 'note' : 'warning')}</summary>
           {list}
         </details>
       )}

@@ -440,7 +440,7 @@ func (s *server) forgetTrash(r *http.Request) (any, error) {
 // transfer is t as clients may see it.
 func (s *server) transfer(t wire.Transfer) wire.Transfer {
 	t.Sources, t.Folders = list(t.Sources), list(t.Folders)
-	t.Warnings = s.redacted(t.Warnings)
+	t.Warnings, t.Notes = s.redacted(t.Warnings), s.redacted(t.Notes)
 	t.Reason = s.reason(t.Reason)
 	return t
 }

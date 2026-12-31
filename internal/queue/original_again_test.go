@@ -563,7 +563,7 @@ func TestReasonWithoutAnAnswer(t *testing.T) {
 	})
 }
 
-// Ten files have got other names at the target, and each has a warning. The one about things without a copy is there all the
+// Ten files have got other names at the target, and each has a note. The warning about things without a copy is there all the
 // same.
 func TestWarningBesideManyNames(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -579,8 +579,8 @@ func TestWarningBesideManyNames(t *testing.T) {
 		}
 		tr := b.finish(b.take(paths...).ID)
 		wantOriginals(t, "all", tr, mostNewNames+1, mostNewNames+1, 0)
-		if len(tr.Warnings) != mostNewNames+1 || !slices.Contains(tr.Warnings, `"docs" went to the trash with 1 thing in it that was there already. It was not copied.`) {
-			t.Errorf("the warnings are %q", tr.Warnings)
+		if len(tr.Notes) != mostNewNames || !slices.Equal(tr.Warnings, []string{`"docs" went to the trash with 1 thing in it that was there already. It was not copied.`}) {
+			t.Errorf("the notes are %q and the warnings %q", tr.Notes, tr.Warnings)
 		}
 		b.clean(t)
 	})

@@ -195,27 +195,13 @@ const comesBack = /^".*" is on its way back from the trash\b/s
 const waitsForRoom = / go as soon as other large folders are done\. The originals are all there\.$/
 const isCounted = /^".*" is being counted, and nothing has happened to it yet\.$/s
 
-/** Whether somebody has only made second copies, beside the originals. */
-export function isDuplicate({ operation, sources, target }: Transfer): boolean {
-  return operation === 'copy' && sources.every(({ connection, path }) => connection === target?.connection && parentOf(path) === target.path)
-}
-
 /** What is said of a copy whose name was taken. Nothing is missing then. */
 export const namesCopy = /^".*" exists already at the target, so the copy is called ".*"\.$/
 
-/** The engine keeps so many warnings of a transfer, and fewer of those about new names. The last line counts the others. */
-const mostWarnings = 50
-const isAboutNames = (warning: string, all: readonly string[]) =>
-  namesCopy.test(warning) || (warning.startsWith('Warnings that are not shown here: ') && all.length <= mostWarnings)
-
-/**
- * What the user has to know about a transfer. Of one that is active, its state says already what it works on. That a
- * second copy has a new name is no news.
- */
+/** What the user has to know about a transfer. Of one that is active, its state says already what it works on. */
 export function shownWarnings(transfer: Transfer): readonly string[] {
   const { state, warnings, volume } = transfer
   if (volume && volume.conflicts > 0) return [conflictsText(volume.conflicts), ...warnings]
-  if (isDuplicate(transfer)) return warnings.filter((warning) => !isAboutNames(warning, warnings))
   return state === 'active' ? warnings.filter((warning) => ![goesBack, goesOn, isCounted].some((what) => what.test(warning))) : warnings
 }
 
@@ -448,7 +434,7 @@ export function statusOf(transfer: Transfer): Status {
         return { tone: 'danger', icon: 'error', text: files.done > 0 ? 'Not complete' : failedText(transfer) }
       }
       if (leftOver(transfer)) return { tone: 'danger', icon: 'error', text: 'Not complete' }
-      // For example, that a copy has another name than the original.
+      // For example, that something is left at the target. A new name that somebody has chosen is only a note.
       if (shownWarnings(transfer).length > 0) {
         return { tone: 'warn', icon: 'warning', text: files.done > 0 ? `${done}, with warnings` : 'Ended with warnings' }
       }
