@@ -231,9 +231,20 @@ export interface Connection {
   servers: string[]
   /** When somebody has used it for the last time. It can be a minute old. */
   used_at: string | null
+  /** What its server has said to the last use. For one that is built on others, look at `servers`. */
+  contact: Contact
   certificates: Certificate[]
   /** Its SSH server has wanted something from a person at the last sign-in, such as a one-time code. */
   asks_person: boolean
+}
+
+/** How it was when the engine has used a server for the last time, whatever for. All of it is null if nothing was asked since the engine has started. */
+export interface Contact {
+  connection: string
+  answered_at: string | null
+  /** About the last use if it has not come through. Both are null as soon as the server answers again. */
+  failed_at: string | null
+  failure: ErrorPayload | null
 }
 
 /** What somebody has typed, pasted or dropped. A password can be in it. */

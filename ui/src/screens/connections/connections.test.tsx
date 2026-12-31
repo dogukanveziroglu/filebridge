@@ -119,13 +119,13 @@ async function addServer() {
   await user.click(button('Save and check'))
 }
 
-test('the list says what each connection is, where it leads, and that nobody has checked it', async () => {
+test('the list says what each connection is, where it leads, and when it was used', async () => {
   await show()
   const server = await row('Backup server')
   expect(server.textContent).toContain('SFTP')
   expect(server.textContent).toContain('backup@192.0.2.10:22')
   expect(server.textContent).toContain('/srv/backup')
-  expect(server.textContent).toContain('Not checked yet')
+  expect(server.textContent).toMatch(/Last used 2\d{3}-/)
   expect(screen.queryByText('No servers yet')).toBeNull()
   expect(within(await row('This computer')).queryByRole('button', { name: /^More/ })).toBeNull()
 })

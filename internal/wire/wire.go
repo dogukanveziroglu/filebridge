@@ -223,11 +223,28 @@ type Connection struct {
 	// UsedAt is when somebody has opened a folder of the connection, made a transfer with it or mounted it for the last time, or null.
 	// It can be a minute old, and it gets lost with the list of transfers.
 	UsedAt *time.Time `json:"used_at"`
+	// Contact is what its server has said to the last use. For a connection that is built on others, the contacts of its Servers say that.
+	Contact Contact `json:"contact"`
 	// Certificates are those of its server that this computer does not trust and the user has accepted, for this connection alone.
 	Certificates []Certificate `json:"certificates"`
 	// AsksPerson is true if its SSH server has wanted something from a person at the last sign-in, such as a one-time code. Then nothing happens
 	// there until somebody signs in, see ServerSignIn.
 	AsksPerson bool `json:"asks_person"`
+}
+
+// EventContact comes when a server begins to answer or stops doing so, and once a minute while it goes on answering. Its data is a Contact.
+const EventContact = "contact"
+
+// Contact says how it was when the engine has used the server of a connection for the last time, whatever that was for: a list, a transfer, or
+// a program in a mounted folder. All of it is null as long as nothing was asked since the engine has started, or since the connection was changed.
+type Contact struct {
+	Connection string `json:"connection"`
+	// AnsweredAt is when the server has answered for the last time. It can be a minute old.
+	AnsweredAt *time.Time `json:"answered_at"`
+	// FailedAt and Failure are about the last use if that has not come through: the server is away, wants another sign-in, or its key is new.
+	// They are null as soon as it answers again.
+	FailedAt *time.Time    `json:"failed_at"`
+	Failure  *ErrorPayload `json:"failure"`
 }
 
 // OptionValue is a stored option. For a secret only Set is filled in. For an

@@ -63,7 +63,7 @@ func (e *engine) info() wire.Engine {
 func (e *engine) savedConnections() []wire.Connection {
 	all := e.connections()
 	for i := range all {
-		all[i].Where = ""
+		all[i].Where, all[i].Contact = "", wire.Contact{}
 	}
 	return all
 }

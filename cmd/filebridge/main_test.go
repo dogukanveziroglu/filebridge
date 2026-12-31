@@ -314,6 +314,11 @@ func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
 	return nil
 }
 
+// noContacts never says anything of a server. Only the screens want to hear of that.
+type noContacts struct{}
+
+func (noContacts) Subscribe(func(wire.Contact)) {}
+
 func startFake(t *testing.T) *fakeEngine {
 	t.Helper()
 	t.Setenv("FILEBRIDGE_HOME", "")                            // that of the caller must not matter
@@ -331,6 +336,7 @@ func startFake(t *testing.T) *fakeEngine {
 		Services:    &f.services,
 		Walks:       &f.walks,
 		Speeds:      speedsOf{&f.speeds},
+		Contacts:    noContacts{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),

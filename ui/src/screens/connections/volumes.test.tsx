@@ -1124,11 +1124,16 @@ test('a check that has worked is not the last word while a folder waits for the 
   const server = await row('Backup server')
   await user.click(button('Check Backup server', server))
   await within(server).findByText('Works')
+  const { id } = connection('Backup server')
   connection('Backup server').fails = ['remote_unreachable', '192.0.2.10 does not answer at port 22']
-  act(() => fake.volumes.tell())
+  // A program looks into the folder, and nobody clicks on anything here.
+  await act(() => store.client.files(id, '', null).catch(() => fake.volumes.tell()))
   await within(await line(place)).findByText('Waiting: the server does not answer')
-  expect(within(server).getByText('Does not answer now')).toBeTruthy()
+  await within(server).findByText('Does not answer now')
   expect(within(server).queryByText('Works')).toBeNull()
+  delete connection('Backup server').fails
+  await act(() => store.client.files(id, '', null).then(() => fake.volumes.tell()))
+  await within(server).findByText('Works')
 })
 
 test('whoever wants a folder at each start hears that filebridge does not start with the computer', async () => {

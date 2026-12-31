@@ -117,11 +117,16 @@ func (s *server) provider(r *http.Request) (any, error) {
 
 func (s *server) connections(*http.Request) (any, error) {
 	all, err := s.Backend.List()
+	for i := range all {
+		all[i].Contact.Failure = s.reason(all[i].Contact.Failure)
+	}
 	return list(all), err
 }
 
 func (s *server) connection(r *http.Request) (any, error) {
-	return s.Backend.Get(r.PathValue("id"))
+	c, err := s.Backend.Get(r.PathValue("id"))
+	c.Contact.Failure = s.reason(c.Contact.Failure)
+	return c, err
 }
 
 func (s *server) create(r *http.Request) (any, error) {

@@ -68,6 +68,10 @@ type Runtime struct {
 	// MayEnter, if set before the first call, refuses a place in a connection that has files of its own if nobody may look there. A look at an
 	// encrypted folder also goes into the folders in it, and nobody else knows which.
 	MayEnter func(ctx context.Context, at wire.Location) error
+	// Heard, if set before the first call, gets what any work with a connection says about its server: nil whenever that has just answered, or
+	// the error with which the work has ended. begun is when the work has begun: the connection can lead somewhere else by now. It is called very
+	// often and must not wait for anything. Work with two connections says nothing, because nobody can tell which of them has answered.
+	Heard func(connection string, begun time.Time, err error)
 
 	store    store.Store
 	redactor *redact.Redactor

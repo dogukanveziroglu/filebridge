@@ -28,7 +28,7 @@ test('with the keys alone, from the button to the new connections', async ({ pag
   await expect(page.getByRole('group', { name: 'Imported connections' })).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(page.getByRole('button', { name: 'Check all' })).toBeFocused()
-  await expect(page.getByRole('listitem', { name: 'old web host' })).toContainText('Not checked yet')
+  await expect(page.getByRole('listitem', { name: 'old web host' })).toContainText('Not used yet')
 })
 
 test('a key is asked for once, and the button stays in reach in a narrow window', async ({ page }) => {

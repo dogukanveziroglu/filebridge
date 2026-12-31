@@ -40,10 +40,7 @@ export function stateText({ state, reason }: Pick<Volume, 'state' | 'reason'>, c
 }
 
 /** Whether what a volume waits for is that the server of its own connection answers. */
-const isAway = ({ code, details }: ErrorPayload) => ['remote_unreachable', 'remote_timeout'].includes(code) && details?.connection === undefined
-
-/** Whether the server of some volumes does not answer now. */
-export const isSilent = (volumes: readonly Volume[]) => volumes.some(({ state, reason }) => state === 'waiting' && reason !== null && isAway(reason))
+export const isAway = ({ code, details }: ErrorPayload) => ['remote_unreachable', 'remote_timeout'].includes(code) && details?.connection === undefined
 
 /** The end of "Waiting: the server does not answer". */
 export function waitsFor(reason: ErrorPayload, connections: readonly Connection[]): string {
