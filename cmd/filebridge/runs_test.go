@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/visible"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -386,7 +387,7 @@ func TestNamesCannotChangeTheTerminal(t *testing.T) {
 		c.all = all // add has changed them
 		for _, text := range []string{r.out, r.errOut} {
 			for line := range strings.Lines(text) {
-				if line = strings.TrimSuffix(line, "\n"); strings.ContainsFunc(line, dangerous) || strings.HasPrefix(line, "The run is done.") {
+				if line = strings.TrimSuffix(line, "\n"); visible.Text(line) != line || strings.HasPrefix(line, "The run is done.") {
 					t.Errorf("%q: a line is %q", args, line)
 				}
 			}
