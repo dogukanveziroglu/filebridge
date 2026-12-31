@@ -159,12 +159,14 @@ const (
 
 // Run is one look at both sides, one plan, and the work.
 type Run struct {
-	ID     string    `json:"id"` // "r_" and 12 characters
-	Job    string    `json:"job"`
-	By     RunBy     `json:"by"`
-	Mode   Mode      `json:"mode"` // of the job when the run began: what the plan says is about this one, also if the job has another one by now
-	State  RunState  `json:"state"`
-	Result RunResult `json:"result"` // "" until it has ended
+	ID    string   `json:"id"` // "r_" and 12 characters
+	Job   string   `json:"job"`
+	By    RunBy    `json:"by"`
+	Mode  Mode     `json:"mode"` // of the job when the run began: what the plan says is about this one, also if the job has another one by now
+	State RunState `json:"state"`
+	// Pausing: somebody has paused it, but a server has not answered yet what it was asked for before. Until then the state is still that of a run at work.
+	Pausing bool      `json:"pausing,omitempty"`
+	Result  RunResult `json:"result"` // "" until it has ended
 	// Reason says what the run waits for, since WaitsSince, or why it was stopped.
 	Reason     *ErrorPayload `json:"reason"`
 	WaitsSince *time.Time    `json:"waits_since"`

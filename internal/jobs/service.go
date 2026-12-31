@@ -54,6 +54,7 @@ type Queue interface {
 	Told(ids ...string)
 	Parts(ctx context.Context, run string) ([]wire.Transfer, error)
 	Cancel(ctx context.Context, id string) (wire.Transfer, error)
+	TryAgain(ctx context.Context, run string) error
 	Subscribe(changed func(wire.Transfer), removed func(id string))
 }
 

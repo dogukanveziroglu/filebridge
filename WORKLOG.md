@@ -2165,3 +2165,14 @@
 - **Result:** A server that goes away at every point of nine kinds of steps, answers that come after the end, an engine that ends in between, and the built program with a server that is stopped for good. The whole packages `queue`, `jobs`, `api`, `state` and the commands pass, the tests of the engine about jobs, and `npm run check` with 2,137 tests. Browser tests, macOS and Windows are left to the CI.
 - **Files:** `internal/queue/{giveup,part,move,relocate}.go`, `internal/jobs/{requests,service,work}.go`, `internal/api/jobs.go`, `internal/state/schema.go`, `cmd/filebridge/{runs,jobs,compare}.go`, `ui/src/screens/jobs/`, `ui/src/fake/jobs.ts`, `docs/design/sync.md`
 - **Next / open issue:** The note about an unfinished copy names a part of its file name, which is not right for a bucket: there the file is complete or not there at all.
+
+## 2026-12-31 21:05 — Comparing folders, used by seven people
+- **Done:** Went through Compare as seven people would, in the browser and at the terminal, and corrected what misled them. `run`, `compare` and `runs start` have `--give-up-after`; the next `--yes` goes on with what one night has left paused.
+- **Result:** An empty NAS folder was the original by itself and the end said "Done"; now the original is the folder here, and an empty one is named (exit code 4). Buttons and reports say what is replaced and where files come back. Screen tests, commands, jobs and policy pass; the whole acceptance package has not run.
+- **Files:** `ui/src/screens/jobs/`, `cmd/filebridge/{compare,runs,jobs,wait}.go`, `internal/wire/jobs.go` (`Run.pausing`), `docs/design/sync.md`, `README.md`
+- **Next / open issue:** `needs_you` for an empty original in the engine; `trash restore --run`; files that are seconds old are missing in `look.equal`.
+
+## 2026-12-31 23:36 — The night after a server that stood still
+- **Done:** a run that goes on looks at once at what a server has not answered (`queue.TryAgain`), as a transfer does. `TestJobsEveryNight` goes by what has happened and not by the clock, and `TestJobsPausedAndCancelled` until something was paused. Two disk tests know the numbers of disks in memory.
+- **Result:** the failures on Ubuntu and on a Mac were the test, which froze its network one night too late. The next night needs 0.9 s after a server that stood still, and not 31. The two minutes for a request that can still arrive stay.
+- **Files:** `internal/queue/part.go`, `internal/jobs/requests.go`, `internal/acceptance/{jobs,jobs_waits}_test.go`, `internal/rcl/disks_linux_test.go`, `docs/design/sync.md`

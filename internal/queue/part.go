@@ -189,6 +189,21 @@ func seenInPlan(e wire.Entry, kind wire.EntryKind) seen {
 	return s
 }
 
+// TryAgain is for a run that somebody lets go on, as Resume is for a transfer: what is left of its parts does not wait for the time of its next look. After a
+// server that has not answered, that can be half a minute, and by now the server can be back. When nobody can know the end of a request yet, the look says so again.
+func (s *Service) TryAgain(ctx context.Context, run string) error {
+	err := s.db.Write(ctx, func(tx *sql.Tx) error {
+		return exec(tx, sqlf("UPDATE uploads SET not_before = 0 WHERE not_before > 0 AND transfer IN (SELECT n FROM transfers WHERE origin = ?)", wire.RunOrigin+run))
+	})
+	if err != nil {
+		return NoRoom(err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nudge()
+	return nil
+}
+
 // restStays is for how long a cancelled part waits until what its unfinished copies have left at the target is deleted.
 const restStays = 10 * time.Minute
 

@@ -266,6 +266,7 @@ func (s *Service) viewRun(r run, job string) wire.Run {
 	default:
 		v.State = wire.RunLooking
 	}
+	v.Pausing = r.paused
 	if at, isKnown := s.at[r.n]; isKnown {
 		v.Look.Now, v.Look.NowNames, v.Look.NowSince = at.folder, at.names, new(at.since.UTC())
 	}
@@ -1359,8 +1360,11 @@ func (s *Service) Pause(ctx context.Context, id string) (wire.Run, error) {
 	})
 }
 
-// Resume goes on with the same plan.
+// Resume goes on with the same plan. If it still waits for the end of what it was doing before the pause, it looks at that at once.
 func (s *Service) Resume(ctx context.Context, id string) (wire.Run, error) {
+	if err := s.Queue.TryAgain(ctx, id); err != nil {
+		return wire.Run{}, err
+	}
 	return s.changeRun(ctx, id, false, func(tx *sql.Tx, r run) (bool, error) {
 		if !r.paused {
 			return false, nil

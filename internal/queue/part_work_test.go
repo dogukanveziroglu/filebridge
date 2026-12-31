@@ -904,6 +904,62 @@ func TestCancelPart(t *testing.T) {
 	}
 }
 
+// A server has not answered, and the next look at what it was asked for comes after half a minute. Whoever lets the run go on does not wait for that: by now the
+// server can be back.
+func TestTryAgainAfterALostAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newRunBench(t)
+		b.b.put("b/x", "x")
+		isSilent, looks := true, 0
+		b.files.hook = func(_ context.Context, call string) error {
+			b.files.mu.Lock()
+			defer b.files.mu.Unlock()
+			if isSilent && call == "after move c_2:b/x" { // it has happened, and nobody hears of it
+				looks++
+				return wire.Errorf(wire.CodeRemoteTimeout, "%w", ErrAtWork)
+			}
+			if isSilent && looks > 0 && call == "move c_2:b/x" {
+				looks++
+				return wire.Errorf(wire.CodeRemoteTimeout, "%w", ErrAtWork)
+			}
+			return nil
+		}
+		id := b.add(partOf(wire.OperationDelete, b.goes(1, "x", "")))
+		time.Sleep(time.Second)
+		if _, err := b.Cancel(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(10 * time.Minute)
+		seen := func() (n int) {
+			b.files.set(func() { n = looks })
+			return n
+		}
+		for before := seen(); seen() == before; {
+			time.Sleep(time.Second)
+		}
+		b.files.set(func() { isSilent = false }) // right after a look
+		isOpen := func(what string) {
+			t.Helper()
+			time.Sleep(time.Second)
+			if _, err := b.tryTake(id); wire.CodeOf(err) != wire.CodeInUse {
+				t.Fatalf("%s: %v", what, err)
+			}
+		}
+		isOpen("before the next look")
+		if err := b.TryAgain(t.Context(), "another run"); err != nil {
+			t.Fatal(err)
+		}
+		isOpen("another run goes on")
+		if err := b.TryAgain(t.Context(), partOf(wire.OperationDelete).Run); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		if r := b.take(id)[1]; r.State != wire.ItemDone || r.Trash == "" {
+			t.Errorf("got %+v", r)
+		}
+	})
+}
+
 // The disk of the target or its server can be gone for good while a file is on its way there. After a cancellation the run waits a while for the rest of that
 // file, but not for ever: nobody could compare the two folders again, or delete the job. If the server comes back, the rest goes all the same.
 func TestCancelPartWhoseTargetIsLost(t *testing.T) {

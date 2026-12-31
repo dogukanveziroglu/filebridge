@@ -225,6 +225,7 @@ type fakeQueue struct {
 	checks queue.Checks
 	parts  map[string]queue.Part // those that nobody has taken yet
 	told   []string
+	again  []string // the runs for which it was asked to try again
 	// does returns the results of a part. Without it, everything is done.
 	does    func(p queue.Part) []queue.Result
 	changed func(wire.Transfer)
@@ -256,6 +257,12 @@ func (q *fakeQueue) AddPart(_ *sql.Tx, p queue.Part) (string, error) {
 	return id, nil
 }
 func (q *fakeQueue) GiveUp(*sql.Tx, string) error { return nil }
+func (q *fakeQueue) TryAgain(_ context.Context, run string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.again = append(q.again, run)
+	return nil
+}
 
 // Unanswered returns another one each time, because the service puts names into it.
 func (q *fakeQueue) Unanswered(*sql.Tx, string) (*wire.Unanswered, error) {

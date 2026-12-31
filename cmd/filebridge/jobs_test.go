@@ -173,12 +173,6 @@ Last run:   done, 2026-12-31 10:01:00
 		t.Errorf("got %+v", r)
 	}
 	contains(t, "in use", r.errOut, "The run: "+c.home+" runs show r_7\n", "End it with: "+c.home+" runs cancel r_7\n", "!resume")
-	// After the time limit of a script the run is paused, and each night after that would only say that it is in the way.
-	paused := ended("", 3, 0)
-	paused.State = wire.RunPaused
-	c = newComparison(t, paused)
-	c.fail = map[string]error{"compare": &wire.Error{Code: wire.CodeInUse, Message: "“Pictures” was paused in the middle of its work.", Details: &wire.Details{Run: "r_1"}}}
-	contains(t, "paused", c.run(t, "", "run", "Pictures", "--yes").errOut, "Go on with it: "+c.home+" runs resume r_1\n", "End it with: "+c.home+" runs cancel r_1\n")
 }
 
 // Who removes a connection of a job hears what has to go first.
