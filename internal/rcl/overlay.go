@@ -145,7 +145,7 @@ func (r *Runtime) tryVault(c store.Connection) error {
 }
 
 func isAboutConnection(code wire.Code) bool {
-	return slices.Contains([]wire.Code{wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout, wire.CodeEngineStopping}, code)
+	return slices.Contains([]wire.Code{wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout, wire.CodeEngineStopping}, code)
 }
 
 // withHidden adds to a list what the backend does not say. A union answers as long as one of its parts does, and rclone's crypt leaves out

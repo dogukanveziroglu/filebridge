@@ -83,8 +83,12 @@ type Runtime struct {
 	keys     *hostKeys
 	// certificates has the questions about certificates.
 	certificates *certificates
-	ways         *way.Ways // to servers behind others
-	pacer        *pace.Pacer
+	ways         *way.Ways // to servers behind others, and to those that want a person at each sign-in
+	asking       sync.Map  // of bool, by connection: what asksPerson says and nobody could save
+	signIns      signIns
+	// SignedIn, if set before the first call, hears of each connection to whose server a person has just signed in.
+	SignedIn func(connection string)
+	pacer    *pace.Pacer
 	// openings finds the opening a nested backend belongs to: *fs.ConfigInfo to *opening.
 	openings sync.Map
 	// refusedCertificates says of a certificate whether its server has refused it and taken the key alone, see usedCertificate.
@@ -537,8 +541,22 @@ func WithPath(e wire.Entry, path string) wire.Entry { return lens.WithPath(e, pa
 // Invalidate makes the next use of the connection, and of every connection that
 // refers to it or is reached through it, open a new backend. Call it after a delete or an edit.
 func (r *Runtime) Invalidate(id string) {
-	r.ends.forget(id)
 	r.ways.Forget(id)
+	r.closes(id)
+}
+
+// Awake is Invalidate for all connections after the computer has slept, because most of them are dead then without saying so. A connection
+// for which somebody has given a code stays as long as its server answers.
+func (r *Runtime) Awake() {
+	r.ways.Awake()
+	all, _ := r.store.Connections()
+	for _, c := range all {
+		r.closes(c.ID)
+	}
+}
+
+func (r *Runtime) closes(id string) {
+	r.ends.forget(id)
 	r.lenses.Forget(id)
 	r.looks.forget(id)
 	r.retireIf(func(o *opening) bool { return o.id == id || o.refersTo(id) })

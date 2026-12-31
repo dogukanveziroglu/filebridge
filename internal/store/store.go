@@ -53,6 +53,10 @@ type Certificate struct {
 // Jump returns the id of the connection through which the server of this one is reached, or "".
 func (c Connection) Jump() string { return c.Options["jump"] }
 
+// AsksOption says in the options that the SSH server of a connection wants something from a person at each sign-in, such as a one-time code. The
+// engine finds that out and sets it. No form has it.
+const AsksOption = "asks"
+
 // Needs returns the ids of the connections without which this one leads nowhere, each once: that of Jump, and those on which it is built.
 func (c Connection) Needs() []string {
 	var ids []string

@@ -117,6 +117,14 @@ type Config struct {
 	// AsksMore makes the server ask this question after AuthorizedKey, as those that want a one-time code too. It takes the password
 	// as the answer.
 	AsksMore string
+	// Interview asks a client what it wants over keyboard-interactive, in as many rounds as it wants, and lets it in if it returns nil. It
+	// comes after the method in After, "publickey" or "password", or is the only one if that is empty. With OffersPassword, the server
+	// offers a password alone too, and refuses each of them, as OpenSSH does if PAM wants a code.
+	Interview      func(ask Ask) error
+	After          string
+	OffersPassword bool
+	// MaxSessions is how many sessions one connection can have at the same time, as in OpenSSH, or 0 for no limit.
+	MaxSessions int
 }
 
 // Fate is what becomes of a request to Program. The zero value lets it through. In all other cases the
@@ -162,6 +170,8 @@ type Server struct {
 	password string         // the right one
 	// refusedKeys also counts certificates.
 	refusedKeys int
+	signIns     int // that have worked
+	most, begun int // sessions, see Sessions
 	closed      bool
 }
 
@@ -548,7 +558,7 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 				s.newKeys++
 			}
 			switch {
-			case err == nil:
+			case err == nil, errors.As(err, new(*ssh.PartialSuccessError)):
 			case method == "password":
 				s.wrong++
 			case method == "publickey":
@@ -559,6 +569,9 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 	if s.cfg.Asks != "" {
 		config.PasswordCallback = nil
 		config.KeyboardInteractiveCallback = takesPassword(s.cfg.Asks, right)
+	}
+	if s.cfg.Interview != nil {
+		s.setInterview(config)
 	}
 	for _, key := range s.hostKeys {
 		config.AddHostKey(key)
@@ -577,6 +590,9 @@ func (s *Server) serve(c *conn, config *ssh.ServerConfig) {
 	if err != nil {
 		return
 	}
+	s.mu.Lock()
+	s.signIns++
+	s.mu.Unlock()
 	s.wg.Go(func() { ssh.DiscardRequests(requests) })
 	for newChannel := range channels {
 		if newChannel.ChannelType() == "direct-tcpip" && s.cfg.Forward != nil {
@@ -587,11 +603,18 @@ func (s *Server) serve(c *conn, config *ssh.ServerConfig) {
 			_ = newChannel.Reject(ssh.UnknownChannelType, "only sessions")
 			continue
 		}
+		if !s.mayBegin(c) {
+			_ = newChannel.Reject(ssh.ConnectionFailed, "open failed")
+			continue
+		}
 		channel, requests, err := newChannel.Accept()
 		if err != nil {
 			return
 		}
-		s.wg.Go(func() { s.session(channel, requests) })
+		s.wg.Go(func() {
+			defer s.ends(c)
+			s.session(channel, requests)
+		})
 	}
 }
 
@@ -1145,10 +1168,11 @@ func (w watchedCommander) StatVFS(r *sftp.Request) (*sftp.StatVFS, error) {
 // conn is a connection that stops moving data while the server is frozen.
 type conn struct {
 	net.Conn
-	server  *Server
-	stalled bool // guarded by server.mu
-	once    sync.Once
-	done    chan struct{}
+	server   *Server
+	stalled  bool // guarded by server.mu
+	once     sync.Once
+	done     chan struct{}
+	sessions int // that are open; guarded by Server.mu
 }
 
 func (c *conn) wait() error {

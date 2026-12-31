@@ -258,13 +258,18 @@ func TestCertificateAtTwoServersWithOneAddress(t *testing.T) {
 	}
 }
 
-// A server that has taken the key and asks for a code too. Its question is in the error, and it gets no answer.
+// A server that has taken the key and asks for a code too. Its question is in the error, and it gets no answer. A password can be saved, so
+// that is another error.
 func TestCodeAfterTheKeyOnTheWay(t *testing.T) {
-	for question, want := range map[string]string{
-		"Verification code: ":                     `the jump server "c_first" refused the sign-in; it has asked "Verification code:", which filebridge cannot answer yet`,
-		"tester@gate Password: ":                  `the jump server "c_first" refused the sign-in: `, // that can be entered
-		"One-time password (OATH) for `tester': ": "it has asked \"One-time password (OATH) for `tester':\", which filebridge cannot answer yet",
+	for question, asked := range map[string]string{
+		"Verification code: ":                     "Verification code:",
+		"tester@gate Password: ":                  "",
+		"One-time password (OATH) for `tester': ": "One-time password (OATH) for `tester':",
 	} {
+		code, want := wire.CodeCodeRequired, "“c_first” wants something at the sign-in that only you have"
+		if asked == "" {
+			code, want = wire.CodeRemoteAuthFailed, `the jump server "c_first" refused the sign-in: `
+		}
 		r, s := testRuntime(t, nil)
 		key := newUserKey(t)
 		first := gate(t, s, "c_first", testssh.Config{AuthorizedKey: key.signer.PublicKey(), AsksMore: question})
@@ -276,8 +281,7 @@ func TestCodeAfterTheKeyOnTheWay(t *testing.T) {
 		s.add("c_first", onlyAWay, options)
 		for range 2 {
 			_, err := listNames(t, r, "c_target")
-			isCode := !strings.Contains(question, "Password")
-			if e := wantCode(t, err, wire.CodeRemoteAuthFailed); !strings.Contains(e.Message, want) || e.Details == nil || e.Details.Connection != "c_first" || (e.Details.Asked != "") != isCode {
+			if e := wantCode(t, err, code); !strings.Contains(e.Message, want) || e.Details == nil || e.Details.Connection != "c_first" || e.Details.Asked != asked {
 				t.Errorf("%s: %s, %+v", question, e.Message, e.Details)
 			}
 		}
@@ -307,7 +311,7 @@ func TestLongQuestionOnTheWay(t *testing.T) {
 	options["key_file"] = key.file(t, "")
 	s.add("c_first", onlyAWay, options)
 	_, err := listNames(t, r, "c_target")
-	e := wantCode(t, err, wire.CodeRemoteAuthFailed)
+	e := wantCode(t, err, wire.CodeCodeRequired)
 	const limit = 2500
 	if e.Details == nil || !strings.HasSuffix(e.Details.Asked, "Code:") || len(e.Details.Asked) > limit || len(e.Message) > limit {
 		t.Errorf("%d bytes of text: %s, %+v", len(e.Message), e.Message, e.Details)
@@ -327,7 +331,7 @@ func TestSecretInAQuestionOnTheWay(t *testing.T) {
 	options["key_file"] = key.file(t, "")
 	s.add("c_first", onlyAWay, options)
 	_, err := listNames(t, r, "c_target")
-	e := wantCode(t, err, wire.CodeRemoteAuthFailed)
+	e := wantCode(t, err, wire.CodeCodeRequired)
 	if e.Details == nil || !strings.HasSuffix(e.Details.Asked, "[redacted] Code:") {
 		t.Fatalf("got %+v", e.Details)
 	}

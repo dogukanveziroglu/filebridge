@@ -354,6 +354,7 @@ export function carryOver(choices: Choices, before: Import, after: Import): Choi
  */
 export const writtenByUse = new Set([
   '_auth_session',
+  'asks',
   'authorization',
   'authorization_expiry',
   'captcha_token',

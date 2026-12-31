@@ -102,6 +102,9 @@ type opening struct {
 	refused     error
 	slash       string // see Backend.Slash
 	ways        []*way.Way
+	insides     []inside
+	// asked is the connection whose server has asked rclone something that only a person can answer, and question what that was.
+	asked, question string
 	// showsCertificate says that an SSH connection was opened with the certificate of its key, see Runtime.signInWith.
 	showsCertificate bool
 	hasReadKeys      bool // see readsKeys

@@ -143,12 +143,15 @@ func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) 
 	if failed := failureOnTheWay(ctx, err, openings); failed != nil {
 		return r.Clean(failed)
 	}
+	if asked := r.newlyAsked(err, openings); asked != nil {
+		return r.Clean(asked)
+	}
 	if len(openings) > 0 && isHandshakeError(err) {
 		progress(ctx)
 		for _, o := range openings {
 			for _, server := range o.sshServers() {
 				if changed := r.keys.changed(ctx, server); changed != nil {
-					return about(changed, server.leads)
+					return notAbout(about(changed, server.leads), o.id)
 				}
 			}
 		}

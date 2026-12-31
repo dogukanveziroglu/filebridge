@@ -136,6 +136,7 @@ var whereItIsSafe = map[string]string{
 	"newfile.go putOnSFTP":                   "the file of an upload that has failed, which it has made itself",
 	"newfile.go removeNew":                   "the empty file that an upload has just made itself, and in which nothing was written yet",
 	"open.go newFs":                          "forgets an opening in a map of this process",
+	"person.go setAsks":                      "forgets a note in a map of this process",
 	"rename_darwin.go renameNoReplace":       "the system refuses it if something has the name",
 	"rename_linux.go renameNoReplace":        "the system refuses it if something has the name",
 	"rename_windows.go renameNoReplace":      "the system refuses it if something has the name",

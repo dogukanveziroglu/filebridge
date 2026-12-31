@@ -78,7 +78,7 @@ func trashFolder(ctx context.Context, b *rcl.Backend, folder, operation string) 
 			return below(folder, name), nil
 		}
 		switch code := b.CodeOf(err); {
-		case ctx.Err() != nil, code.Retryable(), code == wire.CodeRemoteAuthFailed, code == wire.CodeTrustRequired:
+		case ctx.Err() != nil, code.Retryable(), code == wire.CodeRemoteAuthFailed, code == wire.CodeTrustRequired, code == wire.CodeCodeRequired:
 			return "", err // the next name would fare no better
 		case reason == nil || code == wire.CodeRemoteDenied:
 			reason = err
