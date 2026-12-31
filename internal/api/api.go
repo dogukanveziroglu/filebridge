@@ -131,6 +131,12 @@ type Speeds interface {
 	Subscribe(changed func(wire.Speed))
 }
 
+// Contacts knows which servers answer.
+type Contacts interface {
+	// Subscribe calls changed when one begins or stops to do so, and now and then while it goes on. It must not wait for anything.
+	Subscribe(changed func(wire.Contact))
+}
+
 // Credentials belong to one client.
 type Credentials struct {
 	Client    string
@@ -150,6 +156,7 @@ type Config struct {
 	Contents    Contents
 	AtSignIn    AtSignIn
 	Speeds      Speeds
+	Contacts    Contacts
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -181,6 +188,10 @@ func New(cfg Config) http.Handler {
 		func(t wire.Transfer) { s.events.add(t.ID, wire.EventTransfer, s.transfer(t)) },
 		func(id string) { s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id}) })
 	cfg.Speeds.Subscribe(func(is wire.Speed) { s.events.add(wire.EventSpeed, wire.EventSpeed, is) })
+	cfg.Contacts.Subscribe(func(c wire.Contact) {
+		c.Failure = s.reason(c.Failure)
+		s.events.add("contact "+c.Connection, wire.EventContact, c)
+	})
 	cfg.Volumes.Subscribe(
 		func(v wire.Volume) { s.events.add(v.ID, wire.EventVolume, s.volume(v)) },
 		func(id string) { s.events.add(id, wire.EventVolumeRemoved, wire.RemovedVolume{ID: id}) })

@@ -259,6 +259,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Contents:    b.Contents(),
 			AtSignIn:    &atSignIn{engine: opts.Self},
 			Speeds:      b.Speeds(),
+			Contacts:    b.Contacts(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
 			Address:     address,
 			Logger:      logger,
@@ -378,6 +379,7 @@ type core interface {
 	Drops() api.Drops
 	Contents() api.Contents
 	Speeds() api.Speeds
+	Contacts() api.Contacts
 	// StoreOpened is called once the store can be used, at the start or later.
 	StoreOpened()
 	// Warnings returns the problems the user should know about.

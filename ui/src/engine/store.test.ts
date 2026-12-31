@@ -144,6 +144,58 @@ test('with a volume of an unknown connection, the connections are read again, bu
   expect(read.mock.calls.length).toBeLessThan(4)
 })
 
+test('a connection that a command has added is in the list as soon as its server has answered', async () => {
+  const { fake, store } = await open()
+  const other = fake.connections.find(({ id }) => id === wanted.connection)
+  if (!other) throw new Error(wanted.connection)
+  const isKnown = () => store.getState().connections.data?.find(({ id }) => id === other.id)
+  fake.connections.splice(fake.connections.indexOf(other), 1)
+  store.refresh()
+  await vi.waitFor(() => expect(isKnown()).toBeUndefined())
+  fake.connections.push({ ...other, contact: { ...other.contact, answered_at: null } })
+  await store.client.files(other.id, '', null)
+  await vi.waitFor(() => expect(isKnown()).toBeDefined())
+  expect(isKnown()?.contact.answered_at).not.toBeNull()
+})
+
+test('an old list of the connections does not hide that a server has gone', async () => {
+  const fake = new FakeEngine()
+  let hold: Promise<void> | null = null
+  let release = () => {}
+  const store = new EngineStore({
+    session: memorySession(),
+    fetch: async (url, init) => {
+      const answer = await fake.fetch(url, init)
+      if (url === '/v1/connections' && init.method === 'GET') await hold
+      return answer
+    },
+  })
+  stores.push(store)
+  await store.signIn(fake.ticket())
+  const server = fake.connections.find(({ id }) => id === wanted.connection)
+  if (!server) throw new Error(wanted.connection)
+  const contact = () => store.getState().connections.data?.find(({ id }) => id === server.id)?.contact
+  const failure = () => contact()?.failure?.code
+  await vi.waitFor(() => expect(contact()).toBeDefined())
+  await store.client.files(server.id, '', null)
+  await vi.waitFor(() => expect(contact()?.answered_at).toBeTruthy())
+
+  hold = new Promise((resolve) => {
+    release = resolve
+  })
+  store.refresh() // this answer has been written now, but arrives last
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  server.fails = ['remote_unreachable', '192.0.2.10 does not answer at port 22']
+  await store.client.files(server.id, '', null).catch(() => {})
+  await vi.waitFor(() => expect(failure()).toBe('remote_unreachable'))
+  let news = 0
+  store.subscribe(() => news++)
+  release()
+  await vi.waitFor(() => expect(news).toBeGreaterThan(0))
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  expect(failure()).toBe('remote_unreachable')
+})
+
 test.each(['an event', 'a list'])('a connection is gone only if a list that was asked for after its volume does not have it: %s', async (way) => {
   // Without a stream, only the lists bring something new.
   const { fake, store } = await open(way === 'a list' ? { place: async () => false, pollEvery: 100_000 } : {})

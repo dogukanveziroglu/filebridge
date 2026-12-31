@@ -20,7 +20,8 @@ import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
 import { firstLine, ignoresConditions, keepsText, labelOf, serverOf, shownValue, usersOf } from './texts'
 import { Volumes } from './Volumes'
-import { blockedOf, canBeFolder, isSilent, useThing } from './volumeWords'
+import type { LastUse } from './lastUse'
+import { blockedOf, canBeFolder, useThing } from './volumeWords'
 
 /** One connection: what it is, whether it works, and what can be done with it. */
 export function ConnectionRow({
@@ -30,6 +31,7 @@ export function ConnectionRow({
   isBelow = false,
   provider,
   checked,
+  use,
   reached,
   arrived,
   fresh = false,
@@ -59,6 +61,8 @@ export function ConnectionRow({
   /** The name of its provider. */
   provider: string
   checked: Checked | undefined
+  /** How it was the last time that anything has used it. */
+  use: LastUse
   /** Those whose last check has shown that this one leads to them. */
   reached: readonly Connection[]
   /** It was added just now, so the user is taken to it. `onSeen` ends that. */
@@ -117,7 +121,9 @@ export function ConnectionRow({
   const onlyAWay = isOnlyAWay(connection)
   // The last check knows what is wrong, or a folder that waits for the user.
   const failure = checked?.state === 'failed' ? checked.error : null
-  const blocked = blockedOf(volumes)
+  // Without a check, the last use has found the same. For one that is built on others, that is in their rows.
+  const refusedUse = checked === undefined && use.state === 'refused' && !isOnOthers ? use.failure : null
+  const blocked = blockedOf(volumes) ?? refusedUse
   const refusal = [failure, blocked && fromPayload(blocked)].find((error) => isRefusal(error)) ?? null
   const lookedAt = checked?.state === 'works' ? checkText(checked.encryption, connection) : null
   // Who has refused the sign-in: this one, or a server on the way.
@@ -161,7 +167,7 @@ export function ConnectionRow({
         )}
       </div>
       <div className={styles['state']} aria-live="polite">
-        <LastCheck checked={checked} stillAWay={stillAWay} lookedAt={lookedAt} isSilent={isSilent(volumes)} />
+        <LastCheck checked={checked} stillAWay={stillAWay} lookedAt={lookedAt} use={builtIn ? null : use} />
       </div>
       <div className={styles['actions']}>
         {!onlyAWay && (
@@ -320,15 +326,15 @@ function LastCheck({
   checked,
   stillAWay,
   lookedAt,
-  isSilent: isSilentNow,
+  use,
 }: {
   checked: Checked | undefined
   stillAWay: boolean
   lookedAt: ReturnType<typeof checkText>
-  /** One of its folders waits for the server at this moment, so a check that has worked says nothing any more. */
-  isSilent: boolean
+  /** The last use, which everything goes by if nobody has checked it. Null for this computer. */
+  use: LastUse | null
 }) {
-  if (!checked) return <span className={styles['muted']}>Not checked yet</span>
+  if (!checked) return use && <AfterUse use={use} />
   if (checked.state === 'checking') return <Badge tone="accent">Checking…</Badge>
   const challenge = challengeIn(checked)
   return (
@@ -338,7 +344,7 @@ function LastCheck({
           {lookedAt.short}
         </Badge>
       ) : checked.state === 'works' ? (
-        isSilentNow ? (
+        use?.state === 'silent' ? (
           <Badge tone="warn" icon="warning">
             Does not answer now
           </Badge>
@@ -371,6 +377,48 @@ function LastCheck({
       <span className={styles['muted']}>Checked {formatTime(checked.at)}</span>
     </>
   )
+}
+
+const says = (text: string) => <span className={styles['muted']}>{text}</span>
+
+/** What stands in the place of a check that nobody has made. */
+function AfterUse({ use }: { use: LastUse }) {
+  switch (use.state) {
+    case 'answered':
+      return (
+        <>
+          <Badge tone="ok" icon="ok">
+            Works
+          </Badge>
+          {says(`Last answer ${formatTime(use.at)}`)}
+        </>
+      )
+    case 'silent':
+      return (
+        <>
+          <Badge tone="warn" icon="warning">
+            Does not answer now
+          </Badge>
+          {says(`Tried ${formatTime(use.at)}`)}
+        </>
+      )
+    case 'refused': {
+      const { code, details } = use.failure
+      const wants = code === 'trust_required' ? (details?.challenge?.certificate ? 'Certificate not approved' : 'Server not approved') : code === 'code_required' ? 'Waits for your sign-in' : null
+      return (
+        <>
+          <Badge tone={wants === null ? 'danger' : 'warn'} icon={wants === null ? 'error' : 'key'}>
+            {wants ?? 'Does not work'}
+          </Badge>
+          {says(`Tried ${formatTime(use.at)}`)}
+        </>
+      )
+    }
+    case 'used':
+      return says(`Last used ${formatTime(use.at)}`)
+    case 'never':
+      return says('Not used yet')
+  }
 }
 
 /** What the last check has to say beyond its state. */

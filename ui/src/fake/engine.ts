@@ -20,6 +20,7 @@ import type {
   Engine,
   Entry,
   EraseTrash,
+  ErrorPayload,
   Field,
   ForgetTrash,
   ForgottenTrash,
@@ -763,6 +764,7 @@ export class FakeEngine {
       else connection.options[name] = isSecret(connection.type, name) ? { set: true } : { value }
     }
     if (elsewhere) this.leadsElsewhere(connection)
+    connection.contact = noDetails.contact
     if (moves || connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
     if (moves && ['sftp', 'ssh'].includes(connection.type)) connection.key = newKey(connection)
     if (moves) connection.certificates = []
@@ -923,12 +925,32 @@ export class FakeEngine {
       throw new Failure('bad_request', `"${connection.label}" only leads to other servers, and filebridge can use no files there`)
     }
     if (isBuilt(connection)) this.lenses.reachAt({ connection: id, path })
-    else this.reach(connection)
+    else this.visit(connection)
     this.lenses.mustOpen({ connection: id, path })
     const node = find(connection.tree, path)
     if (!node) throw new Failure('path_not_found', `there is no "${path}"`)
     if (node.kind === 'folder' && node.trouble.fails) throw new Failure(...node.trouble.fails)
     return node
+  }
+
+  /** Goes to a server for some work there, and notes how that was. */
+  private visit(target: FakeConnection): void {
+    const at = new Date().toISOString()
+    const hear = (failure: ErrorPayload | null) => {
+      for (const each of isBuilt(target) ? this.lenses.serversOf(target) : [target]) {
+        if (each.built_in) continue
+        const isNews = each.contact.failure?.code !== failure?.code || (!failure && !each.contact.answered_at)
+        each.contact = failure ? { ...each.contact, failed_at: at, failure } : { connection: each.id, answered_at: at, failed_at: null, failure: null }
+        if (isNews) this.emit('contact', { ...each.contact, connection: each.id })
+      }
+    }
+    try {
+      this.reach(target)
+      hear(null)
+    } catch (err) {
+      if (err instanceof Failure && ['remote_unreachable', 'remote_timeout', 'remote_auth_failed', 'trust_required', 'code_required'].includes(err.payload.code)) hear(err.payload)
+      throw err
+    }
   }
 
   /** Goes to a server, from the outside in. Each one is asked for its key first, and then for the sign-in. */
@@ -974,7 +996,7 @@ export class FakeEngine {
     const address = addressOf(connection)
     const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: servers.some((each) => each.counts), can, address }
     const users = dependentsOf(id, this.connections).map((each) => each.id)
-    return { ...seen, ...(home !== undefined && { home }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), certificates: connection.certificates, asks_person: connection.asks !== undefined, used_at }
+    return { ...seen, ...(home !== undefined && { home }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), certificates: connection.certificates, asks_person: connection.asks !== undefined, used_at, contact: { ...connection.contact, connection: id } }
   }
 
   private async list(id: string, path: string, cursor: string | null, signal: AbortSignal | null): Promise<Listing> {

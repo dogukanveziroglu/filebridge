@@ -44,6 +44,7 @@ import { SignInAgain } from './SignInAgain'
 import { SignInDialog } from './SignInDialog'
 import { providerName, shortName, usersOf } from './texts'
 import { Toolbar } from './Toolbar'
+import { lastUseOf, stillTrue } from './lastUse'
 import { type DraftKeeper, useDraftKeeper } from './useDraftKeeper'
 import { type List, useList } from './useList'
 import { VolumeDialog } from './VolumeDialog'
@@ -745,8 +746,10 @@ function ConnectionList({
         <ul ref={rows} className={styles['list']}>
           {list.rows.map((connection) => {
             const { id } = connection
-            const failed = checks[id]?.state === 'failed'
             const own = ways.get(id) ?? { way: [], dependents: [], below: [] }
+            const use = lastUseOf(connection, data, own.dependents)
+            const checked = stillTrue(checks[id], use)
+            const failed = checked?.state === 'failed'
             const folders = volumesOf(id, volumes.data)
             return (
               <ConnectionRow
@@ -757,7 +760,8 @@ function ConnectionList({
                 isBelow={list.below.has(id)}
                 short={list.short}
                 provider={visibleText(nameOf(connection))}
-                checked={checks[id]}
+                checked={checked}
+                use={use}
                 reached={reachedOf(own, checks)}
                 arrived={id === arrived}
                 fresh={fresh?.has(id) ?? false}

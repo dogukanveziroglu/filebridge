@@ -47,6 +47,7 @@ type realCore struct {
 	glances  *glances
 	sleeper  *sleeper
 	uses     *uses
+	contacts *contacts
 	trusted  *trusted
 	speeds   *speed.Service
 	started  chan struct{} // closed when all of these are there, see signedIn
@@ -87,6 +88,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	if c.db, err = state.Open(stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	c.contacts = newContacts()
 	if c.uses, err = openUses(context.Background(), c.db); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
@@ -98,6 +100,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	c.runtime.SignedIn = c.signedIn
+	c.runtime.Heard = c.contacts.heard
 	files := transfer.New(c.runtime)
 	c.versions = files
 	onDisks := withDrives(files, c.runtime)
@@ -120,6 +123,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
+	c.Service.LastContact = c.contacts.of
 	c.Service.MayOpen = func(file string) error {
 		if err := shown.mayOpen(file); err != nil { // before any look at it
 			return err
@@ -148,6 +152,9 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 // Speeds returns the limits for the speed.
 func (c *realCore) Speeds() api.Speeds { return c.speeds }
 
+// Contacts says which servers answer.
+func (c *realCore) Contacts() api.Contacts { return c.contacts }
+
 // news is the queue as the connections see it. The volumes have to hear of the same.
 type news struct {
 	*queue.Service
@@ -158,6 +165,7 @@ type news struct {
 func (n news) Changed(connection string, behind ...string) {
 	for _, c := range append([]string{connection}, behind...) {
 		n.core.closedRoots.Delete(c) // a list that began before the change proves nothing about the new password
+		n.core.contacts.forget(c)
 	}
 	n.Service.Changed(connection, behind...)
 	n.core.volumes.Changed(connection, behind...)

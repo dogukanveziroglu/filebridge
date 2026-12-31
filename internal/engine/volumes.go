@@ -635,6 +635,7 @@ func (c *realCore) Delete(id string, force bool) error {
 		return err
 	}
 	c.uses.forget(id)
+	c.contacts.forget(id)
 	c.trusted.forget(id)
 	// Nobody can delete it a second time, so what fails must not keep the rest.
 	var errs []error

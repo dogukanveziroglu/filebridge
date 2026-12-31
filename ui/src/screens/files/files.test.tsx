@@ -194,6 +194,7 @@ test('the list fills while a copy runs, and nothing that somebody has done there
   const names5 = ['a.bin', 'b.bin', 'c.bin', 'd.bin', 'e.bin']
   node('local', 'srv').children.set('many', folder(Object.fromEntries(names5.map((name) => [name, file(500_000_000)]))))
   node(backup, '').children.set('new', folder({ 'z.txt': file(3), 'zz.txt': file(3) }))
+  vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 50 }) // before the first look, because the pauses begin at its end
   show('local:srv/many', `${backup}:new`)
   await user.click(await row('Left', 'a.bin'))
   await user.keyboard('{Control>}a{Enter}{/Control}')
@@ -205,10 +206,10 @@ test('the list fills while a copy runs, and nothing that somebody has done there
     act(() => {
       for (let n = 0; n < 1000 && done() < count; n++) fake.transfers.step(0.5)
     })
-  vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 50 })
   node(backup, 'new').children.set('fb-of-a-crash.partial', file(1)) // it looks like the files that are just being copied
   try {
     copyUntil(1)
+    await act(() => vi.advanceTimersByTimeAsync(3_500)) // the folder has just been read
     await waitFor(() => expect(names('Right')).toEqual(['a.bin', 'z.txt', 'zz.txt']))
     expect(looks).toHaveBeenCalledTimes(1)
     // The next one comes at once, but the next look waits.

@@ -162,7 +162,7 @@ for (const width of [360, 320]) {
     await expect(page.getByRole('listitem', { name: 'Database server' }).getByRole('button', { name: 'Review the key' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Enter the password of “Old gateway”' })).toBeVisible()
     expect(await tooWide(page)).toEqual([])
-    await page.getByRole('button', { name: 'Review the key' }).last().click()
+    await page.getByRole('listitem', { name: 'Database server' }).getByRole('button', { name: 'Review the key' }).click()
     await expect(page.getByRole('dialog', { name: 'Is this db.internal.example:22?' })).toBeVisible()
     expect(await tooWide(page)).toEqual([])
     await page.getByRole('button', { name: 'Do not connect' }).click()

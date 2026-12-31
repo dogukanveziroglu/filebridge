@@ -100,6 +100,8 @@ type Service struct {
 	MayOpen func(path string) error
 	// LastUsed, if set, says when somebody has used a connection for the last time, or nil.
 	LastUsed func(id string) *time.Time
+	// LastContact, if set, says what the server of a connection has said to the last use.
+	LastContact func(id string) wire.Contact
 	// Alone, if set, calls save while no transfer and no volume can begin to use a connection, with the ids of the volumes that show it.
 	Alone func(id string, save func(volumes []string) error) error
 	// Names writes paths as rclone does. Without it, they stay as they are.
@@ -558,6 +560,9 @@ func (s *Service) view(c store.Connection) wire.Connection {
 	}
 	if s.LastUsed != nil {
 		v.UsedAt = s.LastUsed(c.ID)
+	}
+	if s.LastContact != nil {
+		v.Contact = s.LastContact(c.ID)
 	}
 	return v
 }

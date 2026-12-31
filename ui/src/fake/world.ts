@@ -77,10 +77,10 @@ const withVersions = (nodes: Record<string, FakeNode>, earlier: number): Record<
 const option = (value: string) => ({ value })
 const secret = { set: true }
 
-type Chosen = Pick<Connection, 'note' | 'groups' | 'start' | 'download_to' | 'address' | 'used_at' | 'where' | 'builds_on' | 'used_by' | 'servers' | 'certificates' | 'asks_person'>
+type Chosen = Pick<Connection, 'note' | 'groups' | 'start' | 'download_to' | 'address' | 'used_at' | 'contact' | 'where' | 'builds_on' | 'used_by' | 'servers' | 'certificates' | 'asks_person'>
 
 /** A connection for which nobody has chosen anything, and that nobody has used. None of them leads to another server yet. */
-export const noDetails: Chosen = { note: '', groups: [], start: '', download_to: '', address: '', used_at: null, where: 'w_1', builds_on: [], used_by: [], servers: [], certificates: [], asks_person: false }
+export const noDetails: Chosen = { note: '', groups: [], start: '', download_to: '', address: '', used_at: null, contact: { connection: '', answered_at: null, failed_at: null, failure: null }, where: 'w_1', builds_on: [], used_by: [], servers: [], certificates: [], asks_person: false }
 
 /** The connections at the start. Each has one difficulty that the screens must show. */
 export function connections(): FakeConnection[] {

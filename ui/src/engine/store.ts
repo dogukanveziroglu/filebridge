@@ -10,6 +10,7 @@ import type {
   Change,
   ClearedTransfers,
   Connection,
+  Contact,
   ConnectionChange,
   ConnectionCopy,
   Created,
@@ -566,6 +567,9 @@ export class EngineStore {
       } else if (event.name === 'change_removed') {
         const removed: RemovedChange = JSON.parse(event.data)
         this.hear(removed.id, null)
+      } else if (event.name === 'contact') {
+        const contact: Contact = JSON.parse(event.data)
+        this.putContact(contact)
       } else if (event.name === 'speed') {
         const speed: Speed = JSON.parse(event.data)
         this.putSpeed(speed)
@@ -659,6 +663,8 @@ export class EngineStore {
     for (;;) {
       const changes = this.connectionChanges
       const volumes = this.state.volumes.data ?? []
+      const recording: ServerEvent[] = []
+      this.recordings.add(recording)
       try {
         const data = await this.client.connections(signal)
         if (signal.aborted) return
@@ -667,6 +673,7 @@ export class EngineStore {
           this.listing = null // whoever asks from here on needs another one
           const known = new Set(data.map(({ id }) => id))
           this.set({ connections: { data, error: null }, gone: new Set(volumes.map((each) => each.connection).filter((id) => !known.has(id))) })
+          for (const event of recording) if (event.name === 'contact') this.apply(event) // as in `replaying`: the answer can be older
           return this.hasNewConnection() ? this.loadConnections(signal) : undefined
         }
       } catch (err) {
@@ -675,6 +682,8 @@ export class EngineStore {
           this.listing = null
           return this.failed('connections', err)
         }
+      } finally {
+        this.recordings.delete(recording)
       }
       // A change while the answer was on its way can be missing in it, so only the next one counts.
     }
@@ -721,6 +730,15 @@ export class EngineStore {
     const fromTrash = ['restore', 'erase'].includes(transfer.operation) || transfer.sources.some(({ path }) => isInTrash(path))
     const signal = this.running?.signal
     if (stands && fromTrash && signal) void this.loadTransfers(signal)
+  }
+
+  private putContact(contact: Contact): void {
+    const { data, error } = this.state.connections
+    if (data?.some(({ id }) => id === contact.connection)) {
+      this.set({ connections: { data: data.map((each) => (each.id === contact.connection ? { ...each, contact } : each)), error } })
+    } else if (data && this.running) {
+      void this.loadConnections(this.running.signal) // a command has added it, and there is no event for that
+    }
   }
 
   private dropTransfer(id: string): void {

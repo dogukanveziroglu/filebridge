@@ -116,6 +116,15 @@ type opening struct {
 // Requests that arrive together share one opening. asked is when the time limit in ctx
 // started, and limit is how long the call may wait for the server.
 func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time, limit time.Duration) (*call, error) {
+	begun := time.Now()
+	c, err := r.acquireOne(ctx, id, asked, limit)
+	if err != nil {
+		r.heard(id, begun, err)
+	}
+	return c, err // an open backend says nothing: some open without an answer
+}
+
+func (r *Runtime) acquireOne(ctx context.Context, id string, asked time.Time, limit time.Duration) (*call, error) {
 	for {
 		r.mu.Lock()
 		if r.closed {
