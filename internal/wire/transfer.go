@@ -89,8 +89,8 @@ const (
 type Transfer struct {
 	ID        string    `json:"id"`
 	Operation Operation `json:"operation"`
-	// Origin is "drop:" with the id of a drop if a page has handed the files over, and otherwise empty. The sources are then in a folder
-	// of the engine, and go away.
+	// Origin is "drop:" with the id of a drop if a page has handed the files over, "run:" with the id of a run if the transfer is a part of it,
+	// and otherwise empty. The sources of a drop are in a folder of the engine, and go away.
 	Origin string `json:"origin"`
 	// Sources are what the user has chosen. For a restore and an erase, they are the places from
 	// which the things were deleted. An erase and a drop can have very many, and show only the first ones;
@@ -340,6 +340,8 @@ type TrashFilter struct {
 	Replaced   *bool      `json:"replaced,omitzero"` // true: only old versions; false: only what was deleted
 	// Transfer is the id of the transfer that has put them there. An empty one is refused, as for Connection.
 	Transfer *string `json:"transfer,omitzero"`
+	// Run is the id of the run that has put them there, in the same way.
+	Run *string `json:"run,omitzero"`
 }
 
 // AllTrash is everything in the trash that matches, as GET /v1/trash shows it with the same filter.

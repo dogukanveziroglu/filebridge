@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables, trustTable, speedTable}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables, trustTable, speedTable, jobTables, goneColumn}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -448,4 +448,150 @@ CREATE TABLE trusted_servers (
 	key        TEXT NOT NULL, -- the SHA-256 of the public key in the last certificate, in hexadecimal digits
 	PRIMARY KEY (connection, server)
 ) STRICT;
+`
+
+// jobTables is for comparing and syncing two folders, see docs/design/sync.md. JSON with the names of files is that of internal/compare, because
+// that of internal/wire changes a name that is not UTF-8.
+const jobTables = `
+CREATE TABLE jobs (
+	n                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	id                TEXT NOT NULL UNIQUE,
+	name              TEXT NOT NULL, -- empty for a comparison that nobody has saved
+	name_key          TEXT NOT NULL, -- without case
+	mode              TEXT NOT NULL CHECK (mode IN ('copy', 'mirror', 'both', 'merge')),
+	a_connection      TEXT NOT NULL,
+	a_path            TEXT NOT NULL,
+	b_connection      TEXT NOT NULL,
+	b_path            TEXT NOT NULL,
+	options           TEXT NOT NULL, -- JSON; the rest of wire.NewJob
+	-- JSON; the user name and the disks that the job knows at each side, see "The brakes". NULL as long as there is no line.
+	a_is              TEXT,
+	b_is              TEXT,
+	seen              INTEGER NOT NULL DEFAULT 0, -- 1 as soon as a person has begun a run of the job as it is now
+	paused            INTEGER NOT NULL DEFAULT 0, -- only the schedule
+	due_from          INTEGER, -- since when the schedule counts: the last time that was due, or the end of the last run
+	-- JSON; the brakes that nobody has accepted yet. Settling adds them, and the start of a run takes away what is accepted.
+	held              TEXT NOT NULL DEFAULT '[]',
+	age               INTEGER NOT NULL DEFAULT 0, -- in seconds, see "Old versions"
+	counted_at        INTEGER, -- when age has last grown
+	created_at        INTEGER NOT NULL
+) STRICT;
+CREATE UNIQUE INDEX jobs_by_name ON jobs (name_key) WHERE name_key <> '';
+
+-- What both sides had when an entry was last known to be the same. One row for each folder, whatever is in it.
+CREATE TABLE memory (
+	job               INTEGER NOT NULL,
+	folder            TEXT NOT NULL, -- the key of its path
+	files             INTEGER NOT NULL, -- in it, not below
+	lines             BLOB NOT NULL, -- JSON, packed with gzip: a list of compare.Line. Their keys are made anew, because JSON would change them
+	PRIMARY KEY (job, folder)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE runs (
+	n                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	id                TEXT NOT NULL UNIQUE,
+	job               INTEGER NOT NULL,
+	started_by        TEXT NOT NULL CHECK (started_by IN ('person', 'schedule', 'change', 'script', 'undo')),
+	stage             TEXT NOT NULL, -- looking, settling, reading, ready, working, closing or ended
+	starts            INTEGER NOT NULL DEFAULT 0, -- of settling, as in items
+	paused            INTEGER NOT NULL DEFAULT 0,
+	result            TEXT NOT NULL DEFAULT '', -- as in wire.Run
+	reason            TEXT, -- JSON
+	job_as            TEXT NOT NULL, -- JSON; the job as it was when the run began
+	waits_since       INTEGER,
+	a_is              TEXT, -- as in jobs, at the look
+	b_is              TEXT,
+	clocks            TEXT NOT NULL DEFAULT '{}', -- JSON; compare.Clock by disk, written together with the folders that they have seen
+	numbers           TEXT NOT NULL DEFAULT '{}', -- JSON; what clients see of the look and of the groups
+	brakes            TEXT NOT NULL DEFAULT '[]', -- JSON; with what was answered
+	notes             TEXT NOT NULL DEFAULT '[]', -- JSON
+	choices           INTEGER NOT NULL DEFAULT 0, -- grows with each; it is in wire.Run.Seen
+	touched_at        INTEGER NOT NULL, -- when somebody has last looked at the plan
+	started_at        INTEGER NOT NULL,
+	ended_at          INTEGER
+) STRICT;
+-- Never two runs of one job.
+CREATE UNIQUE INDEX runs_open ON runs (job) WHERE stage <> 'ended';
+CREATE INDEX runs_by_job ON runs (job, n);
+
+-- Every folder that a run has found, at one side or at both. They go with the end of the run, except for those that entries need.
+CREATE TABLE folders (
+	n                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	run               INTEGER NOT NULL,
+	-- 0 for the sides themselves. A look finds a folder after the one above it, so whoever goes up from one comes to an end.
+	above             INTEGER NOT NULL CHECK (above >= 0 AND above < n),
+	depth             INTEGER NOT NULL,
+	path              TEXT NOT NULL, -- the key, as in memory
+	a_path            TEXT, -- as the side writes it; NULL if it does not have the folder
+	b_path            TEXT,
+	-- to_read, read, or unread with a reason in why. Read means that all rows of its entries are there.
+	state             TEXT NOT NULL,
+	starts            INTEGER NOT NULL DEFAULT 0, -- as in items
+	why               TEXT NOT NULL DEFAULT '',
+	-- Both have the bits of compare.Inside, in its order. looked is what only the look knows: something that a rule leaves out has no row in entries.
+	-- inside is all of it, also from the folders below. Settling works it out anew each time.
+	looked            INTEGER NOT NULL DEFAULT 0,
+	inside            INTEGER NOT NULL DEFAULT 0,
+	a_print           BLOB, -- names.Print of each list, against links that lead back
+	b_print           BLOB,
+	a_time            TEXT, -- of the folder, as the list above it has it, for the same; as in items
+	b_time            TEXT,
+	files_a           INTEGER NOT NULL DEFAULT 0, -- in it, not below
+	files_b           INTEGER NOT NULL DEFAULT 0,
+	along_a           INTEGER NOT NULL DEFAULT 0, -- files of a system in it that are not compared, and go with it if it goes
+	along_b           INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX folders_to_read ON folders (run, n) WHERE state = 'to_read';
+CREATE INDEX folders_by_depth ON folders (run, depth);
+CREATE INDEX folders_by_path ON folders (run, path);
+
+-- What differs, and what became of it. A name without a difference has no row.
+CREATE TABLE entries (
+	n                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	run               INTEGER NOT NULL,
+	folder            INTEGER NOT NULL,
+	key               TEXT NOT NULL, -- compare.Pair.Key
+	kind              TEXT NOT NULL,
+	a                 TEXT, -- JSON; compare.Found
+	b                 TEXT,
+	line              TEXT, -- JSON; what the memory had
+	grp               TEXT NOT NULL,
+	step              TEXT NOT NULL,
+	side              TEXT NOT NULL, -- the one that changes
+	other             INTEGER NOT NULL DEFAULT 0, -- of a move: the row of the old name, which has the step none
+	whole             INTEGER NOT NULL DEFAULT 0, -- the row of the folder that takes this one along when it is deleted as a whole
+	size              INTEGER NOT NULL DEFAULT 0,
+	trace             BLOB, -- compare.Trace, only for what is new or gone, or left because of its name
+	choices           TEXT NOT NULL, -- JSON
+	choice            TEXT NOT NULL,
+	state             TEXT NOT NULL, -- open, given (a part has it), done, failed or left
+	transfer          TEXT NOT NULL DEFAULT '', -- the id of the part
+	result            TEXT, -- JSON; queue.Result
+	noted             INTEGER NOT NULL DEFAULT 0 -- 1 once the memory has it
+) STRICT;
+CREATE INDEX entries_by_group ON entries (run, grp);
+CREATE INDEX entries_by_folder ON entries (folder, key);
+CREATE INDEX entries_by_trace ON entries (run, trace) WHERE trace IS NOT NULL;
+CREATE INDEX entries_to_do ON entries (run, step, side) WHERE state = 'open';
+
+-- A part of a run is a transfer with the origin run:<id>. Each of its items is one row in entries, and result is what queue.Result needs of a copy.
+-- It is written in the transaction in which the item is done. other is the root of the other side: right before a step, somebody asks there too, so
+-- each step needs both servers.
+ALTER TABLE transfers ADD COLUMN other TEXT; -- JSON
+ALTER TABLE items ADD COLUMN entry INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE items ADD COLUMN result TEXT;
+
+-- internal/jobs writes these four in the transaction in which it takes the result of a part.
+ALTER TABLE trash ADD COLUMN job TEXT NOT NULL DEFAULT ''; -- the ids, as transfer_id
+ALTER TABLE trash ADD COLUMN run TEXT NOT NULL DEFAULT '';
+ALTER TABLE trash ADD COLUMN job_age INTEGER NOT NULL DEFAULT 0; -- jobs.age when it came
+-- The path that the file has now, so that its old versions are found. It changes in the transaction that takes the result of a rename.
+ALTER TABLE trash ADD COLUMN now_path TEXT NOT NULL DEFAULT '';
+CREATE INDEX trash_by_job ON trash (job, now_path) WHERE job <> '';
+CREATE INDEX trash_by_run ON trash (run) WHERE run <> '';
+`
+
+// goneColumn is for the runs of a job that are not kept, see "Limits" in docs/design/sync.md.
+const goneColumn = `
+ALTER TABLE jobs ADD COLUMN runs_gone INTEGER NOT NULL DEFAULT 0; -- how many of its runs are not kept any more
 `

@@ -540,7 +540,7 @@ export type TransferState = 'active' | 'waiting' | 'paused' | 'finished' | 'canc
 export interface Transfer {
   id: string
   operation: Operation
-  /** `drop:` with the id of a drop, or empty. The sources of a drop are in a folder of the engine, and nobody has chosen their places. */
+  /** `drop:` with the id of a drop, `run:` with that of a run of which it is a part, or empty. The sources of a drop are in a folder of the engine, and nobody has chosen their places. */
   origin: string
   /** What the user has chosen. An erase and a drop show only the first ones: `files.total` is how many files there are. */
   sources: Location[]
@@ -785,6 +785,8 @@ export interface TrashFilter {
   replaced?: boolean
   /** The id of the transfer that has put them there. */
   transfer?: string
+  /** The id of the run that has put them there. */
+  run?: string
 }
 
 export interface AllTrash extends TrashFilter {
@@ -858,6 +860,7 @@ export type Code =
   | 'mount_unavailable'
   | 'not_supported'
   | 'no_room'
+  | 'needs_answer'
 
 export interface ErrorBody {
   error: ErrorPayload
@@ -906,6 +909,12 @@ export interface Details {
   same_files?: boolean
   /** The option is denied only because the change does not say that everybody may read what is uploaded. */
   make_public?: boolean
+  /** Those that nobody has answered, for `needs_answer`. */
+  brakes?: Brake[]
+  /** The run that is in the way, for `in_use`. */
+  run?: string
+  /** The ids of the jobs that have a side in a connection, for `in_use`. */
+  jobs?: string[]
 }
 
 /** How many things name places in a connection. */
@@ -919,6 +928,8 @@ export interface Uses {
   unsent: number
   /** Those that still work. */
   links: number
+  /** Those that have a side there, also comparisons that nobody has saved. */
+  jobs?: number
 }
 
 /** Whether this computer can show volumes. */
@@ -1513,4 +1524,303 @@ export interface VolumeWork {
   moved: number
   /** Those of `sent` that got another name, because somebody else has changed the file. */
   conflicts: number
+}
+
+/** What a job does with the differences between its two sides. `copy`: what is new or changed in A goes to B. `mirror`: B becomes like A. */
+export type Mode = 'copy' | 'mirror' | 'both' | 'merge'
+
+/** One of the two folders of a job. In one direction, A is the original. People never read these letters. */
+export type Side = 'a' | 'b'
+
+/** Two folders that are compared. Without a name, nobody has saved it. */
+export interface NewJob {
+  name: string
+  a: Location
+  b: Location
+  mode: Mode
+  /** One pattern in each. */
+  leave_out: string[]
+  /** Also what each computer makes by itself, such as `.DS_Store`. */
+  with_system_files: boolean
+  /** Both versions stay in a conflict. */
+  keep_both: boolean
+  /** How many files a run may delete, or null for the usual numbers. */
+  may_delete: number | null
+  schedule: Schedule | null
+  /** Null if nothing of this job ever leaves the trash by itself. */
+  keep: Keep | null
+}
+
+/** What is missing stays as it is, and null takes it away. */
+export interface JobChange {
+  name?: string
+  mode?: Mode
+  leave_out?: string[]
+  with_system_files?: boolean
+  keep_both?: boolean
+  may_delete?: number | null
+  schedule?: Schedule | null
+  keep?: Keep | null
+}
+
+/** `at` or `every`, or `changes`, or `changes` beside one of the two. */
+export interface Schedule {
+  /** "03:00", in the time of this computer. */
+  at?: string[]
+  /** `mon` to `sun`, only with `at`. None means every day. */
+  days?: string[]
+  /** Minutes after the end of the last run. */
+  every?: number
+  changes?: boolean
+}
+
+/** How long old versions stay at least. */
+export interface Keep {
+  days: number
+  /** So many of each file that still exists stay for longer. */
+  versions: number
+}
+
+export interface Job extends NewJob {
+  id: string
+  /** False until somebody has begun a run of the job as it is now. */
+  seen: boolean
+  /** Only the schedule. */
+  paused: boolean
+  next_run: string | null
+  /** The newest one, also if it is at work. */
+  last_run: Run | null
+  /** The end of the last run that was `done` or `needs_you`. */
+  last_complete: string | null
+  /** Why it needs somebody. */
+  needs: 'waits' | 'stopped' | 'not_seen' | 'late' | 'entries' | ''
+  /** How many entries of the last run wait for somebody. */
+  needs_you: number
+  created_at: string
+}
+
+export interface RemovedJob {
+  id: string
+}
+
+/** What a new job could rely on. The warnings are sentences, the most important one first. */
+export interface JobCheck {
+  a: SideFacts
+  b: SideFacts
+  warnings: string[]
+}
+
+export interface SideFacts {
+  writes: boolean
+  replaces: boolean
+  /** To the trash. */
+  deletes: boolean
+  /** Old versions can go for good. */
+  erases: boolean
+  /** Its lists say what is gone. */
+  proves: boolean
+  /** By what a changed file is known. */
+  sees: 'stamp' | 'time' | 'size'
+  keeps_times: boolean
+  ignore_case: boolean
+  /** False for object stores, where empty folders are not compared. */
+  folders: boolean
+}
+
+/** `ready`: the plan waits for a person. */
+export type RunState = 'looking' | 'ready' | 'working' | 'paused' | 'ended'
+
+/** `needs_you`: it is done, but some entries wait for a person. `stopped`: it did not come to its end. */
+export type RunResult = 'done' | 'needs_you' | 'stopped' | 'cancelled'
+
+/** What has begun a run. Only `person` and `undo` stand for somebody who has seen the plan. */
+export type RunBy = 'person' | 'schedule' | 'change' | 'script' | 'undo'
+
+/** One look at both sides, one plan, and the work. */
+export interface Run {
+  id: string
+  job: string
+  by: RunBy
+  /** That of the job when the run began. The plan is about this one, also if the job has another one by now. */
+  mode: Mode
+  state: RunState
+  /** Empty until it has ended. */
+  result: RunResult | ''
+  /** What it waits for, since `waits_since`, or why it was stopped. */
+  reason: ErrorPayload | null
+  waits_since: string | null
+  look: LookProgress
+  /** Only those that are not empty. */
+  groups: GroupCount[]
+  brakes: Brake[]
+  /** To copy. */
+  bytes: ByteCounts
+  steps: StepCounts
+  /** How much is free at each side, null if nobody says it. */
+  room_a: number | null
+  room_b: number | null
+  /** Stands for exactly this plan. Whoever begins the work sends it. */
+  seen: string
+  /** Sentences about the whole run. */
+  notes: string[]
+  started_at: string
+  ended_at: string | null
+}
+
+/** A folder that goes as a whole counts as one. */
+export interface StepCounts {
+  total: number
+  done: number
+  failed: number
+}
+
+/** How far the comparison is. Nobody knows the total before its end. */
+export interface LookProgress {
+  /** Read at both sides. */
+  folders: number
+  /** Read or found so far. */
+  folders_known: number
+  files_a: number
+  files_b: number
+  /** The time of the newest file. */
+  newest_a: string | null
+  newest_b: string | null
+  equal: number
+  /** The folder that takes longest at the moment. */
+  now: string
+  /** How many names of it have come so far, since `now_since`. */
+  now_names: number
+  now_since: string | null
+  /** For each pattern of the job, in their order. */
+  left_out: LeftOut[]
+}
+
+export interface LeftOut {
+  pattern: string
+  /** How many files and folders it has left out, not counting what is in a folder. */
+  names: number
+}
+
+/** Under what a plan shows an entry. */
+export type RunGroup =
+  | 'new'
+  | 'changed'
+  | 'older'
+  | 'other_changed'
+  | 'kind'
+  | 'moved'
+  | 'gone'
+  | 'only_there'
+  | 'returns'
+  | 'conflict'
+  | 'unclear'
+  | 'left'
+
+export interface GroupCount {
+  group: RunGroup
+  /** The side that changes. */
+  to: Side | ''
+  files: number
+  bytes: number
+  /** How many of them will not be done, because somebody, a brake or a rule has said so. */
+  undone: number
+  /** How many of them are folders into which nobody has looked, because they stay anyway. Nobody knows how many files they have. */
+  folders: number
+}
+
+/** Why a run, or a part of it, waits for a person. */
+export type BrakeKind = 'other_side' | 'empty' | 'no_room' | 'many_deleted' | 'many_replaced' | 'went_back' | 'emptied_folder'
+
+export interface Brake {
+  kind: BrakeKind
+  /** The one that the condition is about, and not always the one that would lose something. */
+  side: Side
+  /** Empty for the whole side. */
+  folder: string
+  /** How many files it is about, and of how many. For `no_room` these are bytes. */
+  files: number
+  of: number
+  /** It is from an earlier run, and its condition is not true any more. */
+  held: boolean
+}
+
+export interface Runs {
+  runs: Run[]
+  next: string | null
+  /** Some older runs are not kept any more. Those that are can be older still. */
+  older_gone: boolean
+}
+
+export interface RunEntries {
+  entries: RunEntry[]
+  next: string | null
+}
+
+/** What somebody can say about an entry. `nothing`: it stays as it is, and the next run asks again. `newer` is only for many at once. */
+export type RunChoice = 'nothing' | 'do' | 'leave' | 'never' | 'a' | 'b' | 'both' | 'newer' | 'same' | 'read'
+
+/** One name in a plan, and what became of it. */
+export interface RunEntry {
+  id: string
+  /** Relative to the sides. */
+  path: string
+  kind: EntryKind
+  /** Empty as long as both folders are still being read: nobody has decided yet. */
+  group: RunGroup | ''
+  /** Empty like `group`. */
+  step: 'copy' | 'move' | 'delete' | 'both' | 'none' | ''
+  /** The side that changes. */
+  to: Side | ''
+  /** Of a rename, the old path. */
+  from: string
+  /** Null if there is nothing. */
+  a: EntrySide | null
+  b: EntrySide | null
+  /** What is in a folder that goes as a whole. */
+  files: number
+  bytes: number
+  /** Files in it that a computer has made by itself, such as .DS_Store. Nobody compares them, and they go with it. */
+  along: number
+  /** The first one is what happens if nobody says anything. There are none if nobody can say anything. */
+  choices: RunChoice[]
+  choice: RunChoice
+  state: 'open' | 'given' | 'done' | 'failed' | 'left'
+  /** Why the step has failed, or, in the group `left` and for a deletion that waits for another file, why nothing can happen. */
+  error: ErrorPayload | null
+  /** The id of what this step has put into the trash. */
+  trash: string
+}
+
+export interface EntrySide {
+  path: string
+  kind: EntryKind
+  size: number | null
+  mtime: string | null
+}
+
+/** With `unseen`, it is a run without a person: it does not wait for a start. */
+export interface NewRun {
+  unseen: boolean
+}
+
+/** The paths that somebody has once left as they are, or none for all of them. */
+export interface AskAgain {
+  paths?: string[]
+}
+
+/** Either `ids` or `group`. The other two go only with `group`. */
+export interface Choose {
+  ids?: string[]
+  group?: RunGroup
+  to?: Side
+  folder?: string
+  choice: RunChoice
+}
+
+/** Without an answer to each brake, the error is `needs_answer`. */
+export interface StartRun {
+  seen: string
+  accept?: BrakeKind[]
+  /** What these hold back waits for another run. */
+  hold?: BrakeKind[]
 }

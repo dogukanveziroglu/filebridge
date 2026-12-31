@@ -50,6 +50,7 @@ const (
 	CodeMountUnavailable   Code = "mount_unavailable" // this computer cannot show servers as folders
 	CodeNotSupported       Code = "not_supported"     // this service or connection can never do it
 	CodeNoRoom             Code = "no_room"           // on a disk of this computer
+	CodeNeedsAnswer        Code = "needs_answer"      // a brake of a run, see StartRun
 )
 
 // Status returns the HTTP status that belongs to the code.
@@ -65,7 +66,7 @@ func (c Code) Status() int {
 		return http.StatusMisdirectedRequest
 	case CodeNotFound, CodePathNotFound:
 		return http.StatusNotFound
-	case CodeTrustRequired, CodeCodeRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
+	case CodeTrustRequired, CodeCodeRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied, CodeNeedsAnswer:
 		return http.StatusConflict
 	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeSecretsRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
 		CodeCannotWrite, CodeNotSupported, CodeWrongPassword:
@@ -143,6 +144,11 @@ type Details struct {
 	SameFiles bool  `json:"same_files,omitempty"`
 	// MakePublic is true if an option is denied only because ConnectionChange does not have it.
 	MakePublic bool `json:"make_public,omitempty"`
+	// Brakes are those that nobody has answered, for needs_answer.
+	Brakes []Brake `json:"brakes,omitempty"`
+	// Run is the id of the run that is in the way, and Jobs are those of the jobs that have a side in a connection, for in_use.
+	Run  string   `json:"run,omitempty"`
+	Jobs []string `json:"jobs,omitempty"`
 }
 
 // Uses are the numbers of things that name places in a connection.
@@ -150,8 +156,9 @@ type Uses struct {
 	Transfers  int `json:"transfers"`  // that have not ended or can be tried again
 	Unfinished int `json:"unfinished"` // copies and moves that no transfer in the list goes on with
 	InTrash    int `json:"in_trash"`
-	Unsent     int `json:"unsent"` // files that programs have saved in volumes, and that the server does not have yet
-	Links      int `json:"links"`  // that still work
+	Unsent     int `json:"unsent"`        // files that programs have saved in volumes, and that the server does not have yet
+	Links      int `json:"links"`         // that still work
+	Jobs       int `json:"jobs,omitzero"` // that have a side there, also comparisons that nobody has saved
 }
 
 // Errorf builds an Error. A %w verb in format sets the cause.
