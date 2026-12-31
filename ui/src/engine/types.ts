@@ -30,6 +30,50 @@ export interface AtSignInChange {
   on: boolean | null
 }
 
+/** The limits for the speed of everything together, as the user has set them, in bytes per second. 0 is none. */
+export interface SpeedLimits {
+  /** What leaves this computer for a server. */
+  up: number
+  /** What comes from one. */
+  down: number
+  /** Other limits for some hours. The first one that fits counts. */
+  times: SpeedTime[]
+}
+
+export interface SpeedTime {
+  /** "mon" to "sun". None is every day. */
+  days: string[]
+  /** "08:00". If `to` is not later, it is on the next day. */
+  from: string
+  to: string
+  up: number
+  down: number
+}
+
+export interface Speed extends SpeedLimits {
+  /** No limit holds, although there are some. */
+  off: boolean
+  until: string | null
+  /** The limits of this moment. */
+  now: SpeedNow
+  /** When there will be other ones. */
+  changes: string | null
+}
+
+export interface SpeedNow {
+  up: number
+  down: number
+}
+
+export interface SpeedOff {
+  /** For how long. 0 is until somebody turns the limits on again. */
+  seconds: number
+}
+
+export interface TransferSpeed {
+  limit: number
+}
+
 export interface ProviderSummary {
   type: string
   title: string

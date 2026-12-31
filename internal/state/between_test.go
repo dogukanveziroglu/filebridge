@@ -2,6 +2,7 @@ package state
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -54,7 +55,7 @@ func TestMovesApart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), fileName)
 	db := &DB{write: connect(path, 1, "_txlock=immediate"), read: connect(path, 1)}
 	t.Cleanup(func() { db.Close() })
-	if err := db.prepare(migrations[:12]); err != nil { // those before lensTables
+	if err := db.prepare(migrations[:slices.Index(migrations, lensTables)]); err != nil {
 		t.Fatal(err)
 	}
 	insert := `INSERT INTO transfers (id, operation, connections, target_connection, target_path, on_conflict, state, created_at) VALUES (?, ?, ?, 'b', '', 'fail', 'active', 0)`
