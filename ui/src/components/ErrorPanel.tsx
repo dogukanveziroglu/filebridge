@@ -9,7 +9,7 @@ import { TrustDialog } from './TrustDialog'
 
 /**
  * Shows an error where the missing thing would have been. For the code "trust_required" it
- * offers to look at the server key and calls `onRetry` when that question is settled.
+ * offers to look at the server key, or at its certificate, and calls `onRetry` when that question is settled.
  */
 export function ErrorPanel({
   error,
@@ -51,7 +51,7 @@ export function ErrorPanel({
           </details>
           {(challenge || onRetry) && (
             <div className={styles['actions']}>
-              {challenge && <Button onClick={() => setAsking(true)}>Review the server key</Button>}
+              {challenge && <Button onClick={() => setAsking(true)}>{challenge.certificate ? 'Review the certificate' : 'Review the server key'}</Button>}
               {onRetry && (
                 <Button icon="refresh" onClick={onRetry}>
                   Try again

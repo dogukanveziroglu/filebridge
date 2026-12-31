@@ -54,6 +54,35 @@
   margin-right: 0.7ch;
 }
 
+.why {
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sunken);
+}
+
+.why ul {
+  margin: var(--s1) 0 0;
+  padding-left: var(--s4);
+  list-style: disc;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--s1) var(--s3);
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--text-muted);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .how {
   color: var(--text-muted);
 }

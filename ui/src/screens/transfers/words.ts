@@ -717,7 +717,7 @@ function nextStep(reason: ErrorPayload, connections: Connections, isOfPrograms =
   if (refusesClient(reason)) return 'Sign in again with another client id, or with a new secret. Then the transfer goes on by itself.'
   switch (code) {
     case 'trust_required':
-      return 'Look at the server key and decide whether you trust it.'
+      return `Look at the ${reason.details?.challenge?.certificate ? 'certificate of the server' : 'server key'} and decide whether you trust it.`
     case 'remote_auth_failed':
       if (reason.details?.asked !== undefined) return 'filebridge cannot answer such a question yet. It goes on after a sign-in without one, for example with another user name.'
       if (reason.details?.connection !== undefined) {

@@ -73,9 +73,12 @@ export function askedServer({ address, via = [] }: Challenge): string {
   return via.length > 0 ? address.replace(/ via .*$/, '') : address
 }
 
-/** Whether two questions are about the same server on the same way. The same address can be another server behind another one. */
+/**
+ * Whether the answer to one question is that to another one too: they are about the key of the same server on the same way. The same address can
+ * be another server behind another one, and the answer about a certificate counts for one connection.
+ */
 export function asksTheSame(one: Challenge, other: Challenge): boolean {
-  return placeOf(one) === placeOf(other)
+  return one.certificate === undefined && other.certificate === undefined && placeOf(one) === placeOf(other)
 }
 
 const placeOf = (challenge: Challenge) => [askedServer(challenge), ...(challenge.via ?? []).map(({ address }) => address)].join(' ')
