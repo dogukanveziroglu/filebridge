@@ -556,6 +556,8 @@ type Kept struct {
 type Progress struct {
 	State wire.ItemState // ItemCopying or ItemVerifying
 	Bytes int64          // of the file, while copying
+	// Read is how much of the file was read, if that is more: some services get a large part of it at once. It says that the copy is alive.
+	Read int64
 }
 
 // Receipt proves an upload.

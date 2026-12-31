@@ -216,13 +216,25 @@ func (f *FTPFile) Done(err error) { f.giveBack(err) }
 // Below puts other objects in the place of those from which a lens reads a file, which can be behind several lenses. If the file is none
 // of a lens, it changes nothing.
 func Below(o fs.Object, other func(o fs.Object) fs.Object) (isLens bool) {
+	return below(o, other, false)
+}
+
+// below is Below. With isCopy, o is a copy of a file that has to stay as it is, so nothing changes that both have in common.
+func below(o fs.Object, other func(o fs.Object) fs.Object, isCopy bool) (isLens bool) {
 	value := reflect.ValueOf(o)
 	if _, isPaced := o.(*pacedObject); isPaced || value.Kind() != reflect.Pointer || value.Elem().Kind() != reflect.Struct {
 		return false
 	}
 	replaced := func(o fs.Object) fs.Object {
-		if o == nil || Below(o, other) {
+		if o == nil {
 			return o
+		}
+		is := o
+		if isCopy {
+			is = copyOf(o)
+		}
+		if below(is, other, isCopy) {
+			return is
 		}
 		return other(o)
 	}
@@ -234,12 +246,20 @@ func Below(o fs.Object, other func(o fs.Object) fs.Object) (isLens bool) {
 			object := (*fs.Object)(at)
 			*object, isLens = replaced(*object), true
 		case field.Type() == reflect.TypeFor[[]fs.Object]():
-			for i, object := range *(*[]fs.Object)(at) {
-				(*(*[]fs.Object)(at))[i] = replaced(object)
+			objects := (*[]fs.Object)(at)
+			if isCopy {
+				*objects = slices.Clone(*objects)
+			}
+			for i, object := range *objects {
+				(*objects)[i] = replaced(object)
 			}
 			isLens = true
 		case field.Type() == reflect.TypeFor[*upstream.Object]():
-			isLens = Below(*(**upstream.Object)(at), other) || isLens
+			object := (**upstream.Object)(at)
+			if isCopy && *object != nil {
+				*object = new(**object)
+			}
+			isLens = below(*object, other, isCopy) || isLens
 		}
 	}
 	return isLens

@@ -19,8 +19,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/rclone/rclone/fs/accounting"
+
 	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
@@ -369,6 +372,7 @@ func TestQuestionsDoNotWait(t *testing.T) {
 				go func() { _ = owe.Take(ctx, pace.Down, 1<<30, nil) }() // for hours
 				go func() { _ = owe.Take(ctx, pace.Up, 1<<30, nil) }()
 			}
+			eventually(t, "nobody is in the line", func() bool { return passed(pace.Up) > 0 && passed(pace.Down) > 0 })
 			ask()
 		})
 	}
@@ -508,6 +512,81 @@ func TestSlowCopyShowsHowFarItIs(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Over SMB, each part of a file is a request, and the next one waits for the answer. If they are small, a server far away is slow, without a limit and
+// with a high one.
+func TestRequestsOverSMBAreLarge(t *testing.T) {
+	const size, read, write = 8_000_000, 0x08, 0x09
+	content := bytesOf(size)
+	for _, limit := range []int64{0, 1 << 30} {
+		var reads, writes atomic.Int32
+		address, _ := startSMB(t)
+		proxy := &smbProxy{request: func(p smbPacket) bool {
+			switch p.command() {
+			case read:
+				reads.Add(1)
+			case write:
+				writes.Add(1)
+			}
+			return true
+		}}
+		g, disk, files := smbShareAt(t, "data", proxy.listen(t, address), nil), localDisk(t), New(runtime)
+		limited(t, limit, limit)
+		disk.write("film", content)
+		copyTo(t, files, disk.at("film"), g.at("film"))
+		g.wantFile(t, "film", content)
+		if n := writes.Swap(0); n > size>>18 { // half of that would do, but a slow computer is slow in the middle too
+			t.Errorf("limit %d: %d requests to write %d bytes", limit, n, size)
+		}
+		reads.Store(0)
+		copyTo(t, files, g.at("film"), disk.at("copy"))
+		disk.wantFile(t, "copy", content)
+		if n := reads.Load(); n > size>>18 {
+			t.Errorf("limit %d: %d requests to read %d bytes", limit, n, size)
+		}
+		if limit > 0 {
+			continue
+		}
+		limited(t, wire.LeastUp, 0) // a limit for the other way changes nothing
+		reads.Store(0)
+		copyTo(t, files, g.at("film"), disk.at("copy beside a limit up"))
+		if n := reads.Load(); n > size>>18 {
+			t.Errorf("a limit for what goes out: %d requests to read %d bytes", n, size)
+		}
+		limited(t, 0, 400_000)
+		disk.write("small", content[:1_000_000])
+		writes.Store(0)
+		copyTo(t, files, disk.at("small"), g.at("small")) // and then it comes back for the proof
+		if n := writes.Load(); n > 4 {
+			t.Errorf("a limit for what comes: %d requests to write a megabyte", n)
+		}
+	}
+}
+
+// Some services get 48 MiB at once, and some take the hash of a whole file before they send any of it. While the source is read for that, the time limit
+// of the copy begins anew, and it ends when nothing happens any more.
+func TestCollectingIsNoSilence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := rcl.WithLimit(accounting.WithStatsGroup(t.Context(), "collecting"), time.Minute)
+		defer cancel()
+		var last queue.Progress
+		stop := follow(ctx, 1_000_000, func(int64) int64 { return 0 }, func(p queue.Progress) { last = p })
+		for range 300 {
+			accounting.Stats(ctx).Bytes(1000)
+			time.Sleep(time.Second)
+		}
+		if ctx.Err() != nil {
+			t.Errorf("the copy has ended while its source was read: %v", context.Cause(ctx))
+		}
+		time.Sleep(time.Minute)
+		if ctx.Err() == nil {
+			t.Error("a copy that hangs goes on")
+		}
+		if stop(); last.Bytes != 0 || last.Read != 300_000 {
+			t.Errorf("the queue has heard %+v", last)
+		}
+	})
 }
 
 // Whoever opens a large file while others need all of a slow line has its first bytes soon, and not after a part that takes minutes.

@@ -123,12 +123,20 @@ type Flow struct {
 }
 
 // Piece returns how much a flow should read or send at once, so that others come in between. It is a very large number without a limit.
-func (f *Flow) Piece(way Way) int {
+func (f *Flow) Piece(way Way) int { return f.least(way, pieceOf) }
+
+// Request is Piece for whoever sends one request after the other and waits for each answer. While that is on its way, the line saves up as much as
+// this. With a Piece in each, a server far away would never bring what a high limit allows. Take still lets others come in between.
+func (f *Flow) Request(way Way) int {
+	return f.least(way, func(rate int64) int { return int(saved(rate)) })
+}
+
+func (f *Flow) least(way Way, of func(rate int64) int) int {
 	most := math.MaxInt
 	if f != nil {
 		for _, p := range f.pacers {
 			if rate := p.Rate(way); rate > 0 {
-				most = min(most, pieceOf(rate))
+				most = min(most, of(rate))
 			}
 		}
 	}
@@ -215,7 +223,8 @@ const (
 
 // line is a limit for one way, and those who wait for it. Each piece has a place on a scale of bytes: where its flow has got to, or where
 // everybody is by now if the flow comes only now. The one with the lowest place is next (start-time fair queueing). So whoever comes new is
-// next, whoever has had much waits, and a flow that was away has no claim to what it did not use. It is the same between the classes.
+// next, whoever has had much waits, and a flow that was away has no claim to what it did not use. It is the same between the classes. Each newcomer
+// moves everybody on a little, so that no number of them can hold up those that are there.
 type line struct {
 	rate atomic.Int64 // bytes per second, or 0
 
@@ -337,8 +346,18 @@ func (l *line) counts(of int, end *float64, n int) {
 	}
 	l.place = max(l.place, c.end)
 	c.end = l.place + float64(n)/share
+	isNew := *end == 0 || *end < c.place
 	c.place = max(c.place, *end)
 	*end = c.place + float64(n)
+	if isNew {
+		// Everybody moves on by the part that each of them has of this piece. Otherwise a copy of a thousand small files, each of which is new, would
+		// keep a large one waiting until its end.
+		flows := map[*float64]bool{end: true}
+		for _, t := range c.waiting {
+			flows[t.end] = true
+		}
+		c.place += float64(n) / float64(len(flows))
+	}
 	l.room -= float64(n)
 	l.passed += int64(n)
 }

@@ -62,6 +62,7 @@ type run struct {
 	// How far an upload is. Guarded by the lock of the service.
 	state wire.ItemState
 	bytes int64
+	read  int64     // see Progress
 	since time.Time // its begin
 	moved time.Time // the last sign of progress
 	gone  int64     // how many files and folders the step has deleted for good

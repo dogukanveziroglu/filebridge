@@ -185,15 +185,19 @@ func (s *Service) progress(r *run, size *int64, p Progress) {
 			bytes = *size
 		}
 	}
-	if r.bytes == 0 && bytes > 0 {
+	read := max(p.Read, bytes)
+	if r.read == 0 && read > 0 {
 		s.advances(r, alive)
 	}
+	if read > r.read || bytes > r.bytes {
+		s.showsLife(r, alive...)
+	}
+	r.read = max(r.read, read)
 	if bytes > r.bytes {
 		if m := s.memory[r.transfer]; m != nil {
 			m.meter.add(bytes-r.bytes, time.Now())
 		}
 		r.bytes = bytes
-		s.showsLife(r, alive...)
 	}
 	s.announce(r.id)
 }

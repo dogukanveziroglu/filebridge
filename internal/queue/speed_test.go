@@ -133,3 +133,36 @@ func TestSavedFilesAreAwaited(t *testing.T) {
 		p.settled()
 	})
 }
+
+// Some services get a large part of a file at once, and some take the hash of all of it before they send anything. As long as its source is read, the
+// copy is alive, so that nobody takes its place.
+func TestCollectingIsNoStandstill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		r := &run{kind: uploading, state: wire.ItemCopying, connections: []string{there, here}, servers: []string{there, here}, moved: time.Now()}
+		b.Service.mu.Lock()
+		b.runs[r] = true
+		b.Service.mu.Unlock()
+		defer b.end(r)
+		moved := func() time.Duration {
+			b.Service.mu.Lock()
+			defer b.Service.mu.Unlock()
+			return time.Since(r.moved)
+		}
+		time.Sleep(quietLimit)
+		b.progress(r, nil, Progress{State: wire.ItemCopying, Read: 1000})
+		if quiet := moved(); quiet != 0 || r.bytes != 0 {
+			t.Errorf("a copy whose source is read is quiet for %v, and has sent %d bytes", quiet, r.bytes)
+		}
+		time.Sleep(quietLimit)
+		b.progress(r, nil, Progress{State: wire.ItemCopying, Read: 1000, Bytes: 500})
+		if quiet := moved(); quiet != 0 || r.bytes != 500 {
+			t.Errorf("a copy that sends what it has read is quiet for %v, and has sent %d bytes", quiet, r.bytes)
+		}
+		time.Sleep(quietLimit)
+		b.progress(r, nil, Progress{State: wire.ItemCopying, Read: 1000, Bytes: 500})
+		if quiet := moved(); quiet != quietLimit {
+			t.Errorf("a copy that does nothing is quiet for %v", quiet)
+		}
+	})
+}

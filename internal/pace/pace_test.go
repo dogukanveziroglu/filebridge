@@ -176,6 +176,33 @@ func TestWhoWaitsGoesFirst(t *testing.T) {
 	})
 }
 
+// Each small file is a new flow, and it is next. With thousands of them, one after the other, a large copy still goes on beside them, and so does a film
+// beside a program that searches in a folder.
+func TestSmallFilesLeaveRoomForALargeOne(t *testing.T) {
+	for _, who := range []Who{{}, {IsAwaited: true}} {
+		synctest.Test(t, func(t *testing.T) {
+			p := New()
+			p.Set(0, megabyte)
+			large := run(t, p.Flow(who), Down, 32<<10)
+			ctx, stop := context.WithCancel(t.Context())
+			var others sync.WaitGroup
+			for range 4 {
+				others.Go(func() {
+					for ctx.Err() == nil {
+						_ = p.Flow(who).Take(ctx, Down, 10_000, nil)
+						time.Sleep(time.Millisecond)
+					}
+				})
+			}
+			if got := large.in(30 * time.Second); !isAbout(got, megabyte/5, 0.15) {
+				t.Errorf("beside four small files at a time, the large one has %.0f bytes per second of %d", got, megabyte)
+			}
+			stop()
+			others.Wait()
+		})
+	}
+}
+
 // Whoever comes new does not wait for all that the others have asked for before, and gets nothing for the time when nobody has seen it.
 func TestNewFlowIsNext(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

@@ -1,9 +1,15 @@
 package speed
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"modernc.org/sqlite"
 
 	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/teststate"
@@ -233,6 +239,84 @@ func TestRestart(t *testing.T) {
 	}
 	if is, err := s.SpeedOn(t.Context()); err != nil || is.Off || is.Now.Down != 3*mega {
 		t.Errorf("turned on again: %+v, %v", is, err)
+	}
+}
+
+// Somebody sets a limit in the moment in which somebody else turns the limits on again.
+func TestSetWhileTurnedOn(t *testing.T) {
+	db, err := teststate.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s, err := Open(t.Context(), db, pace.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for n := int64(1); n <= 50; n++ {
+		var both sync.WaitGroup
+		isBusy, goOn := make(chan struct{}), make(chan struct{})
+		both.Go(func() { // both have to wait for this one, and nobody knows which one is first then
+			if err := db.Write(t.Context(), func(*sql.Tx) error { close(isBusy); <-goOn; return nil }); err != nil {
+				t.Error(err)
+			}
+		})
+		<-isBusy
+		both.Go(func() {
+			if _, err := s.SetSpeed(t.Context(), wire.SpeedLimits{Up: n * mega}); err != nil {
+				t.Error(err)
+			}
+		})
+		both.Go(func() {
+			if _, err := s.SpeedOn(t.Context()); err != nil {
+				t.Error(err)
+			}
+		})
+		time.Sleep(time.Millisecond)
+		close(goOn)
+		both.Wait()
+		if is := s.Speed(); is.Up != n*mega {
+			t.Fatalf("somebody has set %d MB/s, and the limit is %d", n, is.Up)
+		}
+	}
+}
+
+// The file can refuse limits at the very end, as on a full disk, or because the client has gone. Then the answer is an error, and the old ones hold.
+func TestLimitsThatWereNotSaved(t *testing.T) {
+	var leaves func()
+	sqlite.MustRegisterScalarFunction("the_client_leaves", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) { leaves(); return nil, nil })
+	db, err := teststate.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s, err := Open(t.Context(), db, pace.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.SetSpeed(t.Context(), wire.SpeedLimits{Up: mega}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Write(t.Context(), func(tx *sql.Tx) error {
+		_, err := tx.Exec("CREATE TEMP TRIGGER leaving AFTER UPDATE ON main.speed BEGIN SELECT the_client_leaves(); END")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(ctx context.Context) (wire.Speed, error){
+		"other limits": func(ctx context.Context) (wire.Speed, error) { return s.SetSpeed(ctx, wire.SpeedLimits{Up: 2 * mega}) },
+		"none for now": func(ctx context.Context) (wire.Speed, error) { return s.SpeedOff(ctx, wire.SpeedOff{}) },
+	} {
+		ctx, leave := context.WithCancel(t.Context())
+		leaves = leave
+		if _, err := change(ctx); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+		if is := s.Speed(); is.Off || is.Up != mega || s.pacer.Rate(pace.Up) != mega {
+			t.Errorf("%s were not saved, and they hold: %+v", name, is)
+		}
 	}
 }
 

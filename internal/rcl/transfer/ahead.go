@@ -12,6 +12,8 @@ import (
 type ahead struct {
 	in    io.ReadCloser
 	most  func() int // that a read may bring now
+	first int        // how much the first read brings,
+	large int        // and how much one brings at most
 	parts chan aheadPart
 	free  chan []byte // blocks that somebody has taken all of
 	stop  chan struct{}
@@ -28,16 +30,25 @@ type aheadPart struct {
 }
 
 const (
-	// aheadParts is how many parts are read before somebody wants them.
-	aheadParts = 64
 	// smallPart and largePart are how much is asked for at once. A fast source gets larger ones: rclone, which opens a file again after an error,
 	// waits until it has all of a part, so a large one takes long on a slow line.
 	smallPart, largePart = 32 << 10, 128 << 10
-	quick, slow          = 5 * time.Millisecond, 50 * time.Millisecond
+	// largeRequest is largePart for a source that sends one request for each read, and nothing before the answer to the last one. There a small
+	// part takes as long as a large one, and with 32 KiB a copy from a server at the other end of a VPN had a twentieth of its speed.
+	largeRequest = 1 << 20
+	// aheadParts is how many parts are read before somebody wants them, and aheadRequests the same with largeRequest.
+	aheadParts, aheadRequests = 64, 16
+	// A part grows as long as it takes hardly longer than a small one. If it takes that much longer, it is too large for the line.
+	quick, slow = 100 * time.Millisecond, 250 * time.Millisecond
 )
 
-func newAhead(in io.ReadCloser, most func() int) *ahead {
-	a := &ahead{in: in, most: most, parts: make(chan aheadPart, aheadParts), free: make(chan []byte, aheadParts), stop: make(chan struct{}), ended: make(chan struct{})}
+// newAhead starts to read. asks says that each read is a request, see largeRequest.
+func newAhead(in io.ReadCloser, asks bool, most func() int) *ahead {
+	first, large, parts := smallPart, largePart, aheadParts
+	if asks {
+		first, large, parts = largePart, largeRequest, aheadRequests
+	}
+	a := &ahead{in: in, most: most, first: first, large: large, parts: make(chan aheadPart, parts), free: make(chan []byte, parts), stop: make(chan struct{}), ended: make(chan struct{})}
 	a.close = sync.OnceValue(func() error {
 		close(a.stop)
 		<-a.ended // nobody else may close it while it is read
@@ -50,7 +61,8 @@ func newAhead(in io.ReadCloser, most func() int) *ahead {
 func (a *ahead) read() {
 	defer close(a.ended)
 	var rest []byte // of a block that small parts share
-	for size := smallPart; ; {
+	var least time.Duration
+	for size := a.first; ; {
 		ask := min(size, max(1, a.most()))
 		var part aheadPart
 		block := rest
@@ -58,7 +70,10 @@ func (a *ahead) read() {
 			select {
 			case block = <-a.free:
 			default:
-				block = make([]byte, largePart)
+				block = nil
+			}
+			if len(block) < ask {
+				block = make([]byte, size)
 			}
 		}
 		begun := time.Now()
@@ -70,11 +85,16 @@ func (a *ahead) read() {
 		} else {
 			rest = block[n:]
 		}
-		switch {
-		case took > slow:
-			size = smallPart
-		case n == size && took < quick:
-			size = min(2*size, largePart)
+		if n == size {
+			if size == smallPart {
+				least = took
+			}
+			switch longer := took - least; {
+			case longer > slow, longer >= quick && least == 0: // the first part of a source that asks is large: whether that or the way took so long, a small one tells
+				size = smallPart
+			case longer < quick:
+				size = min(2*size, a.large)
+			}
 		}
 		select {
 		case a.parts <- part:

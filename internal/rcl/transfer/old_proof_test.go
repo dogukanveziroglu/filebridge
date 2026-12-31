@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/fs/object"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
@@ -395,6 +396,50 @@ func TestNameOfACopyBehindAClosedDoor(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// To prove a copy once more, the engine reads it through its lens. The same file is renamed after that, and the backend below knows it still.
+func TestCommitWithAnOldProofBehindALens(t *testing.T) {
+	below := map[string]*target{"webdav": webDAV(t, nil), "ftp": ftpServer(t, ftpConfig{}), "smb": smbShare(t, "data", nil)}
+	place := func(g *target) string {
+		saved, err := connections.Connection(g.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g.id + ":" + saved.Root
+	}
+	password := obscure.MustObscure("crypt-pass-1")
+	dav := place(below["webdav"])
+	for _, name := range []string{"one", "two", "three", "four"} {
+		folder(t, below["webdav"].root, name)
+	}
+	for name, options := range map[string]map[string]string{
+		"crypt over webdav":       {"type": "crypt", "remote": dav + "/one", "password": password},
+		"crypt over ftp":          {"type": "crypt", "remote": place(below["ftp"]), "password": password},
+		"crypt over smb":          {"type": "crypt", "remote": place(below["smb"]), "password": password},
+		"crypt over crypt":        {"type": "crypt", "remote": connect(t, "crypt", "", map[string]string{"remote": dav + "/two", "password": password}) + ":", "password": password},
+		"chunker over webdav":     {"type": "chunker", "remote": dav + "/three", "chunk_size": "4"},
+		"compress over webdav":    {"type": "compress", "remote": dav + "/four"},
+		"union of webdav and ftp": {"type": "union", "upstreams": dav + " " + place(below["ftp"])},
+	} {
+		t.Run(name, func(t *testing.T) {
+			typ := options["type"]
+			delete(options, "type")
+			lens := throughRclone(t, connect(t, typ, "", options))
+			disk, files := localDisk(t), New(runtime)
+			disk.write("a.txt", "the content")
+			u := newUpload(t, files, disk.at("a.txt"), lens.at("a.txt"))
+			r, err := files.Upload(t.Context(), u, ignore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			age(files, u)
+			if err := files.Commit(t.Context(), u, r); err != nil {
+				t.Error(err)
+			}
+			lens.wantFile(t, "a.txt", "the content")
+		})
 	}
 }
 

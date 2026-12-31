@@ -192,6 +192,9 @@ func (b *Backend) HasAnswered(err error) bool {
 // wrapper do not tell everything about what is below.
 func (b *Backend) Any(match func(f fs.Fs) bool) bool { return b.opening.any(match) }
 
+// IsAway reports whether something of the backend is not on this computer.
+func (b *Backend) IsAway() bool { return b.opening.sending.goesOut.Load() }
+
 // IsDirect reports whether files are uploaded directly to their final name. That is safe in
 // object stores, where a file appears when it is complete. Everywhere else a half-written
 // file is visible, or nobody knows: rclone sets the flag only for some backends, and not for
