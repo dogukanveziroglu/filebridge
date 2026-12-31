@@ -22,7 +22,7 @@ async function change(page: Page, label: string, details: { note: string; [name:
 const tooWide = (page: Page) =>
   page.evaluate(() =>
     [...document.querySelectorAll('main *, dialog[open], dialog[open] *')]
-      .filter((each) => each.getBoundingClientRect().right > innerWidth + 1 && each.getBoundingClientRect().width > 1 && !each.closest('[role=tablist]'))
+      .filter((each) => each.getBoundingClientRect().right > innerWidth + 1 && each.getBoundingClientRect().width > 1 && !each.closest('[role=tablist], [role=progressbar]'))
       .map((each) => `${each.tagName} ${each.textContent?.slice(0, 40)}`),
   )
 

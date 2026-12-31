@@ -236,7 +236,7 @@ func TestLocalLinksAndSpecialFiles(t *testing.T) {
 	}
 
 	want["to-file"], want["to-folder"] = file, folder
-	if l := list(configmap.Simple{"copy_links": "true"}, "sub"); l.Complete || !maps.Equal(kinds(l), want) {
+	if l := list(configmap.Simple{"copy_links": "true"}, "sub"); l.Complete || l.Unseen || !maps.Equal(kinds(l), want) {
 		t.Errorf("with links that are followed: %+v", l)
 	}
 	want = map[string]wire.EntryKind{
@@ -758,7 +758,7 @@ func TestUnusableNames(t *testing.T) {
 
 	entries = files("sub/ok", "sub", "sub/..", "sub/.", "../up", "elsewhere/x", "sub/a/b", "subway", "sub/", "sub/a\x00")
 	l, err := listFolder(ctx, f, "sub")
-	if err != nil || l.Complete || l.Lost == "" || !slices.Equal(names(l), []string{"ok"}) {
+	if err != nil || l.Complete || l.Lost == "" || !l.Unseen || !slices.Equal(names(l), []string{"ok"}) {
 		t.Errorf("%+v, %v", l, err)
 	}
 	if len(l.Warnings) != 1 || !strings.Contains(l.Warnings[0], "8 entries") {

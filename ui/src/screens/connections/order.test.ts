@@ -92,4 +92,6 @@ test('what is built on another one stands right below the first that has its fil
   // The filter hides its server.
   expect(listed(all.filter(({ id }) => id !== 'nas'))).toEqual(['local', '- on this disk', 'album', 'cloud', '- both'])
   expect(found('fotograflar', all)).toEqual(['album', 'both', 'on this disk'])
+  // Two that a damaged store has built on each other, and one on them. The engine names the other one as their server.
+  expect(listed([...all, on('one', 'two'), on('two', 'one'), on('three', 'two')])).toEqual(['local', '- on this disk', 'cloud', '- both', 'nas', '- album', 'one', 'three', 'two'])
 })

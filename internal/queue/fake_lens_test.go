@@ -345,6 +345,23 @@ func (l *layer) SetMode(ctx context.Context, at wire.Location, mode changes.Mode
 	return now, p.Error(err)
 }
 
+func (l *layer) SetsTimes(ctx context.Context, at wire.Location) error {
+	p, err := l.place(at, wire.File)
+	if err != nil {
+		return err
+	}
+	return p.Error(l.fakeFiles.SetsTimes(ctx, p.Location))
+}
+
+func (l *layer) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, to time.Time) (before, now wire.Entry, err error) {
+	p, err := l.place(at, wire.File)
+	if err != nil {
+		return before, now, err
+	}
+	before, now, err = l.fakeFiles.SetTime(ctx, p.Location, *p.Turned(&seen), to)
+	return p.Entry(before), p.Entry(now), p.Error(err)
+}
+
 func (l *layer) IsLink(ctx context.Context, at wire.Location, child string) (bool, error) {
 	p, err := l.place(at, "")
 	if err != nil {

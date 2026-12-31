@@ -90,6 +90,29 @@ func (p *patient) SetMode(ctx context.Context, at wire.Location, kind wire.Entry
 	return now, err
 }
 
+// SetsTimes implements Steps. It is a question like that of IgnoresCase.
+func (p *patient) SetsTimes(ctx context.Context, at wire.Location) error {
+	return p.common.waitsForStep(ctx, func(ctx context.Context) error { return p.Steps.SetsTimes(ctx, at) })
+}
+
+// SetTime implements Steps.
+func (p *patient) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, file string, to time.Time) (news changes.News, err error) {
+	err = p.common.waitsForStep(ctx, func(ctx context.Context) (err error) {
+		news, err = p.Steps.SetTime(ctx, at, seen, file, to)
+		return err
+	}, folderOf(at))
+	return news, err
+}
+
+// HasTime implements Steps. It is a question about a step that was silent, and whoever asks for the file right after it goes past that silence too.
+func (p *patient) HasTime(ctx context.Context, at wire.Location, seen wire.Entry, file string, to time.Time) (news changes.News, err error) {
+	err = p.common.waitsForStep(ctx, func(ctx context.Context) (err error) {
+		news, err = p.Steps.HasTime(ctx, at, seen, file, to)
+		return err
+	})
+	return news, err
+}
+
 // Trash implements Steps.
 func (p *patient) Trash(ctx context.Context, volume string, what changes.Thing) error {
 	var folders []wire.Location

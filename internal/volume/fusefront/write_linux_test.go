@@ -1213,9 +1213,31 @@ print(os.stat(name).st_blocks)`)+"$M", "1000000000.0\n1") // without blocks, it 
 	if n := w.count("time new"); n != 1 {
 		t.Errorf("the core was asked for another time %d times", n)
 	}
-	// Only the core knows whether a file is at the server already, and that one cannot get another time.
+	// Only the core knows whether the server has the file already, and can give that another time.
 	w.fail("time x")(errors.ErrUnsupported)
 	s.want(`touch $M/x 2>&1 | grep -o "Operation not supported"; touch -a $M/x && echo "nobody asks for that one"`, "Operation not supported\nnobody asks for that one")
+	// Somebody else has saved it. The kernel tries once more after a stale file, and that would be the new one.
+	was := w.count("time x")
+	w.fail("time x")(wire.Errorf(wire.CodeChanged, "it is another file by now"))
+	s.want(python(`
+try: os.utime(sys.argv[1] + "/x")
+except OSError as e: print(e.strerror)`)+"$M", "Device or resource busy")
+	if n := w.count("time x"); n != was+1 {
+		t.Errorf("the core was asked %d times for a file that somebody else has saved", n-was)
+	}
+	w.fail("time x")(nil)
+	// What the kernel writes back by itself brings no time: that would be one request more at the server for each file.
+	s.want(python(`
+import mmap
+name = sys.argv[1] + "/mapped"
+with open(name, "wb") as f: f.write(b"." * 10000)
+with open(name, "r+b") as f:
+    with mmap.mmap(f.fileno(), 0) as m: m[5000:5005] = b"mmmmm"
+    f.seek(3); f.write(b"w"); f.flush(); os.fsync(f.fileno())
+f = os.open(name, os.O_RDONLY); os.unlink(name); os.utime(f, (1, 1000000000)); print("done")`)+"$M", "done") // its name can be that of another file by now
+	if n := w.count("time mapped"); n != 0 {
+		t.Errorf("the core was asked for %d times that no program has set", n)
+	}
 }
 
 // Programs see who can use a file at the server, and the core hears with which rights they make one, and what they change. Where nobody

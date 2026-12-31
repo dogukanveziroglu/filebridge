@@ -245,7 +245,7 @@ func TestWriteStaysInTheListWhileItArrives(t *testing.T) {
 		"chmod":  func(b *writeBench, p Program, n Node) error { return b.Writable.SetMode(b.Context(), n, 0o600, p) },
 		"a read": func(b *writeBench, p Program, n Node) error { b.readsAs(p, "docs/a.txt"); return nil },
 		"a time": func(b *writeBench, p Program, n Node) error {
-			_ = b.Writable.SetTime(b.Context(), n, time.Now())
+			_ = b.Writable.SetTime(b.Context(), n, time.Now(), p)
 			return nil
 		},
 		"a write": func(b *writeBench, p Program, n Node) error {
@@ -456,7 +456,7 @@ func TestWriteTimes(t *testing.T) {
 		b.closes(f)
 		version := b.mustFind("a.txt").Version
 		later := at.Add(time.Hour)
-		if err := b.SetTime(t.Context(), b.mustFind("a.txt"), later); err != nil {
+		if err := b.Writable.SetTime(t.Context(), b.mustFind("a.txt"), later, p); err != nil {
 			t.Errorf("a time after the close: %v", err)
 		}
 		time.Sleep(changes.Settle)
@@ -468,8 +468,9 @@ func TestWriteTimes(t *testing.T) {
 		if n.MTime == nil || !(n.MTime.Equal(later) && n.Version == version || n.MTime.Equal(later.Truncate(time.Second))) {
 			t.Errorf("after it was sent: %+v, and before %q", n, version)
 		}
-		if err := b.SetTime(t.Context(), n, at); !errors.Is(err, errors.ErrUnsupported) {
-			t.Errorf("the time of a file at the server: %v", err)
+		b.writeSteps.set(func() { b.timeless = true })
+		if err := b.Writable.SetTime(t.Context(), n, at, p); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("the time of a file at a server that cannot set it: %v", err)
 		}
 		r := b.mustOpen(p, "a.txt", toChange)
 		defer r.Close()

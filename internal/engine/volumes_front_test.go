@@ -528,11 +528,11 @@ func (n *shownNAS) mountsBehind(t *testing.T, door *testssh.Server, typ string) 
 	return jump, behind, v
 }
 
-// wantSentOnce makes sure that a wrong password was sent once since began, to a server that had seen some before. Whoever asks past the gate hears of
-// a refusal for two seconds (justNow in internal/queue), so a computer that stands still for longer between two checks proves nothing.
-func wantSentOnce(t *testing.T, server *testssh.Server, before int, began time.Time) {
+// wantSentOnce makes sure that a wrong password was sent once since began. Whoever asks past the gate hears of a refusal for two seconds
+// (justNow in internal/queue), so a computer that stands still for longer between two checks proves nothing.
+func wantSentOnce(t *testing.T, sent int, began time.Time) {
 	t.Helper()
-	sent, took := server.WrongPasswords()-before, time.Since(began)
+	took := time.Since(began)
 	if sent > 1 && took > 2*time.Second {
 		t.Logf("a wrong password was sent %d times in %v, which is too slow to say anything", sent, took)
 	} else if sent != 1 {
@@ -583,7 +583,7 @@ func TestCheckOfAServerOnTheWay(t *testing.T) {
 			if e, ok := errors.AsType[*wire.Error](err); !ok || e.Code != wire.CodeRemoteAuthFailed || e.Details != nil && e.Details.Connection != "" {
 				t.Errorf("got %+v, which has to be about this server and not about one on its way", err)
 			}
-			wantSentOnce(t, door, 0, began)
+			wantSentOnce(t, door.WrongPasswords(), began)
 			if _, err := n.Update(t.Context(), jump, newSecret(n, jump, map[string]string{"pass": "another-password-4711"})); err != nil {
 				t.Fatal(err)
 			}
@@ -630,7 +630,7 @@ func TestCheckOfAServerAndOfOneBehindIt(t *testing.T) {
 					t.Errorf("%s: got %+v with %+v", id, e, e.Details)
 				}
 			}
-			wantSentOnce(t, door, 0, began)
+			wantSentOnce(t, door.WrongPasswords(), began)
 		})
 	}
 }

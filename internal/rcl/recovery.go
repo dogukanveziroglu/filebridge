@@ -213,8 +213,11 @@ func byDefault(o *fs.Option) string {
 }
 
 // inWords says for people which server it is, and on what a connection is built: the lines for rclone do not have that. It calls isSealed for
-// each encrypted folder on the way.
-func (r *Runtime) inWords(c store.Connection, isSealed func(store.Connection)) (string, error) {
+// each encrypted folder on the way. above are the ids of those that are built on this one. In a damaged store, one can be built on itself.
+func (r *Runtime) inWords(c store.Connection, isSealed func(store.Connection), above ...string) (string, error) {
+	if slices.Contains(above, c.ID) {
+		return "“" + c.Label + "”", nil
+	}
 	if c.Type == "local" {
 		return "the disk of the computer on which this sheet was made", nil
 	}
@@ -241,7 +244,7 @@ func (r *Runtime) inWords(c store.Connection, isSealed func(store.Connection)) (
 		if err != nil {
 			return "", err
 		}
-		server, err := r.inWords(below, isSealed)
+		server, err := r.inWords(below, isSealed, append(slices.Clone(above), c.ID)...)
 		if err != nil {
 			return "", err
 		}

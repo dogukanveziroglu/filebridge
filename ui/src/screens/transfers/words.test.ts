@@ -168,6 +168,11 @@ describe('why a transfer waits', () => {
     expect(waiting(code, retryable)).toEqual({ title, message: 'Some reason.', next })
   })
 
+  test('nobody can cancel what programs do', () => {
+    const next = reasonOf(running({ state: 'waiting', volume: { id: 'v_1', name: 'NAS', sent: 0, deleted: 0, moved: 0, conflicts: 0 }, reason: reason('wrong_password', false) }))?.next
+    expect(next).toMatch(/as soon as a check of the connection finds nothing against it\. Under “Not sent” you can see what waits\.$/)
+  })
+
   test('a key that has changed is not taken for a new server', () => {
     const challenge = { id: 'ch', address: '192.0.2.10:22', key_type: 'ssh-ed25519', fingerprint: 'SHA256:b', expires_at: '' }
     const title = (details: Details) =>

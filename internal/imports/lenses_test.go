@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -236,6 +237,47 @@ func TestWhatIsBelowIsDeletedMeanwhile(t *testing.T) {
 	w.Store = &forgetful{Store: w.store}
 	if _, err := w.take(i, wire.ChosenEntry{Key: "photos"}); wire.CodeOf(err) != wire.CodeChanged || !strings.Contains(err.Error(), "“photos” needs was deleted") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// An absolute path is one in the folder in which the connection below begins, and that can be another one by the time that the user has decided.
+func TestWhatIsBelowMovesMeanwhile(t *testing.T) {
+	w, _ := withRclone(t)
+	text := nasServer + "[mine]\ntype = alias\nremote = nas:photos\n"
+	all, err := w.take(w.fromRclone(text), wire.ChosenEntry{Key: "mine"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text += "[vault]\ntype = crypt\nremote = nas:/home/me/vault\npassword = PASS\n[film]\ntype = alias\nremote = mine:film\n"
+	i := w.fromRclone(text)
+	leads := func(to string) {
+		if err := w.store.Edit(all["nas"].ID, nil, func(c *store.Connection) error { c.Root = to; return nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leads("/other")
+	for _, key := range []string{"vault", "film"} { // also through one in between
+		if _, err := w.take(i, wire.ChosenEntry{Key: key}); wire.CodeOf(err) != wire.CodeChanged || !strings.Contains(err.Error(), "“nas”, on which “"+key+"” is built, leads to another place") {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+	leads("")
+	if all, err = w.take(i, wire.ChosenEntry{Key: "vault"}); err != nil || all["vault"].BuildsOn[0] != (wire.Reference{Connection: all["nas"].ID, Path: "vault"}) {
+		t.Errorf("got %+v, %v", all["vault"], err)
+	}
+}
+
+// The built-in connection writes names as they are on the disk, and a local entry can have rclone write them in another way.
+func TestDiskWithAnEncoding(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the disk has rules of its own there")
+	}
+	w, _ := withRclone(t)
+	for _, tt := range [][3]string{{"", "/srv/a／b:c", "srv/a／b:c"}, {"encoding = None\n", "/srv/a／b", "srv/a/b"}, {"encoding = Slash,Colon\n", "/srv/./a／b:c", "srv/a‛／b：c"}} {
+		i := w.fromRclone("[x]\ntype = alias\nremote = y:" + tt[1] + "\n[y]\ntype = local\n" + tt[0])
+		if e := entryNamed(t, i, "x"); len(e.BuildsOn) != 1 || e.BuildsOn[0].Path != tt[2] {
+			t.Errorf("with %q, %s is %+v with %+v", tt[0], tt[1], e.BuildsOn, e.Notes)
+		}
 	}
 }
 

@@ -91,6 +91,7 @@ type modelWorld struct {
 	seen  map[string]map[string]bool // by path: the contents that programs here have seen or could mean
 	looks []modelLook
 	busy  map[string]chan struct{} // by path: programs here do not write the same file at once
+	overs map[string]time.Time     // by path: since when a program that has never seen a file there gives its name to another one
 }
 
 // modelLook is an answer of the server to the question what is at a place.
@@ -652,6 +653,16 @@ func (p *modelProgram) renames(from, to string) error {
 		return err
 	}
 	begun := time.Now()
+	if !p.known[to] {
+		p.mu.Lock()
+		p.overs[to] = begun
+		p.mu.Unlock()
+		defer func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			delete(p.overs, to)
+		}()
+	}
 	err = p.Writable.Rename(p.ctx, folder, name, target, newName, false, p.by)
 	if !p.known[to] {
 		p.means(to, begun)
@@ -669,6 +680,7 @@ func (p *modelProgram) renames(from, to string) error {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		p.left[from], p.late[to] = true, true
+		p.seesAll(from, to) // it can have happened
 		return err
 	}
 	p.known[to] = p.known[from]
@@ -767,6 +779,25 @@ func (p *modelProgram) shuts(path string) error {
 	return nil
 }
 
+// touches gives a file another time, sometimes one that another one has already. Its content is still the same.
+func (p *modelProgram) touches(path string) error {
+	folder, name, err := p.folderOf(path)
+	if err != nil {
+		return err
+	}
+	n, err := p.Writable.Look(p.ctx, folder, name)
+	if err != nil {
+		return err
+	}
+	begun := time.Now()
+	err = p.Writable.SetTime(p.ctx, n, packed.Add(time.Duration(p.random.IntN(3))*time.Hour), p.by)
+	if !p.known[path] { // then it means what is there
+		p.means(path, begun)
+	}
+	p.logs("%s has set the time of %s with %d bytes: %v", p.name(), path, n.Size, err)
+	return err
+}
+
 func (m *modelWorld) alone(path string) chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -792,7 +823,7 @@ func (p *modelProgram) works(paths []string, all *sync.WaitGroup, good *atomic.I
 		if p.ctx = p.modelEngine.ctx; p.random.IntN(5) == 0 {
 			p.ctx, cancel = context.WithTimeout(p.ctx, time.Duration(p.random.IntN(500))*time.Millisecond)
 		}
-		switch what := p.random.IntN(17); {
+		switch what := p.random.IntN(19); {
 		case what < 3:
 			err = p.reads(path)
 		case what < 6: // as nano and most scripts
@@ -806,6 +837,11 @@ func (p *modelProgram) works(paths []string, all *sync.WaitGroup, good *atomic.I
 			if err = p.saves(temporary, how); err == nil {
 				if p.random.IntN(4) == 0 {
 					time.Sleep(3 * time.Second) // on a slow disk, the server has it by then
+				}
+				if p.random.IntN(3) == 0 { // as rsync
+					if err = p.touches(temporary); err != nil {
+						p.logs("%s has an error at the time of %s: %v", p.name(), temporary, err)
+					}
 				}
 				if err = p.renames(temporary, path); err == nil || p.removes(temporary) == nil {
 					p.mu.Lock()
@@ -829,6 +865,8 @@ func (p *modelProgram) works(paths []string, all *sync.WaitGroup, good *atomic.I
 			}
 		case what < 13:
 			err = p.cuts(path)
+		case what >= 17:
+			err = p.touches(path)
 		case what >= 15:
 			err = p.lists(path)
 		case what < 14:
@@ -864,7 +902,7 @@ func (p *modelProgram) works(paths []string, all *sync.WaitGroup, good *atomic.I
 
 func writeModel(t *testing.T, seed uint64, good *atomic.Int64) {
 	random := rand.New(rand.NewPCG(seed, 7))
-	m := &modelWorld{T: t, server: newCoreServer(), folder: t.TempDir(), texts: map[string]*modelText{"": {}}, last: map[string]*modelText{}, left: map[string]bool{}, gone: map[string]bool{}, late: map[string]bool{}, seen: map[string]map[string]bool{}, busy: map[string]chan struct{}{}}
+	m := &modelWorld{T: t, server: newCoreServer(), folder: t.TempDir(), texts: map[string]*modelText{"": {}}, last: map[string]*modelText{}, left: map[string]bool{}, gone: map[string]bool{}, late: map[string]bool{}, seen: map[string]map[string]bool{}, busy: map[string]chan struct{}{}, overs: map[string]time.Time{}}
 	m.steps = &writeSteps{t: t, server: m.server, spool: testspool.New(), busy: map[string]bool{}, trash: map[string]string{}, told: func(changes.News) {}}
 	m.spool = m.steps.spool
 	m.server.delay = time.Duration(random.IntN(100)) * time.Millisecond
@@ -873,7 +911,9 @@ func writeModel(t *testing.T, seed uint64, good *atomic.Int64) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		trash = append(trash, old)
-		if is := m.texts[old]; is != nil && is.isOther && !m.seen[path][old] {
+		since, isOver := m.overs[path] // then it means what the server has
+		isMeant := isOver && slices.ContainsFunc(m.looks, func(look modelLook) bool { return look == modelLook{path, old, look.at} && !look.at.Before(since) })
+		if is := m.texts[old]; is != nil && is.isOther && !m.seen[path][old] && !isMeant && !(isOver && is.at.After(since)) { // which a list can say too
 			t.Errorf("%s: %q of the other computer was replaced by %q, and nobody here has seen it", path, old, by)
 		}
 		m.log = append(m.log, fmt.Sprintf("%q replaced %q at %s", by, old, path))

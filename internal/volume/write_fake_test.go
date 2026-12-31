@@ -3,6 +3,7 @@ package volume
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -32,8 +33,14 @@ type writeSteps struct {
 
 	mu          sync.Mutex
 	ignoresCase bool
-	slash       string                          // see Slash
-	keepsNone   bool                            // the server says yes to permissions, and gives every file the usual ones
+	slash       string // see Slash
+	keepsNone   bool   // the server says yes to permissions, and gives every file the usual ones
+	timeless    bool   // it cannot set the time of a file that is there
+	timed       func() // happens once, as soon as it has set one, and before anybody knows that; can be nil
+	timesSet    int
+	arrivesIn   *time.Duration                  // happens once: the answer to a new time is lost, and the server does it after so long
+	hasNoAnswer bool                            // happens once: nobody can ask whether it has a new time
+	noTime      error                           // happens once: why it does not set one, and it will not do that later either
 	busy        map[string]bool                 // places at which another transfer works
 	shut        error                           // the gate
 	before      func()                          // happens once, right before the next step for a program
@@ -42,10 +49,14 @@ type writeSteps struct {
 	stops       func(ctx context.Context) error // in place of Stop; can be nil
 	arrives     func()                          // happens once, as soon as a step waits for a version that is complete at the server and only gets its name
 	woken       int
-	held, freed int               // how often the queue had to leave a change alone, and could go on
-	lets        func()            // happens each time when nobody holds a change back any more; can be nil
-	holds       map[int64]int     // those that it has to leave alone at the moment
-	trash       map[string]string // what was deleted at the server, by the place where it was
+	held, freed int                           // how often the queue had to leave a change alone, and could go on
+	lets        func()                        // happens each time when nobody holds a change back any more; can be nil
+	holds       map[int64]int                 // those that it has to leave alone at the moment
+	trash       map[string]string             // what was deleted at the server, by the place where it was
+	halfway     func()                        // happens once in a rename over a file, when the old one has gone and the new one does not have the name yet
+	between     map[wire.Location]*wire.Entry // both places of such a rename until its end
+	kept        []keptFile
+	keepsAll    bool // also the file that a version of ours has replaced, as in internal/queue
 	// The model hears of each content that goes there, because somebody has replaced or deleted it. Both can be nil.
 	replaces func(path, old, by string)
 	deletes  func(path, old string)
@@ -269,6 +280,92 @@ func (s *writeSteps) SetMode(ctx context.Context, at wire.Location, _ wire.Entry
 	return f.mode, nil
 }
 
+func (s *writeSteps) SetsTimes(context.Context, wire.Location) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.timeless {
+		return errors.ErrUnsupported
+	}
+	return nil
+}
+
+func (s *writeSteps) HasTime(ctx context.Context, at wire.Location, seen wire.Entry, file string, to time.Time) (changes.News, error) {
+	if err := s.begin(ctx, at.Path); err != nil {
+		return changes.News{}, err
+	}
+	s.mu.Lock()
+	hasNoAnswer := s.hasNoAnswer
+	s.hasNoAnswer = false
+	s.mu.Unlock()
+	if hasNoAnswer {
+		return changes.News{}, wire.Errorf(wire.CodeRemoteUnreachable, "no connection")
+	}
+	s.server.mu.Lock()
+	f := s.server.files[at.Path]
+	if f == nil || !f.mtime.Equal(to.Truncate(time.Second)) || seen.Size != nil && *seen.Size != int64(len(f.data)) {
+		s.server.mu.Unlock()
+		return changes.News{}, nil
+	}
+	now := s.server.entry(at.Path, f, false)
+	s.server.mu.Unlock()
+	return s.hasTime(changes.Timed{At: at, File: file, Was: []wire.Entry{seen, now}, Now: now, Shown: to})
+}
+
+func (s *writeSteps) hasTime(t changes.Timed) (news changes.News, err error) {
+	err = s.write(&news, func(tx *sql.Tx) (err error) {
+		news.Changes, err = changes.HasTime(tx, &t, false)
+		news.Timed = []changes.Timed{t}
+		return err
+	})
+	return news, err
+}
+
+// SetTime does it at a server that keeps only whole seconds.
+func (s *writeSteps) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, file string, to time.Time) (changes.News, error) {
+	if err := s.begin(ctx, at.Path); err != nil {
+		return changes.News{}, err
+	}
+	s.server.mu.Lock()
+	f := s.server.files[at.Path]
+	if f == nil {
+		s.server.mu.Unlock()
+		return changes.News{}, missing(at.Path)
+	}
+	before := s.server.entry(at.Path, f, false)
+	if s.server.looked != nil { // as files.SetTime does it before anything else
+		s.server.looked(at.Path, string(f.data))
+	}
+	if err := s.noTime; err != nil {
+		s.noTime = nil
+		s.server.mu.Unlock()
+		return changes.News{}, err
+	}
+	if seen.Size != nil && *seen.Size != int64(len(f.data)) || seen.MTime != nil && !seen.MTime.Equal(*f.mtime) {
+		s.server.mu.Unlock()
+		return changes.News{}, wire.Errorf(wire.CodeChanged, "%q is another file", at.Path)
+	}
+	if in := s.arrivesIn; in != nil {
+		s.arrivesIn = nil
+		s.timesSet++
+		s.server.mu.Unlock()
+		time.AfterFunc(*in, func() { s.server.set(func() { f.mtime = new(to.Truncate(time.Second)) }) })
+		time.Sleep(time.Millisecond)
+		return changes.News{}, wire.Errorf(wire.CodeRemoteTimeout, "no answer")
+	}
+	f.mtime, f.listed, f.rough = new(to.Truncate(time.Second)), nil, nil
+	now := s.server.entry(at.Path, f, false)
+	s.server.mu.Unlock()
+	s.mu.Lock()
+	timed := s.timed
+	s.timed = nil
+	s.timesSet++
+	s.mu.Unlock()
+	if timed != nil {
+		timed()
+	}
+	return s.hasTime(changes.Timed{At: at, File: file, Was: []wire.Entry{seen, before}, Now: now, Shown: to})
+}
+
 // is returns an error if the server does not have what the program has seen.
 func (s *writeSteps) is(at wire.Location, seen *wire.Entry) error {
 	s.server.mu.Lock()
@@ -303,7 +400,13 @@ func (s *writeSteps) Trash(ctx context.Context, _ string, what changes.Thing) er
 			if c, err := changes.Get(tx, what.Change); s.isExact && (err != nil || c.At != what.At || !c.HasPlace()) {
 				return errOtherFile
 			}
-			return removes(tx, &news)
+			if err := removes(tx, &news); err != nil {
+				return err
+			}
+			if what.Leaves != nil {
+				what.Leaves()
+			}
+			return nil
 		})
 		if what.Seen == nil {
 			return err
@@ -359,8 +462,10 @@ func (s *writeSteps) reserves(what changes.Thing, to ...wire.Location) (free fun
 	}
 	return free, s.db.Write(context.Background(), func(tx *sql.Tx) error {
 		for _, at := range to {
-			if _, isThere, err := changes.At(tx, at); err != nil || isThere {
+			if c, isThere, err := changes.At(tx, at); err != nil || isThere && what.Over == nil {
 				return cmp.Or(err, error(wire.Errorf(wire.CodeExists, "%q exists", at.Path)))
+			} else if isThere && c.N != what.Over.Change && c.Newest() != 0 {
+				return errOtherFile
 			}
 		}
 		s.mu.Lock()
@@ -398,6 +503,65 @@ func (s *writeSteps) sentSince(tx *sql.Tx, what changes.Thing) (*wire.Entry, err
 	return nil, err
 }
 
+func (s *writeSteps) Between(folder wire.Location) map[string]changes.Between {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	names := map[string]changes.Between{}
+	for at, was := range s.between {
+		if in, name := folderAndName(at); in == folder {
+			names[name] = changes.Between{Was: was}
+		}
+	}
+	return names
+}
+
+// keptFile is one that was replaced, in the order in which that happened.
+type keptFile struct {
+	at, place string
+	when      time.Time
+}
+
+// keeps puts a file into the trash that another one replaces. The caller holds the lock of the server.
+func (s *writeSteps) keeps(at string, f *coreFile) {
+	folder, name := split(at)
+	folder = join(folder, ".filebridge-trash")
+	s.kept = append(s.kept, keptFile{at, join(folder, fmt.Sprint(len(s.kept), " ", name)), time.Now()})
+	s.server.files[folder] = &coreFile{kind: wire.Folder, mtime: f.mtime}
+	s.server.files[s.kept[len(s.kept)-1].place] = f
+}
+
+func (s *writeSteps) Kept(_ context.Context, at wire.Location, since, until time.Time) (place wire.Location, err error) {
+	s.server.mu.Lock()
+	defer s.server.mu.Unlock()
+	for _, is := range s.kept {
+		if is.at == at.Path && is.when.After(since) && (until.IsZero() || !is.when.After(until)) {
+			return wire.Location{Connection: at.Connection, Path: is.place}, nil
+		}
+	}
+	return place, nil
+}
+
+// putsAway is the first half of a rename over a file. Its place in the trash is there from then on.
+func (s *writeSteps) putsAway(what changes.Thing, to wire.Location) {
+	s.set(func() { s.between = map[wire.Location]*wire.Entry{what.At: what.Seen, to: what.Over.Seen} })
+	s.server.set(func() {
+		f := s.server.files[to.Path]
+		s.trash[to.Path] = string(f.data)
+		if s.replaces != nil {
+			s.replaces(to.Path, string(f.data), string(s.server.files[what.At.Path].data))
+		}
+		s.keeps(to.Path, f)
+		delete(s.server.files, to.Path)
+	})
+	s.mu.Lock()
+	halfway := s.halfway
+	s.halfway = nil
+	s.mu.Unlock()
+	if halfway != nil {
+		halfway()
+	}
+}
+
 func (s *writeSteps) Move(ctx context.Context, _ string, what changes.Thing, to wire.Location) error {
 	if err := s.begin(ctx, what.At.Path); err != nil {
 		return err
@@ -421,6 +585,15 @@ func (s *writeSteps) Move(ctx context.Context, _ string, what changes.Thing, to 
 	if err := s.is(what.At, what.Seen); err != nil {
 		return err
 	}
+	if what.Over != nil && what.Over.Seen != nil {
+		if err := s.is(to, what.Over.Seen); err != nil {
+			if wire.CodeOf(err) == wire.CodePathNotFound {
+				err = wire.Errorf(wire.CodeChanged, "%q has gone", to.Path)
+			}
+			return err
+		}
+		s.putsAway(what, to)
+	}
 	s.server.mu.Lock()
 	isTaken := s.server.files[to.Path] != nil
 	news := changes.News{Gone: []wire.Location{what.At}, Came: map[wire.Location]wire.Entry{}}
@@ -437,13 +610,24 @@ func (s *writeSteps) Move(ctx context.Context, _ string, what changes.Thing, to 
 			}
 		}
 	}
+	for i := range s.kept { // of a folder
+		if is := &s.kept[i]; !isTaken && isIn(is.at, what.At.Path) && is.at != what.At.Path {
+			is.at, is.place = to.Path+is.at[len(what.At.Path):], to.Path+is.place[len(what.At.Path):]
+		}
+	}
 	s.server.mu.Unlock()
 	if isTaken {
 		return wire.Errorf(wire.CodeExists, "%q exists", to.Path)
 	}
 	return s.write(&news, func(tx *sql.Tx) error {
 		defer free()
+		s.set(func() { s.between = nil })
 		last, err := changes.Last(tx)
+		if err == nil && what.Over != nil {
+			if err = s.along(tx, to, &news); err == nil {
+				news.Files, err = changes.Removed(tx, to, false, last, 0, time.Now())
+			}
+		}
 		if err = cmp.Or(err, s.along(tx, what.At, &news)); err == nil {
 			err = changes.Moved(tx, what.At, to, false, last, time.Now())
 		}
@@ -501,7 +685,8 @@ func (s *writeSteps) sends() (sent []string, err error) {
 			s.server.mu.Lock()
 			defer s.server.mu.Unlock()
 			f := s.server.files[c.At.Path]
-			if f != nil && (c.Base == nil || c.Base.Unknown || !s.server.hasSize(f, c.Base.Size) || c.Base.MTime == nil || !c.Base.MTime.Equal(*f.mtime)) {
+			if f != nil && (c.Base == nil || c.Base.Unknown || !s.server.hasSize(f, c.Base.Size) || c.Base.MTime == nil || !c.Base.MTime.Equal(*f.mtime) ||
+				c.Base.IsWeak && c.Base.SHA256 != "" && c.Base.SHA256 != fmt.Sprintf("%x", sha256.Sum256(f.data))) { // see isBase in the queue
 				if s.diverts != nil {
 					s.diverts(c.At.Path, string(f.data), c.Base)
 				}
@@ -523,6 +708,9 @@ func (s *writeSteps) sends() (sent []string, err error) {
 				f = nil
 			} else if f != nil {
 				s.trash[c.At.Path] = string(f.data)
+				if s.keepsAll {
+					s.keeps(c.At.Path, f)
+				}
 				if s.replaces != nil {
 					s.replaces(c.At.Path, string(f.data), s.spool.Files()[c.Whole])
 				}
@@ -548,7 +736,7 @@ func (s *writeSteps) sends() (sent []string, err error) {
 			}
 			news.Came[c.At] = came
 			sent = append(sent, c.At.Path)
-			news.Files, err = changes.Sent(tx, c.N, c.Whole, changes.Base{Size: int64(len(f.data)), MTime: f.mtime, Mode: fs.FileMode(came.Mode)}, time.Now())
+			news.Files, err = changes.Sent(tx, c.N, c.Whole, changes.Base{Size: int64(len(f.data)), MTime: f.mtime, SHA256: fmt.Sprintf("%x", sha256.Sum256(f.data)), Mode: fs.FileMode(came.Mode)}, time.Now())
 			return err
 		}))
 	}

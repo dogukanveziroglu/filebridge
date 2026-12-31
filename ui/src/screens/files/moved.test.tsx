@@ -333,4 +333,7 @@ test('a connection that is built on another one has moved once with that, and no
   const answered = [{ ...nas, where: 'elsewhere' }, vault]
   const read = [{ ...nas, where: 'elsewhere' }, { ...vault, where: 'vault elsewhere' }]
   expect([hasMoved('c_vault', [nas, vault], answered), hasMoved('c_vault', answered, read), hasMoved('c_vault', [nas, vault], read)]).toEqual([true, false, true])
+  // With another option of its own, it can show other files of the same folder.
+  const parts = (name: string, where: string): Connection => ({ ...vault, type: 'chunker', where, options: { name_format: { value: name } } })
+  expect([hasMoved('c_vault', [nas, parts('*.a', 'one')], [nas, parts('*.b', 'two')]), hasMoved('c_vault', [nas, parts('*.a', 'one')], [nas, parts('*.a', 'two')])]).toEqual([true, false])
 })

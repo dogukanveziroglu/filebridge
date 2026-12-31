@@ -114,6 +114,19 @@ func (o *ownFiles) SetMode(ctx context.Context, at wire.Location, mode changes.M
 	return o.files.SetMode(ctx, at, mode)
 }
 
+// SetsTimes implements queue.Files.
+func (o *ownFiles) SetsTimes(ctx context.Context, at wire.Location) error {
+	return o.files.SetsTimes(ctx, at)
+}
+
+// SetTime implements queue.Files.
+func (o *ownFiles) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, to time.Time) (before, now wire.Entry, err error) {
+	if err := o.check(ctx, at); err != nil {
+		return wire.Entry{}, wire.Entry{}, err
+	}
+	return o.files.SetTime(ctx, at, seen, to)
+}
+
 // Mark implements queue.Files.
 func (o *ownFiles) Mark(ctx context.Context, u queue.Upload) error {
 	if err := o.check(ctx, u.Target); err != nil {
@@ -338,11 +351,17 @@ func (o *ownFiles) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) 
 // Replace implements queue.Files. It takes one file away and puts another one there, so both places are
 // checked each time, as for Move.
 func (o *ownFiles) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
-	err := o.onDisk(ctx, u.Target.Connection, []string{u.Target.Path, old.Place}, func(_ context.Context, now *places, names []string) error {
-		if err := now.mayLeave(names[0]); err != nil {
-			return err
+	paths := []string{old.Place, u.Target.Path}
+	if u.Renames { // it leaves its place too
+		paths = append(paths, u.Source.Path)
+	}
+	err := o.onDisk(ctx, u.Target.Connection, paths, func(_ context.Context, now *places, names []string) error {
+		for _, name := range names[1:] {
+			if err := now.mayLeave(name); err != nil {
+				return err
+			}
 		}
-		return now.mayUse(names[1])
+		return now.mayUse(names[0])
 	})
 	switch {
 	case err == nil:

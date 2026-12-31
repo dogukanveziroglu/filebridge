@@ -450,6 +450,10 @@ func (s *Service) findSource(ctx context.Context, r *run, c *chosen, at wire.Loc
 		return []wire.Entry{{Kind: wire.Folder}}, nil
 	}
 	if found := c.entries[at]; found != nil {
+		isForeign := func(e wire.Entry) bool { return e.Kind == wire.Foreign } // nobody can choose one, but it can have the path of one of ours
+		if ours := slices.DeleteFunc(slices.Clone(found), isForeign); len(ours) > 0 {
+			return ours, nil
+		}
 		return found, nil
 	}
 	// Stat says why, or finds it because the server writes the name in another way.

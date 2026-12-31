@@ -280,7 +280,7 @@ func (s *Service) leaveFolder(r *run, t transfer, it item, u upload, err error) 
 	s.mu.Unlock()
 	if folders[0].Path == "" {
 		folders = nil
-		if it.overOld() {
+		if it.overOld() || it.isOver() {
 			folders = trashOf(u.Target, t.operationName())
 		}
 	}
@@ -753,11 +753,14 @@ func (s *Service) doubtful(tx *sql.Tx, t transfer, u upload, row trashRow, err e
 type replacement struct {
 	upload
 	old       trashRow
-	temporary string // the name of the new file until it gets the final one
+	temporary wire.Location // where the new file is until it gets the name
 }
 
 func (s *Service) replacementOf(u upload, old trashRow) replacement {
-	return replacement{u, old, s.temporaryName(u.Upload)}
+	if u.step == byMove { // no copy, see over.go
+		return replacement{u, old, u.Source}
+	}
+	return replacement{u, old, wire.Location{Connection: u.Target.Connection, Path: join(above(u.Target).Path, s.temporaryName(u.Upload))}}
 }
 
 // replacements returns those among some uploads.
@@ -780,7 +783,7 @@ func (s *Service) replacements(tx *sql.Tx, which string, args ...any) ([]replace
 // places are the names of the two files, as long as the old version has not its own or the new one has not
 // got it. Nothing else ever has them.
 func (r replacement) places() (old, new wire.Location) {
-	return wire.Location{Connection: r.old.connection, Path: r.old.place}, wire.Location{Connection: r.Target.Connection, Path: join(above(r.Target).Path, r.temporary)}
+	return wire.Location{Connection: r.old.connection, Path: r.old.place}, r.temporary
 }
 
 // where says where the two files are.

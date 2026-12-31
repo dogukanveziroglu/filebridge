@@ -150,6 +150,9 @@ func (t *taking) compareAgain(saved []store.Connection) error {
 				return wire.Errorf(wire.CodeChanged, "a connection that “%s” needs was deleted since the file was read; read it again", e.name)
 			}
 		}
+		if label := t.movedBelow(t.all[i], saved); label != "" {
+			return wire.Errorf(wire.CodeChanged, "“%s”, on which “%s” is built, leads to another place since the file was read; read it again", label, e.name)
+		}
 		for j, r := range t.all[i].BuildsOn {
 			if isNew := slices.ContainsFunc(t.all, func(c store.Connection) bool { return c.ID == r.Connection }); isNew {
 				inNew = append(inNew, r)
@@ -164,6 +167,24 @@ func (t *taking) compareAgain(saved []store.Connection) error {
 		}
 	}
 	return t.mayBuildIn(t.ctx, inNew, t.all)
+}
+
+// movedBelow returns the label of a saved connection below a new one that has led to another place at the time of the preview, or "". The folders
+// in it are those that the preview has found there.
+func (t *taking) movedBelow(c store.Connection, saved []store.Connection) string {
+	below := slices.Clone(c.BuildsOn)
+	for i := 0; i < len(below); i++ {
+		isIt := func(c store.Connection) bool { return c.ID == below[i].Connection }
+		now, before := slices.IndexFunc(saved, isIt), slices.IndexFunc(t.preview.saved, isIt)
+		if now < 0 || before < 0 || slices.ContainsFunc(below[:i], func(r wire.Reference) bool { return r.Connection == below[i].Connection }) {
+			continue
+		}
+		if !t.Connections.IsSamePlace(t.preview.saved[before], saved[now]) {
+			return saved[now].Label
+		}
+		below = append(below, saved[now].BuildsOn...)
+	}
+	return ""
 }
 
 // unchanged returns an error if the file, or one that it includes, is not the one of the preview any more. The user

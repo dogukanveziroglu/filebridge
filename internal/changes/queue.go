@@ -328,7 +328,9 @@ func Touched(tx *sql.Tx, at wire.Location, isBack bool) (touched []int64, err er
 			return nil, err
 		}
 		for _, c := range all {
-			c.Base = c.Base.InDoubt()
+			if c.Base = c.Base.InDoubt(); c.Base != nil && names.Key(c.At.Path, ignoreCase) == names.Key(at.Path, ignoreCase) {
+				c.Base.WasTaken = false // something is there again, or TookAway comes after this
+			}
 			if err := save(tx, c); err != nil {
 				return nil, err
 			}
@@ -355,29 +357,39 @@ const WasTaken = "/"
 
 // TookAway is for such a name. That it is not there any more says nothing about the folder. But if it is there again, that is the right one. The same is so
 // for the base of a change, if a program has the file open.
-func TookAway(tx *sql.Tx, at wire.Location) error {
+func TookAway(tx *sql.Tx, at wire.Location) error { return marks(tx, at, true) }
+
+// CameBack is for a name to which one of our steps has brought something. Its folder is the right one, so from now on it counts again if that is not there
+// any more: a disk can be missing.
+func CameBack(tx *sql.Tx, at wire.Location) error { return marks(tx, at, false) }
+
+func marks(tx *sql.Tx, at wire.Location, wasTaken bool) error {
 	for _, ignoreCase := range []bool{false, true} { // each by its own rule
 		all, err := find(tx, placed+" AND ignore_case = ? AND connection = ? AND path_key = ? AND base IS NOT NULL", ignoreCase, at.Connection, names.Key(at.Path, ignoreCase))
 		if err != nil {
 			return err
 		}
 		for _, c := range all {
-			c.Base.WasTaken = true
+			c.Base.WasTaken = wasTaken
 			if err := save(tx, c); err != nil {
 				return err
 			}
 		}
 	}
 	folder, name := split(at.Path)
-	all, err := find(tx, "connection = ? AND instr(neighbours, ?) > 0", at.Connection, packJSON(name)) // thousands can wait, and few of them know the name
+	is := WasTaken + name
+	if wasTaken {
+		name, is = is, name
+	}
+	all, err := find(tx, "connection = ? AND instr(neighbours, ?) > 0", at.Connection, packJSON(is)) // thousands can wait, and few of them know the name
 	if err != nil {
 		return err
 	}
 	for _, c := range all {
-		if own, _ := split(c.At.Path); own != folder || !slices.Contains(c.Neighbours, name) {
+		if own, _ := split(c.At.Path); own != folder || !slices.Contains(c.Neighbours, is) {
 			continue
 		}
-		c.Neighbours[slices.Index(c.Neighbours, name)] = WasTaken + name
+		c.Neighbours[slices.Index(c.Neighbours, is)] = name
 		if err := save(tx, c); err != nil {
 			return err
 		}
@@ -397,6 +409,7 @@ func scanSent(row scanner) (f SentFile, err error) {
 	if err := row.Scan(&f.At.Connection, &f.At.Path, &f.Base.Version, &f.File, &f.Base.Size, &mtime, &shown, &f.Base.SHA256); err != nil {
 		return SentFile{}, err
 	}
+	f.Base.IsOthers = f.Base.SHA256 == "" // see HasTime; what we have sent has one
 	at, err := unpackTime(shown)
 	if err == nil {
 		f.Base.MTime, err = unpackTime(mtime)
@@ -431,12 +444,32 @@ func SentAs(tx *sql.Tx, version int64) (f SentFile, ok bool, err error) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return SentFile{}, false, err
 	}
-	isWaiting, err := has(tx, "SELECT 1 FROM changes WHERE whole = ? AND state IN ('settling', 'queued')", version)
+	isWaiting, err := has(tx, "SELECT 1 FROM changes WHERE whole = ? AND "+willBeSent, version)
 	if err == nil && isWaiting {
 		err = ErrSending
 	}
 	return SentFile{}, false, err
 }
+
+// IsCircle reports whether a change that waits for the version before it, see SentAs, is itself what that waits for in the end, so none of them would ever be
+// sent. That can be the change itself, or several whose files have swapped their names before the server had them.
+func IsCircle(tx *sql.Tx, change Change) (bool, error) {
+	was := map[int64]bool{}
+	for c := change; c.Base != nil && c.Base.Version != 0 && !was[c.N]; {
+		was[c.N] = true
+		before, err := find(tx, "whole = ? AND "+willBeSent, c.Base.Version)
+		if err != nil || len(before) == 0 {
+			return false, err
+		}
+		if c = before[0]; c.N == change.N {
+			return true, nil
+		}
+	}
+	return false, nil // or there is one behind it, and that ends without this change
+}
+
+// willBeSent is true for the changes with a version that the queue will send.
+const willBeSent = "state IN ('settling', 'queued')"
 
 // conflictNote is what ConflictName adds.
 var conflictNote = regexp.MustCompile(` \(conflict \d{4}-\d\d-\d\d \d\d\.\d\d( \d+)?\)$`)

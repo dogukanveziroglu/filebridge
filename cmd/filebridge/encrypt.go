@@ -557,7 +557,9 @@ func (a *app) isOutside(ctx context.Context, file *sheetFile, id string, at wire
 		folders = append(folders, wire.Location{Connection: id})
 	}
 	var volumes []wire.Volume
-	_, _ = a.call(ctx, http.MethodGet, "/v1/volumes", nil, &volumes) // without an answer, there is nothing to compare
+	if _, err := a.call(ctx, http.MethodGet, "/v1/volumes", nil, &volumes); err != nil {
+		return err
+	}
 	for _, v := range volumes {
 		if inside, err := filepath.Rel(realPath(v.Place), name); err == nil && filepath.IsLocal(inside) {
 			sheets = append(sheets, stepsOf(all, below(v.Connection, v.Path, toEngine(filepath.ToSlash(inside))), true, 0)...)
@@ -575,7 +577,8 @@ func (a *app) isOutside(ctx context.Context, file *sheetFile, id string, at wire
 }
 
 // stepsOf returns a place, and where that is in the connections below, down to servers and to this computer. An encrypted folder writes the
-// names in it in another way, so the way of what is in one ends there, or with isPast goes on with the whole folder below.
+// names in it in another way, so the way of what is in one ends there, or with isPast goes on with the whole folder below. So does the way of a file
+// that is stored under another name.
 func stepsOf(all []wire.Connection, at wire.Location, isPast bool, depth int) []wire.Location {
 	if at.Connection == wire.LocalID {
 		return []wire.Location{here(realPath(printPlace(at)))}
@@ -603,6 +606,10 @@ func stepsOf(all []wire.Connection, at wire.Location, isPast bool, depth int) []
 				continue
 			}
 			path = rest
+		case "compress", "chunker": // its files have other names there
+			if isPast {
+				path = path[:max(strings.LastIndex(path, "/"), 0)]
+			}
 		}
 		steps = append(steps, stepsOf(all, below(base.Connection, base.Path, path), isPast, depth+1)...)
 	}

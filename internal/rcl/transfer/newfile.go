@@ -164,9 +164,11 @@ func (t *Files) uploadNew(ctx context.Context, at wire.Location, content []byte)
 			if err = to.Flush(partial(u)); err != nil { // half a head is a file that nobody can open
 				return err
 			}
-			i.proven, i.isKnown = wallClock(), true
+			if i.isKnown = true; len(content) == 0 { // otherwise commit reads it back
+				i.proven = wallClock()
+			}
 			err = t.commit(ctx, to, u, queue.Receipt{Size: int64(len(content)), SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}, i)
-			if wire.CodeOf(err) == wire.CodeChanged { // no server damages so few bytes, so somebody has written into it, or it is theirs
+			if wire.CodeOf(err) == wire.CodeChanged { // somebody has written into it, or it is theirs
 				return queue.ErrExists
 			}
 			if err == nil {

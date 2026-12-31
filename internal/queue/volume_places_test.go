@@ -46,7 +46,7 @@ func newPlaces(t *testing.T, name string) *placesBench {
 	of := onePlace[name]
 	b, _ := withLenses(t, []string{here, there, otherServer, wire.SpoolID}, of.lenses...)
 	b.files.set(func() { b.files.hashes, b.files.servers[there].timeStep = true, time.Nanosecond })
-	common := volume.NewCommon(lensedFiles{b.layer, shownFiles{b.files}}, b.Service)
+	common := volume.NewCommon(volume.Sure(lensedFiles{b.layer, shownFiles{b.files}}, of.tops...), b.Service)
 	t.Cleanup(func() {
 		common.Close()
 		time.Sleep(2 * time.Second)
@@ -177,6 +177,16 @@ func (p *placesBench) renames(view int, from, to string, by volume.Program) bool
 	return false
 }
 
+// everything returns what the server has, also in its trash.
+func (p *placesBench) everything() (all []string) {
+	p.files.set(func() {
+		for _, d := range p.files.servers[there].files {
+			all = append(all, d.text)
+		}
+	})
+	return all
+}
+
 // A program knows a file in one volume, and in another one that shows the same folder through another connection, two files with one size and one time swap
 // their names, or two folders with such files do. What the first one writes, whenever that is, goes to the file that it knows, or gets a name of its own, and
 // never replaces the other one.
@@ -253,6 +263,9 @@ func TestVolumesSwapWhatIsKnown(t *testing.T) {
 						time.Sleep(10 * time.Minute)
 						now := p.now("")
 						all := slices.Collect(maps.Values(now))
+						if after == 1 { // the first one has made a file at the old name, and the second one has replaced that
+							all = p.everything()
+						}
 						if !slices.Contains(all, "91") || !slices.Contains(all, "90 more") || isSwapped != (now["a"+below] == "91") || !isSwapped && after != 1 {
 							t.Errorf("the server has %q", now)
 						}
@@ -339,7 +352,8 @@ func TestVolumesSendBesideWhatWasTakenAway(t *testing.T) {
 	for name, of := range onePlace {
 		for _, isLate := range []bool{false, true} {
 			in := len(of.tops) - 1 // and the program is in the first one
-			for who, isSent := range map[string]bool{"people delete it": true, "people move it": true, "a program deletes it": true, "a program moves it": true, "somebody else deletes it": false} {
+			for who, isSent := range map[string]bool{"people delete it": true, "people move it": true, "a program deletes it": true, "a program moves it": true, "somebody else deletes it": false,
+				"somebody else deletes it after people have put it back": false} {
 				if isLate && !isSent {
 					continue // then it is another folder, or was one before
 				}
@@ -372,9 +386,14 @@ func TestVolumesSendBesideWhatWasTakenAway(t *testing.T) {
 						}
 						var err error
 						v, two := p.views[in], volume.Program{PID: 8, Start: time.Now()}
+						atServer := p.keyOf("d/beside").Path
 						switch is := p.placeIn(v, "d/beside"); who {
 						case "people delete it":
 							p.finish(p.remove(is).ID)
+						case "somebody else deletes it after people have put it back":
+							p.finish(p.remove(is).ID)
+							p.restoreAll()
+							p.files.set(func() { delete(p.files.servers[there].files, atServer) })
 						case "people move it":
 							p.finish(p.move(p.placeIn(v, "more"), is).ID)
 						case "a program deletes it":
@@ -382,8 +401,7 @@ func TestVolumesSendBesideWhatWasTakenAway(t *testing.T) {
 						case "a program moves it":
 							err = v.Rename(t.Context(), folder(v, "d"), "beside", folder(v, "more"), "beside", false, two)
 						default:
-							stored := p.keyOf("d/beside").Path
-							p.files.set(func() { delete(p.files.servers[there].files, stored) })
+							p.files.set(func() { delete(p.files.servers[there].files, atServer) })
 						}
 						if err != nil {
 							t.Fatal(err)
@@ -458,11 +476,123 @@ func TestVolumesSendBesideWhatIsBack(t *testing.T) {
 	}
 }
 
+// A program makes a file that the server does not have yet, because it is still open or there is no connection. Another one looks at it, and then it gets
+// another name. Somebody else puts a file of the first name there, and the new file gets that name again. What the programs have seen under it is the new file
+// itself, and not theirs. So it is a conflict, and the new file does not wait for itself. The same with two files that swap their names.
+func TestVolumesSendWhatHasItsNameBack(t *testing.T) {
+	for _, isOpen := range []bool{true, false} {
+		for name, gives := range map[string]func(p *placesBench, one, other volume.Program){
+			"the one that has seen it gives it back": func(p *placesBench, _, other volume.Program) { p.renames(0, "x", "a", other) },
+			"over what that one has saved since": func(p *placesBench, one, other volume.Program) {
+				f := p.opens(0, "a", volume.Access{Write: true, Empty: true}, other)
+				p.writes(f, "between", 0)
+				f.Close()
+				p.renames(0, "x", "a", one)
+			},
+			"they swap their names": func(p *placesBench, one, other volume.Program) {
+				p.renames(0, "x", "b", other)
+				p.renames(0, "y", "a", other)
+			},
+		} {
+			t.Run(fmt.Sprintf("%s, open: %v", name, isOpen), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := newPlaces(t, "itself")
+					one, other := volume.Program{PID: 7, Start: time.Now()}, volume.Program{PID: 8, Start: time.Now()}
+					var open []volume.File
+					for _, name := range []string{"a", "b"} {
+						f := p.opens(0, name, volume.Access{Write: true}, one)
+						if p.writes(f, "our "+name, 0); isOpen {
+							open = append(open, f)
+						} else {
+							f.Close()
+						}
+						p.opens(0, name, volume.Access{}, other).Close()
+					}
+					p.renames(0, "a", "x", one)
+					p.renames(0, "b", "y", one)
+					p.puts("a", "their a")
+					p.puts("b", "their b")
+					time.Sleep(time.Second)
+					gives(p, one, other)
+					for _, f := range open {
+						f.Close()
+					}
+					time.Sleep(time.Hour)
+					all := p.now("")
+					if all["a"] != "their a" || all["b"] != "their b" {
+						t.Errorf("their files are %q", all)
+					}
+					for _, ours := range []string{"our a", "our b"} {
+						if !slices.Contains(slices.Collect(maps.Values(all)), ours) {
+							t.Errorf("%q was never sent: %q", ours, all)
+						}
+					}
+					if shown := p.shown(p.views[0]); !maps.Equal(shown, all) {
+						t.Errorf("programs see %q, and the server has %q", shown, all)
+					}
+				})
+			})
+		}
+	}
+}
+
+// An engine before this one has written down changes that wait for themselves, or for each other. The next one sends them. If somebody else has a file there,
+// they are conflicts, because nobody knows what their programs have seen.
+func TestProgramHasSavedWhatWaitsForItself(t *testing.T) {
+	for name, before := range map[string][]int{"itself": {0}, "two": {1, 0}, "three": {1, 2, 0}, "one behind two": {1, 0, 0}, "a version that is gone": {9}, "nobody else": {1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				isAlone := name == "nobody else"
+				p := withPrograms(t)
+				p.put(there, "docs/z", "z")
+				p.files.set(func() { p.files.servers[there].down = errUnreachable })
+				var numbers []int64
+				for i := range before {
+					numbers = append(numbers, p.save(fmt.Sprint("docs/", i), fmt.Sprint("ours ", i), nil, "z"))
+				}
+				for i, n := range before {
+					version := 1000
+					if n < len(numbers) {
+						version = p.count("SELECT whole FROM changes WHERE n = ?", numbers[n])
+					}
+					p.exec("UPDATE changes SET base = ? WHERE n = ?", fmt.Sprintf(`{"size":0,"version":%d}`, version), numbers[i])
+				}
+				time.Sleep(10 * time.Minute)
+				p.crashes()
+				p.files.set(func() { p.files.servers[there].down = nil })
+				for i := range before {
+					if !isAlone {
+						p.put(there, fmt.Sprint("docs/", i), fmt.Sprint("theirs ", i))
+					}
+				}
+				time.Sleep(10 * time.Minute)
+				p.settled()
+				if left := p.list(); len(left) > 0 {
+					t.Errorf("not sent: %q", left)
+				}
+				p.files.set(func() {
+					texts := map[string]string{}
+					for path, d := range p.files.servers[there].files {
+						texts[d.text] = path
+					}
+					for i := range before {
+						is, path := texts[fmt.Sprint("ours ", i)], fmt.Sprint("docs/", i)
+						if isAlone && is != path || !isAlone && (!strings.HasPrefix(is, path+" (conflict ") || texts[fmt.Sprint("theirs ", i)] != path) {
+							t.Errorf("the server has %q", texts)
+						}
+					}
+				})
+			})
+		})
+	}
+}
+
 // People take the only file of a folder away while a program has it open, or a program does it through another connection. What the first one saves is sent
-// all the same. But if somebody at another computer has taken it away, also later, another disk can be in its place, and the file waits.
+// all the same. But if somebody at another computer has taken it away, also later or after people have put it back, another disk can be in its place, and
+// the file waits.
 func TestVolumesSendWhatWasTakenAway(t *testing.T) {
 	for _, name := range []string{"itself", "plain", "hidden names"} {
-		for i, who := range []string{"people delete it", "people move it", "a program moves it", "somebody else deletes it"} {
+		for i, who := range []string{"people delete it", "people move it", "a program moves it", "somebody else deletes it", "people put it back", "people move it back", "people copy another one there"} {
 			in := len(onePlace[name].tops) - 1 // and the program is in the first one
 			if in == 0 && who == "a program moves it" {
 				continue // then the file goes along
@@ -480,9 +610,23 @@ func TestVolumesSendWhatWasTakenAway(t *testing.T) {
 					one := volume.Program{PID: 7, Start: time.Now()}
 					f := p.opens(0, "d/a", volume.Access{Write: true}, one)
 					v := p.views[in]
+					waits := i > 2
 					switch is := p.placeIn(v, "d/a"); who {
 					case "people delete it":
 						p.finish(p.remove(is).ID)
+					case "people put it back":
+						p.finish(p.remove(is).ID)
+						p.restoreAll()
+						goesAtTheServer()
+					case "people move it back":
+						p.finish(p.move(p.placeIn(v, "more"), is).ID)
+						p.finish(p.move(p.placeIn(v, "d"), p.placeIn(v, "more/a")).ID)
+						goesAtTheServer()
+					case "people copy another one there":
+						p.puts("other/a", "another")
+						p.finish(p.remove(is).ID)
+						p.finish(p.create("", p.placeIn(v, "d"), p.placeIn(v, "other/a")).ID)
+						goesAtTheServer()
 					case "people move it":
 						p.finish(p.move(p.placeIn(v, "more"), is).ID)
 					case "a program moves it":
@@ -509,7 +653,7 @@ func TestVolumesSendWhatWasTakenAway(t *testing.T) {
 						time.Sleep(10 * time.Minute)
 						return p.now("d/")["a"]
 					}
-					if who == "somebody else deletes it" {
+					if waits {
 						if got := saves("new"); got != "" {
 							t.Errorf("the server has %q", got)
 						}

@@ -80,6 +80,107 @@ func TestToppedCallsAreSure(t *testing.T) {
 	})
 }
 
+// Somebody saves a file, and between his two renames the server has nothing at its name. Whoever asks in that moment gets what is there right after it. If
+// something comes and goes all the time, that is an error.
+func TestToppedCallsAskOnceMore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := toppedBench(t)
+		b.put("disk/docs/a", "a")
+		file, folder := wire.Location{Connection: "c_1", Path: "disk/docs/a"}, wire.Location{Connection: "c_1", Path: "disk/docs"}
+		for _, test := range []struct {
+			gone int // so many times
+			want wire.Code
+		}{{0, ""}, {1, ""}, {2, ""}, {100, wire.CodeChanged}} {
+			var seen wire.Entry
+			var content []byte
+			for what, call := range map[string]func(files topped) error{
+				"look": func(files topped) (err error) {
+					seen, err = files.Look(t.Context(), file)
+					return err
+				},
+				"list": func(files topped) error {
+					all, err := files.List(t.Context(), folder)
+					if err == nil && len(all.Entries) != 1 {
+						t.Errorf("gone %d times: the list has %+v", test.gone, all.Entries)
+					}
+					return err
+				},
+				"open": func(files topped) error {
+					now, err := b.coreServer.Look(t.Context(), file)
+					if err != nil {
+						return err
+					}
+					s, _, err := files.Open(t.Context(), file, now, 0)
+					if err == nil {
+						s.Close()
+					}
+					return err
+				},
+				"whole": func(files topped) (err error) {
+					content, _, err = files.Whole(t.Context(), file, 10)
+					return err
+				},
+			} {
+				files := b.common.files.(topped)
+				files.Files = &coreGoneNow{coreServer: b.coreServer, left: test.gone}
+				if err := call(files); err != nil && wire.CodeOf(err) != test.want || (err == nil) != (test.want == "") {
+					t.Errorf("gone %d times: a %s is %v", test.gone, what, err)
+				}
+			}
+			if test.want == "" && (seen.Path != file.Path || string(content) != "a") {
+				t.Errorf("gone %d times: a look has %+v, and the content is %q", test.gone, seen, content)
+			}
+		}
+	})
+}
+
+// coreGoneNow says so many times that something does not exist, and each time it is there again when isSure looks for it.
+type coreGoneNow struct {
+	*coreServer
+	left int
+	sure int // how many of the next questions are those of isSure: for the folder above, and for the thing itself
+}
+
+func (g *coreGoneNow) isGone() bool {
+	if g.sure > 0 {
+		g.sure--
+		return false
+	}
+	if g.left > 0 {
+		g.left--
+		g.sure = 2
+	}
+	return g.sure > 0
+}
+
+func (g *coreGoneNow) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if g.isGone() {
+		return wire.Entry{}, missing(at.Path)
+	}
+	return g.coreServer.Look(ctx, at)
+}
+
+func (g *coreGoneNow) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
+	if g.isGone() {
+		return wire.Listing{}, missing(at.Path)
+	}
+	return g.coreServer.List(ctx, at)
+}
+
+func (g *coreGoneNow) Open(ctx context.Context, at wire.Location, seen wire.Entry, from int64) (Stream, wire.Entry, error) {
+	if g.isGone() {
+		return nil, wire.Entry{}, missing(at.Path)
+	}
+	return g.coreServer.Open(ctx, at, seen, from)
+}
+
+func (g *coreGoneNow) Whole(ctx context.Context, at wire.Location, most int64) ([]byte, wire.Entry, error) {
+	if g.isGone() {
+		return nil, wire.Entry{}, missing(at.Path)
+	}
+	return g.coreServer.Whole(ctx, at, most)
+}
+
 // Of several folders side by side, one is at a disk that is missing. Nobody asks a server whether the folder itself is there, so a look at it
 // says nothing about the disk.
 func TestToppedPartWithoutItsDisk(t *testing.T) {

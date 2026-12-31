@@ -40,6 +40,9 @@ func (s *watchedStore) Connection(id string) (store.Connection, error) {
 
 // What there can be no link to has a reason, which a client shows before anybody asks for one, and which a request for a link gets too.
 func TestLinksOfTheEngine(t *testing.T) {
+	for _, name := range []string{"HOME", "USERPROFILE"} { // a volume of this test makes its folder there
+		t.Setenv(name, t.TempDir())
+	}
 	server := s3test.Start(t)
 	server.Put("docs/a.txt", "a")
 	server.Put("other.txt", "b")

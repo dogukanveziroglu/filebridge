@@ -411,9 +411,8 @@ func (s *step) run(ctx context.Context, b *rcl.Backend) error {
 	if err := mayMove(b, from, to); err != nil {
 		return err
 	}
-	if first, _, _ := strings.Cut(from, "/"); !strings.HasPrefix(to, first+"/") && b.Any(isCombineRoot) {
-		// rclone would rename something on the wrong server (backend/combine/combine.go, Move).
-		return cannotMove("the two places are on different servers behind one connection")
+	if err := onOneServer(b, from, to); err != nil {
+		return err
 	}
 	switch {
 	case from == to || b.IsSame(from, to):
@@ -434,6 +433,14 @@ func (s *step) run(ctx context.Context, b *rcl.Backend) error {
 		return r.respell(ctx)
 	}
 	return r.run(ctx)
+}
+
+func onOneServer(b *rcl.Backend, from, to string) error {
+	if first, _, _ := strings.Cut(from, "/"); !strings.HasPrefix(to, first+"/") && b.Any(isCombineRoot) {
+		// rclone would rename something on the wrong server (backend/combine/combine.go, Move).
+		return cannotMove("the two places are on different servers behind one connection")
+	}
+	return nil
 }
 
 func nameOf(path string) string { return path[strings.LastIndex(path, "/")+1:] }

@@ -613,16 +613,19 @@ func (m *volumeModel) setsTime(u *modelUser, path string) bool {
 		return true
 	}
 	when := m.aTime()
-	err = m.views[i].SetTime(m.t.Context(), n, when)
+	err = m.views[i].SetTime(m.t.Context(), n, when, u.Program)
 	m.say("%s: %v", what, err)
-	if errors.Is(err, errors.ErrUnsupported) { // only for what the server has
-		m.files.set(func() {
-			if d := m.server().files[path]; d == nil || d.text != t.text {
-				m.wrong("%s: the server does not have it, and the time cannot be set", what)
-			}
-		})
-	} else if !m.fails(what, began, err) {
-		if t.time = when; len(t.writers) == 0 {
+	if errors.Is(err, errors.ErrUnsupported) && (t.noSize || t.isDamaged()) {
+		m.met.meets("a time for a file whose size nobody knows")
+	} else if m.fails(what, began, err) {
+		if code := wire.CodeOf(err); code == wire.CodeChanged || code == wire.CodeInUse || code == wire.CodePathNotFound { // then nothing was set
+			return true
+		}
+		if t.late = append(slices.Clip(t.late), when); len(t.writers) == 0 && t.whole != nil {
+			t.whole.late = t.late
+		}
+	} else {
+		if t.time, t.late = when, nil; len(t.writers) == 0 {
 			t.whole.time = when
 		}
 	}
@@ -722,12 +725,7 @@ func (m *volumeModel) renames(u *modelUser, from, to string) bool {
 	m.leavesDisputes(from)
 	m.leavesDisputes(to)
 	i := m.view(from, to)
-	isAtServer := func() (is bool) {
-		m.files.set(func() { is = m.server().files[from] != nil })
-		c, isWaiting := m.changeAt(from)
-		return is || isWaiting && c.Base != nil
-	}
-	wasAtServer, isCovered := isAtServer(), false
+	isCovered := false
 	s := &modelStep{what: fmt.Sprintf("a rename: program %d in volume %d, %s to %s", u.PID, i, from, to), paths: []string{from, to},
 		after:   func(d modelDisk) modelDisk { return d.renamed(from, to) },
 		isKnown: t.kind == wire.File && u.knows(from, t), knowsTarget: over != nil && u.knows(to, over), over: over}
@@ -796,13 +794,19 @@ func (m *volumeModel) renames(u *modelUser, from, to string) bool {
 		s.writes, s.count = t, t.count
 		s.visited = func(is *modelThing) { t.replaces(is); isCovered = true }
 	}
-	// What the server has cannot take the place of another file. Between the two steps with which a new version gets its name, it has nothing.
+	// A file without a size cannot take the place of another one: nobody could say which of the two has the name. Nor can one that somebody else has taken
+	// away at the server.
+	isGone := func() (is bool) {
+		m.files.set(func() { is = m.server().files[from] == nil })
+		return is
+	}
+	wasGone := isGone()
 	s.refused = func(err error) bool {
 		if wire.CodeOf(err) == wire.CodeChanged && s.isKnown && u.isOld(from, t) { // as above
 			m.met.meets("a program has confused itself")
 			return true
 		}
-		return wire.CodeOf(err) == wire.CodeExists && over != nil && (wasAtServer || isAtServer())
+		return wire.CodeOf(err) == wire.CodeExists && over != nil && (t.noSize || over.noSize || wasGone || isGone())
 	}
 	m.begin(s, func(ctx context.Context) error {
 		above, name, err := m.at(i, from)

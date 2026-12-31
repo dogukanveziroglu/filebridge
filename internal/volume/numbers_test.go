@@ -234,7 +234,7 @@ func TestNumbersOfWhatIsGone(t *testing.T) {
 		"deleted": func(b *writeBench) { b.removes(program(1), "now", "") },
 		"replaced": func(b *writeBench) {
 			b.saves(program(1), "new", "in b")
-			if err := b.SetTime(b.Context(), b.mustFind("new"), packed); err != nil {
+			if err := b.Writable.SetTime(b.Context(), b.mustFind("new"), packed, program(1)); err != nil {
 				b.Fatal(err)
 			}
 			b.renames(program(1), "new", "now", "")
@@ -279,7 +279,7 @@ func TestNumbersAfterStepsOfPeople(t *testing.T) {
 				if b.putsOld(files); isOurs {
 					for path, text := range files {
 						b.saves(program(1), path, text)
-						if err := b.SetTime(t.Context(), b.mustFind(path), packed); err != nil {
+						if err := b.Writable.SetTime(t.Context(), b.mustFind(path), packed, program(1)); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -431,6 +431,72 @@ func TestNumbersWhenTheFirstOneIsBack(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A program gives a new file the name of one that the server has, as editors do, and it is never sent: the disk refuses it, or the user gives it up. The file
+// of the server is there again under its number, also if two programs have done that, because whoever has it open has just this one. If the new one was sent,
+// what comes there next is another file.
+func TestNumbersBehindAChange(t *testing.T) {
+	for _, isSent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("it was sent: %t", isSent), func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				b.putsOld(map[string]string{"a": "first"})
+				was := b.number("a")
+				f := b.mustOpen(program(2), "a", toRead)
+				for _, by := range []Program{program(3), program(4)} {
+					b.saves(by, "a.new", "other")
+					b.renames(by, "a.new", "a", "")
+					if now := b.number("a"); now == was {
+						t.Errorf("both have the number %q", now)
+					}
+				}
+				if isSent {
+					time.Sleep(changes.Settle)
+					b.send()
+					b.putsOld(map[string]string{"a": "third"})
+					time.Sleep(time.Hour)
+					if now := b.number("a"); now == was {
+						t.Errorf("another file has the number %q", now)
+					}
+				} else {
+					b.givesUp("a")
+					b.is("the number", b.number("a"), was)
+					b.is("the content", b.readsAs(program(5), "a"), "first")
+					b.is("whoever has it open", f.Node().File, was)
+				}
+				b.closes(f)
+				b.areOthers()
+			})
+		})
+	}
+}
+
+// Where programs can only read, a file has the number of its place, its size and its time. If a program gives another file there the time of one that was
+// there before, the two have different numbers all the same.
+func TestNumbersAfterAnOldTime(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.putsOld(map[string]string{"a": "in a", "b": "in b"})
+		b.times(program(1), "a", timeOf)
+		readOnly := &coreBench{T: b.T, View: b.view("")}
+		readOnly.reads("a", "in a")
+		was := readOnly.mustFind("a").File
+		f, err := readOnly.View.Open(t.Context(), readOnly.mustFind("a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		b.putsOld(map[string]string{"a": "in x"})
+		time.Sleep(time.Hour)
+		b.times(program(1), "a", timeOf)
+		if got, err := b.all(f); err == nil && got != "in a" {
+			t.Errorf("whoever has the first one open reads %q", got)
+		}
+		time.Sleep(time.Hour)
+		readOnly.reads("a", "in x")
+		if now := readOnly.mustFind("a").File; now == was {
+			t.Errorf("both have the number %q", now)
+		}
+	})
 }
 
 // People have deleted a file, and on a slow disk the volume hears of it only when a program has saved a new one there, which another one has open. That
@@ -666,7 +732,7 @@ func TestNumbersAfterAStepAroundAll(t *testing.T) {
 func TestNumbersWhereProgramsCanOnlyRead(t *testing.T) {
 	writeTest(t, func(t *testing.T, b *writeBench) {
 		b.saves(program(1), "a", "in a")
-		if err := b.SetTime(t.Context(), b.mustFind("a"), packed); err != nil {
+		if err := b.Writable.SetTime(t.Context(), b.mustFind("a"), packed, program(1)); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(changes.Settle)
@@ -844,6 +910,7 @@ func TestNumbersAtRandom(t *testing.T) {
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			writeTest(t, func(t *testing.T, b *writeBench) {
 				n := &numbered{random: rand.New(rand.NewPCG(uint64(seed), 13)), files: map[string]*numberedFile{}}
+				b.keepsAll = true
 				n.starts(b)
 				for _, path := range []string{"d1/a", "d1/b", "d1/c", "d2/a", "d2/b"} {
 					n.puts(path)
@@ -855,7 +922,9 @@ func TestNumbersAtRandom(t *testing.T) {
 					}
 				}
 				for len(n.open) > 0 {
-					n.closesOne()
+					if n.closesOne(); t.Failed() {
+						t.Fatal(strings.Join(n.log, "\n"))
+					}
 				}
 			})
 		})
@@ -984,7 +1053,7 @@ func (n *numbered) does() {
 	if n.random.IntN(4) == 0 {
 		time.Sleep(time.Hour)
 	}
-	switch what := n.random.IntN(16); what {
+	switch what := n.random.IntN(20); what {
 	case 0, 1:
 		to := n.free()
 		n.logs("rename %s %s", one, to)
@@ -1017,16 +1086,12 @@ func (n *numbered) does() {
 		f := &numberedFile{text: n.next()}
 		n.logs("replace %s by %s", one, f.text)
 		n.saves(n.another(), "d1/tmp", f.text)
-		if err := n.SetTime(n.Context(), n.mustFind("d1/tmp"), packed); err != nil {
+		if err := n.Writable.SetTime(n.Context(), n.mustFind("d1/tmp"), packed, program(1)); err != nil {
 			n.Error(err)
 		}
 		n.files["d1/tmp"] = f
 		n.checks()
-		n.files[one].isLost = true
-		if n.places()["d1/tmp"] == false { // the server has it by now, and then the front does it in two steps
-			n.removes(n.another(), one, "")
-		}
-		n.gives("d1/tmp", one)
+		n.over("d1/tmp", one)
 	case 9, 10:
 		how := []Access{toRead, toAppend}[n.random.IntN(2)]
 		n.logs("open %s, to write: %t", one, how.Write)
@@ -1070,15 +1135,64 @@ func (n *numbered) does() {
 			}
 			n.starts(n.nextEngine())
 		}
+	case 16:
+		if one != two {
+			if n.random.IntN(2) == 0 {
+				n.sendsAll()
+			}
+			n.logs("rename %s over %s", two, one)
+			n.over(two, one)
+		}
+	case 17, 18: // the time that all have, or another one
+		at := packed.Add(time.Duration(n.random.IntN(2)) * time.Hour)
+		n.logs("set the time of %s to %v", one, at)
+		n.setsTimeOf(one, at)
+	case 19: // two editors save, and the user gives that up, so the file of the server is there once more
+		n.sendsAll()
+		was := n.files[one]
+		if was == nil {
+			return
+		}
+		n.logs("give up what has replaced %s", one)
+		for range 1 + n.random.IntN(2) {
+			f := &numberedFile{text: n.next()}
+			n.saves(n.another(), "d1/tmp", f.text)
+			n.renames(n.another(), "d1/tmp", one, "")
+			if n.files[one] = f; n.random.IntN(2) == 0 {
+				n.setsTimeOf(one, packed)
+			}
+			n.checks()
+			if !n.places()[one] {
+				was.isLost = true
+				return // it was sent meanwhile
+			}
+			f.isLost = true
+		}
+		n.givesUp(one)
+		n.files[one], was.isLost = was, true // whoever had it open for writing has lost it all the same
 	}
+}
+
+// over gives a file the name of another one, whether the server has the two of them or not.
+func (n *numbered) over(from, to string) {
+	n.files[to].isLost = true
+	n.gives(from, to)
+}
+
+func (n *numbered) setsTimeOf(path string, at time.Time) {
+	if err := n.Writable.SetTime(n.Context(), n.mustFind(path), at, n.another()); err != nil {
+		n.Errorf("the time of %s: %v", path, err)
+	}
+	n.files[path].isOther = len(n.files[path].text) != len("001.") || !at.Equal(packed)
 }
 
 // places are those with something that was not sent yet.
 func (n *numbered) places() map[string]bool {
 	all := map[string]bool{}
 	for _, row := range n.rows() {
-		_, path, _ := strings.Cut(row, " ")
-		all[path] = true
+		if state, path, _ := strings.Cut(row, " "); state != string(wire.ChangeDeleted) {
+			all[path] = true
+		}
 	}
 	return all
 }

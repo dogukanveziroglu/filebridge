@@ -8,14 +8,19 @@ import (
 	"io"
 	"maps"
 	"net"
+	"os"
+	"path"
+	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/fshttp"
 )
@@ -215,5 +220,56 @@ func TestServerDoesNotEndAnUpload(t *testing.T) {
 	}
 	if err := conn.SetDeadline(time.Now()); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("the connection is still open: %v", err)
+	}
+}
+
+// The server goes while a copy is read back, and over FTP that looks like the end of the file. The copy is not damaged: it stays, and is good when the server
+// is there again.
+func TestServerGoesWhileACopyIsReadBack(t *testing.T) {
+	t.Parallel()
+	for name, encrypted := range map[string]*tls.Config{"plain": nil, "encrypted": lateTickets(tls.VersionTLS13)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var to *target
+			var cuts atomic.Int32
+			at := func(argument string) string { return filepath.Join(to.root, path.Base(argument)) }
+			config := ftpConfig{tls: encrypted}
+			config.within = func(command, argument string) {
+				if command == "RETR" && cuts.CompareAndSwap(0, 1) {
+					if err := os.Truncate(at(argument), 2); err != nil { // all that comes until the server goes
+						t.Error(err)
+					}
+				}
+			}
+			config.after = func(command, argument string) bool {
+				if command != "RETR" || !cuts.CompareAndSwap(1, 2) {
+					return false
+				}
+				if err := os.WriteFile(at(argument), []byte("small"), 0o600); err != nil {
+					t.Error(err)
+				}
+				return true
+			}
+			to = ftpServer(t, config)
+			source := localDisk(t)
+			source.write("a", "small")
+			files := New(runtime)
+			u := newUpload(t, files, source.at("a"), to.at("a"))
+			_, err := files.Upload(t.Context(), u, ignore)
+			if code := wire.CodeOf(err); code != wire.CodeRemoteUnreachable || errors.Is(err, errDiffers) {
+				t.Errorf("while the server goes: %v", err)
+			}
+			if there, err := filepath.Glob(filepath.Join(to.root, "fb-*.partial")); err != nil || cuts.Load() != 2 || len(there) != 1 {
+				t.Errorf("after that, the server has %q, %v, cut %d", there, err, cuts.Load())
+			}
+			receipt, err := files.Upload(t.Context(), u, ignore)
+			if err == nil {
+				err = files.Commit(t.Context(), u, receipt)
+			}
+			if err != nil {
+				t.Errorf("when it is there again: %v", err)
+			}
+			to.wantFile(t, "a", "small")
+		})
 	}
 }

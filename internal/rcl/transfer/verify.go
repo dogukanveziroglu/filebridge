@@ -154,11 +154,15 @@ func readOnce(ctx context.Context, file *watched) (content, error) {
 	if err != nil {
 		return content{}, err
 	}
-	defer func() { _ = in.Close() }()
 	file.Reader = in
 	got, err := contentOf(ctx, file)
 	if err == nil {
 		err = file.check(true)
+	}
+	// Over FTP, a server that goes in the middle looks like the end of the file, and only the close says that this was not all. Then the copy is not
+	// damaged, and nobody may throw it away.
+	if lost := in.Close(); err == nil && got.size < file.Size() {
+		err = lost
 	}
 	return got, err
 }

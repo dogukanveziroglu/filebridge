@@ -1,9 +1,11 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -836,4 +839,41 @@ func TestDiscardLooksWhetherItIsGone(t *testing.T) {
 	if other.Load() != 0 {
 		t.Errorf("%d requests went to the other address", other.Load())
 	}
+}
+
+// A program saves a file in a store under the name of a copy that is taken back, right before the request that deletes it. That file stays: in a bucket
+// without versions, nobody could bring it back.
+func TestDiscardLeavesWhatSomebodyHasJustSaved(t *testing.T) {
+	t.Parallel()
+	source := localDisk(t)
+	source.write("a", text(1000))
+	to, server := objectStore(t, nil)
+	deletions := 0
+	server.Fail(func(r s3test.Request) s3test.Fault {
+		switch r.Operation {
+		case "PutObject":
+			sent, err := io.ReadAll(r.HTTP.Body) // or the change could come while the file is still being read, and then nothing gets there
+			if err != nil {
+				t.Error(err)
+			}
+			r.HTTP.Body = io.NopCloser(bytes.NewReader(sent))
+			source.write("a", text(2000)) // so the copy is outdated before it is there
+		case "DeleteObject", "DeleteObjects":
+			deletions++
+			server.Put("a", "somebody else's")
+		}
+		return s3test.None
+	})
+	files := New(runtime)
+	u := newUpload(t, files, source.at("a"), to.at("a"))
+	if _, err := files.Upload(t.Context(), u, ignore); !errors.Is(err, errChanged) {
+		t.Errorf("%v", err)
+	}
+	if err := files.Discard(t.Context(), u); err != nil {
+		t.Error(err)
+	}
+	if deletions != 1 {
+		t.Errorf("%d requests to delete the copy, want 1", deletions)
+	}
+	to.wantFile(t, "a", "somebody else's")
 }

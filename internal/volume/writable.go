@@ -70,7 +70,10 @@ type handle struct {
 	from     wire.Location // where the reader looks
 	hasMoved bool          // a program has given its file another name since, and that is still there
 	isGone   bool          // a program has deleted its file, or has put another one in its place
+	named    time.Time     // when a program has given its file this name, or zero. What was replaced there before is another file, see looksInTrash.
+	left     time.Time     // when its file has gone from there without another one in its place, or zero. What was replaced there since is another file too.
 	node     Node
+	timed    *time.Time    // the time that the server has for its file since a program has set that, or nil
 	read     *changes.Base // what this one has read last, if it has not written since: the version of the server, or of a program here
 	isClosed bool
 }
@@ -101,10 +104,26 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	if e == nil {
 		n, err := r.ReadAt(ctx, p, off)
 		if code := wire.CodeOf(err); err != nil && (code == wire.CodeChanged || code == wire.CodePathNotFound) {
-			if next, openErr := h.looksElsewhere(ctx, r); openErr != nil {
+			c.mu.Lock()
+			at := h.at
+			c.mu.Unlock()
+			if waitErr := c.whenOver(ctx, at); waitErr != nil {
+				return n, waitErr
+			}
+			next, openErr := h.looksElsewhere(ctx, r)
+			if openErr == nil && next == nil {
+				next, openErr = h.looksInTrash(ctx, r)
+			}
+			if openErr != nil {
 				return n, openErr
 			} else if next != nil {
 				return next.ReadAt(ctx, p, off)
+			}
+			c.mu.Lock()
+			isHere := h.edit != nil || h.reader != r && !h.isClosed
+			c.mu.Unlock()
+			if isHere { // a program has written to it meanwhile, or another read has found it, and this one goes on with that
+				return h.ReadAt(ctx, p, off)
 			}
 		}
 		return n, err
@@ -132,6 +151,12 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error) {
 	w := h.volume
 	c := w.writes
+	c.mu.Lock()
+	at := h.at
+	c.mu.Unlock()
+	if err := c.whenTimed(ctx, at); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	at, node, hasMoved := h.at, h.node, h.hasMoved
 	c.mu.Unlock()
@@ -161,6 +186,9 @@ func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error)
 	defer c.mu.Unlock()
 	if h.isClosed || h.edit != nil || h.reader != was {
 		go r.Close()
+		if h.reader != was && h.edit == nil && !h.isClosed { // another read was faster
+			return h.reader, nil
+		}
 		return nil, nil
 	}
 	h.reader, h.from, h.hasMoved = r, at, h.at != at
@@ -415,6 +443,9 @@ func (w *writable) OpenFor(ctx context.Context, file Node, how Access, by Progra
 	if err := w.writes.ready(ctx); err != nil {
 		return nil, err
 	}
+	if err := w.writes.whenOver(ctx, w.place(file.Path)); err != nil {
+		return nil, err
+	}
 	h := &handle{volume: w, how: how, by: by, began: time.Now(), node: file, at: w.place(file.Path), isOpening: true}
 	var err error
 	if how.Write {
@@ -436,6 +467,9 @@ func (w *writable) opensToRead(ctx context.Context, h *handle, file Node) error 
 		return e != nil && e.file == file.File && (e.isShown() || e.isVersion(file.Version))
 	}
 	for range mostRounds {
+		if err := c.whenTimed(ctx, at); err != nil {
+			return err
+		}
 		c.mu.Lock()
 		e := c.places[at]
 		isHere := hasContent(e)
@@ -527,16 +561,20 @@ func (v *view) Opened(ctx context.Context, file Node, r Reader, by Program) {
 func (w *writable) plain(ctx context.Context, at wire.Location, file Node) (Node, known, error) {
 	c := w.writes
 	is := known{Entry: wire.Entry{Kind: wire.File, Path: at.Path, Size: &file.Size, MTime: file.MTime}, said: time.Now()}
-	if !strings.HasPrefix(file.Version, ours) {
-		return file, is, nil
-	}
 	folder, name := folderAndName(at)
 	err := c.lockWith(ctx, folder)
 	defer c.mu.Unlock()
+	f, isOurs := c.sent[folder][name]
+	if !strings.HasPrefix(file.Version, ours) {
+		// It can have only its time from a program, see takesTimes. If the server shows the one before again, it is a file of somebody else.
+		now, isThere := w.listedAt(at)
+		if isTimed := isOurs && f.text == file.Version && (!isThere || f.isIt(now.Entry)); !isTimed {
+			return file, is, nil
+		}
+	}
 	if err != nil {
 		return Node{}, is, err
 	}
-	f, isOurs := c.sent[folder][name]
 	if !isOurs || f.text != file.Version {
 		return Node{}, is, errOtherFile
 	}
@@ -564,6 +602,9 @@ func (w *writable) opensToWrite(ctx context.Context, h *handle, file Node) error
 		return err
 	}
 	for range mostRounds {
+		if err := c.whenTimed(ctx, at); err != nil {
+			return err
+		}
 		c.mu.Lock()
 		e := c.places[at]
 		isOther := e != nil && e.isShown() && e.file != file.File
@@ -862,10 +903,12 @@ func (w *writable) fetched(ctx context.Context, e *edit, number int64, n Node, s
 	}
 	var r Reader
 	var at wire.Location
+	was := ""
 	sum := sha256.New()
 	part := make([]byte, min(fetchPart, size))
 	for off := int64(0); err == nil && (r == nil || off < size); {
 		if r == nil {
+			was = w.versionAt(ctx, e, n)
 			r, at, err = w.opensPlace(ctx, e, n)
 		} else {
 			var m int
@@ -882,11 +925,11 @@ func (w *writable) fetched(ctx context.Context, e *edit, number int64, n Node, s
 				off += int64(m)
 			}
 		}
-		if code := wire.CodeOf(err); err != nil && (code == wire.CodeChanged || code == wire.CodePathNotFound) && c.placeOf(e) != at {
+		if code := wire.CodeOf(err); err != nil && (code == wire.CodeChanged || code == wire.CodePathNotFound) && (c.placeOf(e) != at || w.versionAt(ctx, e, n) != was) {
 			if r != nil {
 				r.Close()
 			}
-			r, err = nil, nil // a program has given it another name meanwhile, and there it goes on
+			r, err = nil, nil // a program has given it another name or another time meanwhile, and there it goes on
 		}
 	}
 	if r != nil {
@@ -903,6 +946,14 @@ func (w *writes) placeOf(e *edit) wire.Location {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return e.row.At
+}
+
+// versionAt is the version that the server shows for the file with which an edit has begun. It is another one when a program has given it another time.
+func (w *writable) versionAt(ctx context.Context, e *edit, n Node) string {
+	at := w.writes.placeOf(e)
+	_ = w.writes.whenTimed(ctx, at)
+	plain, _, _ := w.plain(ctx, at, n)
+	return plain.Version
 }
 
 // opensPlace opens the version of a file that an edit has begun with, and returns where that was.
@@ -1224,6 +1275,7 @@ func (w *writable) goes(ctx context.Context, folder Node, name string, by Progra
 		is, err := w.thingAt(ctx, folder, name, by, insists)
 		if wire.CodeOf(err) == wire.CodePathNotFound && err != nil && round > 0 && round < mostRounds {
 			// A new version can have got its name after the last look has found nothing, and the queue tells of that later.
+			time.Sleep(10 * time.Millisecond) // or an answer from the same moment as before would do
 			if _, isThere, lookErr := w.looks(ctx, last.node.Path); lookErr != nil {
 				return is, lookErr
 			} else if isThere {
@@ -1338,7 +1390,7 @@ func (w *writes) isDeleted(is thing, step *leaving) {
 		e.isNameless = e.isNameless || !e.isPlaced
 		e.going--
 	}
-	w.goesAway(is.At)
+	w.goesAway(is.At, time.Now())
 	if is.node.Kind == wire.Folder {
 		w.removes(is.At, step.id)
 	} else {
@@ -1365,7 +1417,8 @@ func (w *writes) hasGone(is thing, came map[wire.Location]wire.Entry, first func
 	}
 	w.mu.Lock()
 	for _, e := range w.edits {
-		if e.row.At.Connection == is.At.Connection && isIn(e.row.At.Path, is.At.Path) {
+		_, isOver := came[e.row.At]
+		if isOver || e.row.At.Connection == is.At.Connection && isIn(e.row.At.Path, is.At.Path) {
 			news.Changes = append(news.Changes, e.row.N)
 		}
 	}
@@ -1452,6 +1505,7 @@ func (w *writable) Rename(ctx context.Context, folder Node, name string, to Node
 	// As in SetTime, and from one round to the next: over a slow server the queue would begin again before this has its turn.
 	free, was := func() {}, ""
 	defer func() { free() }()
+	isOutOfDate := false
 	for range mostRounds {
 		n, err := w.Look(ctx, folder, name)
 		if wire.CodeOf(err) == wire.CodePathNotFound && err != nil && was != "" {
@@ -1507,12 +1561,19 @@ func (w *writable) Rename(ctx context.Context, folder Node, name string, to Node
 		c.mu.Unlock()
 		if !isOnlyHere {
 			if isTaken {
-				return wire.Errorf(wire.CodeExists, "%q exists", path)
+				return w.moves(ctx, folder, name, at, target, by, began, func() (thing, bool, error) { return w.replaced(ctx, to, newName, path, by) })
 			}
-			if err := w.vacates(ctx, path); err != nil {
+			if err = w.vacates(ctx, path); err == nil {
+				err = w.moves(ctx, folder, name, at, target, by, began, nil)
+			}
+			if err == nil || isNew || isOutOfDate || wire.CodeOf(err) != wire.CodeExists {
 				return err
 			}
-			return w.moves(ctx, folder, name, at, target, by, began)
+			isOutOfDate = true // somebody has put a file there that the list did not have
+			if _, isThere, lookErr := w.looks(ctx, path); lookErr != nil || !isThere {
+				return err
+			}
+			continue
 		}
 		last := free
 		free = w.holds(number, replaced)
@@ -1575,6 +1636,9 @@ func (w *writable) vacates(ctx context.Context, path string) error {
 func (w *writable) renames(ctx context.Context, e *edit, at, to wire.Location, isKept, isNew bool, by Program, began time.Time) (again bool, err error) {
 	c := w.writes
 	path, _ := w.inside(to)
+	if err := c.whenOver(ctx, to); err != nil { // or the file that is just leaving would be what this one replaces
+		return false, err
+	}
 	c.mu.Lock()
 	n := e.row.N
 	other := c.places[to]
@@ -1582,6 +1646,7 @@ func (w *writable) renames(ctx context.Context, e *edit, at, to wire.Location, i
 	c.mu.Unlock()
 	how := changes.New{Volume: w.volume, At: to, IsKept: isKept}
 	hasChanged := func() bool { return false }
+	stays := func() (file, version string) { return c.staysAt(to) }
 	if !hasOther && !isKept {
 		is, isThere, err := w.looks(ctx, path)
 		if err != nil {
@@ -1603,6 +1668,10 @@ func (w *writable) renames(ctx context.Context, e *edit, at, to wire.Location, i
 			how.Base = c.baseFor(by, to, new(c.baseOf(folderOf(to), is)))
 			c.mu.Unlock()
 			how.Mode = changes.NewMode(fs.FileMode(is.Mode), changes.ModeBase)
+			stays = func() (file, version string) {
+				n := w.nodeAt(folderOf(to), "", is)
+				return n.File, n.Version
+			}
 		}
 	}
 	if how.IgnoreCase, err = w.with.Steps.IgnoresCase(ctx, to); err != nil {
@@ -1677,9 +1746,10 @@ func (w *writable) renames(ctx context.Context, e *edit, at, to wire.Location, i
 		return false, err
 	}
 	c.mu.Lock()
-	c.goesAway(to)
+	file, version := stays()
+	c.goesAway(to, time.Time{})
 	c.goAlong(at, to)
-	c.carries(at, to, "", "") // it is a change, which has its number
+	c.carries(at, to, file, version) // not of the change, which has its own, but of what is still there at the server and comes back if nothing is sent
 	c.hasMade(by, to, wire.File)
 	delete(c.made, c.madeBy(by, at))
 	c.pairs.forgets(by, at)
@@ -1712,16 +1782,27 @@ func (w *writes) goAlong(from, to wire.Location) {
 			at.Path = to.Path + at.Path[len(from.Path):]
 		}
 	}
+	w.latesGo(from, to)
+	now := time.Now()
 	for h := range w.openAt(from) {
+		if h.at == from && h.isGone && h.edit == nil { // another file has had its name since, and that is what gets another one
+			h.left = cmp.Or(h.left, now)
+			continue
+		}
 		h.at = wire.Location{Connection: to.Connection, Path: to.Path + h.at.Path[len(from.Path):]}
-		h.hasMoved = !h.isGone
+		if h.hasMoved = !h.isGone; h.hasMoved {
+			h.named = now
+		}
 	}
 }
 
-// goesAway says that whoever has something at a place open, or something in it, does not find it there any more, whatever comes there next. The caller
-// holds the lock.
-func (w *writes) goesAway(at wire.Location) {
+// goesAway says that whoever has something at a place open, or something in it, does not find it there any more, whatever comes there next. left is zero
+// if another file has taken its place, or is about to. The caller holds the lock.
+func (w *writes) goesAway(at wire.Location, left time.Time) {
 	for h := range w.openAt(at) {
+		if h.left.IsZero() {
+			h.left = left
+		}
 		h.isGone, h.hasMoved = true, false
 		w.takes(h.node.File, false)
 	}
@@ -1749,8 +1830,8 @@ func (w *writes) openAt(at wire.Location) map[*handle]bool {
 	return all
 }
 
-// moves gives something at the server another name.
-func (w *writable) moves(ctx context.Context, folder Node, name string, from, to wire.Location, by Program, began time.Time) error {
+// moves gives something at the server another name. over is nil, or says what has the name now, see over.go.
+func (w *writable) moves(ctx context.Context, folder Node, name string, from, to wire.Location, by Program, began time.Time, over func() (thing, bool, error)) error {
 	c := w.writes
 	c.mu.Lock()
 	p := c.pairs.of(by, from)
@@ -1761,25 +1842,55 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 	isOurs := false
 	step, free := &leaving{}, func() {}
 	defer func() { step.done(); free() }()
-	is, err := w.goes(ctx, folder, name, by, isUnknown, func(is thing) error {
+	var old *thing
+	try := func(is thing) error {
 		step.done() // of the last try, or this one would wait for it at the new place
 		if err := w.mayTake(ctx, is.node.Path, path, is.Seen != nil, by); err != nil {
 			return err
 		}
-		if isOurs = false; is.Seen == nil {
+		isOurs, old = false, nil
+		if is.Seen == nil && over != nil { // somebody else has taken it away, or the queue is just giving its next version the name
+			if err := w.with.Steps.Stop(ctx, is.Change); err != nil {
+				return err
+			} else if c.isSent(ctx, is) {
+				return errOtherFile
+			}
+			return wire.Errorf(wire.CodeExists, "%q exists", path)
+		} else if is.Seen == nil {
 			return w.follow(ctx, is, to, began)
 		}
-		if is.Change != 0 {
+		if over != nil {
+			one, isThere, err := over()
+			if err != nil {
+				return err
+			} else if isThere {
+				old = &one
+			} else if err := w.vacates(ctx, path); err != nil && wire.CodeOf(err) == wire.CodeExists {
+				return errFaster // another program is just giving that one another name
+			} else if err != nil {
+				return err
+			}
+		}
+		if is.Change != 0 || old != nil && old.Change != 0 {
 			// A version that is just getting its name would go along, and nobody would say so. The next one has to wait until memory knows of the
 			// rename, or that would look newer.
 			last := free // of the last try: with a moment between the two, the queue would begin with the next version, as in Rename
-			free = w.with.Steps.Hold(is.Change)
-			last()
-			if err := w.with.Steps.Stop(ctx, is.Change); err != nil {
-				return err
+			all := []thing{is}
+			if old != nil {
+				all = append(all, *old)
 			}
-			if c.isSent(ctx, is) {
-				return errOtherFile
+			free = w.holds(all[0].Change, all[len(all)-1].Change)
+			last()
+			for _, one := range all {
+				if one.Change == 0 {
+					continue
+				}
+				if err := w.with.Steps.Stop(ctx, one.Change); err != nil {
+					return err
+				}
+				if c.isSent(ctx, one) {
+					return errOtherFile
+				}
 			}
 		}
 		c.mu.Lock() // the queue can tell of the step before this returns, and then nothing is known of the old place any more
@@ -1788,13 +1899,55 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 		c.mu.Unlock()
 		var what changes.Thing
 		what, step = c.leaves(is, to)
+		if old != nil {
+			what.Over = &old.Thing
+			if old.Seen != nil {
+				step.over = map[wire.Location]*wire.Entry{is.At: is.Seen, to: old.Seen}
+			}
+			c.isReplacing(to, true)
+		}
 		if err := w.with.Steps.Move(ctx, w.volume, what, to); err != nil {
+			if old != nil {
+				step.done()              // from here on, what the server has counts again, or what the queue says of it
+				c.isReplacing(to, false) // if it happens all the same, the queue says so, see readsRows
+			}
 			return err
 		}
 		step.inTurn(ctx)
 		return nil
+	}
+	is, err := w.goes(ctx, folder, name, by, isUnknown, func(is thing) error {
+		for round := 1; ; round++ {
+			if round > 1 { // or an answer from the same moment as before would do
+				if err := c.waitsAMoment(ctx); err != nil {
+					return err
+				}
+			}
+			err := try(is)
+			if errors.Is(err, errFaster) && round < mostRounds {
+				continue
+			} else if errors.Is(err, errFaster) {
+				return errTooBusy
+			}
+			code := wire.CodeOf(err)
+			if err == nil || old == nil || code != wire.CodeChanged && code != wire.CodeExists {
+				return err
+			}
+			// If the program has seen nothing of the old file, it means what is there. And if it has seen one of ours, a later version can have been sent.
+			isOutOfDate := round == 1 && (old.isFromList && code == wire.CodeChanged || old.Seen == nil)
+			if round == mostRounds || !isOutOfDate && !c.isSent(ctx, *old) {
+				return err
+			}
+		}
 	})
 	if err != nil {
+		if over != nil {
+			step.done()
+			c.mu.Lock()
+			c.hasStayed(from, time.Now())
+			c.hasStayed(to, time.Now())
+			c.mu.Unlock()
+		}
 		return err
 	}
 	var came map[wire.Location]wire.Entry
@@ -1809,6 +1962,9 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 		came = map[wire.Location]wire.Entry{to: now}
 	}
 	c.hasGone(is, came, func() { // all at once, or for a moment the old name would have another number
+		if old != nil {
+			c.isReplaced(to, f.Base.Version)
+		}
 		c.goAlong(is.At, to)
 		if is.node.Kind == wire.Folder {
 			c.carries(is.At, to, step.id, "")
@@ -1818,7 +1974,8 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 			c.carries(is.At, to, is.node.File, is.node.Version)
 			// Some programs keep the old file under another name while they save, and delete it afterwards. If nobody knows whether this one has
 			// seen what is in it, the deletion must say so.
-			isOwn := is.Seen == nil || isOurs && f.isIt(*is.Seen)
+			isSent := isOurs && is.Seen != nil && f.isIt(*is.Seen)
+			isOwn := is.Seen == nil || isSent && f.Base.IsOurs()
 			if c.pairs.of(by, is.At) == nil && !isOwn && c.pairs.canHaveLost(by, is.At) {
 				c.pairs.sees(by, is.At, pair{base: changes.Base{Unknown: true}})
 			}
@@ -1826,7 +1983,7 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 			delete(c.made, c.madeBy(by, is.At))
 			if is.Seen != nil { // or it is a change, and the queue tells when that is at the server
 				now := pair{base: c.baseOf(folderOf(is.At), known{Entry: *is.Seen, said: began}), seen: *is.Seen}
-				if now.base.IsWeak = now.base.IsWeak || is.node.IsWeak; isOwn {
+				if now.base.IsWeak = now.base.IsWeak || is.node.IsWeak; isSent {
 					now.base = f.Base
 				}
 				c.pairs.takes(is.At, now)
@@ -1886,7 +2043,7 @@ func (w *writable) followed(is thing, to wire.Location, ignoreCase bool, began t
 }
 
 // SetTime implements Writable.
-func (w *writable) SetTime(ctx context.Context, file Node, at time.Time) error {
+func (w *writable) SetTime(ctx context.Context, file Node, at time.Time, by Program) error {
 	ctx, cancel := hurry(ctx)
 	defer cancel()
 	c := w.writes
@@ -1906,7 +2063,10 @@ func (w *writable) SetTime(ctx context.Context, file Node, at time.Time) error {
 		c.mu.Unlock()
 		c.stepping.Unlock()
 		if !isHere {
-			return errors.ErrUnsupported
+			if err := w.setTimeThere(ctx, w.place(file.Path), file, at, by); !errors.Is(err, errFaster) {
+				return err
+			}
+			continue
 		}
 		if f != nil { // it is just being made
 			if err := w.awaits(ctx, f); err != nil && !errors.Is(err, errFaster) {
@@ -1952,8 +2112,8 @@ func (w *writable) setTime(ctx context.Context, e *edit, at time.Time) error {
 	err := c.step(func(tx *sql.Tx) (_, _ []int64, err error) {
 		return []int64{row.N}, nil, changes.SetTime(tx, row.N, at)
 	}, nil)
-	if err != nil && wire.CodeOf(err) == wire.CodeNotFound {
-		return errors.ErrUnsupported // the server has it
+	if err != nil && wire.CodeOf(err) == wire.CodeNotFound { // the server has it
+		return cmp.Or(c.reads(ctx, row.N), errFaster)
 	}
 	if err != nil {
 		return err
@@ -2042,6 +2202,9 @@ func (w *writable) setModeThere(ctx context.Context, at wire.Location, what Node
 	if err := w.isRefused(at); err != nil {
 		return err
 	}
+	if err := c.whenOver(ctx, at); err != nil {
+		return err
+	}
 	err := c.lockWith(ctx, folderOf(at)) // or a file of ours that was sent a moment ago would look like another one
 	_, isThere, isIt := w.stillAt(at, what)
 	c.mu.Unlock()
@@ -2063,6 +2226,10 @@ func (w *writable) setModeThere(ctx context.Context, at wire.Location, what Node
 	c.mu.Lock()
 	e := c.places[at]
 	is, isThere := w.listedAt(at)
+	if _, isBetween := c.between(folderAndName(at)); isBetween { // since then, and what is known is the file that is just leaving
+		isThere = false
+		c.outdates(at, time.Now(), false)
+	}
 	if isThere = isThere && is.Kind == what.Kind; isThere {
 		is.Mode = uint32(now)
 		c.notes(at, own{entry: is.Entry, isWhole: is.isWhole, at: is.said, modeAt: time.Now()}) // the rest of it is as old as before

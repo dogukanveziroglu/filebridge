@@ -219,9 +219,6 @@ func givingName(from, to string) crowdPart {
 			return wire.CodePathNotFound
 		}
 		if old, isTaken := d.at[to]; isTaken {
-			if s.err != nil && wire.CodeOf(s.err) == wire.CodeExists { // what the server has cannot take the place of another file
-				return wire.CodeExists
-			}
 			d.lost[old] = to
 		}
 		delete(d.at, from)

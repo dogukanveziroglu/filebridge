@@ -250,6 +250,11 @@ func (t *Files) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, ol
 			if x.place, err = b.Path(old.Place); err != nil {
 				return err
 			}
+			if u.Renames {
+				if x.temp, err = b.Path(u.Source.Path); err != nil {
+					return err
+				}
+			}
 			if !isInOperation(x.place) {
 				return wire.Errorf(wire.CodeInternal, "%q is no place in the trash", x.place)
 			}
@@ -260,7 +265,9 @@ func (t *Files) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, ol
 			defer leave()
 			close(waits)
 			kept, err := x.run(ctx)
-			if kept == nil {
+			if u.Renames {
+				i.isRelocating = kept == nil // as there: the next call has to know what this one has sent
+			} else if kept == nil {
 				err = i.unproven(b, err)
 			}
 			ended <- kept
@@ -348,6 +355,13 @@ func (x *replacing) run(ctx context.Context) (*queue.Kept, error) {
 	if err := canReplace(x.b); err != nil {
 		return &queue.Kept{}, err
 	}
+	if x.u.Renames {
+		if err := x.mayRename(ctx); isSettled(err) {
+			return &queue.Kept{}, err
+		} else if err != nil {
+			return nil, err
+		}
+	}
 	long, end := x.files.runtime.Outlive(ctx)
 	defer end()
 	for round := 1; ; round++ {
@@ -410,7 +424,7 @@ func (x *replacing) step(ctx, long context.Context) (kept *queue.Kept, isOver bo
 	}
 	if p.isAway() && p.temp != tempGone {
 		x.item.hasOld = true
-		if p.temp == tempGood { // nobody knows whose file anything else is
+		if p.temp == tempGood && !x.u.Renames { // nobody knows whose file anything else is
 			if err := x.keepRights(long); err != nil {
 				return nil, false, err
 			}
@@ -434,7 +448,13 @@ func (x *replacing) step(ctx, long context.Context) (kept *queue.Kept, isOver bo
 		err := x.read(ctx) // which can take hours
 		return nil, err != nil && ctx.Err() != nil, err
 	case finish:
-		if p.temp != tempGone { // a server that copies has not deleted it yet, or it has two names for a moment
+		if p.temp == tempGood && x.u.Renames { // anything else is from somebody who has used the old name again
+			if isOne, err := x.dropTwin(x.either(ctx, long)); err != nil {
+				return nil, false, err
+			} else if !isOne {
+				return x.say(sayExists)
+			}
+		} else if p.temp != tempGone && !x.u.Renames { // a server that copies has not deleted it yet, or it has two names for a moment
 			if err := discardPartial(x.either(ctx, long), x.b, x.u); err != nil {
 				return nil, false, err
 			}
@@ -521,15 +541,15 @@ func (x *replacing) finish() (*queue.Kept, bool, error) {
 // at the first one shows where it is.
 func (x *replacing) look(ctx context.Context) (p places, err error) {
 	begin := wallClock()
-	temp, err := lookAt(ctx, x.b, x.temp)
-	if err == nil && temp == nil {
+	p.temp, err = x.lookAtTemp(ctx)
+	if err == nil && p.temp == tempGone {
 		// Without its disk, everything is gone, and something below that can have the name. The disk can come back
 		// at any moment. Once the folder of the place is seen, all that follows is about the right files, so only
 		// then the temporary file is certainly gone.
 		if p.place, err = x.lookAtFolder(ctx); err != nil || p.place == placeGone {
 			return p, err
 		}
-		temp, err = lookAt(ctx, x.b, x.temp)
+		p.temp, err = x.lookAtTemp(ctx)
 	}
 	if err != nil {
 		return p, err
@@ -553,12 +573,7 @@ func (x *replacing) look(ctx context.Context) (p places, err error) {
 		p.place = placeUnseen
 	}
 
-	switch {
-	case temp == nil:
-	case x.isBad, temp.Size() >= 0 && temp.Size() != x.r.Size:
-		p.temp = tempBad
-	default:
-		p.temp = tempGood
+	if p.temp == tempGood && !x.u.Renames {
 		// On a slow server, the look itself can take longer than that.
 		if age := begin.Sub(x.item.proven); age < 0 || age > commitSoon {
 			p.temp = tempUnread
@@ -586,7 +601,7 @@ func (x *replacing) look(ctx context.Context) (p places, err error) {
 		}
 	default:
 		p.name = nameOther
-		if isNew, err := x.isNew(ctx, *name); err != nil {
+		if isNew, err := x.isNew(ctx, *name, p); err != nil {
 			return p, err
 		} else if isNew {
 			p.name = nameNew
@@ -625,8 +640,26 @@ func (x *replacing) want() content {
 	return content{size: x.r.Size, sums: map[hash.Type]string{proof: x.r.SHA256}}
 }
 
+// lookAtTemp finds out what is at the first place. A copy that has the right size is good as far as its proof is young enough, see look.
+func (x *replacing) lookAtTemp(ctx context.Context) (tempState, error) {
+	if x.u.Renames {
+		return x.lookAtFile(ctx)
+	}
+	temp, err := lookAt(ctx, x.b, x.temp)
+	switch {
+	case err != nil || temp == nil:
+		return tempGone, err
+	case x.isBad, temp.Size() >= 0 && temp.Size() != x.r.Size:
+		return tempBad, nil
+	}
+	return tempGood, nil
+}
+
 // isNew reports whether the file with the name has the content of the upload.
-func (x *replacing) isNew(ctx context.Context, name wire.Entry) (bool, error) {
+func (x *replacing) isNew(ctx context.Context, name wire.Entry, p places) (bool, error) {
+	if x.u.Renames {
+		return x.isRenamed(name, p), nil
+	}
 	if name.Kind != wire.File || name.Size != nil && *name.Size != x.r.Size {
 		return false, nil
 	}
@@ -799,6 +832,7 @@ func (x *replacing) putAway(ctx, long context.Context) (*queue.Kept, bool, error
 	if hasTwin {
 		// It would have the name as soon as that is free, and nobody could give it back to the old file.
 		x.refused, x.no = refuseForGood(wire.CodeExists, "another file beside %q has a name that differs only in case, and the server does not tell the two apart", x.b.Shown(x.name)), putAway
+	} else if x.u.Renames { // as on a disk, the file keeps its own
 	} else if err := x.takeRights(ctx, x.nameHas, putAway); err != nil {
 		return nil, false, err
 	}
@@ -822,6 +856,9 @@ func (x *replacing) putAway(ctx, long context.Context) (*queue.Kept, bool, error
 	if where, err := x.lookAtPlace(long); err != nil || where != placeOld {
 		return nil, false, err
 	}
+	if x.u.Renames {
+		return x.putNew(long)
+	}
 	if err := x.keepRights(long); err != nil || x.no != 0 {
 		return nil, false, err
 	}
@@ -835,10 +872,12 @@ func (x *replacing) putAway(ctx, long context.Context) (*queue.Kept, bool, error
 
 // putNew gives the new file the name.
 func (x *replacing) putNew(ctx context.Context) (*queue.Kept, bool, error) {
-	if err := openForAll(ctx, x.b, x.u, x.item, x.proveOpened(ctx)); errors.Is(err, queue.ErrDamaged) {
-		return &queue.Kept{}, true, err
-	} else if err != nil {
-		return nil, false, err
+	if !x.u.Renames { // which keeps the permissions that it has
+		if err := openForAll(ctx, x.b, x.u, x.item, x.proveOpened(ctx)); errors.Is(err, queue.ErrDamaged) {
+			return &queue.Kept{}, true, err
+		} else if err != nil {
+			return nil, false, err
+		}
 	}
 	x.begun = true
 	for try := 1; ; try++ {
@@ -851,11 +890,18 @@ func (x *replacing) putNew(ctx context.Context) (*queue.Kept, bool, error) {
 			return nil, false, err
 		}
 		o, err := lookAt(ctx, x.b, x.name)
-		if err == nil && (o == nil || o.Size() >= 0 && o.Size() != x.r.Size) {
+		size := &x.r.Size
+		if x.u.Renames {
+			size = x.u.Seen.Size
+		}
+		if err == nil && (o == nil || size != nil && o.Size() >= 0 && o.Size() != *size) {
 			err = wire.Errorf(wire.CodeRemoteError, "the target has renamed the copy, but does not have it")
 		}
+		if err == nil && x.u.Renames && isAtOnce(x.b) && !x.item.late.stops(finish, places{}, habitsOf(x.b)) {
+			return x.finish()
+		}
 		// With an old proof, or if something else had the temporary name in the last moment, the next look reads the file under its name.
-		if err != nil || isOld(x.item.proven) || !x.b.IsStill(ctx, o, x.item.file) || x.item.late.stops(finish, places{}, habitsOf(x.b)) {
+		if err != nil || x.u.Renames || isOld(x.item.proven) || !x.b.IsStill(ctx, o, x.item.file) || x.item.late.stops(finish, places{}, habitsOf(x.b)) {
 			return nil, false, err
 		}
 		return x.finish()
@@ -893,7 +939,7 @@ func (x *replacing) send(ctx context.Context, what action, from, to string) (ver
 			v = unsent
 		}
 	case *smb.Fs:
-		v, err = r.onSMB(ctx, what == putNew)
+		v, err = r.onSMB(ctx, what == putNew && !x.u.Renames)
 	default:
 		v, err = r.send(ctx)
 	}
@@ -925,6 +971,11 @@ func (x *replacing) flush() error {
 	err := flushFolder(x.b, folderOf(x.place))
 	if errors.Is(err, os.ErrNotExist) {
 		err = nil // nothing has gone there
+	}
+	if from := folderOf(x.temp); from != folderOf(x.name) {
+		if last := flushFolder(x.b, from); !errors.Is(last, os.ErrNotExist) {
+			err = errors.Join(err, last)
+		}
 	}
 	return errors.Join(err, flushFolder(x.b, folderOf(x.name)))
 }

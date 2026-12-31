@@ -21,9 +21,10 @@ type fakeVolumes struct {
 	api.Volumes // a call that no test expects hits the nil interface
 	all         []wire.Volume
 	asked       []string // what was done, and to which volume
-	noMount     error    // the answers of Mount, Unmount and Remove, if set
+	noMount     error    // the answers of Mount, Unmount, Remove and List, if set
 	noUnmount   error
 	noRemove    error
+	noList      error
 	from        string             // where the command stood when it asked for the last unmount
 	listed      func()             // called by List, if set
 	stops       func()             // called by Mount, if set, which then waits until the command has gone
@@ -36,7 +37,7 @@ func (f *fakeVolumes) List(context.Context) ([]wire.Volume, error) {
 	if f.listed != nil {
 		f.listed()
 	}
-	return f.all, nil
+	return f.all, f.noList
 }
 
 func (f *fakeVolumes) find(id string) (*wire.Volume, error) {

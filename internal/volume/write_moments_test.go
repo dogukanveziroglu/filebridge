@@ -81,7 +81,13 @@ var momentFinds = []string{
 	"sent: save new, remove", "sent: editor new, remove", // a new file waited for its neighbour, which had just been deleted
 	"open: rename, append",                       // the kernel looked twice, and both times the file was still there
 	"sent: remove, other", "sent: rename, other", // a file had come to a place that another one had just left, and was missing in its folder
-	"sent: rename, back", // and one that had just got its name and gone again was still there
+	"sent: rename, back",                         // and one that had just got its name and gone again was still there
+	"open: save, utimes", "open: append, utimes", // the file had another time at the server than what was saved then had begun with
+	"saved: remove, other",       // a change was deleted, and the file that got its name in that moment was missing in its folder
+	"open: rename over, save",    // the file was still there and could not be opened, until the program that gave it another name had its answer
+	"saved again: other, editor", // what had just been replaced was the base of the next one, so that was in conflict with nobody
+	"sent: other, chmod",         // the new file had the size of the old one
+	"open: rsync, rename over",   // "File exists" at a place that its file was just leaving
 }
 
 // momentStates are what d/a is before: a file at the server, one of a program here that was not sent, that beside the older one at the server, and one
@@ -252,7 +258,17 @@ var momentSteps = []momentStep{
 		return p.w.SetMode(p.Context(), n, 0o600, p.by)
 	}),
 	momentName("utimes", "d/a", true, func(p *momentProgram, _ Node, _ string, n Node) error {
-		return p.w.SetTime(p.Context(), n, momentTime)
+		return p.w.SetTime(p.Context(), n, momentTime, p.by)
+	}),
+	momentName("utimes b", "d/b", true, func(p *momentProgram, _ Node, _ string, n Node) error {
+		return p.w.SetTime(p.Context(), n, momentTime, p.by)
+	}),
+	momentName("rsync", "d/b", true, func(p *momentProgram, folder Node, name string, n Node) error { // if it needs longer for d/b than the queue waits
+		if err := p.w.SetTime(p.Context(), n, momentTime, p.by); err != nil {
+			return err
+		}
+		p.rests()
+		return p.w.Rename(p.Context(), folder, name, folder, "a", false, p.by)
 	}),
 	{"send", func(p *momentProgram) func() string {
 		err := p.db.Write(p.Context(), func(tx *sql.Tx) error { // and nothing else is sent in the same moment
@@ -319,10 +335,25 @@ func (p momentPair) compare(t *testing.T) {
 	}
 	// refuses reports whether one of them has heard that nothing of what it wanted has happened, and that is so. For an open, the kernel has looked twice
 	// already, so that must not hear once more that it is another file.
-	refuses := func(answer, is string, alone momentOrder) bool {
+	refuses := func(step momentStep, answer, is string, alone momentOrder) bool {
 		could := []string{string(wire.CodeInUse), string(wire.CodeChanged), string(wire.CodeExists), string(wire.CodePathNotFound), string(wire.CodeNotFound),
 			"the open: " + string(wire.CodeInUse), "the open: " + string(wire.CodeExists), "the open: " + string(wire.CodePathNotFound)}
-		return slices.Contains(could, answer) && is == p.run(t, alone, 0).is
+		if !slices.Contains(could, answer) {
+			return false
+		}
+		if step.name != "rsync" {
+			return is == p.run(t, alone, 0).is
+		}
+		if answer == string(wire.CodeExists) { // it wants the name that a file has
+			return false
+		}
+		half := p // the file can have its new time by then
+		for _, step := range []*momentStep{&half.one, &half.other} {
+			if step.name == "rsync" {
+				*step = momentSteps[slices.IndexFunc(momentSteps, func(s momentStep) bool { return s.name == "utimes b" })]
+			}
+		}
+		return is == p.run(t, alone, 0).is || is == half.run(t, oneThenOther, 0).is || is == half.run(t, otherThenOne, 0).is
 	}
 	for n := 1; ; n++ {
 		end := p.run(t, atMomentOfOne, n)
@@ -330,7 +361,7 @@ func (p momentPair) compare(t *testing.T) {
 			break
 		}
 		isOne := slices.ContainsFunc(orders, func(o momentEnd) bool { return o.one == end.one && o.other == end.other && o.is == end.is })
-		if isOne || refuses(end.one, end.is, otherAlone) || refuses(end.other, end.is, oneAlone) {
+		if isOne || refuses(p.one, end.one, end.is, otherAlone) || refuses(p.other, end.other, end.is, oneAlone) {
 			continue
 		}
 		t.Errorf("at moment %d they hear %q and %q, and then there is\n%s\nbut one of these can be:", n, end.one, end.other, end.is)

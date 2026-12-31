@@ -238,6 +238,9 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 			}
 		}
 	}
+	if err == nil && it.isOver() {
+		err = s.lookAtOver(ctx, r, &it, u)
+	}
 	if err == nil {
 		err = s.beginMove(r, t, &it, &u)
 	}
@@ -253,6 +256,10 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 		if it.how == toTrash {
 			s.tidy(r, u.Target)
 		}
+		return
+	}
+	if it.isOver() {
+		s.moveOver(r, t, it, u, false)
 		return
 	}
 	if isTried {
@@ -693,6 +700,13 @@ func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
 			u.Item, u.transfer, u.item, u.step, u.Source.Connection, u.Source.Path, packSize(it.size), packTime(it.mtime),
 			u.Target.Connection, u.Target.Path, name, u.way, u.phase, u.kind, packSize(u.objects)).Scan(&u.n)
+		if err == nil && it.isOver() {
+			u.receipt = &Receipt{Verified: byServer}
+			if it.size != nil {
+				u.receipt.Size = *it.size
+			}
+			err = exec(tx, sqlf("UPDATE uploads SET receipt = ? WHERE n = ?", packJSON(u.receipt), u.n), sqlf("UPDATE items SET seen = ? WHERE n = ?", packSeen(it.seen), it.n))
+		}
 		if err == nil && t.isVolume() {
 			if u.version, err = changes.Last(tx); err == nil {
 				err = exec(tx, sqlf("UPDATE uploads SET version = ? WHERE n = ?", u.version, u.n))
@@ -983,6 +997,10 @@ func (s *Service) settleMove(r *run, t transfer, it item, u upload) {
 	}
 	// See askTried. If the item is gone, nobody knows any more that the last try had no answer, and each one would hold up all others.
 	r.silent = r.silent || it.reason != nil && waits(it.reason.Code) || it.seen.Tried == u.Item || it.n == 0
+	if u.isOver() {
+		s.moveOver(r, t, it, u, true)
+		return
+	}
 	found, err := s.lookBack(r, &u)
 	if saysNothing(err) { // after any other error, Move finds out more
 		s.unclear(r, t, it, u, err)
@@ -1207,8 +1225,8 @@ func notShownText(u upload) string {
 		shown(u.Source), shown(u.Target))
 }
 
-// moved writes down that a thing is at its new place.
-func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
+// moved writes down that a thing is at its new place. More statements belong to the same change.
+func (s *Service) moved(r *run, t transfer, it item, u upload, warning string, more ...statement) {
 	if u.step == toTrash && it.isOriginal() && u.receipt == nil && u.way == "" { // a relocation has notes of its own
 		// The looks can take long, and a program can make the folder again meanwhile. Without this note, nobody would know
 		// then that the server has said yes. The tries so far were for the rename, and not for a look.
@@ -1255,8 +1273,8 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 	var from []string // the transfers from whose trash something has gone
 	var news, seenElsewhere changes.News
 	isBusy := false
-	taken, everywhere := s.seenAt(it.kind, u.Source), s.seenAt(it.kind, u.Source, u.Target)
-	err = s.write(r, func(tx *sql.Tx) (err error) {
+	taken, brought, everywhere := s.seenAt(it.kind, u.Source), s.seenAt(it.kind, u.Target), s.seenAt(it.kind, u.Source, u.Target)
+	err = s.writeOutcome(r, u, func(tx *sql.Tx) (err error) {
 		changed, tried := u.places(), ""
 		if u.step == toTrash {
 			tried = it.seen.Tried // if that has left a part in the trash, it has an entry of its own
@@ -1266,9 +1284,9 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 				return err
 			}
 		}
-		err = exec(tx,
+		err = exec(tx, append(more,
 			sqlf("UPDATE items SET state = 'done', verified = ?, error = NULL, not_before = 0, starts = 0, seen = ? WHERE n = ?", verified, packSeen(seen{Hidden: it.seen.Hidden}), u.item),
-			sqlf("DELETE FROM uploads WHERE n = ?", u.n))
+			sqlf("DELETE FROM uploads WHERE n = ?", u.n))...)
 		isLeft := warning != "" && isInTrash(u.Source.Path) // it may still be there
 		switch {
 		case err == nil && isLeft:
@@ -1314,6 +1332,9 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		for i := 0; i < len(taken) && err == nil; i++ { // or a file that waits beside it would take its folder for that of another disk
 			err = changes.TookAway(tx, taken[i])
 		}
+		for i := 0; i < len(brought) && err == nil; i++ {
+			err = changes.CameBack(tx, brought[i])
+		}
 		return err
 	})
 	if isBusy {
@@ -1326,6 +1347,9 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		s.forgetFolders(t.n, u.Source)
 	}
 	s.report(news, seenElsewhere)
+	if u.isOver() {
+		s.afterNews(func() { s.volumes.between.forgets(u.n) })
+	}
 	for _, id := range from {
 		s.changed(id)
 	}
@@ -1346,7 +1370,7 @@ func (s *Service) notMoved(r *run, t transfer, it item, u upload, err error, mor
 		s.outcome(it, queued, err),
 	)
 	changes = append(append(changes, it.tellTrash()...), more...)
-	_ = s.write(r, func(tx *sql.Tx) error {
+	written := s.writeOutcome(r, u, func(tx *sql.Tx) error {
 		changed := u.places()
 		err := exec(tx, changes...)
 		if err == nil {
@@ -1357,6 +1381,9 @@ func (s *Service) notMoved(r *run, t transfer, it item, u upload, err error, mor
 		}
 		return dropDoubts(tx, changed)
 	})
+	if written == nil && u.isOver() {
+		s.tellsStayed(u)
+	}
 	if u.step == toTrash && u.way == "" {
 		s.tidy(r, u.Target)
 	}
@@ -1418,7 +1445,7 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 	it.seen.Tried, it.seen.Left = u.Item, errors.Is(err, errBothPlaces)
 	rules, rulesErr := s.rules(s.ctx, r, u.Source)
 	s.log.Warn("the end of a move is not known", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
-	_ = s.write(r, func(tx *sql.Tx) error {
+	written := s.writeOutcome(r, u, func(tx *sql.Tx) error {
 		if err := tx.QueryRow("SELECT coalesce(max(n), -1) FROM trash").Scan(&it.seen.Last); err != nil {
 			return err
 		}
@@ -1443,6 +1470,9 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 				packReason(reason), u.tries+1, packSeen(it.seen), u.item),
 		}, it.tellTrash()...), more...)...)
 	})
+	if written == nil && u.isOver() {
+		s.tellsStayed(u)
+	}
 }
 
 // whereToLook names the places at which a thing can be if nobody knows how its move has ended.

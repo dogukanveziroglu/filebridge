@@ -59,7 +59,7 @@ func (f *looked) way() iter.Seq[names.Step] {
 
 // ofOthers returns the name of something in a folder, or deeper in it, that belongs to somebody else, or "". Only the link goes away with the
 // folder, and never what is behind it, so nobody has to look there. The error of a folder that nobody can list is that of the thing: nobody
-// knows what is in it.
+// knows what is in it. The same holds for a list that leaves something out: an erase finds that all the same.
 func (t *through) ofOthers(ctx context.Context, at wire.Location, alive func(things int64)) (string, error) {
 	for todo := []*looked{{at: at}}; len(todo) > 0; todo = todo[1:] {
 		dir := todo[0]
@@ -79,7 +79,13 @@ func (t *through) ofOthers(ctx context.Context, at wire.Location, alive func(thi
 			}
 			return "", t.errorAt(ctx, err, p)
 		}
-		shown, other, folders := p.List(l).Entries, "", []*looked(nil)
+		list := p.List(l)
+		shown, other, folders := list.Entries, "", []*looked(nil)
+		for _, name := range l.Dead { // the link itself goes too
+			if other == "" && isForeign(p.Entry(wire.Entry{Name: name, Path: p.Path + "/" + name, Kind: wire.Link})) {
+				other = name
+			}
+		}
 		for _, e := range shown {
 			switch {
 			case e.Kind == wire.Folder && !names.IsTrash(e.Name) && !names.IsTemporary(e.Name):
@@ -88,18 +94,25 @@ func (t *through) ofOthers(ctx context.Context, at wire.Location, alive func(thi
 				other = e.Name
 			}
 		}
-		if other == "" && len(folders) == 0 {
+		if other == "" && len(folders) == 0 && !list.Unseen {
 			continue
 		}
+		child := "" // some servers tell only by that
+		if len(l.Entries) > 0 {
+			child = l.Entries[0].Name
+		}
 		// Most servers show a link as the folder to which it leads. Some do not even say it if somebody asks.
-		switch isLink, err := t.own.IsLink(ctx, p.Location, l.Entries[0].Name); {
+		switch isLink, err := t.own.IsLink(ctx, p.Location, child); {
 		case isLink, names.LeadsBack(shown, l.FollowsLinks, dir.way()) > 0:
 			continue
 		case err != nil && wire.CodeOf(err).Retryable():
 			return "", t.errorAt(ctx, err, p)
 		}
-		if other != "" {
+		switch {
+		case other != "":
 			return other, nil
+		case list.Unseen:
+			return "", wire.Errorf(wire.CodeCannotErase, "“%s” has something in it that cannot be shown here, so it can belong to somebody else. Look at it on the server: %s", lastName(dir.at.Path), list.Lost)
 		}
 		dir.print = names.PrintOf(shown)
 		todo = append(todo, folders...)

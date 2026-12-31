@@ -86,6 +86,13 @@ func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (
 		f.broken = append(f.broken, fmt.Sprintf("%s was to go to %s", u.Target.Path, place))
 	}
 	final, partial := v.places(u)
+	isIt := func(d *data) bool { return d != nil && f.hash(d.text) == r.SHA256 }
+	if u.Renames { // the file itself, and nobody knows its hash
+		partial = f.real(u.Source).Path
+		isIt = func(d *data) bool {
+			return d != nil && (u.Seen.Size == nil || *u.Seen.Size == int64(len(d.text))) && (u.Seen.MTime == nil || u.Seen.MTime.Equal(d.mtime))
+		}
+	}
 	folder, _ := split(place)
 
 	kept := func() (k Kept) {
@@ -144,14 +151,14 @@ func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (
 	damaged := wire.Errorf(wire.CodeRemoteError, "the temporary file is not right: %w", ErrDamaged)
 	for {
 		holder, temporary, isKept := v.holder(final), v.files[partial], kept().Old != nil
-		isGood := temporary != nil && f.hash(temporary.text) == r.SHA256
-		isNew := holder != "" && v.files[holder] != nil && f.hash(v.files[holder].text) == r.SHA256
+		isGood := isIt(temporary)
+		isNew := holder != "" && isIt(v.files[holder])
 		_, isThere := v.entry(place)
 		isUnseen := isThere && !isKept && v.names.HidesLinks // so nobody can take it back
 		switch {
 		case temporary == nil && !v.folders[folder]:
 			return Kept{}, wire.Errorf(wire.CodeRemoteError, "neither the temporary file nor the folder in the trash is there")
-		case temporary == nil && isNew:
+		case isNew && (temporary == nil || u.Renames && !isGood && isKept): // or somebody else has used the old name again
 			done := kept()
 			done.Warning = v.warning
 			done.Unseen = (v.names.HidesLinks || v.isRefusing) && isThere && done.Old == nil
@@ -165,6 +172,8 @@ func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (
 			return Kept{}, wire.Errorf(wire.CodeRemoteError, "the copy was damaged, or something else has the name, and the server does not show the old file")
 		case !isGood && isKept && holder == "":
 			return back(damaged)
+		case !isGood && isKept && u.Renames && temporary != nil:
+			return kept(), ErrExists
 		case !isGood && isKept:
 			return kept(), wire.Errorf(wire.CodeChanged, "somebody has changed the new file")
 		case !isGood:
@@ -185,7 +194,7 @@ func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (
 				return Kept{}, unclearly(err)
 			}
 		default: // the name is free
-			if old := v.files[place]; old != nil {
+			if old := v.files[place]; old != nil && !u.Renames {
 				temporary.mode = u.allows(cmp.Or(old.mode, newMode))
 			}
 			err := rename("second", partial, final)

@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -907,6 +908,15 @@ func TestEraseLeavesWhatIsOfOthers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(onDisk, "was a folder"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	stay := []string{"docs", "docs/deep", "docs/deep/thesis.doc", "docs/letter.txt.bin", "was a folder"}
+	if runtime.GOOS != "windows" { // where that is no name of a file
+		const useless = "hidden/in/..\\notes"
+		if err := errors.Join(os.MkdirAll(filepath.Join(onDisk, "hidden", "in"), 0o700), os.WriteFile(filepath.Join(onDisk, "hidden", "in", "a.jpg.bin"), []byte("x"), 0o600), os.WriteFile(onDisk+"/"+useless, []byte("x"), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, queue.Erased{ID: "e_hidden", Name: "hidden", Kind: wire.Folder})
+		stay = slices.Insert(stay, 4, "hidden", "hidden/in", useless, "hidden/in/a.jpg.bin")
+	}
 	said := map[string]error{}
 	err = l.Erase(ctx, queue.Erase{Folder: wire.Location{Connection: "c_readable", Path: trash}, Operation: operation, Things: all, Whole: true},
 		queue.Erasing{Gone: func(int64) {}, Ended: func(name string, _ bool, err error) { said[name] = err }, Link: func(string, string) error { return nil }})
@@ -916,12 +926,57 @@ func TestEraseLeavesWhatIsOfOthers(t *testing.T) {
 	if e := said["docs"]; wire.CodeOf(e) != wire.CodeCannotErase || e == nil || !strings.Contains(e.Error(), "“thesis.doc” in it is not encrypted") || !strings.Contains(e.Error(), "Put “docs” back") {
 		t.Errorf("docs: %v", e)
 	}
-	if said["photos"] != nil || said["empty"] != nil || said["gone"] != nil || wire.CodeOf(said["was a folder"]) != wire.CodeChanged || len(said) != 5 {
+	if said["photos"] != nil || said["empty"] != nil || said["gone"] != nil || wire.CodeOf(said["was a folder"]) != wire.CodeChanged || len(said) != len(all) {
 		t.Errorf("it says %+v", said)
 	}
-	if got, want := tree(t, onDisk), []string{"docs", "docs/deep", "docs/deep/thesis.doc", "docs/letter.txt.bin", "was a folder"}; !slices.Equal(got, want) {
-		t.Errorf("the trash has %q, want %q", got, want)
+	if e := said["hidden"]; runtime.GOOS != "windows" && (wire.CodeOf(e) != wire.CodeCannotErase || !strings.Contains(e.Error(), "“in” has something in it that cannot be shown here")) {
+		t.Errorf("hidden: %v", e)
 	}
+	if got := tree(t, onDisk); !slices.Equal(got, stay) {
+		t.Errorf("the trash has %q, want %q", got, stay)
+	}
+}
+
+// A link that leads nowhere can be of somebody else too, and over SFTP no list has it as an entry.
+func TestEraseLeavesDeadLinksOfOthers(t *testing.T) {
+	l := newDisk(t).withVaults(t)
+	at := wire.Location{Connection: "c_vault", Path: "photos"}
+	ours, err := l.Below(t.Context(), wire.Location{Connection: "c_vault", Path: "photos/ours"}, wire.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Dir("/" + ours.Path)
+	if err := errors.Join(os.Mkdir(folder, 0o700), os.Symlink("nowhere", "/"+ours.Path)); err != nil {
+		t.Fatal(err)
+	}
+	l.own.files = asOverSFTP{l.own.files}
+	thing := queue.Erased{ID: "e_1", Name: "photos", Kind: wire.Folder}
+	if err := l.stays(t.Context(), at, thing, func(int64) {}); err != nil {
+		t.Errorf("with a link of our own: %v", err)
+	}
+	if err := os.Symlink("nowhere", filepath.Join(folder, "their link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.stays(t.Context(), at, thing, func(int64) {}); wire.CodeOf(err) != wire.CodeCannotErase || !strings.Contains(err.Error(), "“their link” in it is not encrypted") {
+		t.Errorf("with one of others: %v", err)
+	}
+}
+
+// asOverSFTP leaves links that lead nowhere out of its lists.
+type asOverSFTP struct{ servers }
+
+func (s asOverSFTP) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
+	l, err := s.servers.List(ctx, at)
+	var shown []wire.Entry
+	for _, e := range l.Entries {
+		if e.Kind == wire.Link {
+			l.Complete, l.Dead = false, append(l.Dead, e.Name)
+		} else {
+			shown = append(shown, e)
+		}
+	}
+	l.Entries = shown
+	return l, err
 }
 
 // silent is a server that does not say what is a link.
@@ -1444,7 +1499,7 @@ func TestVaultWithAWrongPassword(t *testing.T) {
 		}
 	}
 	before := tree(t, filepath.Join(d.folder, "vault"))
-	saysNothing := []string{"Names", "Store", "Space", "MayWrite", "Discard", "HasFolder", "Size", "CanMove", "TimeStep"} // of what is in a folder
+	saysNothing := []string{"Names", "Store", "Space", "MayWrite", "Discard", "HasFolder", "Size", "CanMove", "TimeStep", "SetsTimes"} // of what is in a folder
 	for _, id := range []string{"c_wrong", "c_behind"} {
 		all := every(t, l, id, "in")
 		all["Replace"] = func() (string, error) {

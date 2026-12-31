@@ -1046,6 +1046,11 @@ func TestForeignEntries(t *testing.T) {
 		if got := l.at(t, "v"); !maps.Equal(got, map[string]string{"d/": "", "d/.DS_Store": "mine", "d/a": "a", "d/a (2)": "a", "d/b": "b"}) {
 			t.Errorf("the folder has %q", got)
 		}
+		b.files.servers[here].put("moved/", "")
+		tr = b.finish(b.move(at(here, "moved"), at("v", "d/b")).ID) // the foreign one with this path is none of two with one name
+		if got := b.files.servers["c_1"].files[p.Path+"/b"]; tr.Files != (wire.FileCounts{Total: 1, Done: 1}) || got == nil || got.text != "of somebody else" || l.at(t, "v")["d/b"] != "" {
+			t.Errorf("one beside a foreign one: %+v, %+v", tr.Files, b.items(tr.ID, ""))
+		}
 
 		// The folder is read once more, and by then one of ours has the path of the foreign one.
 		q, _ := l.Below(t.Context(), at("v", "e"), wire.Folder)

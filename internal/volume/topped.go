@@ -2,6 +2,7 @@ package volume
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -18,28 +19,67 @@ type topped struct {
 	service *Service
 }
 
+// Sure returns the files that the core of a Service has if these folders are shown. The tests of the queue use it, so that their servers answer as
+// in the program.
+func Sure(files Files, tops ...wire.Location) Files {
+	s := &Service{tops: map[wire.Location]int{}}
+	for _, top := range tops {
+		s.tops[top]++
+	}
+	return topped{files, s}
+}
+
 // List implements Files.
-func (t topped) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
-	listing, err := t.Files.List(ctx, at)
-	return listing, t.isSure(ctx, at, err)
+func (t topped) List(ctx context.Context, at wire.Location) (listing wire.Listing, err error) {
+	err = t.asks(ctx, at, func() (err error) {
+		listing, err = t.Files.List(ctx, at)
+		return err
+	})
+	return listing, err
 }
 
 // Look implements Files.
-func (t topped) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
-	e, err := t.Files.Look(ctx, at)
-	return e, t.isSure(ctx, at, err)
+func (t topped) Look(ctx context.Context, at wire.Location) (e wire.Entry, err error) {
+	err = t.asks(ctx, at, func() (err error) {
+		e, err = t.Files.Look(ctx, at)
+		return err
+	})
+	return e, err
 }
 
 // Open implements Files.
-func (t topped) Open(ctx context.Context, at wire.Location, seen wire.Entry, from int64) (Stream, wire.Entry, error) {
-	s, now, err := t.Files.Open(ctx, at, seen, from)
-	return s, now, t.isSure(ctx, at, err)
+func (t topped) Open(ctx context.Context, at wire.Location, seen wire.Entry, from int64) (s Stream, now wire.Entry, err error) {
+	err = t.asks(ctx, at, func() (err error) {
+		s, now, err = t.Files.Open(ctx, at, seen, from)
+		return err
+	})
+	return s, now, err
 }
 
 // Whole implements Files.
-func (t topped) Whole(ctx context.Context, at wire.Location, most int64) ([]byte, wire.Entry, error) {
-	data, now, err := t.Files.Whole(ctx, at, most)
-	return data, now, t.isSure(ctx, at, err)
+func (t topped) Whole(ctx context.Context, at wire.Location, most int64) (data []byte, now wire.Entry, err error) {
+	err = t.asks(ctx, at, func() (err error) {
+		data, now, err = t.Files.Whole(ctx, at, most)
+		return err
+	})
+	return data, now, err
+}
+
+// mostAnswers is how often a call is made for something that is gone each time, and is there again right after that.
+const mostAnswers = 3
+
+var errIsBack = errors.New("was gone for a moment, and is there again")
+
+// asks makes a call for a place. If that was only gone for a moment, it makes it again, and the new answer counts: while the queue gives a new version its
+// name, or a program at another computer saves, the server has nothing there between two renames. The core remembers each error for a while, so
+// everybody who does something with that name would hear for two seconds that the file has changed.
+func (t topped) asks(ctx context.Context, at wire.Location, call func() error) (err error) {
+	for range mostAnswers {
+		if err = t.isSure(ctx, at, call()); !errors.Is(err, errIsBack) {
+			break
+		}
+	}
+	return err
 }
 
 // isSure returns the error of a call for a place. After path_not_found it looks for the folders above, one after the other, until one of
@@ -72,7 +112,7 @@ func (t topped) isSure(ctx context.Context, at wire.Location, err error) error {
 	case problem != nil:
 		return problem
 	case isThere:
-		return wire.Errorf(wire.CodeChanged, "%q was gone for a moment, and is there again", at.Path)
+		return wire.Errorf(wire.CodeChanged, "%q %w", at.Path, errIsBack)
 	case slices.Contains(tops, at):
 		return wire.Errorf(wire.CodeRemoteError, noTop, err)
 	}

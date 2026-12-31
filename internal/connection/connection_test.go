@@ -227,7 +227,9 @@ func (f *fake) Recovery(c store.Connection) (wire.Recovery, error) {
 	if f.noSheet {
 		return recovery, wire.Errorf(wire.CodeBadRequest, "rename it first")
 	}
-	recovery.Sheet = "the sheet of " + c.Label
+	if recovery.Sheet = "the sheet of " + c.Label; !c.Settled {
+		recovery.Sheet += ", not tried yet"
+	}
 	return recovery, nil
 }
 

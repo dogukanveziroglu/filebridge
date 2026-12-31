@@ -34,7 +34,7 @@ func (v *VolumeSteps) Trash(ctx context.Context, volume string, what changes.Thi
 		}
 		it := awayItem(toTrash, what)
 		_, it.targetPath = split(what.At.Path)
-		return v.service.forProgram(ctx, volume, it, wire.Location{}, what.Leaves)
+		return v.service.forProgram(ctx, volume, it, wire.Location{}, what)
 	})
 }
 
@@ -48,7 +48,13 @@ func (v *VolumeSteps) Move(ctx context.Context, volume string, what changes.Thin
 	}
 	it := awayItem(byMove, what)
 	it.targetPath = to.Path
-	return v.service.inTime(ctx, errNoAnswer, func(ctx context.Context) error { return v.service.forProgram(ctx, volume, it, to, what.Leaves) })
+	if over := what.Over; over != nil {
+		if it.seen.Over, it.seen.Mode = new(seen), what.Seen.Mode; over.Seen != nil {
+			*it.seen.Over = seenAs(*over.Seen)
+			it.seen.Over.Mode = over.Seen.Mode
+		}
+	}
+	return v.service.inTime(ctx, errNoAnswer, func(ctx context.Context) error { return v.service.forProgram(ctx, volume, it, to, what) })
 }
 
 // inTime does something for a program that waits for it, but not longer than answerLimit, and then the error is late. do hears from its
@@ -85,8 +91,8 @@ func awayItem(how string, what changes.Thing) item {
 // goes, see internal/state.
 const noChange = -1
 
-// forProgram lets a step do what a program wants, and waits for its end. to is empty for a deletion. See changes.Thing for leaves.
-func (s *Service) forProgram(ctx context.Context, volume string, it item, to wire.Location, leaves func()) error {
+// forProgram lets a step do what a program wants, and waits for its end. to is empty for a deletion.
+func (s *Service) forProgram(ctx context.Context, volume string, it item, to wire.Location, what changes.Thing) error {
 	rules, err := s.passes(ctx, it.source)
 	if err != nil {
 		return err
@@ -109,8 +115,9 @@ func (s *Service) forProgram(ctx context.Context, volume string, it item, to wir
 			if f, isSent, err := changes.SentAs(tx, own); err != nil && !errors.Is(err, changes.ErrSending) {
 				return err
 			} else if isSent && f.At == it.source { // meanwhile it has got its name, and it is what the program means
-				is := entry(it.source.Path, &f.Base.Size, f.Base.MTime)
+				is, over, mode := entry(it.source.Path, &f.Base.Size, f.Base.MTime), it.seen.Over, it.seen.Mode
 				it.size, it.mtime, it.seen = is.Size, is.MTime, seenAs(is)
+				it.seen.Over, it.seen.Mode = over, mode
 			}
 			if sending, err = atWork(tx, below); err != nil || len(sending) > 0 {
 				for _, c := range below {
@@ -120,11 +127,17 @@ func (s *Service) forProgram(ctx context.Context, volume string, it item, to wir
 				}
 				return err
 			}
+			var over []changes.Change
+			if what.Over != nil {
+				if over, sending, err = whatGoes(tx, to, *what.Over, ignoreCase); err != nil || len(sending) > 0 {
+					return err
+				}
+			}
 			if it.how == toTrash && it.kind == tree && len(below) > 0 {
 				return wire.Errorf(wire.CodeInUse, "a program has saved %q in this folder", shown(below[0].At))
 			}
 			if to.Connection != "" {
-				if err := isFreeFor(tx, to, below, ignoreCase); err != nil {
+				if err := isFreeFor(tx, to, append(below, over...), ignoreCase); err != nil {
 					return err
 				}
 			}
@@ -146,8 +159,8 @@ func (s *Service) forProgram(ctx context.Context, volume string, it item, to wir
 				return err
 			}
 			// Before anybody else can see it, or its end could come when nobody waits yet.
-			if leaves != nil {
-				leaves()
+			if what.Leaves != nil {
+				what.Leaves()
 			}
 			s.mu.Lock()
 			defer s.mu.Unlock()
@@ -370,6 +383,18 @@ func (s *Service) followed(tx *sql.Tx, u upload, it item, rules Names) (news cha
 	if s.isAwaited(u.item) { // the program hears that it has worked, so nobody has saved anew under the old name: whoever has written since had the file open
 		last = math.MaxInt64
 	}
+	if it.seen.Over != nil {
+		over, err := changes.Below(tx, u.Target, ignoreCase)
+		if err != nil {
+			return news, false, err
+		}
+		for _, c := range over {
+			news.Changes = append(news.Changes, c.N)
+		}
+		if news.Files, err = changes.Removed(tx, u.Target, ignoreCase, last, 0, now); err != nil {
+			return news, errors.Is(err, changes.ErrSending), err
+		}
+	}
 	err = changes.Moved(tx, u.Source, u.Target, ignoreCase, last, now)
 	is := entry(u.Target.Path, it.size, it.mtime)
 	if kind := shownKind(it.kind); kind != nil {
@@ -414,7 +439,9 @@ func (s *Service) trashChange(ctx context.Context, volume string, what changes.T
 				if err := s.mayWrite(tx, what.At); err != nil { // the server has nothing here because something is just giving the file or its folder another name
 					return err
 				}
-				news.Files, id, isKept, err = s.removeChange(tx, volume, c, now)
+				if news.Files, id, isKept, err = s.removeChange(tx, volume, c, now); err == nil && what.Leaves != nil {
+					what.Leaves() // or a program that gives the name to another file now would have its answer before this one
+				}
 				return err
 			}
 			seen, err = sentTo(tx, what.At)
@@ -455,7 +482,7 @@ func sentTo(tx *sql.Tx, at wire.Location) (*wire.Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		if f, isSent := files[name]; isSent {
+		if f, isSent := files[name]; isSent && f.Base.IsOurs() { // the row of another one is only about its time
 			return new(entry(at.Path, &f.Base.Size, f.Base.MTime)), nil
 		}
 	}

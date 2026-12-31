@@ -288,7 +288,8 @@ func TestWritePrivateFileThatIsOpenThere(t *testing.T) {
 		time.Sleep(changes.Settle)
 		n := b.mustFind("key")
 		tells := b.sendsUntold("key")
-		if err := b.Writable.SetTime(t.Context(), n, time.Now()); !errors.Is(err, errors.ErrUnsupported) {
+		b.writeSteps.set(func() { b.timeless = true })
+		if err := b.Writable.SetTime(t.Context(), n, time.Now(), p); !errors.Is(err, errors.ErrUnsupported) {
 			t.Error(err)
 		}
 		b.common.writes.told(changes.News{Changes: []int64{1}})
@@ -320,7 +321,7 @@ func TestWriteModeOfTheNextVersion(t *testing.T) {
 }
 
 // A program closes a file for others at the moment in which the server has just got it, and the core does not know that yet. The one at the
-// server is closed. Its time cannot be changed there, and the program hears that.
+// server is closed. If its time cannot be changed there, the program hears that.
 func TestWriteSetModeOfWhatHasJustArrived(t *testing.T) {
 	writeTest(t, func(t *testing.T, b *writeBench) {
 		p := program(1)
@@ -328,7 +329,8 @@ func TestWriteSetModeOfWhatHasJustArrived(t *testing.T) {
 		time.Sleep(changes.Settle)
 		n := b.mustFind("key")
 		tells := b.sendsUntold("key")
-		if err := b.Writable.SetTime(t.Context(), n, time.Now()); !errors.Is(err, errors.ErrUnsupported) {
+		b.writeSteps.set(func() { b.timeless = true })
+		if err := b.Writable.SetTime(t.Context(), n, time.Now(), p); !errors.Is(err, errors.ErrUnsupported) {
 			t.Errorf("its time: %v", err)
 		}
 		b.saves(p, "other", "secret")

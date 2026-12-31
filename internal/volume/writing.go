@@ -69,13 +69,15 @@ type Writable interface {
 	// RemoveFolder puts a folder into the trash that has nothing but the trash of filebridge in it. ErrNotEmpty. ErrLink as for Remove. If
 	// the folder is a link itself, only that goes.
 	RemoveFolder(ctx context.Context, folder Node, name string, by Program) error
-	// Rename gives something another name in this volume. exists: with isNew, or if the server had to replace something; ErrElsewhere:
+	// Rename gives something another name in this volume. A file that has the name goes to the trash. exists: with isNew, or for a folder; ErrElsewhere:
 	// the new name stays on this computer, or is at another server; changed: as for Remove, but each time. A file that a program has written
 	// keeps its Node.File, and so does a folder. The front has to change the paths of its nodes. ErrLink: it would take something away from
 	// behind a link, or replace one.
 	Rename(ctx context.Context, folder Node, name string, to Node, newName string, isNew bool, by Program) error
-	// SetTime is for a file that this program has not open. errors.ErrUnsupported: it is at the server already.
-	SetTime(ctx context.Context, file Node, at time.Time) error
+	// SetTime gives a file another time that this program has not open for writing. If it is at the server already, that changes it there, and has 30
+	// seconds. It is no change of the content: Node.File and Node.Version stay. errors.ErrUnsupported: the server cannot do it. changed: somebody else has
+	// saved the file since, and with this time it would look old, so a front must not say it with ESTALE, see Remove. ErrLink as for SetMode.
+	SetTime(ctx context.Context, file Node, at time.Time, by Program) error
 	// SetMode changes who can use a file or a folder at the server, to exactly these bits. For what is not there yet, they go along with it.
 	// If the server does not change them, that is only an error if somebody can read it who should not. Node.Mode has what is so. ErrLink: it
 	// is behind a link, and the program has not made it itself, or has read the list of its folder since. A file that has lost its name has no
@@ -181,11 +183,26 @@ type Steps interface {
 	// knows no permissions. A refusal is only an error if somebody can read it who should not. It can be called twice. As long as something
 	// is on its way into a folder, the owner can write there whatever the mode says, and the bits say so too.
 	SetMode(ctx context.Context, at wire.Location, kind wire.EntryKind, mode changes.Mode) (now fs.FileMode, err error)
+	// SetsTimes returns errors.ErrUnsupported if SetTime cannot work at a place. It asks no server that has answered once.
+	SetsTimes(ctx context.Context, at wire.Location) error
+	// SetTime gives a file at the server another time. seen is what the core knows of it there, and file its Node.File. The news are those that Tell brings
+	// too: if the server does it only when ctx has ended, they come there. The errors are changed, if the server has another file, path_not_found, in_use,
+	// if a transfer or a sending is at work there, remote_denied, and errors.ErrUnsupported. After every other error, nobody knows whether the server has
+	// done it or still does. HasTime finds that out, and changes nothing there: without news, it has not happened yet.
+	SetTime(ctx context.Context, at wire.Location, seen wire.Entry, file string, to time.Time) (news changes.News, err error)
+	HasTime(ctx context.Context, at wire.Location, seen wire.Entry, file string, to time.Time) (news changes.News, err error)
 	// Trash deletes a file with its change, only its change, or a folder with nothing in it. A sending is given up before.
 	Trash(ctx context.Context, volume string, what changes.Thing) error
-	// Move is for everything that the server has. The changes at the place and below it go along. So does a version that is just getting its
+	// Move is for everything that the server has. With what.Over, a file gets the name of another one, which goes to the trash with its change. changed
+	// is for both of them. The changes at the place and below it go along. So does a version that is just getting its
 	// name there, and Move does not say so: whoever has to know that calls Hold and Stop before.
 	Move(ctx context.Context, volume string, what changes.Thing, to wire.Location) error
+	// Between returns the names in a folder at which such a rename over a file has begun, if nobody knows yet how it has ended, also for the last engine.
+	// Until then all counts as before, whatever the server shows. It asks nobody, and can be called with a lock.
+	Between(folder wire.Location) map[string]changes.Between
+	// Kept is where the file is in the trash that a place had at some time, if the queue has replaced it since then and not after until, which can be zero.
+	// It is empty if that has none.
+	Kept(ctx context.Context, at wire.Location, since, until time.Time) (wire.Location, error)
 	// Stop gives up the sending of a change, unless its copy is proven already: then it waits until that has its name. The queue does
 	// not begin again for changes.Settle. in_use after 30 seconds.
 	Stop(ctx context.Context, change int64) error

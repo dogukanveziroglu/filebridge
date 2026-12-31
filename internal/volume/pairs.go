@@ -88,14 +88,9 @@ func (p *pair) isIt(server changes.Base) bool {
 	case p.base.Size != server.Size:
 		return false
 	case p.seen.MTime == nil && p.seen.Listed != nil && server.MTime != nil:
-		return isListedAs(*p.seen.Listed, *server.MTime)
+		return changes.IsListedAs(*p.seen.Listed, *server.MTime)
 	}
 	return isSameTime(p.base.MTime, server.MTime)
-}
-
-// isListedAs reports whether a list can show a time like this. Some have only the minute or the day.
-func isListedAs(listed, mtime time.Time) bool {
-	return listed.Equal(mtime) || listed.Equal(mtime.Truncate(time.Minute)) || listed.Equal(mtime.Truncate(24*time.Hour))
 }
 
 func newPairs() pairs {
@@ -238,7 +233,7 @@ func (p *pairs) brings(at wire.Location, now pair, newer ...int64) {
 
 // takes is for what a program of this computer takes away from a place with a rename.
 func (p *pairs) takes(at wire.Location, was pair) {
-	if was.base.Version != 0 { // it is from a program here
+	if was.base.IsOurs() {
 		return
 	}
 	for _, spot := range p.known[at] {

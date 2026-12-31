@@ -132,7 +132,7 @@ func (q *request) use() {
 		leaves := it.source // for the trash beside it
 		if it.how != toTrash {
 			goal := it.goal(q.transfer)
-			replaces := it.how == byCopy && q.replaces()
+			replaces := it.how == byCopy && q.replaces() || it.isOver()
 			q.add(goal, kindOf(it.kind), replaces || it.how == toErase)
 			switch {
 			case replaces:
@@ -216,7 +216,7 @@ func (it item) goal(t transfer) wire.Location {
 // refused before the copy has no kind, and does not count.
 const openItems = `SELECT transfers.id, transfers.created_at, items.how, items.source_connection, items.source_path,
 	iif(items.how = 'copy', transfers.target_connection, items.source_connection), items.target_path,
-	` + isReplacing + `, '', ` + isTaking + `, items.n IN (SELECT item FROM uploads WHERE ` + goesForward + `), transfers.volume <> ''
+	` + isReplacing + ` OR ` + isRenameOver + `, '', ` + isTaking + `, items.n IN (SELECT item FROM uploads WHERE ` + goesForward + `), transfers.volume <> ''
 	FROM transfers CROSS JOIN items INDEXED BY items_by_place ON items.transfer = transfers.n AND items.place = 0
 	WHERE transfers.state IN ('active', 'paused') AND transfers.n <> ? AND items.parent = 0
 		AND (items.state IN ('scan', 'make', 'queued', 'copying', 'committing') OR items.how = 'copy' AND items.kind = 'folder'
@@ -226,7 +226,7 @@ const openItems = `SELECT transfers.id, transfers.created_at, items.how, items.s
 // nobody begins with the others, see nobodyWaits. What programs have saved is not in it: thousands of files can wait to be sent, and
 // each new one would read all of them. They are not in the way of each other, because one place has only one change, see internal/changes.
 const openSteps = `SELECT transfers.id, transfers.created_at, items.how, items.source_connection, items.source_path, items.source_connection, items.target_path,
-	0, '', 0, 0, 1 FROM json_each(?) AS awaited CROSS JOIN items ON items.n = awaited.value CROSS JOIN transfers ON transfers.n = items.transfer
+	` + isRenameOver + `, '', 0, 0, 1 FROM json_each(?) AS awaited CROSS JOIN items ON items.n = awaited.value CROSS JOIN transfers ON transfers.n = items.transfer
 	WHERE items.state = 'queued'`
 
 // goesForward is true for a relocation in an object store that gets to its end whatever anybody does: its originals go, or a
@@ -235,6 +235,9 @@ const goesForward = "(uploads.way <> '' AND uploads.phase = 'remove' AND uploads
 
 // isTaking is true for the copy of something that goes to another connection.
 const isTaking = "(transfers.operation = 'move' AND items.how = 'copy')"
+
+// isRenameOver is true for a rename over a file, see over.go.
+const isRenameOver = "(items.how = 'move' AND coalesce(items.seen ->> '$.over.kind', '') <> '')"
 
 // isReplacing is true for a transfer that can replace files.
 const isReplacing = "(transfers.operation = 'copy' AND transfers.on_conflict IN ('replace', 'update'))"
@@ -377,6 +380,8 @@ func (w work) goes() []wire.Location {
 		return nil
 	case w.how == toErase:
 		return w.places()
+	case w.how == byMove && w.replaces:
+		return w.places()[:2]
 	}
 	return w.places()[:len(w.places())-len(w.goals)]
 }

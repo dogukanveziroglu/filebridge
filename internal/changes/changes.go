@@ -80,14 +80,19 @@ type Base struct {
 	Size    int64 // or NoSize
 	MTime   *time.Time
 	SHA256  string // "" if nobody has read it
-	IsWeak  bool   // MTime was so new then that a later version can have the same one, see volume.Node; not for ours
+	IsWeak  bool   // MTime was so new then that a later version can have the same one, see volume.Node; of ours only after a new time, see Timed.IsNew
 	Version int64  // of ours, or 0
-	Unknown bool   // nobody can say which version the program has seen, so everything at the server is another one
+	// IsOthers says that somebody else has written it. It has a Version only because a program here has given it another time, see HasTime.
+	IsOthers bool
+	Unknown  bool // nobody can say which version the program has seen, so everything at the server is another one
 	// WasTaken says that we have taken it away ourselves, see TookAway. That it is not there any more says nothing about its folder then.
 	WasTaken bool
 	// Mode is who can use it at the server, if somebody has looked after it was sent. It is only for what programs see, or 0.
 	Mode fs.FileMode
 }
+
+// IsOurs reports whether a program here has written it.
+func (b Base) IsOurs() bool { return b.Version != 0 && !b.IsOthers }
 
 // InDoubt is the base after a step of people at its place: what is there now can have the same size and the same time. If somebody has read the content,
 // that decides, and otherwise everything at the server is another version. b can be nil.
@@ -118,7 +123,8 @@ type Version struct {
 	ClosedAt *time.Time // nil if something was written since a program has last closed it
 }
 
-// SentFile is a file of ours as the server has shown it.
+// SentFile is a file of ours as the server has shown it. So is one of somebody else to which a program has given another time, see HasTime: it has a
+// number and no hash.
 type SentFile struct {
 	At    wire.Location
 	Base  Base      // with its Version
@@ -623,7 +629,8 @@ func Left(tx *sql.Tx, change int64) (gone []int64, err error) {
 }
 
 // Rename gives a change another place that the server has never seen, also while it is being written. If another change has the new
-// place, its base goes over, and it is deleted or gone. Otherwise the base is that of to. What waits goes on with the time of the one before:
+// place, its base goes over, and it is deleted or gone. Otherwise the base is that of to. If that is a version of the change itself, a program has seen
+// only this file there before, and what the server has by now is of somebody else. What waits goes on with the time of the one before:
 // some programs save every second in this way, and that would never be sent. ErrSeen: the server has the file by now.
 // ErrSending: a step works with one of the two.
 func Rename(tx *sql.Tx, change int64, to New, now time.Time) (gone []int64, err error) {
@@ -671,6 +678,9 @@ func Rename(tx *sql.Tx, change int64, to New, now time.Time) (gone []int64, err 
 	}
 	if err := forgetItem(tx, c.N); err != nil {
 		return nil, err
+	}
+	if base != nil && base.Version != 0 && slices.Contains([]int64{c.Fetched, c.Whole, c.Next}, base.Version) { // or it would wait for itself for ever
+		base = &Base{Size: NoSize, Unknown: true, WasTaken: base.WasTaken}
 	}
 	if c.State = wire.ChangeOpen; to.IsKept {
 		c.State = wire.ChangeKept

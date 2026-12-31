@@ -203,9 +203,17 @@ func (v vault) encrypt(above, folder string) error {
 	return os.Chtimes(folder, before.ModTime(), before.ModTime())
 }
 
-// isOurs reports whether the engine writes a name as it is: its trash, the folder of an operation in it, and unfinished copies.
+// emptyFolder is the name of a folder, with another one in it, with which the engine finds out what an FTP server deletes. Both are in the folder of an
+// operation for a moment, also after the end of a transfer, when that folder is to go.
+const emptyFolder = "fb-empty.partial"
+
+// isOurs reports whether the engine writes a name as it is: its trash, the folder of an operation in it, emptyFolder, and unfinished copies.
 func isOurs(above, name string, isFolder bool) bool {
-	return names.IsTemporary(name) || isFolder && (names.IsTrash(name) || names.IsTrash(path.Base(above)) && operationFolder.MatchString(name))
+	isOperation := func(place string) bool {
+		return names.IsTrash(path.Base(path.Dir(place))) && operationFolder.MatchString(path.Base(place))
+	}
+	return names.IsTemporary(name) || isFolder && (names.IsTrash(name) || isOperation(above+"/"+name) ||
+		name == emptyFolder && isOperation(strings.TrimSuffix(above, "/"+emptyFolder)))
 }
 
 func (v vault) name(above, name string, isFolder bool) string {

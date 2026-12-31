@@ -97,7 +97,7 @@ export function arrange(
 
 /**
  * The same connections, with those that are built on others right below the first one that has their files. `below` has the ids of these. One whose
- * server the filter hides stays where it was.
+ * server the filter hides stays where it was. In a damaged store, some can be built on each other in a circle: they come last, and are below none.
  */
 export function withBuilt(all: readonly Connection[]): { rows: Connection[]; below: ReadonlySet<string> } {
   const shown = new Set(all.map(({ id }) => id))
@@ -107,5 +107,9 @@ export function withBuilt(all: readonly Connection[]): { rows: Connection[]; bel
     if (isBuilt(each) && server !== each.id && shown.has(server)) built.set(server, [...(built.get(server) ?? []), each])
   }
   const below = new Set([...built.values()].flat().map(({ id }) => id))
-  return { rows: all.filter(({ id }) => !below.has(id)).flatMap((each) => [each, ...(built.get(each.id) ?? [])]), below }
+  const rows = all.filter(({ id }) => !below.has(id)).flatMap((each) => [each, ...(built.get(each.id) ?? [])])
+  const known = new Set(rows)
+  const inACircle = all.filter((each) => !known.has(each))
+  for (const { id } of inACircle) below.delete(id)
+  return { rows: [...rows, ...inACircle], below }
 }

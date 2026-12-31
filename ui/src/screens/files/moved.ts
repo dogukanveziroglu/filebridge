@@ -62,6 +62,8 @@ export function useSame(id: string): () => void {
  */
 function leadsElsewhere(before: Connection, now: Connection | undefined): boolean {
   if (!now) return false
-  const isOther = before.where !== now.where && !isBuilt(before)
+  // But its own options can say which files it shows, such as those that a chunker takes for parts of one.
+  const names = Object.keys({ ...before.options, ...now.options })
+  const isOther = isBuilt(before) ? names.some((name) => before.options[name]?.value !== now.options[name]?.value) : before.where !== now.where
   return before.root !== now.root || isOther || before.options['encoding']?.value !== now.options['encoding']?.value
 }

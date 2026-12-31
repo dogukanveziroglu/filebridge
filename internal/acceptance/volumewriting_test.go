@@ -82,11 +82,8 @@ func texts(t *testing.T, root string) map[string]string {
 	return all
 }
 
-// gitInAFolder is how git works in the tests. Each commit writes master.lock and gives it the name of master. If the server has both by then, that does not
-// work yet, see README.md, and on a slow computer it has them after two seconds. What git does in between, it does for its log of references and for hooks.
-// Without these, and without the examples of hooks that nobody needs here, the two steps follow each other at once.
-const gitInAFolder = `GIT_CONFIG_NOSYSTEM=1 GIT_TEMPLATE_DIR= GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
-	GIT_CONFIG_KEY_1=core.logAllRefUpdates GIT_CONFIG_VALUE_1=false GIT_CONFIG_KEY_2=core.hooksPath GIT_CONFIG_VALUE_2=/dev/null`
+// gitInAFolder is how git works in the tests: as it does for people, but in a folder that can belong to somebody else.
+const gitInAFolder = `GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'`
 
 // programsThatSave are scripts for the folder $M, in which each one has a folder of its own. $S has files to copy. They say the same as in
 // a folder on a disk, however often they run.
@@ -440,7 +437,7 @@ func killedWhileProgramsSave(t *testing.T, connect func(e *engine, dir string) s
 
 // likeADisk does the same random things in a folder of a volume and in one of a disk, and compares after each of them what a program sees.
 const likeADisk = `
-import errno, os, random, shutil, sys, time
+import errno, os, random, sys, time
 volume, disk, seed, steps = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 rnd = random.Random(seed)
 names = ["a", "b", "c", "d/a", "d/b", "e/a", "e/f/a"]
@@ -477,27 +474,22 @@ def replace(old, new):
     for entry in [entry for entry in open_files if entry[0] == new]:
         open_files.remove(entry)
         for f in entry[1]: f.close()
-    byHand = []
-    def do(root):
-        a, b = os.path.join(root, old), os.path.join(root, new)
-        try:
-            if root == volume or not byHand: return os.rename(a, b)
-        except FileExistsError: # a file of the server over another one: programs have to do it by hand
-            if os.path.isdir(b): raise
-            byHand.append(True)
-        shutil.copyfile(a, b); os.unlink(a)
-    return do
+    return lambda root: os.rename(os.path.join(root, old), os.path.join(root, new))
 
 def look(root):
     all = []
     for folder, below, files in sorted(os.walk(root)):
-        all.append((os.path.relpath(folder, root), sorted(below), sorted((f, os.stat(os.path.join(folder, f)).st_size) for f in files)))
+        all.append((os.path.relpath(folder, root), sorted(below), sorted((f, os.stat(os.path.join(folder, f)).st_size, time_of(os.path.join(folder, f))) for f in files)))
     return all
+
+def time_of(path):
+    at = int(os.stat(path).st_mtime)
+    return at if at < 1600000000 else "now" # nobody has set it
 
 for step in range(steps):
     path, other, folder = rnd.choice(names), rnd.choice(names), rnd.choice(folders)
     data = bytes([97 + step % 26]) * rnd.choice([1, 10, 5000, 200000])
-    what = rnd.randrange(16)
+    what = rnd.randrange(20)
     if what < 3: both("write " + path, write(path, "wb", data))
     elif what == 3: both("append " + path, write(path, "ab", data))
     elif what == 4: both("write into " + path, write(path, "r+b", data, rnd.choice([0, 3, 6000])))
@@ -517,7 +509,23 @@ for step in range(steps):
             isThere = os.path.exists(os.path.join(disk, folder)) and not os.path.exists(os.path.join(disk, target))
             both("rename folder %s to %s" % (folder, target), lambda root: os.rename(os.path.join(root, folder), os.path.join(root, target)) if isThere else None)
             if isThere: open_files = [(target + name[len(folder):] if name.startswith(folder + "/") else name, files) for name, files in open_files]
-    elif what == 11: # a time is for what the program has just written, see the design
+    elif what == 16: # the server can have it by now or not
+        at = 1500000000 + step
+        both("a time for " + path, lambda root: os.utime(os.path.join(root, path), (at, at)))
+    elif what in (17, 18): # as rsync -t, with a large file or a small one
+        at, other, rest = 1500000000 + step, os.path.join(os.path.dirname(path), ".new"), rnd.choice([0] * 5 + [2.5])
+        if both("write %s for %s" % (other, path), write(other, "wb", data)) is None:
+            time.sleep(rest)
+            both("a time for " + other, lambda root: os.utime(os.path.join(root, other), (at, at)))
+            if rnd.randrange(6) == 0: time.sleep(2.5)
+            if both("rename %s to %s" % (other, path), replace(other, path)): both("remove " + other, lambda root: os.unlink(os.path.join(root, other)))
+    elif what == 19 and path != other: # as cp -p
+        at = 1500000000 + step
+        def copy(root):
+            with open(os.path.join(root, path), "rb") as a, open(os.path.join(root, other), "wb") as b: b.write(a.read())
+            os.utime(os.path.join(root, other), (at, at))
+        both("copy %s to %s" % (path, other), copy)
+    elif what == 11:
         at = 1500000000 + step
         def set(root):
             with open(os.path.join(root, path), "wb") as f:
@@ -999,7 +1007,7 @@ func (p *changingPlaces) script(round int) string {
 	return script.String()
 }
 
-// step is one step of such a script. what is a random number below 9, or anything else for a look.
+// step is one step of such a script. what is a random number below 9, or 11, or anything else for a look.
 func (p *changingPlaces) step(what, round, number int, one, two string) string {
 	both := fmt.Sprintf("[ ! -e %s ] || [ %s = %s ]", one, one, two)
 	switch what {
@@ -1021,6 +1029,9 @@ func (p *changingPlaces) step(what, round, number int, one, two string) string {
 			save = "sh -c '" + save + "'"
 		} // or the shell does it itself, which has seen other files at this place before
 		return fmt.Sprintf("%s; touch -d '%s' %s", save, filesFromAnArchive, one)
+	case 11: // most often the server has the file already
+		at := []string{filesFromAnArchive, "2022-03-04 05:06:07 UTC"}[number%2]
+		return fmt.Sprintf("[ ! -e %s ] || { touch -d '%s' %s; stat -c %%Y %s; }", one, at, one, one) // in seconds: see show in internal/volume/fusefront
 	}
 	return fmt.Sprintf("cat %s %s", one, two)
 }
@@ -1029,8 +1040,6 @@ func (p *changingPlaces) step(what, round, number int, one, two string) string {
 // nobody has a conflict with nobody. After each rest, the server has what was saved.
 func TestVolumeWithProgramsThatTakeTurns(t *testing.T) {
 	t.Parallel()
-	// Not "git commit -a": that writes index.lock first and gives it the name of the index at its end. On a slow computer the server has both by then, and
-	// that does not work yet, see README.md and gitInAFolder.
 	for name, script := range map[string]string{
 		"a shell and mv": `echo 01 >b; rm b; mv c b; echo 09 >b; mv b free; cat free`,
 		"two shells":     `echo 01 >b; rest; sh -c 'echo 02 >b'; rest; echo 03 >b; rest; rm b; mv c b; rest; echo 04 >b; rest; mv b free; cat free`,
@@ -1041,6 +1050,26 @@ func TestVolumeWithProgramsThatTakeTurns(t *testing.T) {
 			git init -qb one g && cd g && git config user.name ada && git config user.email ada@example.org && echo one >f && git add f && git commit -qm 1 &&
 			git checkout -qb two && echo two >f && git add f && git commit -qm 2 && rest && git checkout -q one && rest && echo three >f && rest && git stash -q && rest &&
 			cat f && echo four >f; git status --short; rm -rf .git`,
+		// git writes index.lock first, waits for the editor, and then gives it the name of the index. The server has both by then.
+		"git with an editor": `export HOME="$PWD" ` + gitInAFolder + `
+			export GIT_EDITOR="sh -c 'sleep $((REST + REST / 3)); echo by hand >\"\$1\"' --"
+			git init -q g && cd g && git config user.name ada && git config user.email ada@example.org && echo one >f && git add f && git commit -qm 1 && rest
+			for i in 2 3; do echo $i >f; git commit -qa || echo failed; git status --short; done
+			git log --format=%s; git fsck; cat f; rm -rf .git`,
+		"a download": `(echo one; rest; echo two) >a.part; rest; mv a.part a; cat a; ls; (echo three; rest) >c.part; mv c.part a; cat a; rest; cat a; ls`,
+		"python with an old file": `python3 -c '
+import os, time
+def rest(): time.sleep(float(os.environ["REST"]))
+def save(name, text):
+    with open(name, "w") as f: f.write(text)
+save("large", "old " * 1000000); rest()
+old = open("large"); print(old.read(4))
+save("large.new", "new " * 1000000); rest()
+new = open("large.new"); print(new.read(4))
+os.replace("large.new", "large")
+print(set(old.read().split()), set(new.read().split()), set(open("large").read().split()), sorted(os.listdir(".")))
+rest(); old.seek(3000000); print(old.read(4), os.stat("large").st_ino == os.fstat(new.fileno()).st_ino)
+'`,
 		"python": `python3 -c '
 import os, subprocess, time
 def another(does):
@@ -1062,7 +1091,7 @@ f.seek(0); f.truncate(); f.write("all of it"); f.close(); print(open("c").read()
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if program := strings.Replace(name, "python", "python3", 1); !strings.Contains(name, "shell") {
+			if program, _, _ := strings.Cut(strings.Replace(name, "python", "python3", 1), " with "); !strings.Contains(name, "shell") && name != "a download" {
 				if _, err := exec.LookPath(program); err != nil {
 					t.Skip(program, "is not there")
 				}

@@ -124,6 +124,7 @@ func (s *Service) createEncrypted(ctx context.Context, c store.Connection, isMad
 		return none, err
 	}
 	folder, settings, typed := c.BuildsOn[0], withoutPasswords(c.Options), passwords{c.Options[passwordOption], c.Options[secondOption]}
+	where := s.where(store.Connection{Type: c.Type, BuildsOn: c.BuildsOn})
 	// A transfer can write where the look has been already, and end before the look does.
 	isBusy := s.freeOf(c.BuildsOn, true)()
 	var look wire.Look
@@ -161,13 +162,26 @@ func (s *Service) createEncrypted(ctx context.Context, c store.Connection, isMad
 	if c.Options, err = s.runtime.Obscure(c.Type, typed.into(settings)); err != nil {
 		return none, err
 	}
-	c.Settled = isMade || isNew || look.State == wire.LookFits // whoever has typed a new one has done it twice
-	recovery, err := s.runtime.Recovery(c)
+	c.Settled = look.State == wire.LookFits
+	recovery, err := s.runtime.Recovery(c) // before it is saved, or nobody would ever hear a password for which that is not possible
 	if err == nil {
-		err = s.add(&c, isNew)
+		err = s.add(&c, isNew, where)
 	}
 	if err != nil {
 		return none, err
+	}
+	if isNew {
+		// A transfer can have begun and ended between the look and this. From now on none gets past the password, so another look says whether it
+		// stays: whoever has typed a new one has done it twice. Without that, the first change looks, and says what is in the way.
+		if again, _, err := s.tryPasswords(ctx, folder, typed, settings); err == nil && (again.State == wire.LookEmpty && !again.Ours || again.State == wire.LookFits) {
+			_ = s.store.Settle(c)
+		}
+		// The sheet says whether the password was tried, and people keep it. Somebody can have entered another one during that look.
+		if saved, err := s.store.Connection(c.ID); err == nil && (saved.Settled || !maps.Equal(saved.Options, c.Options)) {
+			if sheet, err := s.runtime.Recovery(saved); err == nil {
+				c, recovery = saved, sheet
+			}
+		}
 	}
 	return wire.Created{Connection: s.withUsers(s.view(c)), Recovery: &recovery}, nil
 }
@@ -276,7 +290,7 @@ func (s *Service) isFree(folder wire.Reference) error {
 // checkPassword is check for another password of an encrypted folder. Only one with which nothing was written can become another one, and only
 // if the new one opens something there.
 func (s *Service) checkPassword(ctx context.Context, c store.Connection, change wire.ConnectionChange) (ready, error) {
-	r := ready{plan: plan{named: true, secret: true}, from: c, values: map[string]string{}}
+	r := ready{plan: plan{named: true, secret: true}, from: c, where: s.where(c), values: map[string]string{}}
 	for _, name := range slices.Sorted(maps.Keys(change.Options)) {
 		if name != passwordOption && name != secondOption {
 			return r, wire.Errorf(wire.CodeOptionDenied, "%s says how the files in “%s” are written, so it stays as it is. For files with other settings, add the folder once more.", name, c.Label).WithField(name)
@@ -287,7 +301,7 @@ func (s *Service) checkPassword(ctx context.Context, c store.Connection, change 
 		return r, checkRoot(c.Type, *root)
 	case change.Where == "":
 		return r, errNoWhere
-	case change.Where != s.where(c):
+	case change.Where != r.where:
 		return r, errLeadsElsewhere
 	}
 	saved, err := s.runtime.Recovery(c)

@@ -332,3 +332,17 @@ func writeAll(file string, from io.Reader) error {
 	}
 	return os.WriteFile(file, content, 0o600)
 }
+
+// In a damaged store, two connections can be built on each other. Whoever needs a password most of all gets it then too.
+func TestRecoveryOnACircle(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	s.lensOn("c_one", "union", wire.Reference{Connection: "c_two", Path: "a"}, wire.Reference{Connection: "c_two", Path: "b"})
+	s.lensOn("c_two", "union", wire.Reference{Connection: "c_one", Path: "c"})
+	c, err := s.Connection(s.addVault("c_vault", "right", wire.Reference{Connection: "c_one", Path: "v"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.Recovery(c); err != nil || got.Password != "right" || !strings.Contains(got.Sheet, "built on") {
+		t.Errorf("got %+v, %v", got, err)
+	}
+}

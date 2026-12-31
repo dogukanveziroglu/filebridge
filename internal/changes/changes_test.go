@@ -330,6 +330,70 @@ func TestRenameOverAnother(test *testing.T) {
 	}
 }
 
+// A program has seen a new file, which gets another name and then its first one again. By then somebody else has a file of that name at the server, and nobody
+// here has seen that. The number of the new file as its own base would let it wait for itself.
+func TestRenameBackToWhatWasSeen(test *testing.T) {
+	for name, isWhole := range map[string]bool{"it is open": false, "it is whole": true} {
+		test.Run(name, func(test *testing.T) {
+			for _, isOver := range []bool{false, true} {
+				t := newTable(test)
+				c := t.begin("a", nil, true)
+				if isWhole {
+					t.whole(c, c.Next)
+				}
+				own := &Base{Version: c.Next}
+				to := New{At: place("b"), Base: own}
+				if isOver { // what the program has saved there meanwhile has the same base
+					t.save("b", own)
+				}
+				var gone []int64
+				t.do(func(tx *sql.Tx) (err error) { gone, err = Rename(tx, c.N, to, t.now); return err })
+				t.deletes(gone)
+				if is := t.get(c); is.At.Path != "b" || is.Base == nil || !is.Base.Unknown || is.Base.Version != 0 || is.IsSentSince(0) {
+					t.Errorf("over another change: %v; it has the base %+v", isOver, is.Base)
+				}
+			}
+		})
+	}
+}
+
+// Files that the server has never had have swapped their names, and each of them has another one as its base.
+func TestIsCircle(test *testing.T) {
+	t := newTable(test)
+	all := map[string]Change{}
+	numbers := map[string]int64{}
+	for _, name := range []string{"itself", "one", "two", "first", "second", "third", "behind a circle", "behind another", "behind what is open", "open", "sent never"} {
+		if all[name], numbers[name] = t.save(name, nil); name == "open" {
+			all[name] = t.begin("still written", nil, true)
+			numbers[name] = all[name].Next
+		}
+	}
+	numbers["nothing"] = 1000
+	for name, before := range map[string]string{"itself": "itself", "one": "two", "two": "one", "first": "second", "second": "third", "third": "first",
+		"behind a circle": "one", "behind another": "sent never", "behind what is open": "open", "sent never": "nothing"} {
+		t.do(func(tx *sql.Tx) error {
+			return exec(tx, "UPDATE changes SET base = ? WHERE n = ?", packBase(&Base{Version: numbers[before]}), all[name].N)
+		})
+	}
+	for name, c := range all {
+		want := slices.Contains([]string{"itself", "one", "two", "first", "second", "third"}, name)
+		t.do(func(tx *sql.Tx) error {
+			if is, err := IsCircle(tx, t.read(tx, c)); err != nil || is != want {
+				t.Errorf("%s: %v, %v", name, is, err)
+			}
+			return nil
+		})
+	}
+}
+
+func (t *table) read(tx *sql.Tx, c Change) Change {
+	is, err := Get(tx, c.N)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return is
+}
+
 // A program saves a file every second, each time in a new one that it renames. It is sent once a minute all the same, and the versions
 // between do not fill the list of what was deleted.
 func TestRenamedEverySecond(test *testing.T) {

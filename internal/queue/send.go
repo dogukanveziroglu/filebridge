@@ -239,23 +239,29 @@ func (s *Service) baseOf(ctx context.Context, r *run, it *item, u *upload, c cha
 		return base, nil
 	}
 	var ours changes.SentFile
-	isKnown, isOnItsWay := false, false
+	isKnown, isOnItsWay, isCircle := false, false, false
 	err := s.read(r, func(tx *sql.Tx) (err error) {
 		ours, isKnown, err = changes.SentAs(tx, base.Version)
 		if isOnItsWay = errors.Is(err, changes.ErrSending); isOnItsWay {
-			return nil
+			isCircle, err = changes.IsCircle(tx, c)
 		}
 		return err
 	})
 	switch {
 	case err != nil:
 		return nil, err
+	case isCircle: // so the server does not have that version, and what it has at this place is another one
+		return &changes.Base{Unknown: true}, nil
 	case isOnItsWay:
 		return nil, goesAway{wire.Errorf(wire.CodeInUse, "the version of %q before this one is still to be sent", shown(c.At))}
 	case !isKnown && base.SHA256 == "": // only its number is known
 		return &changes.Base{Unknown: true}, nil
 	case !isKnown: // people have been there since, so it can be another file that looks the same, see changes.Touched
 		return base.InDoubt(), nil
+	}
+	// The table does not know these: what a program has read of a file of somebody else, and that the time was new.
+	if ours.Base.IsWeak = base.IsWeak; ours.Base.IsOthers {
+		ours.Base.SHA256 = base.SHA256
 	}
 	if ours.At == u.Target {
 		return &ours.Base, nil
@@ -574,11 +580,7 @@ func (s *Service) nameOver(r *run, t transfer, it *item, u *upload) (isOver bool
 			settled = append(row.unclear(), sqlf("UPDATE items SET replaced = 1 WHERE n = ?", u.item))
 			kept.Warning = cmp.Or(kept.Warning, unseenOld(*u, row))
 		}
-		if old := kept.Old; old != nil && kept.Warning == "" && (old.Kind != wire.File || old.Size != nil && (it.seen.Size == nil || *old.Size != *it.seen.Size)) {
-			// No server compares and renames in one step. The time says nothing, because some change it with a rename.
-			kept.Warning = fmt.Sprintf("Somebody else has changed %q in the moment in which it was replaced. Their version is in the trash, at %q.",
-				shown(u.Target), shown(wire.Location{Connection: row.connection, Path: row.place}))
-		}
+		kept.Warning = cmp.Or(kept.Warning, tookOther(kept, it.seen, *u, row))
 		settle := func(more ...statement) bool {
 			return s.write(r, func(tx *sql.Tx) error { return exec(tx, append(settled, more...)...) }) == nil
 		}

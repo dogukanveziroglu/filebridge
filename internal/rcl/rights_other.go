@@ -51,3 +51,5 @@ func makeOnDisk(name string, _ bool) (out *os.File, first fs.FileMode, err error
 }
 
 func setTimeOnDisk(file *os.File, t time.Time) error { return os.Chtimes(file.Name(), t, t) }
+
+func setTimeOfName(name string, t time.Time) error { return os.Chtimes(name, t, t) }

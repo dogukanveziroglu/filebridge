@@ -72,7 +72,7 @@ func renameToAnOpenName(t *testing.T, inside string) {
 	})
 }
 
-// If the server has a new file at the name, the list was only out of date, and an open file keeps its place.
+// If the server has the file at the name again, the list was only out of date, and that file goes to the trash as every other one.
 func TestWriteRenameToANameThatIsThereAgain(t *testing.T) {
 	writeTest(t, func(t *testing.T, b *writeBench) {
 		b.put("report", "the report")
@@ -82,12 +82,16 @@ func TestWriteRenameToANameThatIsThereAgain(t *testing.T) {
 		time.Sleep(time.Minute)
 		b.names("")
 		back()
-		b.renames(program(2), "draft", "report", wire.CodeExists)
+		b.renames(program(2), "draft", "report", "")
+		b.is("the server", b.at("report"), "the draft")
+		b.is("the trash", b.trash["report"], "the report")
 		b.writes(office, "THE", 0)
 		b.closes(office)
 		time.Sleep(changes.Settle)
-		b.is("sent", b.send(), []string{"report"})
-		b.is("the server", b.at("report"), "THE report")
+		if sent := b.send(); len(sent) != 1 || sent[0] == "report" || b.at(sent[0]) != "THE report" {
+			t.Errorf("the open file was sent to %q", sent)
+		}
+		b.is("the server", b.at("report"), "the draft")
 	})
 }
 

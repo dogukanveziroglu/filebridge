@@ -4,6 +4,7 @@ import { Button, IconButton } from '../../components/Button'
 import { Dialog } from '../../components/Dialog'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Select, TextField } from '../../components/Field'
+import { Loading } from '../../components/States'
 import { toast } from '../../components/Toast'
 import { type EngineError, isUnsure, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
@@ -73,7 +74,7 @@ function Elsewhere({ to, onGo, onCancel, children }: { to: string; onGo: () => v
 
 function Folders({ type, isNamed, onCreated, onDone, onCancel }: { type: string; isNamed: boolean } & Ends) {
   const engine = useEngine()
-  const { data } = useConnections()
+  const { data, error: unread } = useConnections()
   const all = (data ?? []).filter((each) => !isOnlyAWay(each))
   const [label, setLabel] = useState('')
   const [parts, setParts] = useState<readonly Part[]>([{ key: 0, ...nothing }])
@@ -114,8 +115,8 @@ function Folders({ type, isNamed, onCreated, onDone, onCancel }: { type: string;
     for (const { key, name, connection, seen } of parts) {
       if (connection === '') return refuse(`connection-${key}`, 'Choose a connection.')
       if (hasMoved(connection, seen, data ?? [])) {
-        change(key, { path: '', seen: data })
-        return refuse(`connection-${key}`, 'This connection leads somewhere else since you have chosen it. Choose the folder again.')
+        change(key, { connection: '', path: '', seen: data }) // or the next try would take all of the new place
+        return refuse(`connection-${key}`, 'This connection leads somewhere else since you have chosen it. Choose both again.')
       }
       const isTwice = parts.some((each) => each.key < key && each.name.trim().toLowerCase() === name.trim().toLowerCase())
       if (isNamed && name.trim() === '') return refuse(`name-${key}`, 'Type a name.')
@@ -162,7 +163,8 @@ function Folders({ type, isNamed, onCreated, onDone, onCancel }: { type: string;
           }}
         />
         {isNamed && <h2 id={title}>Folders in it</h2>}
-        {parts.map((part, n) => (
+        {!data && (unread ? <ErrorPanel title="The connections could not be read" error={unread} onRetry={engine.refresh} /> : <Loading>Reading the connections…</Loading>)}
+        {(data ? parts : []).map((part, n) => (
           <div key={part.key} role="group" aria-label={isNamed ? `Folder ${n + 1}` : 'Folder'} className={styles['part']}>
             {isNamed && (
               <TextField
@@ -201,7 +203,7 @@ function Folders({ type, isNamed, onCreated, onDone, onCancel }: { type: string;
             </div>
           </div>
         ))}
-        {isNamed && (
+        {isNamed && data && (
           <div>
             <Button data-add icon="plus" onClick={() => setParts([...parts, { key: next.current++, ...nothing }])}>
               Add a folder
@@ -212,7 +214,7 @@ function Folders({ type, isNamed, onCreated, onDone, onCancel }: { type: string;
         {error && <ErrorPanel error={error} />}
         {error && isUnsure(error) && <p role="alert">It may have been added all the same, so look at the list before you try again.</p>}
         <div className={styles['buttons']}>
-          <Button variant="primary" submit busy={busy}>
+          <Button variant="primary" submit busy={busy} disabled={!data}>
             Add connection
           </Button>
           <Button disabled={busy} onClick={onCancel}>

@@ -1,7 +1,9 @@
 package rcl
 
 import (
+	"context"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/config/obscure"
+	"github.com/rclone/rclone/lib/encoder"
 )
 
 // An absolute path can lead into the folder in which a connection begins, also by way of a link. Only the server knows it.
@@ -36,6 +39,27 @@ func TestBegins(t *testing.T) {
 		t.Errorf("a folder that is not there: %v", err)
 	}
 
+	// What this server writes in another way than rclone shows it is one path all the same.
+	if err := errors.Join(os.MkdirAll(filepath.Join(disk, "a：b", "in"), 0o700), os.Mkdir(filepath.Join(disk, "a／b"), 0o700),
+		os.Mkdir(filepath.Join(disk, "a‛b"), 0o700), os.Mkdir(filepath.Join(disk, "a‛‛b"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := s.Connection("c_ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ID, c.Options = "c_colon", maps.Clone(c.Options)
+	c.Options["encoding"] = "Colon"
+	if err := s.Add(c); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range [][3]string{{"c_colon", "/a:b/in", "/a:b/in"}, {"c_ssh", "/a：b", "/a：b"}, {"c_ssh", "/a／b", "/a‛／b"},
+		{"c_ssh", "/a‛b", encoder.EncodeRaw.ToStandardPath("/a‛‛b")}, {"c_ssh", "/a‛‛b", encoder.EncodeRaw.ToStandardPath("/a‛‛b")}} { // for both, rclone opens the second one
+		if _, written, err := r.Begins(t.Context(), test[0], disk+test[1]); written != disk+test[2] || err != nil {
+			t.Errorf("%s: %q is %q, %v", test[0], test[1], written, err)
+		}
+	}
+
 	server := ftpServer(t, nil)
 	host, port, _ := net.SplitHostPort(server.Addr().String())
 	s.add("c_ftp", "ftp", map[string]string{"host": host, "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1")})
@@ -44,6 +68,15 @@ func TestBegins(t *testing.T) {
 	}
 	if begin, _, err := r.Begins(t.Context(), "c_ftp", `/srv`); begin != "/" || err != nil { // the connection before is in another folder
 		t.Errorf("over FTP, once more: it begins at %q, %v", begin, err)
+	}
+	s.add("c_ftp_colon", "ftp", map[string]string{"host": host, "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1"), "encoding": "Colon"})
+	if err := r.UseSoon(t.Context(), "c_ftp_colon", func(_ context.Context, b *Backend) error {
+		if got := sentAs(b.Fs, "Colon", "/a:b"); got != "/a：b" {
+			t.Errorf("over FTP, the server hears %q", got)
+		}
+		return nil
+	}); err != nil {
+		t.Error(err)
 	}
 	s.add("c_memory", "memory", nil)
 	if _, _, err := r.Begins(t.Context(), "c_memory", "/a"); wire.CodeOf(err) != wire.CodeNotSupported {

@@ -40,6 +40,7 @@ type Runtime interface {
 	KeysAdded(addresses []string)
 	Begins(ctx context.Context, id, absolute string) (begin, written string, err error)
 	IsEmptySecret(typ, name, value string) bool
+	DiskPath(path, encoding string) string
 }
 
 // Catalog is the part of catalog.Catalog this package uses.
@@ -56,6 +57,7 @@ type Connections interface {
 	CheckBases(c store.Connection, together []store.Connection) error
 	Below(folders []wire.Reference, together []store.Connection) []wire.Reference
 	AddAll(all []store.Connection, keys []store.TrustedKey) ([]wire.Connection, error)
+	IsSamePlace(before, now store.Connection) bool
 }
 
 // Config is what the service needs. All fields are required.
@@ -95,6 +97,7 @@ func New(c Config) *Service {
 type preview struct {
 	view     wire.Import
 	entries  map[string]*entry            // by their keys
+	saved    []store.Connection           // at the time of the preview
 	sum      [sha256.Size]byte            // of the file at its usual place
 	included map[string][sha256.Size]byte // of what each Include in it has found, by the pattern
 	over     *time.Timer
@@ -138,7 +141,7 @@ func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import,
 	if err != nil {
 		return wire.Import{}, err
 	}
-	p := &preview{sum: sha256.Sum256(data), included: map[string][sha256.Size]byte{}}
+	p := &preview{saved: saved, sum: sha256.Sum256(data), included: map[string][sha256.Size]byte{}}
 	all, warnings, err := s.read(n, data, path, p)
 	if err != nil {
 		return wire.Import{}, err

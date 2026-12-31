@@ -554,6 +554,34 @@ func (t *through) SetMode(ctx context.Context, at wire.Location, mode changes.Mo
 	return now, t.errorAt(ctx, err, p)
 }
 
+// SetsTimes implements queue.Files.
+func (t *through) SetsTimes(ctx context.Context, at wire.Location) error {
+	p, err := t.Below(ctx, at, wire.File)
+	if err == nil && isFixed(p) {
+		err = errParts(at)
+	}
+	if err != nil {
+		return err
+	}
+	return t.errorAt(ctx, t.own.SetsTimes(ctx, p.Location), p)
+}
+
+// SetTime implements queue.Files.
+func (t *through) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, to time.Time) (before, now wire.Entry, err error) {
+	p, err := t.toChange(ctx, at, wire.File, false)
+	if err == nil && isFixed(p) {
+		err = errParts(at)
+	}
+	if err != nil {
+		return wire.Entry{}, wire.Entry{}, err
+	}
+	before, now, err = t.own.SetTime(ctx, p.Location, *p.Turned(&seen), to)
+	if err != nil {
+		return wire.Entry{}, wire.Entry{}, t.errorAt(ctx, err, p)
+	}
+	return p.Entry(before), p.Entry(now), nil
+}
+
 // upload turns an upload, and returns its two places. A marker has no source, and then the place of that is the zero value.
 func (t *through) upload(ctx context.Context, u queue.Upload) (turned queue.Upload, from, to lens.Place, err error) {
 	if to, err = t.Below(ctx, u.Target, wire.File); err != nil {
@@ -689,6 +717,9 @@ func (t *through) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) e
 // Replace implements queue.Files.
 func (t *through) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
 	at := u.Target
+	if u.Renames {
+		return t.renameOver(ctx, u, r, old)
+	}
 	u, from, to, err := t.ending(ctx, u)
 	if err == nil {
 		err = t.mayChange(ctx, at, false)
@@ -700,6 +731,10 @@ func (t *through) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, 
 	if err != nil {
 		return queue.Kept{}, err
 	}
+	return t.replace(ctx, u, r, old, from, to, place)
+}
+
+func (t *through) replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old, from, to, place lens.Place) (queue.Kept, error) {
 	r.Size, old.Place, old.Seen = to.Stored(r.Size), place.Path, to.Turned(old.Seen)
 	kept, err := t.own.Replace(ctx, u, r, old)
 	if kept.Old != nil {
@@ -707,6 +742,25 @@ func (t *through) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, 
 	}
 	kept.Warning = place.Text(kept.Warning, to)
 	return kept, t.errorAt(ctx, err, to, place, from)
+}
+
+// renameOver is Replace for a file that has its content already, see queue.Upload.Renames. Its two places have to be right as for Move.
+func (t *through) renameOver(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
+	from, to, err := t.toMove(ctx, u.Source, u.Target, wire.File)
+	if err == nil && !from.IsWith(to) {
+		err = errCannotMove("%q and %q are at two servers, or are encrypted with two passwords", u.Source.Path, u.Target.Path)
+	}
+	var place lens.Place
+	if err == nil {
+		place, err = t.Below(ctx, wire.Location{Connection: u.Target.Connection, Path: old.Place}, wire.File)
+	}
+	if err != nil && u.Again { // the last call can have done it
+		return queue.Kept{}, err
+	} else if err != nil {
+		return queue.Kept{}, asRefused(err)
+	}
+	u.Source, u.Target, u.Seen = from.Location, to.Location, *from.Turned(&u.Seen)
+	return t.replace(ctx, u, r, old, from, to, place)
 }
 
 // TimeStep implements queue.Files.
