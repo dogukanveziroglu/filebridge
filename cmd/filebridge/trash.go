@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -222,7 +223,7 @@ func (a *app) listTrash(ctx context.Context, which wire.TrashFilter) error {
 			isEmpty = false
 			size := "-"
 			if e.Size != nil {
-				size = formatSize(*e.Size)
+				size = units.Size(*e.Size)
 			}
 			say(w, "%s\t%s\t%s\t%s\t%s\t%s%s\n", e.ID, whatHappened(e), e.DeletedAt.Local().Format(timeFormat), size, oldPlace(e), placeNow(e), notes(e))
 		}

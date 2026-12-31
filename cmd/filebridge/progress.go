@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -268,17 +269,17 @@ func describeTransfer(t wire.Transfer) string {
 	if !reading || t.Files.Done > 0 {
 		parts = append(parts,
 			fmt.Sprintf("%d of %d files copied", t.Files.Done, t.Files.Total),
-			fmt.Sprintf("%s of %s", formatSize(t.Bytes.Done), formatSize(t.Bytes.Total)))
+			fmt.Sprintf("%s of %s", units.Size(t.Bytes.Done), units.Size(t.Bytes.Total)))
 	}
 	if reading { // nothing is copied before the end of that
-		parts = append(parts, fmt.Sprintf("not all folders read yet, %d files with %s so far", t.Files.Total, formatSize(t.Bytes.Total)))
+		parts = append(parts, fmt.Sprintf("not all folders read yet, %d files with %s so far", t.Files.Total, units.Size(t.Bytes.Total)))
 	}
 	if t.Originals != nil && hasEnded(t) {
 		parts = append(parts, moved(t.Originals))
 	}
 	parts = append(parts, otherNumbers(t)...)
 	if t.State == wire.TransferActive && t.Speed > 0 {
-		parts = append(parts, formatSize(t.Speed)+"/s")
+		parts = append(parts, units.Size(t.Speed)+"/s")
 	}
 	if t.SpeedLimit > 0 && !hasEnded(t) {
 		parts = append(parts, "limit "+formatSpeed(t.SpeedLimit))
@@ -308,15 +309,4 @@ func otherNumbers(t wire.Transfer) (parts []string) {
 		}
 	}
 	return parts
-}
-
-func formatSize(n int64) string {
-	if n < 1024 {
-		return fmt.Sprintf("%d B", n)
-	}
-	value, unit := float64(n)/1024, 0
-	for value >= 1024 && unit < 4 {
-		value, unit = value/1024, unit+1
-	}
-	return fmt.Sprintf("%.1f %ciB", value, "KMGTP"[unit])
 }

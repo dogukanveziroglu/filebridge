@@ -3,7 +3,6 @@ package drops
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"math"
 	"os"
@@ -231,13 +230,4 @@ const (
 func isWindows(err error, numbers ...syscall.Errno) bool {
 	number, ok := errors.AsType[syscall.Errno](err)
 	return ok && runtime.GOOS == "windows" && slices.Contains(numbers, number)
-}
-
-// inWords writes a size for people.
-func inWords(bytes int64) string {
-	size, unit := float64(bytes)/(1<<20), "MiB"
-	if size >= 1024 {
-		size, unit = size/1024, "GiB"
-	}
-	return fmt.Sprintf("%.1f %s", size, unit)
 }

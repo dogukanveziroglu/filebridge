@@ -222,7 +222,7 @@ func describeLimits(up, down int64) string {
 	return "at most " + formatSpeed(up) + " up and " + formatSpeed(down) + " down"
 }
 
-// formatSpeed writes a limit as somebody types it, in units of 1000, as providers do for a line.
+// formatSpeed writes a limit as somebody types it, without the zeros of units.Size.
 func formatSpeed(limit int64) string {
 	value, unit := float64(limit), "B"
 	for _, larger := range []string{"kB", "MB", "GB"} {

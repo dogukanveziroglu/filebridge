@@ -16,6 +16,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/sshconfig"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -172,7 +173,7 @@ func distrust(path string, info fs.FileInfo) error {
 }
 
 func tooLarge(what string) error {
-	return wire.Errorf(wire.CodeFileInvalid, "%s is larger than 1 MiB, so it is not a file with settings", what)
+	return wire.Errorf(wire.CodeFileInvalid, "%s is larger than %s, so it is not a file with settings", what, units.Size(maxFile))
 }
 
 // readUsual reads a usual file that is not too large.

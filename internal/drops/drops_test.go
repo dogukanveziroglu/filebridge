@@ -20,6 +20,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -599,8 +600,8 @@ func TestRoomUntilACopyHasEnded(t *testing.T) {
 			_, err := create("c_1", mebibytes<<20+1)
 			want(t, what+", one byte too much", err, wire.CodeNoRoom)
 			kept := w.room>>20 - leave>>20 - mebibytes
-			if says := fmt.Sprintf(" Another %d.0 MiB are kept for files that are still being handed over or copied", kept); err != nil && strings.Contains(err.Error(), says) != (kept > 0) {
-				t.Errorf("%s: %d MiB are kept, and the message is %v", what, kept, err)
+			if says := fmt.Sprintf(" Another %s are kept for files that are still being handed over or copied", units.Size(kept<<20)); err != nil && strings.Contains(err.Error(), says) != (kept > 0) {
+				t.Errorf("%s: %d << 20 are kept, and the message is %v", what, kept, err)
 			}
 			id, err := create("c_1", mebibytes<<20)
 			if err != nil {
@@ -759,7 +760,7 @@ func TestRoomForADrop(t *testing.T) {
 	}
 	_, err := create(100<<20 + 1)
 	want(t, "one byte too much", err, wire.CodeNoRoom)
-	for _, text := range []string{"These files have 100.0 MiB, and there is only room for 100.0 MiB", w.folder, "It always leaves 1.0 GiB free for other programs."} {
+	for _, text := range []string{"These files have 105 MB, and there is only room for 105 MB", w.folder, "It always leaves 1.00 GB free for other programs."} {
 		if err != nil && !strings.Contains(err.Error(), text) {
 			t.Errorf("the message has no %q: %v", text, err)
 		}
@@ -805,7 +806,7 @@ func TestRoomForADrop(t *testing.T) {
 		want(t, "less than twice the room", err, wire.CodeNoRoom)
 	}
 	_, err = beside(80 << 20)
-	if want(t, "80 MiB", err, wire.CodeNoRoom); err != nil && !strings.Contains(err.Error(), "These files need 160.0 MiB, twice their size because they are copied to the same disk, and there is only room for 100.0 MiB") {
+	if want(t, "80 << 20", err, wire.CodeNoRoom); err != nil && !strings.Contains(err.Error(), "These files need 168 MB, twice their size because they are copied to the same disk, and there is only room for 105 MB") {
 		t.Errorf("the message is %v", err)
 	}
 	first, err = beside(40 << 20)

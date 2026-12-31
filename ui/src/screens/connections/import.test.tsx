@@ -780,7 +780,7 @@ test('a file that cannot be one is not read or sent', async () => {
   Object.defineProperty(large, 'size', { value: 3_000_000_000 })
   const read = vi.spyOn(large, 'arrayBuffer')
   await user.upload(screen.getByLabelText('Files with the settings of another program'), large)
-  await screen.findByText(/“film.mkv” is larger than 1 MiB/)
+  await screen.findByText(/“film.mkv” is larger than 1.05 MB/)
   expect(read).not.toHaveBeenCalled()
   expect(requests('POST /v1/imports')).toHaveLength(2)
 })

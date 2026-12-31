@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dogukanveziroglu/filebridge/internal/address"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -159,7 +160,7 @@ asks first. If a program saves it again before you have answered, nothing is del
 			}
 			if !yes {
 				say(a.errOut, "This deletes what programs have saved in %s, and no server has it: %s, since %s.\n",
-					printPlace(unsentPlace(c)), formatSize(c.Size), c.Since.Local().Format(timeFormat))
+					printPlace(unsentPlace(c)), units.Size(c.Size), c.Since.Local().Format(timeFormat))
 				if err := a.askToErase(ctx); err != nil {
 					return err
 				}
@@ -187,7 +188,7 @@ func (a *app) listUnsent(ctx context.Context) error {
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 	say(w, "ID\tSIZE\tSINCE\tFILE\tSTATE\n")
 	for _, c := range all {
-		say(w, "%s\t%s\t%s\t%s\t%s\n", c.ID, formatSize(c.Size), c.Since.Local().Format(timeFormat), printPlace(unsentPlace(c)), stateOfUnsent(c))
+		say(w, "%s\t%s\t%s\t%s\t%s\n", c.ID, units.Size(c.Size), c.Since.Local().Format(timeFormat), printPlace(unsentPlace(c)), stateOfUnsent(c))
 	}
 	if err := w.Flush(); err != nil {
 		return err

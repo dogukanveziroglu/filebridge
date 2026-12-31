@@ -138,13 +138,13 @@ func TestTotalsOfVersions(t *testing.T) {
 	totals.Seen = "9-2"
 	f.queue.trash = map[string]wire.Trash{"": {Entries: []wire.TrashEntry{folder, file}, Totals: &totals}}
 	r := f.run(t, "", "trash", "empty", "--yes")
-	contains(t, "errors", r.errOut, "This deletes 2 things of all connections for good. The files have 3.0 KiB. With them go 3,120 earlier versions, 41.0 GiB.\n", "!cannot delete")
+	contains(t, "errors", r.errOut, "This deletes 2 things of all connections for good. The files have 3.07 kB. With them go 3,120 earlier versions, 44.0 GB.\n", "!cannot delete")
 	totals.Earlier = wire.Versions{Count: 1, Bytes: 1}
 	r = f.run(t, "", "trash", "empty", "--yes")
 	contains(t, "errors", r.errOut, "With them go 1 earlier version, 1 B.\n")
 	totals.Earlier = wire.Versions{}
 	r = f.run(t, "", "trash", "empty", "--yes")
-	contains(t, "errors", r.errOut, "The files have 3.0 KiB.\n")
+	contains(t, "errors", r.errOut, "The files have 3.07 kB.\n")
 }
 
 // Nobody is told to delete by hand what has the old name: that can be a new file.

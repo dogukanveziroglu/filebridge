@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -100,10 +101,10 @@ func infoLines(i wire.Info) (lines [][2]string) {
 	add("Place", i.Shown)
 	add("Kind", kinds[i.Kind])
 	add("Type", i.Type)
-	if i.Size != nil && *i.Size >= 1024 {
-		add("Size", fmt.Sprintf("%s (%s bytes)", formatSize(*i.Size), grouped(*i.Size)))
+	if i.Size != nil && *i.Size >= 1000 {
+		add("Size", fmt.Sprintf("%s (%s bytes)", units.Size(*i.Size), grouped(*i.Size)))
 	} else if i.Size != nil {
-		add("Size", formatSize(*i.Size))
+		add("Size", units.Size(*i.Size))
 	}
 	add("Changed", at(i.MTime))
 	add("Created", at(i.Created))

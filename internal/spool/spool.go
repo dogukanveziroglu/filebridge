@@ -17,12 +17,12 @@ var ErrMissing = errors.New("some of the file is missing")
 
 // The usual limits, see Config.
 const (
-	Most  = 10 << 30
-	Leave = 1 << 30
+	Most  = 10_000_000_000
+	Leave = 1_000_000_000
 )
 
 // Limits says them to people, who cannot know why a disk with some room left is full for filebridge.
-var Limits = fmt.Sprintf("it keeps %d GiB of the disk of this computer free, and at most %d GiB can wait. Make room on that disk, or send or give up what waits", Leave>>30, Most>>30)
+var Limits = fmt.Sprintf("it keeps %d GB of the disk of this computer free, and at most %d GB can wait. Make room on that disk, or send or give up what waits", Leave/1_000_000_000, Most/1_000_000_000)
 
 // ErrFull means that the spool or its disk has no more room. Errors that are ErrFull are a FullError, which says how much is missing.
 var ErrFull = errors.New("filebridge has no room for this file: " + Limits)

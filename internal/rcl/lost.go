@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/azureblob"
@@ -367,7 +368,7 @@ func (w listWatcher) RoundTrip(req *http.Request) (*http.Response, error) {
 		err = closeErr
 	}
 	if err == nil && int64(len(body)) > maxList {
-		err = final{wire.Errorf(wire.CodeRemoteError, "the server has sent a list of more than %d MiB for one folder", maxList>>20)}
+		err = final{wire.Errorf(wire.CodeRemoteError, "the server has sent a list of more than %s for one folder", units.Size(maxList))}
 	}
 	if err != nil {
 		return nil, err

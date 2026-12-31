@@ -18,6 +18,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -77,7 +78,7 @@ func (a *app) askAboutCopies(ctx context.Context, n wire.NewTransfer) error {
 		if !c.complete {
 			least = "at least "
 		}
-		say(a.errOut, "%s %s %s%s, %s.", it, has, least, countLarge(c.objects, "file", "files"), formatSize(c.bytes))
+		say(a.errOut, "%s %s %s%s, %s.", it, has, least, countLarge(c.objects, "file", "files"), units.Size(c.bytes))
 	}
 	so, where, result := "so", "", "nothing was moved"
 	switch {

@@ -717,7 +717,7 @@ os.kill(os.getpid(), signal.SIGKILL)' "$M/text"; :`)
 	if len(left) != 1 || left[0].State != wire.ChangeInterrupted || left[0].Size != 5000 || left[0].Since.Before(before) {
 		t.Fatalf("after kill -9, the list has %+v", left)
 	}
-	if out, _, _ := e.run("", "unsent"); !strings.Contains(out, "4.9 KiB") || strings.Contains(out, "volume") {
+	if out, _, _ := e.run("", "unsent"); !strings.Contains(out, "5.00 kB") || strings.Contains(out, "volume") {
 		t.Errorf("people read %s", out)
 	}
 	if got := texts(t, dir); len(got) != 0 {

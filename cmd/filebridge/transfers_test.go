@@ -268,10 +268,10 @@ func TestCopy(t *testing.T) {
 		t.Errorf("sent %+v, want %+v", f.queue.created, want)
 	}
 	contains(t, "summary", r.out, "From:    c_1:docs\nFrom:    c_1:a.txt\nTo:      "+onScreen("/srv/copy")+"\n", "t_1: finished, 10 of 10 files copied")
-	if want := "active, 1 of 10 files copied, 100 B of 2.0 KiB, not all folders read yet, 10 files with 2.0 KiB so far\n" +
-		"waiting: no route \\x1b[2J, 5 of 10 files copied, 500 B of 2.0 KiB\n" +
-		"43%, 9 of 10 files copied, 900 B of 2.0 KiB\n" +
-		"finished, 10 of 10 files copied, 1000 B of 2.0 KiB\n"; r.errOut != want {
+	if want := "active, 1 of 10 files copied, 100 B of 2.05 kB, not all folders read yet, 10 files with 2.05 kB so far\n" +
+		"waiting: no route \\x1b[2J, 5 of 10 files copied, 500 B of 2.05 kB\n" +
+		"43%, 9 of 10 files copied, 900 B of 2.05 kB\n" +
+		"finished, 10 of 10 files copied, 1.00 kB of 2.05 kB\n"; r.errOut != want {
 		t.Errorf("progress:\n%s\nwant:\n%s", r.errOut, want)
 	}
 
@@ -401,15 +401,15 @@ func TestCopyThatReplaces(t *testing.T) {
 		if r.code != exitOK || f.queue.created.OnConflict != rule || f.queue.created.Operation != "" {
 			t.Errorf("%s: got %+v, sent %+v", option, r, f.queue.created)
 		}
-		if want := "19%, 4 of 10 files copied, 400 B of 2.0 KiB, 1 replaced, 9988 unchanged\n" +
-			"finished, 10 of 10 files copied, 1000 B of 2.0 KiB, 3 replaced, 9988 unchanged\n"; r.errOut != want {
+		if want := "19%, 4 of 10 files copied, 400 B of 2.05 kB, 1 replaced, 9988 unchanged\n" +
+			"finished, 10 of 10 files copied, 1.00 kB of 2.05 kB, 3 replaced, 9988 unchanged\n"; r.errOut != want {
 			t.Errorf("progress:\n%s\nwant:\n%s", r.errOut, want)
 		}
-		contains(t, "summary", r.out, "t_1: finished, 10 of 10 files copied, 1000 B of 2.0 KiB, 3 replaced, 9988 unchanged\n",
+		contains(t, "summary", r.out, "t_1: finished, 10 of 10 files copied, 1.00 kB of 2.05 kB, 3 replaced, 9988 unchanged\n",
 			"The old versions of 3 files went to the trash. See what is there with: filebridge --home "+f.home+" trash c_2 --replaced\n", "!Put it back", "!restore")
 	}
 	r := f.run(t, "", "transfers")
-	contains(t, "the list", r.out, "copy  finished, 3 replaced, 9988 unchanged  10/10  2.0 KiB")
+	contains(t, "the list", r.out, "copy  finished, 3 replaced, 9988 unchanged  10/10  2.05 kB")
 	r = f.run(t, "", "transfers", "t_1")
 	contains(t, "one transfer", r.out, "3 replaced, 9988 unchanged\n", "trash c_2 --replaced\n")
 	r = f.run(t, "", "transfers", "t_1", "--json")
@@ -757,7 +757,7 @@ func TestTransfers(t *testing.T) {
 	created := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC).Local().Format(timeFormat)
 	r := f.run(t, "", "transfers")
 	if want := "ID   WHAT  STATE                          DONE  SIZE     CREATED              FROM                 TO\n" +
-		"t_1  copy  finished, 2 skipped, 3 failed  5/10  2.0 KiB  " + created + "  c_1:docs and 1 more  " + onScreen("/srv/copy") + "\n"; r.code != exitOK || r.out != want {
+		"t_1  copy  finished, 2 skipped, 3 failed  5/10  2.05 kB  " + created + "  c_1:docs and 1 more  " + onScreen("/srv/copy") + "\n"; r.code != exitOK || r.out != want {
 		t.Errorf("got  %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
 	// To look at problems is not a failure.
@@ -864,7 +864,7 @@ func TestProgress(t *testing.T) {
 	}
 	same := func(*wire.Transfer) {}
 	faster := func(t *wire.Transfer) { t.Speed, t.ETA = 3<<20, ptr(int64(90)) }
-	const line = "14%, 3 of 10 files copied, 300 B of 2.0 KiB"
+	const line = "14%, 3 of 10 files copied, 300 B of 2.05 kB"
 
 	p := &progress{w: &out, width: 80}
 	if got := step(p, 0, same); got != "\r"+line {
@@ -873,10 +873,10 @@ func TestProgress(t *testing.T) {
 	if got := step(p, time.Second, same); got != "" {
 		t.Errorf("no change: %q", got)
 	}
-	if got := step(p, time.Second, faster); got != "\r"+line+", 3.0 MiB/s, 1m30s left" {
+	if got := step(p, time.Second, faster); got != "\r"+line+", 3.15 MB/s, 1m30s left" {
 		t.Errorf("longer: %q", got)
 	}
-	if got := step(p, time.Second, same); got != "\r"+line+strings.Repeat(" ", len(", 3.0 MiB/s, 1m30s left")) {
+	if got := step(p, time.Second, same); got != "\r"+line+strings.Repeat(" ", len(", 3.15 MB/s, 1m30s left")) {
 		t.Errorf("shorter: %q", got)
 	}
 	if p.end(); out.String()[out.Len()-1:] != "\n" {
@@ -897,7 +897,7 @@ func TestProgress(t *testing.T) {
 	if got := step(p, time.Second, func(t *wire.Transfer) { t.State = wire.TransferPaused }); !strings.HasPrefix(got, "paused, ") {
 		t.Errorf("another state, no terminal: %q", got)
 	}
-	if got := step(p, plainInterval, faster); !strings.Contains(got, "MiB/s") {
+	if got := step(p, plainInterval, faster); !strings.Contains(got, "MB/s") {
 		t.Errorf("after a while, no terminal: %q", got)
 	}
 }
@@ -918,11 +918,6 @@ func TestDescribeTransfer(t *testing.T) {
 	erase.Erased = 12345
 	if got := describeTransfer(erase); got != "active, 1 of 3 entries deleted for good, 12345 files and folders gone so far" {
 		t.Errorf("an erase: %q", got)
-	}
-	for size, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KiB", 1536 << 20: "1.5 GiB", 1<<63 - 1: "8192.0 PiB"} {
-		if got := formatSize(size); got != want {
-			t.Errorf("%d: got %q, want %q", size, got, want)
-		}
 	}
 }
 

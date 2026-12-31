@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -382,13 +383,13 @@ func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string
 	size := "Nobody has counted how much that is."
 	switch {
 	case totals.Unsized == 0:
-		size = "The files have " + formatSize(totals.Bytes) + "."
+		size = "The files have " + units.Size(totals.Bytes) + "."
 	case totals.Unsized < totals.Things:
 		size = fmt.Sprintf("The files have %s; nobody has counted what is in %s, such as folders.",
-			formatSize(totals.Bytes), count(totals.Unsized, "more thing", "more things"))
+			units.Size(totals.Bytes), count(totals.Unsized, "more thing", "more things"))
 	}
 	if n := totals.Earlier.Count; n > 0 {
-		size += fmt.Sprintf(" With them go %s, %s.", countLarge(n, "earlier version", "earlier versions"), formatSize(totals.Earlier.Bytes))
+		size += fmt.Sprintf(" With them go %s, %s.", countLarge(n, "earlier version", "earlier versions"), units.Size(totals.Earlier.Bytes))
 	}
 	if deleted := totals.Things - totals.Replaced; deleted > 0 && totals.Replaced > 0 {
 		scope += fmt.Sprintf(": %s and %s", count(deleted, "that was deleted or moved", "that were deleted or moved"), oldVersions(totals.Replaced))

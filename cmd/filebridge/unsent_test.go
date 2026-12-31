@@ -98,7 +98,7 @@ func TestListOfUnsentFiles(t *testing.T) {
 			t.Errorf("%q: %+v", args, r)
 		}
 		contains(t, "list", r.out, "ID ", " STATE\n",
-			"w_open     2.0 KiB  "+at+"  c_1:docs/w_open     a program is writing it\n",
+			"w_open     2.05 kB  "+at+"  c_1:docs/w_open     a program is writing it\n",
 			"c_1:docs/w_waits    waits to be sent: the server refused the sign-in\n",
 			"c_1:docs/w_written  waits to be sent, and a program goes on writing\n",
 			"is being sent\n", "not sent: you may not\n", "incomplete\n", "cut off while a program was writing it\n",

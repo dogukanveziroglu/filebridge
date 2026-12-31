@@ -15,6 +15,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -33,7 +34,7 @@ var (
 	errIsAnother = wire.Errorf(wire.CodeChanged, "the file is another one by now than the one that was listed")
 	errTooLong   = wire.Errorf(wire.CodeRemoteError, "the file has more bytes than the server says")
 	errNothing   = wire.Errorf(wire.CodeRemoteTimeout, "the server has sent nothing for %d seconds", int(silentFor.Seconds()))
-	errNoMiddle  = wire.Errorf(wire.CodeRemoteError, "this server sends a file only from its start, and the place is more than %d MiB behind it", mostDropped>>20)
+	errNoMiddle  = wire.Errorf(wire.CodeRemoteError, "this server sends a file only from its start, and the place is more than %s behind it", units.Size(mostDropped))
 )
 
 func endedEarly(missing int64, err error) error {

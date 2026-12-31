@@ -21,6 +21,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/rcenv"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -413,7 +414,7 @@ func (r *importRun) read(ctx context.Context) (wire.NewImport, error) {
 			return request, err
 		}
 		if together += len(data); together > api.MaxImports {
-			return request, fmt.Errorf("the files have more than %s together; name fewer of them", formatSize(api.MaxImports))
+			return request, fmt.Errorf("the files have more than %s together; name fewer of them", units.Size(api.MaxImports))
 		}
 		if len(files) == 1 {
 			request.Data = new(base64.StdEncoding.EncodeToString([]byte(data)))
@@ -470,7 +471,7 @@ func (r *importRun) content(ctx context.Context, name, what string) (string, err
 	case err != nil:
 		return "", fmt.Errorf("cannot read %s: %w", what, err)
 	case len(data) > api.MaxImport:
-		return "", fmt.Errorf("%s has more than %s, so it is no such configuration: %s", what, formatSize(api.MaxImport), name)
+		return "", fmt.Errorf("%s has more than %s, so it is no such configuration: %s", what, units.Size(api.MaxImport), name)
 	case data == "":
 		return "", fmt.Errorf("%s is empty: %s", what, name)
 	}

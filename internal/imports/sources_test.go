@@ -166,7 +166,7 @@ func noteOf(e wire.ImportEntry, text string) string {
 func TestTooMuchTogether(t *testing.T) {
 	w := newWorld(t)
 	large := wire.ImportFile{Name: "a.duck", Data: base64.StdEncoding.EncodeToString([]byte(strings.Repeat(" ", maxFile)))}
-	if _, err := w.NewImport(t.Context(), wire.NewImport{Source: wire.ImportCyberduck, Files: slices.Repeat([]wire.ImportFile{large}, 5)}); wire.CodeOf(err) != wire.CodeFileInvalid || !strings.Contains(err.Error(), "4 MiB together") {
+	if _, err := w.NewImport(t.Context(), wire.NewImport{Source: wire.ImportCyberduck, Files: slices.Repeat([]wire.ImportFile{large}, 5)}); wire.CodeOf(err) != wire.CodeFileInvalid || !strings.Contains(err.Error(), "4.19 MB together") {
 		t.Errorf("got %v", err)
 	}
 }

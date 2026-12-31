@@ -315,7 +315,7 @@ func TestTrash(t *testing.T) {
 	r := f.run(t, "", "trash")
 	if want := "ID   WHAT      SINCE                SIZE     WAS           IS NOW\n" +
 		"e_3  deleted   " + when + "  -        c_1:docs/     c_1:bin/docs\n" +
-		"e_2  replaced  " + when + "  2.0 KiB  " + escape(ourNames.OnThisComputer(own)) + "  " + escape(ourNames.OnThisComputer(file.Place)) + " (on its way back)\n" +
+		"e_2  replaced  " + when + "  2.05 kB  " + escape(ourNames.OnThisComputer(own)) + "  " + escape(ourNames.OnThisComputer(file.Place)) + " (on its way back)\n" +
 		"e_1  deleted   " + when + "  -        c_1:b         c_1:bin/b\n"; r.code != exitOK || r.out != want {
 		t.Errorf("got %d\n%s\nwant\n%s", r.code, r.out, want)
 	}

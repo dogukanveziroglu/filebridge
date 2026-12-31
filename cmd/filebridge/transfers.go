@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -154,7 +155,7 @@ func (a *app) listTransfers(ctx context.Context) error {
 		}
 		// "finished" alone would look like a success.
 		state := strings.Join(append([]string{string(t.State)}, otherNumbers(t)...), ", ")
-		what, size := cmp.Or(string(t.Operation), string(wire.OperationCopy)), formatSize(t.Bytes.Total)
+		what, size := cmp.Or(string(t.Operation), string(wire.OperationCopy)), units.Size(t.Bytes.Total)
 		if !copiesFiles(t) {
 			size = "-"
 		}
