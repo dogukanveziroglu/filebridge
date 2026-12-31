@@ -65,7 +65,7 @@ func TestReplaceInThePlacesOfTheEngine(t *testing.T) {
 	for source, want := range map[string]string{filepath.Join(d.folder, "docs", "b.txt"): "replace", d.keyFile: "ask"} {
 		d.calls()
 		u := queue.Upload{Source: at(source), Target: at(filepath.Join(d.folder, "docs", "a.txt")), Renames: true}
-		_, err := d.files.Replace(t.Context(), u, queue.Receipt{}, queue.Old{Place: filepath.Join(d.folder, "docs", place)[1:]})
+		_, err := d.files.Replace(t.Context(), u, queue.Receipt{}, queue.Old{Place: inBuiltIn(filepath.Join(d.folder, "docs", place))})
 		if calls := d.calls(); !slices.Equal(calls, []string{want}) || (err != nil) != (want == "ask") {
 			t.Errorf("a rename of %s over another file: the calls were %q, %v", source, calls, err)
 		}

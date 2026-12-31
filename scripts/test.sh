@@ -238,7 +238,9 @@ rcl_files() { # NUMBER OF
 		done
 	elif windows; then
 		need rcl-files TestErase/local TestEraseALink/local TestEraseTellsOfLinks/local TestEraseEndsWhatItHasNotBegunWith/local \
-			TestEraseOnlyWhatWasPutThere/local TestEraseInAnotherFolder/local TestEraseReadOnlyFolders/local TestEraseSettles TestEraseBesideWhatIsAboutToGo
+			TestEraseOnlyWhatWasPutThere/local TestEraseInAnotherFolder/local TestEraseReadOnlyFolders/local TestEraseSettles TestEraseBesideWhatIsAboutToGo \
+			TestShortNamesWhereSomethingHasGone TestFilesWithNamesOfDevices TestMoveAFolderWithAnOpenFile TestVerdictAboutADiskOfWindows \
+			TestOwnShortNameAsANewOne
 	fi
 }
 
@@ -313,7 +315,8 @@ others() {
 			TestShortNamesOnDrives TestThroughLensesOnDrives TestSourceOnADriveInAnError TestPartsOnTwoDrives TestUnionOnTwoDrives TestAliasOfDrives \
 			TestOwnFilesThroughLensesOnDrives TestEncryptedFolderOnADriveIsKnown TestBuiltBehindALinkToAnotherDrive TestRestOfDrivesThroughLenses \
 			TestPlaceOfAFileThatWaits TestNamesOfWindowsInEncryptedFolders TestEncryptedFolderBehindAShortName \
-			TestEncryptedFolderOnADriveThatStandsForAFolder TestAnswersOfDrives TestFileThatOthersCanUseOnWindows \
+			TestEncryptedFolderOnADriveThatStandsForAFolder TestAnswersOfDrives TestFileThatOthersCanUseOnWindows TestFoldersThatOthersCanUseOnWindows \
+			TestHomeFolderBehindALinkWithoutADrive TestJunctionWithASlash TestConnectionWithTheNameOfADrive \
 			TestEraseWhereSomethingOfAnotherKindIs TestEraseLeavesWhatIsOfOthers TestEraseLooksBehindNoLink \
 			TestVaultOfWindows TestDamagedDataProtection
 		return

@@ -1046,11 +1046,35 @@ func TestShortNamesAtTheTarget(t *testing.T) {
 				}
 				b.wantTree(there, all)
 				for _, it := range slices.Concat(b.items(tr.ID, wire.ItemSkipped), b.items(tr.ID, wire.ItemFailed)) {
-					if onConflict != wire.Skip && !strings.Contains(it.Error.Message, "is only the short name of") {
+					if onConflict != wire.Skip && !strings.Contains(it.Error.Message, "is the short name that Windows") {
 						t.Errorf("%s: %s", it.Source.Path, it.Error.Message)
 					}
 				}
 			})
+		})
+	}
+}
+
+// A rename to such a name says what has it, because no list shows that.
+func TestRenameToAShortName(t *testing.T) {
+	for onConflict, want := range map[string]wire.ItemState{"": wire.ItemFailed, wire.Skip: wire.ItemSkipped} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			target := b.files.servers[there]
+			target.names.IgnoreCase, target.names.ShortNames = true, true
+			target.put("long name.txt", "mine")
+			target.put("a.txt", "ours")
+			target.put("b.txt", "ours")
+			target.short = map[string]string{"LONGNA~1.TXT": "long name.txt"}
+			it := one(t, b.items(b.finish(b.renameTo("a.txt", "LONGNA~1.TXT", onConflict).ID).ID, ""))
+			if it.State != want || it.Error.Code != wire.CodeExists || !strings.Contains(it.Error.Message, `"LONGNA~1.TXT" is the short name that Windows has given to "long name.txt"`) {
+				t.Errorf("%q: %s, %+v", onConflict, it.State, it.Error)
+			}
+			it = one(t, b.items(b.finish(b.renameTo("a.txt", "b.txt", onConflict).ID).ID, ""))
+			if it.State != want || !strings.Contains(it.Error.Message, "exists already") {
+				t.Errorf("%q: %s, %+v", onConflict, it.State, it.Error)
+			}
+			b.wantTree(there, map[string]string{"long name.txt": "mine", "a.txt": "ours", "b.txt": "ours"})
 		})
 	}
 }

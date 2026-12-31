@@ -87,10 +87,10 @@ func (f partlyFrozen) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readerAt(func(p []byte, offset int64) (int, error) {
+	return readerAt{file, func(p []byte, offset int64) (int, error) {
 		f.waitFor(r.Filepath)
 		return file.ReadAt(p, offset)
-	}), nil
+	}}, nil
 }
 
 func (f partlyFrozen) Filewrite(r *sftp.Request) (io.WriterAt, error) {
@@ -99,10 +99,10 @@ func (f partlyFrozen) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 	if err != nil {
 		return nil, err
 	}
-	return writerAt(func(p []byte, offset int64) (int, error) {
+	return writerAt{file, func(p []byte, offset int64) (int, error) {
 		f.waitFor(r.Filepath)
 		return file.WriteAt(p, offset)
-	}), nil
+	}}, nil
 }
 
 func (f partlyFrozen) Filecmd(r *sftp.Request) error {

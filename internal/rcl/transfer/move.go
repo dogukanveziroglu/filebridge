@@ -868,6 +868,9 @@ func (r *renaming) onDisk(ctx context.Context) (verdict, error) {
 		if err := mayBeNew(r.b, r.to); err != nil {
 			return refused, err
 		}
+		if err := r.b.CheckShort(r.to); err != nil { // Windows refuses that of another thing, but takes the one of this thing, which then keeps its name
+			return taken, err
+		}
 	}
 	if v, err := r.checkDisk(ctx); err != nil {
 		return v, err

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -1523,6 +1524,12 @@ func (s *Service) nameInUse(r *run, t transfer, it *item, u *upload, taken []str
 		wanted = t.nameOf(it.source)
 		if t.onConflict != wire.KeepBoth {
 			err := wire.Errorf(wire.CodeExists, "%q exists already", shown(u.Target))
+			if rules, rulesErr := s.rules(s.ctx, r, u.Target); rulesErr == nil && rules.ShortNames {
+				_, lookErr := s.lookAt(s.ctx, r, u.Target)
+				if short, ok := errors.AsType[names.ShortName](lookErr); ok { // no list shows it, so the user would look for it in vain
+					err = wire.Errorf(wire.CodeExists, "%w", short)
+				}
+			}
 			if t.onConflict == wire.Skip {
 				return leftOut{err}
 			}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -241,7 +242,7 @@ func (v *server) refuseShort(path string) error {
 	if v.short[path] == "" {
 		return nil
 	}
-	return wire.Errorf(wire.CodeBadRequest, "%q is only the short name of %q", path, v.short[path])
+	return wire.Errorf(wire.CodeBadRequest, "%w", names.ShortName{Name: path, Long: v.short[path]})
 }
 
 func keys[V any](m map[string]V) func(func(string) bool) {
