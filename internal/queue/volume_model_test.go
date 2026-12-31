@@ -79,6 +79,7 @@ func (m *modelMoments) logs(t *testing.T) {
 }
 
 type volumeModel struct {
+	pauses *pauser
 	*programs
 	random *rand.Rand // for the steps
 	seed   uint64
@@ -242,6 +243,9 @@ func newVolumeModel(t *testing.T, seed uint64, met *modelMoments, through string
 		m.troubles()
 	}
 	m.prepare = m.recovers
+	if seed%4 == 3 {
+		m.pauses = newPauser(m.bench, seed)
+	}
 	m.begins()
 	t.Cleanup(func() {
 		m.common.Close()
@@ -650,6 +654,10 @@ func (m *volumeModel) run() {
 		if m.checks(); m.t.Failed() {
 			return
 		}
+		if m.pauses.step(m.bench) {
+			m.met.meets("a pause for everything")
+			m.say("everything is paused: %v", m.Paused().Paused)
+		}
 		m.waits()
 		if m.hears(false); m.t.Failed() {
 			return
@@ -701,6 +709,7 @@ func (m *volumeModel) ends() {
 	}
 	m.say("all files are closed")
 	m.spoolDisk.begins(true)
+	m.pauses.end(m.bench)
 	m.files.set(func() {
 		if m.files.servers[there].down != nil { // the core remembers the error of a folder for a moment
 			m.trouble = time.Now()

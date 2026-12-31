@@ -49,6 +49,7 @@ func (f *fakeCore) Volumes() api.Volumes { return fakeVolumes{} }
 type fakeChanges struct{ api.Changes }
 
 func (fakeChanges) Subscribe(func(wire.Change), func(string)) {}
+func (fakeChanges) SubscribeRoom(func(wire.UnsentRoom))       {}
 
 func (fakeChanges) List(context.Context) ([]wire.Change, error) { return nil, nil }
 
@@ -65,6 +66,7 @@ func (f *fakeCore) Walks() api.Walks { return nil }
 
 func (f *fakeCore) Drops() api.Drops       { return nil }
 func (f *fakeCore) Speeds() api.Speeds     { return &speed.Service{} }
+func (f *fakeCore) Pauses() api.Pauses     { return noPause{} }
 func (f *fakeCore) Contacts() api.Contacts { return newContacts() }
 func (f *fakeCore) LastShown() api.Shown   { return &lastShown{} }
 func (f *fakeCore) Contents() api.Contents { return nil }
@@ -827,3 +829,11 @@ func TestLockRightAfterAnEngineWasKilled(t *testing.T) {
 		t.Errorf("next to one that lives: %v after %v", err, time.Since(start))
 	}
 }
+
+// noPause is what the fake core says about the pause for everything.
+type noPause struct{}
+
+func (noPause) Paused() wire.Pause                                          { return wire.Pause{} }
+func (noPause) PauseAll(context.Context, wire.NewPause) (wire.Pause, error) { return wire.Pause{}, nil }
+func (noPause) ResumeAll(context.Context) (wire.Pause, error)               { return wire.Pause{}, nil }
+func (noPause) SubscribePause(func(wire.Pause))                             {}

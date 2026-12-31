@@ -47,7 +47,11 @@ func runSendModel(t *testing.T, programs func(t *testing.T) *programs) {
 	for seed := range uint64(runs) {
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newSendModel(t, programs(t), seed).run() })
+			synctest.Test(t, func(t *testing.T) {
+				m := newSendModel(t, programs(t), seed)
+				defer m.pausesAtRandom(uint64(seed))()
+				m.run()
+			})
 		})
 	}
 }

@@ -861,6 +861,54 @@ func TestServiceWaits(t *testing.T) {
 		}
 		p.end()
 	})
+	serviceTest(t, "a pause for everything", func(t *testing.T, p *servicePlay) {
+		p.exec("UPDATE runs SET started_by = ?", wire.ByScript)
+		isPaused := true
+		p.log.reach = func(ctx context.Context, waits func(*wire.ErrorPayload), _ func(ctx context.Context) error) error {
+			for ctx.Err() == nil {
+				p.log.mu.Lock()
+				reason := shut
+				if isPaused {
+					reason = &wire.ErrorPayload{Code: wire.CodePaused, Message: "everything is paused", Retryable: true}
+				}
+				p.log.mu.Unlock()
+				waits(reason)
+				select {
+				case <-ctx.Done():
+				case <-time.After(time.Minute):
+				}
+			}
+			return ctx.Err()
+		}
+		p.log.set("look", func(ctx context.Context, run int64) error { return p.reach(ctx, run, at, nil) })
+		p.begin()
+		for range 5 { // it is said once for everything, and no run ends because of it
+			time.Sleep(unseenWaits)
+			p.end()
+			p.next()
+		}
+		synctest.Wait()
+		if r := p.one(p.run.id); r.State != wire.RunLooking || r.Reason == nil || r.Reason.Code != wire.CodePaused {
+			t.Errorf("after five days: %+v, %+v", r, r.Reason)
+		}
+		if j, err := p.Job(t.Context(), p.job.id); err != nil || j.Needs != "" {
+			t.Errorf("after five days, the job needs %q, %v", j.Needs, err)
+		}
+		p.log.mu.Lock()
+		isPaused = false
+		p.log.mu.Unlock()
+		time.Sleep(unseenWaits - time.Hour)
+		synctest.Wait()
+		if r := p.one(p.run.id); r.State != wire.RunLooking || r.Reason == nil || r.Reason.Code != shut.Code {
+			t.Errorf("the server is away for less than a day after the pause, and the run is %+v", r)
+		}
+		time.Sleep(2 * time.Hour)
+		synctest.Wait()
+		if r := p.one(p.run.id); r.Result != wire.ResultStopped {
+			t.Errorf("the server is away for a day after the pause, and the run is %+v", r)
+		}
+		p.end()
+	})
 	for _, by := range []wire.RunBy{wire.ByPerson, wire.ByScript} {
 		serviceTest(t, "a day, "+string(by), func(t *testing.T, p *servicePlay) {
 			p.exec("UPDATE runs SET started_by = ?", by)

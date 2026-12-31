@@ -460,7 +460,7 @@ func (w *worker) part(ctx context.Context, one some, last int64) (keys []int64, 
 		if _, _, err := w.looks(ctx); err != nil { // what has ended meanwhile
 			return nil, last, err
 		}
-		w.says(w.payloadOf(err))
+		w.says(w.orAll(w.payloadOf(err)))
 		if err := w.rests(ctx, pause); err != nil {
 			return nil, last, err
 		}

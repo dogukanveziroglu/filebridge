@@ -738,6 +738,7 @@ func (s *Service) Reach(ctx context.Context, at wire.Location, waits func(*wire.
 	for {
 		r := s.visitTo(at)
 		r.kind, r.item, r.silent = reaching, math.MinInt64, isSilent // no other step is about this item
+		r.passes = ctx.Value(askedKey{}) != nil
 		if err := s.waitToReach(ctx, r, notBefore, tell); err != nil {
 			return err
 		}
@@ -755,6 +756,8 @@ func (s *Service) Reach(ctx context.Context, at wire.Location, waits func(*wire.
 			return ctx.Err()
 		case err != nil && s.ctx.Err() != nil:
 			return errClosed
+		case errors.Is(err, errInterrupted): // everything was paused, and that has nothing to do with the server
+			isSilent, notBefore = false, time.Time{}
 		case errors.As(err, new(held)):
 			isSilent, notBefore = waitsFor(err), time.Time{}
 			if isOutage(err) && !s.isHeldUp(r) { // see postpone
@@ -825,6 +828,11 @@ func (s *Service) reach(ctx context.Context, r *run, at wire.Location, goesOn fu
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(s.ctx, cancel)()
+	s.mu.Lock()
+	if r.cancel = cancel; s.allWaits(r) != nil { // since the step has begun
+		cancel()
+	}
+	s.mu.Unlock()
 	// The call hears of this also if it wants news of its own, see WithNews. Without that, one that takes an hour would keep the gate all that time.
 	said, isFirst := NewsOf(ctx), true
 	ctx = context.WithValue(ctx, newsKey{}, func(soFar int64) {
@@ -858,6 +866,11 @@ func (s *Service) reach(ctx context.Context, r *run, at wire.Location, goesOn fu
 func waitsFor(err error) bool { return waits(wire.CodeOf(err)) }
 
 type newsKey struct{}
+
+type askedKey struct{}
+
+// Asked returns a context for a call of Reach for whose answer somebody waits at a screen. It goes on while everything is paused.
+func Asked(ctx context.Context) context.Context { return context.WithValue(ctx, askedKey{}, true) }
 
 // WithNews returns a context for a call that can take long. List calls said whenever more names have come, with how many there are so far, and as
 // long as they come, it has no time limit. SHA256 calls it with the bytes that it has read. If the context has such a function already, that hears it

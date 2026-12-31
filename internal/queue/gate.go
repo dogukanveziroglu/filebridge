@@ -535,6 +535,9 @@ func (s *Service) shuts(r *run, connection string, err error, began uint64) bool
 
 // closed returns a gate that keeps a step from starting, or nil. One with a reason comes first.
 func (s *Service) closed(r *run, now time.Time) (found *gate) {
+	if g := s.allWaits(r); g != nil {
+		return g
+	}
 	for _, name := range r.gates() {
 		switch g := s.gates[name]; {
 		case g == nil:

@@ -157,7 +157,7 @@ func (s *Service) asks(ctx context.Context, at wire.Location, call func(ctx cont
 	defer end()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	err := s.Queue.Reach(ctx, at, func(reason *wire.ErrorPayload) {
+	err := s.Queue.Reach(queue.Asked(ctx), at, func(reason *wire.ErrorPayload) {
 		if reason != nil {
 			cancel(reason.AsError())
 		}

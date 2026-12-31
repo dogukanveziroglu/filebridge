@@ -53,6 +53,7 @@ const (
 	CodeNotSupported       Code = "not_supported"     // this service or connection can never do it
 	CodeNoRoom             Code = "no_room"           // on a disk of this computer
 	CodeNeedsAnswer        Code = "needs_answer"      // a brake of a run, see StartRun
+	CodePaused             Code = "paused"            // everything is, see Pause; it goes on by itself after that
 )
 
 // Status returns the HTTP status that belongs to the code.
@@ -77,7 +78,7 @@ func (c Code) Status() int {
 		return http.StatusLocked
 	case CodeRemoteAuthFailed, CodeRemoteDenied, CodeRemoteError:
 		return http.StatusBadGateway
-	case CodeRemoteUnreachable, CodeEngineStopping, CodeMountUnavailable:
+	case CodeRemoteUnreachable, CodeEngineStopping, CodeMountUnavailable, CodePaused:
 		return http.StatusServiceUnavailable
 	case CodeRemoteTimeout:
 		return http.StatusGatewayTimeout
@@ -92,7 +93,7 @@ func (c Code) Status() int {
 // by the user.
 func (c Code) Retryable() bool {
 	switch c {
-	case CodeRemoteUnreachable, CodeRemoteTimeout, CodeEngineStopping:
+	case CodeRemoteUnreachable, CodeRemoteTimeout, CodeEngineStopping, CodePaused:
 		return true
 	default:
 		return false

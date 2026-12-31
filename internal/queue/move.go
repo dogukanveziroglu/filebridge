@@ -1093,7 +1093,7 @@ func (s *Service) settleChanged(r *run, t transfer, it item, u upload) {
 
 // saysNothing is true for errors after which nobody knows anything about a thing, not even a guess.
 func saysNothing(err error) bool {
-	return unsettled(err) || isOutage(err) || errors.As(err, new(held))
+	return unsettled(err) || isOutage(err) || errors.As(err, new(held)) || errors.Is(err, errAfterPause)
 }
 
 // canAnswerLater is true for errors of a question after which the same one can still get an answer. A server that refuses it has said enough.

@@ -58,7 +58,11 @@ func runOriginalsModel(t *testing.T, bench func(t *testing.T) *bench) {
 		seed += first
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newOriginalsModel(t, bench(t), seed).run() })
+			synctest.Test(t, func(t *testing.T) {
+				m := newOriginalsModel(t, bench(t), seed)
+				defer m.pausesAtRandom(uint64(seed))()
+				m.run()
+			})
 		})
 	}
 }

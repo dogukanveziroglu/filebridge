@@ -486,6 +486,183 @@ func TestJoinPauseFreesAllPlaces(t *testing.T) {
 	}
 }
 
+// A run of a script begins while everything is paused, and another pause comes in the middle of its work, with a new engine in it. It comes later and does
+// all of it, and nothing of it counts as failed.
+func TestJoinPauseForAll(t *testing.T) {
+	w := newWorld(t)
+	for i := range 200 {
+		w.write("a", fmt.Sprintf("%03d", i), strings.Repeat("x", 400_000))
+	}
+	pause := func() {
+		t.Helper()
+		if is, err := w.queue.PauseAll(t.Context(), wire.NewPause{}); err != nil || !is.Paused {
+			t.Fatalf("%+v, %v", is, err)
+		}
+	}
+	goOn := func() {
+		t.Helper()
+		if _, err := w.queue.ResumeAll(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waits := func(r wire.Run) bool { return r.Reason != nil && r.Reason.Code == wire.CodePaused }
+	pause()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if is, err := w.jobs.Check(ctx, wire.NewJob{Name: "Another one", Mode: wire.ModeCopy, A: w.side("a"), B: w.side("b")}); err != nil || !is.B.Writes {
+		t.Errorf("somebody looks at the dialog of a job in the pause: %+v, %v", is, err)
+	}
+	r, err := w.jobs.Compare(t.Context(), w.add(wire.ModeCopy).ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.until(r.ID, "waiting for the end of the pause", waits)
+	time.Sleep(300 * time.Millisecond)
+	if b, _ := w.tree("b"); len(b) > 0 {
+		t.Errorf("%d files were copied in the pause", len(b))
+	}
+	goOn()
+	w.until(r.ID, "at work", func(r wire.Run) bool { return r.Steps.Done > 0 })
+	pause()
+	w.until(r.ID, "waiting in its work", waits)
+	time.Sleep(200 * time.Millisecond)
+	before, _ := w.tree("b")
+	w.end()
+	w.begin()
+	time.Sleep(300 * time.Millisecond)
+	if b, _ := w.tree("b"); len(b) > len(before) {
+		t.Errorf("%d files were there at the pause, and %d after a new start", len(before), len(b))
+	}
+	goOn()
+	done := w.until(r.ID, "at its end", hasEnded)
+	if b, _ := w.tree("b"); done.Result != wire.ResultDone || done.Steps.Done != 200 || done.Steps.Failed != 0 || len(b) != 200 {
+		t.Errorf("after the pause: %+v, and %d files", done, len(b))
+	}
+}
+
+// A run that waits for another one in the same folder, or for a transfer there, waits for the end of the pause as well, because that one does. If it only said
+// that something is in its way, a command would stand still with it, and after a day it would be stopped and need somebody.
+func TestJoinPauseBehindAnother(t *testing.T) {
+	w := newWorld(t)
+	w.write("a", "one/x")
+	w.write("a", "two/x")
+	into := func(name string) wire.Location {
+		at := w.side("b")
+		at.Path += "/" + name
+		return at
+	}
+	isSo := func(id, what string, code wire.Code) {
+		t.Helper()
+		w.until(id, what, func(r wire.Run) bool { return r.Reason != nil && r.Reason.Code == code && r.WaitsSince != nil })
+	}
+	pauses := func(is bool) {
+		t.Helper()
+		_, err := w.queue.ResumeAll(t.Context())
+		if is {
+			_, err = w.queue.PauseAll(t.Context(), wire.NewPause{})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := w.jobs.Compare(t.Context(), w.add(wire.ModeCopy).ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.until(first.ID, "at its end", hasEnded)
+	w.write("a", "one/y")
+
+	other, err := w.jobs.Add(t.Context(), wire.NewJob{Name: "Another one", A: w.side("a"), B: into("one"), Mode: wire.ModeCopy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pauses(true)
+	if first, err = w.jobs.Compare(t.Context(), first.Job, true); err != nil {
+		t.Fatal(err)
+	}
+	isSo(first.ID, "waiting for the end of the pause", wire.CodePaused)
+	second, err := w.jobs.Compare(t.Context(), other.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isSo(second.ID, "waiting for it too", wire.CodePaused)
+	pauses(false)
+	w.until(first.ID, "at its end", hasEnded)
+	w.until(second.ID, "at its end", hasEnded)
+}
+
+// The same for a run that waits for a transfer of somebody in the middle of its work.
+func TestJoinPauseBehindATransfer(t *testing.T) {
+	w := newWorld(t)
+	w.write("a", "one/x")
+	w.write("b", "one/old")
+	r := w.look(w.add(wire.ModeCopy).ID)
+	pauses := func() {
+		t.Helper()
+		if _, err := w.queue.PauseAll(t.Context(), wire.NewPause{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goesOn := func() {
+		t.Helper()
+		if _, err := w.queue.ResumeAll(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitsWith := func(code wire.Code) {
+		t.Helper()
+		w.until(r.ID, "waiting with "+string(code), func(r wire.Run) bool { return r.Reason != nil && r.Reason.Code == code })
+	}
+	folder := w.side("b")
+	folder.Path += "/one"
+	pauses() // so that the transfer has done nothing yet
+	inTheWay, err := w.queue.Create(t.Context(), wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(folder)})
+	if err == nil {
+		_, err = w.queue.Pause(t.Context(), inTheWay.ID)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	goesOn()
+	if _, err := w.jobs.Start(t.Context(), r.ID, wire.StartRun{Seen: r.Seen}); err != nil {
+		t.Fatal(err)
+	}
+	waitsWith(wire.CodeInUse)
+	pauses()
+	waitsWith(wire.CodePaused)
+	goesOn()
+	waitsWith(wire.CodeInUse)
+	if _, err := w.queue.Cancel(t.Context(), inTheWay.ID); err != nil {
+		t.Fatal(err)
+	}
+	w.until(r.ID, "at its end", hasEnded)
+}
+
+// A run can be cancelled while everything is paused, and that does not wait for the end of the pause.
+func TestJoinCancelInAPause(t *testing.T) {
+	w := newWorld(t)
+	for i := range 200 {
+		w.write("a", fmt.Sprintf("%03d", i), strings.Repeat("x", 400_000))
+	}
+	r, err := w.jobs.Compare(t.Context(), w.add(wire.ModeCopy).ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.until(r.ID, "at work", func(r wire.Run) bool { return r.Steps.Done > 0 })
+	if _, err := w.queue.PauseAll(t.Context(), wire.NewPause{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.jobs.Cancel(t.Context(), r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if done := w.until(r.ID, "at its end", hasEnded); done.Result != wire.ResultCancelled {
+		t.Errorf("got %+v", done)
+	}
+	if b, _ := w.tree("b"); slices.ContainsFunc(slices.Collect(maps.Keys(b)), func(path string) bool { return strings.Contains(path, ".partial") }) {
+		t.Errorf("the rest of a copy stays: %q", slices.Collect(maps.Keys(b)))
+	}
+}
+
 // 6. Does a choice change exactly what it says, also around it? A choice for one file deep in a folder that would go settles all folders above it, and whoever
 // has seen the plan before can not begin it any more.
 func TestJoinChoiceInAFolderThatGoes(t *testing.T) {

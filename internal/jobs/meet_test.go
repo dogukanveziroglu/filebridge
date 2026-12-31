@@ -348,6 +348,8 @@ func meetIsTrash(path string) bool {
 }
 
 type meetWorld struct {
+	pauses *rand.Rand // for the pauses for everything, or nil
+	paused int        // how often everything was paused so far
 	*testing.T
 	seed    uint64
 	random  *rand.Rand
@@ -451,6 +453,9 @@ func makeMeetWorld(t *testing.T, runtime *meetServers, seed uint64, met *sync.Ma
 			t.Logf("world %d, %s, case unknown %v, a %v %v, b %v %v:\n%s", seed, w.mode, w.caseUnknown, w.sides[0].provesNot, w.sides[0].hasStamps, w.sides[1].provesNot, w.sides[1].hasStamps, strings.Join(w.history, "\n"))
 		}
 	})
+	if seed%3 == 1 { // with a luck of its own, so that all else in these worlds stays as it was
+		w.pauses = rand.New(rand.NewPCG(seed, 77))
+	}
 	w.opens()
 	t.Cleanup(func() { w.closes() })
 	return w
@@ -977,6 +982,7 @@ func (w *meetWorld) until(id string, is func(r wire.Run) bool) (r wire.Run) {
 	w.Helper()
 	for end := time.Now().Add(3 * time.Minute); ; time.Sleep(3 * time.Millisecond) {
 		w.survives()
+		w.pausesAll()
 		err := w.asks(func(s *Service) (err error) { r, err = s.Run(w.Context(), id); return err })
 		w.hears(r.Reason)
 		switch {
@@ -990,6 +996,25 @@ func (w *meetWorld) until(id string, is func(r wire.Run) bool) (r wire.Run) {
 			w.shows(w.plan(id))
 			w.Fatalf("the run is %+v, %+v", r, r.Reason)
 		}
+	}
+}
+
+// pausesAll pauses everything now and then for a moment, and lets it go on.
+func (w *meetWorld) pausesAll() {
+	if w.pauses == nil || w.pauses.IntN(12) > 0 {
+		return
+	}
+	var err error
+	if is := w.queue.Paused(); is.Paused {
+		_, err = w.queue.ResumeAll(w.Context())
+	} else if w.paused >= 10 { // a copy over WebDAV begins anew after each one, so with one after the other it would never end
+		return
+	} else if _, err = w.queue.PauseAll(w.Context(), wire.NewPause{}); err == nil {
+		w.paused++
+		w.meets("a pause for everything")
+	}
+	if err != nil && !w.crash.isDead.Load() {
+		w.Errorf("the pause for everything: %v", err)
 	}
 }
 

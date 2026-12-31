@@ -209,7 +209,7 @@ var asksSomebody = []wire.Code{wire.CodeRemoteAuthFailed, wire.CodeWrongPassword
 func (s *Service) needs(j wire.Job, result wire.RunResult, isEmpty bool) string {
 	const day = 24 * time.Hour
 	now := s.Now()
-	if r := j.LastRun; r != nil && r.State != wire.RunEnded && r.WaitsSince != nil {
+	if r := j.LastRun; r != nil && r.State != wire.RunEnded && r.WaitsSince != nil && !isPaused(r.Reason) {
 		if r.Reason != nil && slices.Contains(asksSomebody, r.Reason.Code) || now.Sub(*r.WaitsSince) > day {
 			return needsWaits
 		}

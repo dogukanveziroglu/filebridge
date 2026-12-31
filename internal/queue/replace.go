@@ -634,7 +634,7 @@ func (s *Service) waitsFor(r *run, one replacement, copied restOfCopy) string {
 // meanwhile, because neither the list of the trash nor a warning does. More statements belong to the same change.
 func (s *Service) holdOn(r *run, u upload, what string, err error, more ...statement) {
 	code := wire.CodeOf(err)
-	if !isOutage(err) {
+	if !isOutage(err) && code != wire.CodePaused {
 		code = wire.CodeRemoteError // it is tried again, also if this alone would be no reason for that
 	}
 	reason := s.payload(wire.Errorf(code, "%s: %s", what, message(err)))

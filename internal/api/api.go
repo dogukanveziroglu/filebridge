@@ -136,6 +136,16 @@ type Speeds interface {
 	Subscribe(changed func(wire.Speed))
 }
 
+// Pauses is the pause for everything. The errors are wire.Errors.
+type Pauses interface {
+	Paused() wire.Pause
+	PauseAll(ctx context.Context, n wire.NewPause) (wire.Pause, error)
+	// ResumeAll ends it, and is no error if there is none.
+	ResumeAll(ctx context.Context) (wire.Pause, error)
+	// SubscribePause calls changed after each change, also when it has ended by itself. It must not wait for anything.
+	SubscribePause(changed func(wire.Pause))
+}
+
 // Contacts knows which servers answer.
 type Contacts interface {
 	// Subscribe calls changed when one begins or stops to do so, and now and then while it goes on. It must not wait for anything.
@@ -161,6 +171,7 @@ type Config struct {
 	Contents    Contents
 	AtSignIn    AtSignIn
 	Speeds      Speeds
+	Pauses      Pauses
 	Contacts    Contacts
 	Shown       Shown
 	Jobs        Jobs
@@ -214,6 +225,8 @@ func New(cfg Config) http.Handler {
 			s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id})
 		})
 	cfg.Speeds.Subscribe(func(is wire.Speed) { s.events.add(wire.EventSpeed, wire.EventSpeed, is) })
+	cfg.Pauses.SubscribePause(func(is wire.Pause) { s.events.add(wire.EventPause, wire.EventPause, is) })
+	cfg.Changes.SubscribeRoom(func(is wire.UnsentRoom) { s.events.add(wire.EventRoom, wire.EventRoom, is) })
 	cfg.Contacts.Subscribe(func(c wire.Contact) {
 		c.Failure = s.reason(c.Failure)
 		s.events.add("contact "+c.Connection, wire.EventContact, c)
@@ -233,7 +246,7 @@ func New(cfg Config) http.Handler {
 
 func (s *server) allRoutes() []route {
 	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.signInRoutes(), s.walkRoutes(), s.dropRoutes(), s.contentRoutes(),
-		s.atSignInRoutes(), s.speedRoutes(), s.shownRoutes(), s.jobRoutes())
+		s.atSignInRoutes(), s.speedRoutes(), s.pauseRoutes(), s.shownRoutes(), s.jobRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

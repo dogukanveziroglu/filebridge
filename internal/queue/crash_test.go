@@ -158,6 +158,27 @@ func TestModelWithHalves(t *testing.T) {
 	}
 }
 
+// TestModelWithPauses is TestModel with pauses for everything at any moment, some of which end by themselves, and some in the next engine. While one
+// lasts, nothing is sent and no content is read.
+func TestModelWithPauses(t *testing.T) {
+	t.Parallel()
+	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "16"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for seed := range uint64(runs) {
+		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				m := newModel(t, seed)
+				m.halves, m.pauses = seed%2 == 0, newPauser(m.bench, seed)
+				m.pauses.restart = func() { m.close(); m.open() }
+				m.run()
+			})
+		})
+	}
+}
+
 type model struct {
 	*bench
 	random    *rand.Rand
@@ -175,6 +196,7 @@ type model struct {
 	silent    bool // whether nobody can tell where the disk of c_1 is mounted, or another one takes its place
 	locked    bool // whether the store of the connections is
 	halves    bool // whether a copy that was broken off goes on, see half.go
+	pauses    *pauser
 }
 
 func newModel(t *testing.T, seed uint64) *model {
@@ -227,6 +249,7 @@ func (m *model) run() {
 
 	for range 40 {
 		m.step()
+		m.pauses.step(m.bench)
 		time.Sleep(time.Duration(m.random.IntN(4000)) * time.Millisecond)
 		select {
 		case <-m.crashed:
@@ -249,6 +272,7 @@ func (m *model) run() {
 	default:
 	}
 	m.fill(false)
+	m.pauses.end(m.bench)
 	m.reopen()
 	for _, id := range m.ids {
 		for tries := 0; m.get(id).State != wire.TransferCancelled; tries++ {

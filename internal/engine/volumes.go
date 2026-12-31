@@ -48,6 +48,7 @@ func (c *realCore) openVolumes(logger *slog.Logger, mounts string, unsent spool.
 		MayUse:  c.files.own.mayShow,
 		Shows:   c.shows,
 		Locked:  c.locked,
+		Paused:  c.queue.WhyAllWaits,
 		Writing: &volume.Writing{Spool: unsent, Steps: steps{c.queue.Steps(), c}, MayWrite: c.files.MayWrite, KnowsModes: c.files.KnowsModes, IsKept: isKept},
 	})
 }

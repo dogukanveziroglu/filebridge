@@ -40,6 +40,8 @@ type Config struct {
 	Shows func(at wire.Location) (onDisk []string, err error)
 	// Locked returns why nobody can use a connection, or nil. It asks nobody for the key of the store.
 	Locked func() error
+	// Paused returns the reason while everything is paused, or nil. Gates.Watch tells a change of it too. It can be nil.
+	Paused func() *wire.ErrorPayload
 	// Writing is nil as long as every volume is read-only.
 	Writing *Writing
 
@@ -133,7 +135,7 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 	cfg.placeLimit, cfg.firstAnswer, cfg.closedFor = cmp.Or(cfg.placeLimit, placeLimit), cmp.Or(cfg.firstAnswer, firstAnswer), cmp.Or(cfg.closedFor, closedFor)
 	s := &Service{cfg: cfg, fronts: fronts{path: cfg.Mounts}, placing: make(chan struct{}, 1), volumes: map[string]*volume{}, tops: map[wire.Location]int{}}
 	s.common = NewCommon(topped{cfg.Files, s}, cfg.Gates)
-	s.unsent = &Unsent{service: s}
+	s.unsent = &Unsent{service: s, fills: make(chan struct{}, 1)}
 	if cfg.Writing != nil {
 		with := *cfg.Writing
 		with.DB, with.Listed = cfg.DB, cfg.Listed

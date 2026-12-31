@@ -18,7 +18,12 @@ type fakeChanges struct {
 	err     error
 	changed func(wire.Change)
 	removed func(string)
+	room    wire.UnsentRoom
+	isLow   func(wire.UnsentRoom)
 }
+
+func (c *fakeChanges) Room(context.Context) (wire.UnsentRoom, error) { return c.room, c.err }
+func (c *fakeChanges) SubscribeRoom(changed func(wire.UnsentRoom))   { c.isLow = changed }
 
 func (c *fakeChanges) note(args ...any) (wire.Change, error) {
 	c.call = strings.TrimSpace(fmt.Sprintln(args...))

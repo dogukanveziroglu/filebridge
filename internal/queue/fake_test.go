@@ -39,7 +39,10 @@ type fakeFiles struct {
 	// hook is called at the start of each call, between the parts of an upload, and after a
 	// call has changed something, then with "after " in front. What it returns ends the call.
 	hook       func(ctx context.Context, call string) error
-	unverified bool // uploads do not say how they were verified
+	inPause    func(ctx context.Context, call string) // see sendsInAPause
+	pausedNow  func() bool
+	service    *Service // the one of now, see pausesAtRandom
+	unverified bool     // uploads do not say how they were verified
 	// hashes says that a hash is one. Otherwise the content is its own, which is easier to read.
 	hashes bool
 	// dead is set when the engine has crashed. Nothing changes any more. era counts the crashes.
@@ -312,8 +315,11 @@ func (f *fakeFiles) goOn(ctx context.Context, call string, at wire.Location) (*s
 // pass runs the hook.
 func (f *fakeFiles) pass(ctx context.Context, call string) error {
 	f.mu.Lock()
-	hook := f.hook
+	hook, inPause := f.hook, f.inPause
 	f.mu.Unlock()
+	if inPause != nil {
+		inPause(ctx, call)
+	}
 	if hook != nil {
 		if err := hook(ctx, call); err != nil {
 			return err

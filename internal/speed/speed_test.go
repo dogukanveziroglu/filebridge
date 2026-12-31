@@ -336,3 +336,31 @@ func TestWhatNobodyCanSet(t *testing.T) {
 		}
 	}
 }
+
+// A time of the day is the next moment at which a clock on the wall shows it. In the night in which an hour is missing, it is never earlier than that: a
+// pause until then would end too soon.
+func TestNextTimeOfTheDay(t *testing.T) {
+	for _, test := range []struct{ zone, now, text, want string }{
+		{"Europe/Berlin", "2027-01-05 07:59:59", "08:00", "2027-01-05 08:00 CET"},
+		{"Europe/Berlin", "2027-01-05 08:00:00", "08:00", "2027-01-06 08:00 CET"},
+		{"Europe/Berlin", "2027-12-31 23:00:00", "08:00", "2028-01-01 08:00 CET"},
+		{"Europe/Berlin", "2027-03-27 23:00:00", "08:00", "2027-03-28 08:00 CEST"},
+		{"Europe/Berlin", "2027-03-27 23:00:00", "02:30", "2027-03-28 03:30 CEST"},
+		{"America/New_York", "2027-03-13 23:00:00", "02:30", "2027-03-14 03:30 EDT"},
+		{"America/New_York", "2027-03-14 01:45:00", "02:30", "2027-03-14 03:30 EDT"},
+		{"America/Sao_Paulo", "2018-11-03 12:00:00", "00:00", "2018-11-04 01:00 -02"},
+		{"Europe/Berlin", "2027-10-30 23:00:00", "08:00", "2027-10-31 08:00 CET"},
+	} {
+		zone, err := time.LoadLocation(test.zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now, err := time.ParseInLocation("2006-01-02 15:04:05", test.now, zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at, isTime := Next(test.text, now); !isTime || at.Format("2006-01-02 15:04 MST") != test.want {
+			t.Errorf("%s after %s in %s: %s, want %s", test.text, test.now, test.zone, at, test.want)
+		}
+	}
+}

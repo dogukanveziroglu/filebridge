@@ -84,7 +84,7 @@ func newUnsentTest(t *testing.T) *unsentTest {
 	s := &Service{cfg: Config{DB: db, Gates: c.gates, Logger: slog.New(slog.DiscardHandler), Writing: &Writing{Spool: c.spool, Steps: c.queue}}}
 	var stop context.CancelFunc
 	s.running, stop = context.WithCancel(context.Background())
-	c.Unsent = &Unsent{service: s}
+	c.Unsent = &Unsent{service: s, fills: make(chan struct{}, 1)}
 	c.told = func(news changes.News) {
 		c.core = append(c.core, news.Changes...)
 		for _, n := range news.Files {

@@ -70,6 +70,28 @@ export interface SpeedOff {
   seconds: number
 }
 
+/** Whether everything is paused: every transfer, every run of a job, and what programs have saved. */
+export interface Pause {
+  paused: boolean
+  since: string | null
+  /** When it ends by itself, or null if somebody has to end it. */
+  until: string | null
+}
+
+/** Without any of the two, somebody has to end the pause. */
+export interface NewPause {
+  seconds?: number
+  /** A time such as "08:00", by the clock of the computer with the engine. */
+  until?: string
+}
+
+/** How much of the room for files that were not sent yet is used, in bytes. If it is full, programs cannot save in folders any more. */
+export interface UnsentRoom {
+  used: number
+  most: number
+  is_low: boolean
+}
+
 export interface TransferSpeed {
   limit: number
 }
@@ -893,6 +915,7 @@ export type Code =
   | 'not_supported'
   | 'no_room'
   | 'needs_answer'
+  | 'paused'
 
 export interface ErrorBody {
   error: ErrorPayload

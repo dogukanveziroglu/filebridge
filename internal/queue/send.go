@@ -342,10 +342,12 @@ func (s *Service) hasContent(ctx context.Context, r *run, at wire.Location, foun
 		return false, nil
 	}
 	var got string
-	err := s.ask(ctx, r, func() (err error) {
-		got, err = s.files.SHA256(ctx, at, found)
-		return err
-	}, at)
+	err := s.readsFor(ctx, r, func(ctx context.Context) error {
+		return s.ask(ctx, r, func() (err error) {
+			got, err = s.files.SHA256(ctx, at, found)
+			return err
+		}, at)
+	})
 	if errors.As(err, new(Unreadable)) {
 		s.alive(r)
 		return false, nil

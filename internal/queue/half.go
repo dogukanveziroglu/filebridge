@@ -155,7 +155,7 @@ var newBegins = regexp.MustCompile(`^"(?:[^"\\]|\\.)*" begins anew, because [^"]
 // does not begin anew because of another one.
 const halfWaits = 10 * time.Minute
 
-// makeWay lets something else have the name for which a half waits, if its transfer is paused or has waited for a server for a while. Nobody knows how
+// makeWay lets something else have the name for which a half waits, if its transfer or everything is paused, or if it has waited for a server for a while. Nobody knows how
 // long that lasts, and a half is no file yet. If its transfer goes on, whoever comes later waits, as for every copy. first is what onItsWayTo has found.
 func (s *Service) makeWay(tx *sql.Tx, first upload) error {
 	u, err := scanUpload(tx.QueryRow("SELECT "+uploadColumns+" FROM uploads WHERE n = ? AND "+isHalf, first.n))
@@ -167,7 +167,7 @@ func (s *Service) makeWay(tx *sql.Tx, first upload) error {
 	isPaused, err := has(tx, "SELECT 1 FROM transfers WHERE n = ? AND state = 'paused'", u.transfer)
 	if err != nil {
 		return err
-	} else if isPaused {
+	} else if isPaused || s.Paused().Paused {
 		return giveUp(tx, u, "something else needed its name while it was paused")
 	}
 	if time.Since(time.UnixMilli(u.Half.At)).Abs() < halfWaits {

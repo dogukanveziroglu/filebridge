@@ -83,6 +83,10 @@ type run struct {
 	isSending bool
 	// isGivenUp says that nobody waits for this step any more, see GiveUp. Whatever it finds out, it writes nothing down.
 	isGivenUp atomic.Bool
+	// passes says that the step goes on while everything is paused, see everything.go. reading stops a read of it that has to wait then. Guarded by the
+	// lock of the service.
+	passes  bool
+	reading context.CancelFunc
 }
 
 func (r *run) leadTo(n needs) { r.connections, r.servers = n.connections, n.servers }
@@ -210,6 +214,9 @@ func (s *Service) findWork() (jobs []job, rests []step, unsent unsent, err error
 			}
 			jobs = append(jobs, j)
 		}
+		// What has come to its end as far as it can without reading a file, see errAfterPause, would ask the server for the same again and again until the
+		// end of a pause, so it waits for that.
+		//
 		// A marker is needed as long as something is to do for its transfer. If that is active,
 		// findNext takes care of it, because it must not go away during a look at the target.
 		rests, err = list(tx, func(row scanner) (step, error) {
@@ -217,7 +224,7 @@ func (s *Service) findWork() (jobs []job, rests []step, unsent unsent, err error
 			var at, target wire.Location
 			var what, reason string
 			var other sql.NullString
-			err := row.Scan(&r.upload, &r.transfer, &r.item, &at.Connection, &at.Path, &target.Connection, &target.Path, &what, &r.notBefore, &r.id, &reason, &other)
+			err := row.Scan(&r.upload, &r.transfer, &r.item, &at.Connection, &at.Path, &target.Connection, &target.Path, &what, &r.notBefore, &r.id, &reason, &other, &r.passes)
 			r.leadTo(s.needsOf(at, target)) // it looks at the copy of an original, unless nobody waits for that any more
 			r.named = []string{at.Connection, target.Connection}
 			if other.Valid { // and the run looks at its other side
@@ -235,7 +242,9 @@ func (s *Service) findWork() (jobs []job, rests []step, unsent unsent, err error
 			iif(step = 'trash', coalesce((SELECT target_path FROM transfers WHERE n = uploads.transfer), ''), ''), step, not_before,
 			coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''),
 			coalesce((SELECT error FROM items WHERE n = uploads.item), ''),
-			iif(step = 'trash' AND receipt IS NOT NULL, (SELECT other FROM transfers WHERE n = uploads.transfer AND state <> 'cancelled'), NULL) FROM uploads
+			iif(step = 'trash' AND receipt IS NOT NULL, (SELECT other FROM transfers WHERE n = uploads.transfer AND state <> 'cancelled'), NULL),
+			(step = 'copy' AND receipt IS NOT NULL OR coalesce((SELECT state <> 'active' OR volume <> '' FROM transfers WHERE n = uploads.transfer), 1))
+				AND coalesce((SELECT error ->> '$.code' FROM items WHERE n = uploads.item), '') <> '`+string(wire.CodePaused)+`' FROM uploads
 			WHERE (item <> 0 AND (way = '' OR `+isRest+`) OR item = 0 AND coalesce((SELECT state FROM transfers WHERE n = uploads.transfer), 'cancelled') = 'cancelled'
 				AND NOT EXISTS (SELECT 1 FROM uploads AS other WHERE other.transfer = uploads.transfer AND other.item <> 0))
 				AND (? OR transfer NOT IN (`+partsOfRuns+`)) AND NOT `+goesOnLater+`
@@ -310,7 +319,7 @@ func (s *Service) findNext(tx *sql.Tx, t transfer, waiting int) (job, error) {
 			// The first ones for each server. If one is off, hundreds of steps for it would hide the only one that can go.
 			for server, isLast := "", false; !isLast; {
 				steps, err := list(tx, func(row scanner) (step, error) {
-					r := &run{kind: kind, transfer: t.n, id: t.id, named: t.named(), isSending: isSending}
+					r := &run{kind: kind, transfer: t.n, id: t.id, named: t.named(), isSending: isSending, passes: kind == moving && t.isVolume()}
 					source := wire.Location{Connection: connection}
 					var reason, target string
 					err := row.Scan(&r.item, &r.notBefore, &reason, &source.Path, &target)
@@ -364,7 +373,7 @@ func (s *Service) findNext(tx *sql.Tx, t transfer, waiting int) (job, error) {
 		}
 	}
 	j.steps, err = list(tx, func(row scanner) (step, error) {
-		r := &run{kind: planning, transfer: t.n, id: t.id, item: -t.n, named: t.named()}
+		r := &run{kind: planning, transfer: t.n, id: t.id, item: -t.n, named: t.named(), passes: true}
 		r.leadTo(s.needsOf(t.target))
 		err := row.Scan(&r.upload, &r.notBefore)
 		return step{run: r, notBefore: time.UnixMilli(r.notBefore)}, err
@@ -576,6 +585,7 @@ func (p *pass) plan(j job) {
 	var do func(ctx context.Context)
 	switch {
 	case j.frees:
+		r.passes = true
 		do = func(context.Context) { p.freeOriginals(r, j.transfer) }
 	case j.ends && len(j.steps) > 0:
 		if !p.ready(j.steps[0]) {
@@ -584,6 +594,7 @@ func (p *pass) plan(j job) {
 		r = j.steps[0].run
 		do = func(ctx context.Context) { p.settle(ctx, r) }
 	case j.ends:
+		r.passes = true
 		do = func(context.Context) { p.finish(r, j.transfer) }
 	case !j.copies():
 		return // see move and share

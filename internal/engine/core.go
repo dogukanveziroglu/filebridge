@@ -160,6 +160,9 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 // Speeds returns the limits for the speed.
 func (c *realCore) Speeds() api.Speeds { return c.speeds }
 
+// Pauses is the pause for everything.
+func (c *realCore) Pauses() api.Pauses { return c.queue }
+
 // LastShown keeps what the screens have shown last.
 func (c *realCore) LastShown() api.Shown { return c.screens }
 

@@ -35,7 +35,11 @@ func TestPartModel(t *testing.T) {
 	for seed := first; seed < first+runs; seed++ {
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newPartModel(t, uint64(seed)).run() })
+			synctest.Test(t, func(t *testing.T) {
+				m := newPartModel(t, uint64(seed))
+				defer m.pausesAtRandom(uint64(seed))()
+				m.run()
+			})
 		})
 	}
 }

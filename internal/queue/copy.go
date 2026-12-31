@@ -638,7 +638,7 @@ func (s *Service) postpone(r *run, u upload, err error) bool {
 func (s *Service) isHeldUp(r *run) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return slices.ContainsFunc(r.gates(), func(name string) bool { return s.gates[name] != nil && s.gates[name].reason != nil })
+	return s.allWaits(r) != nil || slices.ContainsFunc(r.gates(), func(name string) bool { return s.gates[name] != nil && s.gates[name].reason != nil })
 }
 
 // renameItem reacts to a name that was taken after the planner had decided it, and before

@@ -26,6 +26,9 @@ type Changes interface {
 	// Subscribe calls changed after a change has got another state, but at most four times a second for each one, and removed after one was
 	// sent or given up. The calls come one after the other.
 	Subscribe(changed func(wire.Change), removed func(id string))
+	// Room says how much of the room for them is used, and SubscribeRoom calls changed when that gets low or lower, and when it is not low any more.
+	Room(ctx context.Context) (wire.UnsentRoom, error)
+	SubscribeRoom(changed func(wire.UnsentRoom))
 }
 
 const changePath = "/v1/changes/{id}"
@@ -34,6 +37,7 @@ func (s *server) changeRoutes() []route {
 	const ok = http.StatusOK
 	return []route{
 		{pattern: "GET /v1/changes", status: ok, handle: s.changes},
+		{pattern: "GET /v1/changes/room", status: ok, handle: func(r *http.Request) (any, error) { return s.Changes.Room(r.Context()) }},
 		{pattern: "GET " + changePath, status: ok, handle: s.oneChange(s.Changes.Get)},
 		{pattern: "POST " + changePath + "/retry", status: ok, handle: s.retryChange, body: true},
 		{pattern: "POST " + changePath + "/send", status: ok, handle: s.oneChange(s.Changes.Send)},

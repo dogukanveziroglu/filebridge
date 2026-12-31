@@ -256,7 +256,9 @@ func (q *fakeQueue) AddPart(_ *sql.Tx, p queue.Part) (string, error) {
 	q.parts[id] = p
 	return id, nil
 }
-func (q *fakeQueue) GiveUp(*sql.Tx, string) error { return nil }
+func (q *fakeQueue) GiveUp(*sql.Tx, string) error    { return nil }
+func (q *fakeQueue) WhyAllWaits() *wire.ErrorPayload { return nil }
+func (q *fakeQueue) SubscribePause(func(wire.Pause)) {}
 func (q *fakeQueue) TryAgain(_ context.Context, run string) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()

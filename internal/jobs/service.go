@@ -6,6 +6,7 @@
 package jobs
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -56,6 +57,8 @@ type Queue interface {
 	Cancel(ctx context.Context, id string) (wire.Transfer, error)
 	TryAgain(ctx context.Context, run string) error
 	Subscribe(changed func(wire.Transfer), removed func(id string))
+	WhyAllWaits() *wire.ErrorPayload
+	SubscribePause(changed func(wire.Pause))
 }
 
 var _ Queue = (*queue.Service)(nil)
@@ -192,6 +195,11 @@ func (s *Service) begin(ctx context.Context) error {
 		}
 	}
 	s.Queue.Subscribe(s.partChanged, func(string) {})
+	s.Queue.SubscribePause(func(wire.Pause) { // who waits for a turn has to say something else now, see orAll
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.turnsAgain()
+	})
 	s.ended.Go(s.keep)
 	for _, r := range open {
 		if r.waitsSince != nil && (r.reason != nil || r.result != "") {
@@ -312,8 +320,7 @@ func (s *Service) staysAt(n int64, d *active, goesOn bool) bool {
 	delete(s.waiting, n) // of a stage that has forgotten to say that it goes on
 	if _, hadTurn := s.turns[n]; hadTurn {
 		delete(s.turns, n)
-		close(s.turned)
-		s.turned = make(chan struct{})
+		s.turnsAgain()
 	}
 	close(d.ended)
 	s.mu.Unlock()
@@ -600,7 +607,7 @@ func (s *Service) takesTurn(ctx context.Context, r run, j job) error {
 			return nil
 		}
 		s.mu.Unlock()
-		s.waitsFor(r.n, &mine, &wire.ErrorPayload{Code: wire.CodeInUse, Message: fmt.Sprintf("“%s” is at work in the same folder, so this begins when that has ended.", other.name), Details: &wire.Details{Run: other.id}})
+		s.waitsFor(r.n, &mine, s.orAll(&wire.ErrorPayload{Code: wire.CodeInUse, Message: fmt.Sprintf("“%s” is at work in the same folder, so this begins when that has ended.", other.name), Details: &wire.Details{Run: other.id}}))
 		select {
 		case <-turned:
 		case <-ctx.Done():
@@ -609,6 +616,17 @@ func (s *Service) takesTurn(ctx context.Context, r run, j job) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// turnsAgain lets each run that waits for a turn look once more. The caller holds the lock.
+func (s *Service) turnsAgain() {
+	close(s.turned)
+	s.turned = make(chan struct{})
+}
+
+// orAll is the reason of a run that waits until somebody else has ended. While everything is paused, that one waits too, so the pause is the reason.
+func (s *Service) orAll(inTheWay *wire.ErrorPayload) *wire.ErrorPayload {
+	return cmp.Or(s.Queue.WhyAllWaits(), inTheWay)
 }
 
 // placesOf returns where a side is at the servers, and the side itself.
@@ -728,6 +746,9 @@ func (s *Service) waitsFor(run int64, call any, reason *wire.ErrorPayload) {
 	case reason == nil:
 		w.calls = slices.Delete(w.calls, i, i+1)
 	case i >= 0:
+		if isPaused(w.calls[i].reason) && !isPaused(reason) { // the time in a pause for everything is no time that a server was away
+			w.since = s.Now()
+		}
 		w.calls[i].reason = reason
 	default:
 		w.calls = append(w.calls, reasonOf{call, reason})
@@ -747,6 +768,9 @@ func (s *Service) waitsFor(run int64, call any, reason *wire.ErrorPayload) {
 	pokes(s.wake)
 	s.news(run)
 }
+
+// isPaused reports whether something waits only because everything is paused. That is said once for all of it, and ends no run however long it lasts.
+func isPaused(reason *wire.ErrorPayload) bool { return reason != nil && reason.Code == wire.CodePaused }
 
 // waitsNoMore is for a call that has got its answer.
 func (s *Service) waitsNoMore(run int64, call any) {
@@ -835,7 +859,7 @@ func (s *Service) endLate() error {
 	late := map[int64]*wire.ErrorPayload{} // why they are stopped
 	s.mu.Lock()
 	for n, w := range s.waiting {
-		if s.Now().Sub(w.since) >= unseenWaits {
+		if s.Now().Sub(w.since) >= unseenWaits && !isPaused(w.calls[0].reason) {
 			late[n] = w.calls[0].reason
 		}
 	}

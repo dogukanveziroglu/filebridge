@@ -251,6 +251,27 @@ func next(limits wire.SpeedLimits, now time.Time) *time.Time {
 	return nil
 }
 
+// Next returns when the clock on the wall shows a time such as "08:00" the next time after now, in the zone of now.
+func Next(text string, now time.Time) (time.Time, bool) {
+	minute, isTime := minuteOf(text)
+	if !isTime || minute == 24*60 {
+		return time.Time{}, false
+	}
+	for day := 0; ; day++ {
+		at := time.Date(now.Year(), now.Month(), now.Day()+day, minute/60, minute%60, 0, 0, now.Location())
+		// A time in the hour that is missing in spring is read as the one after it. Go takes the one before it in some zones.
+		if early := (minute - at.Hour()*60 - at.Minute() + 24*60) % (24 * 60); early < 12*60 {
+			at = at.Add(time.Duration(early) * time.Minute)
+		}
+		if at.After(now) {
+			return at, true
+		}
+	}
+}
+
+// LocalTime is the time in the zone that this computer has at the moment.
+func LocalTime() time.Time { return localTime() }
+
 // minuteOf reads "08:00".
 func minuteOf(text string) (int, bool) {
 	if text == "24:00" {

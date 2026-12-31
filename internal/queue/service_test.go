@@ -66,10 +66,15 @@ func (b *bench) open() {
 	if b.layer != nil {
 		files, places = b.layer, b.layer
 	}
+	b.files.set(func() { b.files.pausedNow = nil }) // that of the last engine
 	b.Service, err = open(b.db, files, places, slog.New(slog.DiscardHandler), cmp.Or(b.room, MostObjects))
 	if err != nil {
 		b.t.Fatal(err)
 	}
+	service := b.Service
+	b.files.set(func() {
+		b.files.service, b.files.pausedNow = service, func() bool { return service.Paused().Paused }
+	})
 }
 
 func (b *bench) close() {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/pace"
+	"github.com/dogukanveziroglu/filebridge/internal/speed"
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -72,6 +73,7 @@ type Service struct {
 	settled   map[wire.Code]uint64
 	volumes   forVolumes
 	checks    Checks // nil until somebody checks the steps of parts, see Use
+	all       pauseForAll
 }
 
 // memory is what the queue knows about a transfer without writing it down.
@@ -128,6 +130,7 @@ func open(db *state.DB, files Files, places Places, logger *slog.Logger, room in
 		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, renewed: map[string]uint64{}, settled: map[wire.Code]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
 		room: room, tooLarge: map[int64]need{},
 		heard: map[string]time.Time{}, visited: map[string]time.Time{}, kept: map[wire.Location]int{}, turned: newBell(), changes: newBell(), passed: newBell(), volumes: newForVolumes(),
+		all: pauseForAll{now: speed.LocalTime},
 	}
 	// After two crashes in the same step it may be the step that ends the engine. Then it has
 	// to wait, for longer each time, so that the engine can be used and the rest goes on.
@@ -153,6 +156,10 @@ func open(db *state.DB, files Files, places Places, logger *slog.Logger, room in
 	if err := s.goesOnBetween(); err != nil {
 		stop()
 		return nil, fmt.Errorf("cannot open the list of transfers: %w", err)
+	}
+	if err := s.openPause(ctx); err != nil {
+		stop()
+		return nil, fmt.Errorf("cannot read whether everything is paused: %w", err)
 	}
 	s.working.Go(s.schedule)
 	return s, nil

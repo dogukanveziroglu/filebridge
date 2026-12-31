@@ -35,7 +35,11 @@ func TestStoreModel(t *testing.T) {
 	for seed := first; seed < first+uint64(runs); seed++ {
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newStoreModel(t, seed).run() })
+			synctest.Test(t, func(t *testing.T) {
+				m := newStoreModel(t, seed)
+				defer m.pausesAtRandom(uint64(seed))()
+				m.run()
+			})
 		})
 	}
 }

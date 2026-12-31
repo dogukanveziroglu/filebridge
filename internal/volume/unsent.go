@@ -30,6 +30,8 @@ type Unsent struct {
 	giving    sync.RWMutex
 	mu        sync.Mutex
 	listeners []*unsentListener
+	isLow     bool          // see Room
+	fills     chan struct{} // wakes who looks at the room; has room for one
 }
 
 // Unsent returns what was not sent yet.
@@ -155,8 +157,13 @@ func (u *Unsent) complete(one *wire.Change, c changes.Change) {
 	}
 }
 
-// shut returns why nothing can be sent to a place at the moment, or nil.
+// shut returns why nothing can be sent to a place at the moment, or nil. A pause for everything comes first: until its end, nobody asks a server.
 func (u *Unsent) shut(at wire.Location) *wire.ErrorPayload {
+	if u.service.cfg.Paused != nil {
+		if reason := u.service.cfg.Paused(); reason != nil {
+			return reason
+		}
+	}
 	if u.service.cfg.Locked != nil {
 		if err := u.service.cfg.Locked(); err != nil {
 			return reasonOf(err)

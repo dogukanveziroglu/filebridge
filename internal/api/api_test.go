@@ -152,6 +152,7 @@ type fixture struct {
 	drops    *fakeDrops
 	contents *fakeContents
 	speeds   *fakeSpeeds
+	pauses   *fakePauses
 	contacts *fakeContacts
 	shown    fakeShown
 	jobs     *fakeJobs
@@ -160,7 +161,7 @@ type fixture struct {
 }
 
 func newFixture(change ...func(f *fixture, cfg *Config)) *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}, contents: &fakeContents{}, speeds: &fakeSpeeds{}, contacts: &fakeContacts{}, jobs: &fakeJobs{}}
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}, contents: &fakeContents{}, speeds: &fakeSpeeds{}, pauses: &fakePauses{}, contacts: &fakeContacts{}, jobs: &fakeJobs{}}
 	redactor := redact.New()
 	redactor.Add(password)
 	cfg := Config{
@@ -172,6 +173,7 @@ func newFixture(change ...func(f *fixture, cfg *Config)) *fixture {
 		Walks:       f.walks,
 		Drops:       f.drops,
 		Speeds:      f.speeds,
+		Pauses:      f.pauses,
 		Contacts:    f.contacts,
 		Shown:       &f.shown,
 		Contents:    f.contents,

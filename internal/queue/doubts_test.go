@@ -474,6 +474,7 @@ var (
 		"ALTER TABLE trash DROP COLUMN job", "ALTER TABLE trash DROP COLUMN run", "ALTER TABLE trash DROP COLUMN job_age", "ALTER TABLE trash DROP COLUMN now_path",
 	}
 	beforeHalves = []string{"ALTER TABLE uploads DROP COLUMN half", "ALTER TABLE uploads DROP COLUMN goes_on"}
+	beforePause  = []string{"DROP TABLE pause"}
 )
 
 // The database is from a version that could not delete anything for good, and in which only the items knew of a
@@ -492,7 +493,7 @@ func TestDoubtsAfterAnUpdate(t *testing.T) {
 		b.finish(b.restoreOne("k").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range slices.Concat(beforeHalves, beforeJobs, beforeSpeed, beforeTrust, beforeLenses, beforeLinks, beforeOrigin, beforeUses, beforeChanges, beforeVolumes, beforeObjects, beforeMoves, beforeNews, []string{
+			for _, statement := range slices.Concat(beforePause, beforeHalves, beforeJobs, beforeSpeed, beforeTrust, beforeLenses, beforeLinks, beforeOrigin, beforeUses, beforeChanges, beforeVolumes, beforeObjects, beforeMoves, beforeNews, []string{
 				// The one before that. The update replaces these triggers.
 				"DROP TRIGGER items_added", "CREATE TRIGGER items_added AFTER INSERT ON items BEGIN SELECT 1; END",
 				"DROP TRIGGER items_changed", "CREATE TRIGGER items_changed AFTER INSERT ON items BEGIN SELECT 1; END",

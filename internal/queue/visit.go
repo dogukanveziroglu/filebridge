@@ -437,6 +437,7 @@ func (s *Service) Watch(changed func()) {
 // Awake tries at once all gates that open by themselves, because the computer has slept. A try from before that has asked over a
 // connection that is dead by now.
 func (s *Service) Awake() {
+	s.looksAtClock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, g := range s.gates {

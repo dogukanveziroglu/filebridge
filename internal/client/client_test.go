@@ -61,6 +61,11 @@ func (fakeVolumes) Subscribe(func(wire.Volume), func(string)) {}
 type fakeChanges struct{ api.Changes }
 
 func (fakeChanges) Subscribe(func(wire.Change), func(string)) {}
+func (fakeChanges) SubscribeRoom(func(wire.UnsentRoom))       {}
+
+type fakePauses struct{ api.Pauses }
+
+func (fakePauses) SubscribePause(func(wire.Pause)) {}
 
 type fakeSpeeds struct{ api.Speeds }
 
@@ -82,6 +87,7 @@ func startWith(t *testing.T, screens http.Handler) *httptest.Server {
 		Volumes:     fakeVolumes{},
 		Changes:     fakeChanges{},
 		Speeds:      fakeSpeeds{},
+		Pauses:      fakePauses{},
 		Contacts:    fakeContacts{},
 		Jobs:        fakeJobs{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},

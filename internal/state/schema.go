@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables, trustTable, speedTable, jobTables, goneColumn, givenUpColumn, halfColumns}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables, trustTable, speedTable, jobTables, goneColumn, givenUpColumn, halfColumns, pauseTable}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -607,4 +607,14 @@ const halfColumns = `
 ALTER TABLE uploads ADD COLUMN half TEXT;
 -- 1 if the next try goes on with it, and 2 if nobody may do that any more. 0 as long as there is nothing worth it.
 ALTER TABLE uploads ADD COLUMN goes_on INTEGER NOT NULL DEFAULT 0;
+`
+
+// pauseTable is for the pause for everything, see docs/design/engine.md.
+const pauseTable = `
+-- There is one row at most, and none if nothing is paused.
+CREATE TABLE pause (
+	n                 INTEGER PRIMARY KEY CHECK (n = 1),
+	since             INTEGER NOT NULL,
+	until             INTEGER NOT NULL -- 0 if somebody has to end it
+) STRICT;
 `
