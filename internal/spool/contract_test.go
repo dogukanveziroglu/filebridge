@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -117,7 +118,11 @@ func is(got, want int64) error {
 func TestOpenAgain(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "spool")
 	s := newSpool(t, folder)
-	times := []time.Time{time.Unix(0, 1).UTC(), time.Date(2300, 1, 2, 3, 4, 5, 6, time.UTC), time.Date(1890, 1, 1, 0, 0, 0, 0, time.UTC)}
+	first := time.Unix(0, 1).UTC()
+	if runtime.GOOS == "windows" { // which has no shorter time
+		first = time.Unix(0, 100).UTC()
+	}
+	times := []time.Time{first, time.Date(2300, 1, 2, 3, 4, 5, 6, time.UTC), time.Date(1890, 1, 1, 0, 0, 0, 0, time.UTC)}
 	var want []time.Time
 	for i, at := range times {
 		f, err := s.Make(int64(i + 1))

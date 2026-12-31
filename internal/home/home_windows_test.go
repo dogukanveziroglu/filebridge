@@ -182,3 +182,32 @@ func TestTempBelowAJunction(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// The folder with what waits to be sent can be a link to one on a larger disk, which is open to everybody at first. That one is closed, and not the link.
+func TestCloseBehindALinkOnWindows(t *testing.T) {
+	const users = "*S-1-5-32-545"
+	base := t.TempDir()
+	real := filepath.Join(base, "other disk")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for what, link := range map[string]func(at string) error{
+		"a link":     func(at string) error { return os.Symlink(real, at) },
+		"a junction": func(at string) error { return exec.Command("cmd", "/c", "mklink", "/J", at, real).Run() },
+	} {
+		at := filepath.Join(base, what)
+		if err := link(at); err != nil {
+			t.Logf("%s: %v", what, err)
+			continue
+		}
+		if out, err := exec.Command("icacls", real, "/grant", users+":(OI)(CI)M").CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if IsClosed(at) {
+			t.Errorf("%s: a folder that all users can change counts as closed", what)
+		}
+		if err := Close(at); err != nil || !IsClosed(at) || !IsClosed(real) {
+			t.Errorf("%s: %v, closed %t and %t", what, err, IsClosed(at), IsClosed(real))
+		}
+	}
+}

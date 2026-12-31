@@ -70,7 +70,7 @@ var (
 func newFakeDisk(seed uint64) *fakeDisk {
 	return &fakeDisk{
 		random: rand.New(rand.NewPCG(seed, 7)), size: 1 << 40, now: time.Unix(1_800_000_000, 0),
-		folders: map[string]map[string]*inode{"/state": {}}, kept: map[string]map[string]*inode{"/state": {}},
+		folders: map[string]map[string]*inode{filepath.FromSlash("/state"): {}}, kept: map[string]map[string]*inode{filepath.FromSlash("/state"): {}},
 	}
 }
 
