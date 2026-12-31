@@ -167,7 +167,7 @@ function UploadQuestion({ names, used, isAll, to, isPasted, isInStore, isAboutFo
   }
   const isOne = used.length === 1
   const isShort = names.length < 3
-  const inUse = isOne && names.length === 1 ? `${namesText(names)} is in use here` : `${formatCount(used.length)} of ${plural(names.length, 'name')} ${isOne ? 'is' : 'are'} in use here`
+  const inUse = isOne && names.length === 1 ? `${namesText(names)} is there already` : `${formatCount(used.length)} of ${plural(names.length, 'name')} ${isOne ? 'is' : 'are'} there already`
   return (
     <Dialog
       title={isPasted ? `Upload ${isShort ? namesText(names) : plural(names.length, 'entry', 'entries')} to "${visibleText(to)}"?` : inUse}

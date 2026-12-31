@@ -1115,6 +1115,28 @@ test('after a mount, the server is asked although it has refused the sign-in som
   expect(requests(`POST /v1/connections/${id}/check`)).toHaveLength(1)
 })
 
+test('a check that has worked is not the last word while a folder waits for the server', async () => {
+  const { place } = await mounted('Backup server')
+  await show()
+  const server = await row('Backup server')
+  await user.click(button('Check Backup server', server))
+  await within(server).findByText('Works')
+  connection('Backup server').fails = ['remote_unreachable', '192.0.2.10 does not answer at port 22']
+  act(() => fake.volumes.tell())
+  await within(await line(place)).findByText('Waiting: the server does not answer')
+  expect(within(server).getByText('Does not answer now')).toBeTruthy()
+  expect(within(server).queryByText('Works')).toBeNull()
+})
+
+test('whoever wants a folder at each start hears that filebridge does not start with the computer', async () => {
+  await show()
+  const box = await use('Backup server')
+  const note = /^filebridge does not start with your computer yet/
+  expect(within(box).queryByText(note)).toBeNull()
+  await user.click(screen.getByRole('checkbox', { name: 'Mount it whenever filebridge starts' }))
+  await within(box).findByText(note)
+})
+
 test('a folder that waits for an answer about a key has the question in its row', async () => {
   const { place } = await mounted('New web server')
   await show()

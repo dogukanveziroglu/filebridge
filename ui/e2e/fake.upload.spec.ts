@@ -116,7 +116,7 @@ test('with the keys alone: files, one of them with a name in use, and then a fol
   let chooser = page.waitForEvent('filechooser')
   await page.getByRole('menuitem', { name: 'Files…' }).press('Enter')
   await (await chooser).setFiles(['one/empty.txt', 'one/report.pdf', 'two/report.pdf'].map((name) => disk(name)))
-  const question = page.getByRole('dialog', { name: '1 of 2 names is in use here' })
+  const question = page.getByRole('dialog', { name: '1 of 2 names is there already' })
   await expect(question).toContainText('"empty.txt" is in "This computer: home/user/Documents" already.')
   await expect(question.getByRole('button', { name: 'Keep both' })).toBeFocused()
   await page.keyboard.press('Enter')

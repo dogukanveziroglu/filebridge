@@ -321,6 +321,11 @@ export function Pane({
   const goUp = search ? pane.closeSearch : above && (() => pane.go(above))
   const open = (row: Row) => {
     if (row.entry.kind === 'folder' && row.problem !== 'bytes') goTo(row.entry.path, row)
+    // Not with several of them selected: that would take the others out of the selection.
+    if (row.entry.kind === 'file' && row.problem === null && chosen.length < 2) {
+      pane.select(new Set([row.key]))
+      onLook('preview')
+    }
   }
   const startSearch = () => {
     if (!place || pane.filter === '') return
@@ -574,7 +579,7 @@ export function Pane({
           onDragOver: (event) => hover(event, row),
           onDrop: (event) => drop(event, row),
         })}
-        empty={search ? <NoHits pane={pane} search={search} /> : <NoRows pane={pane} onGo={goTo} onStop={pane.leave && (() => along(pane.leave))} />}
+        empty={search ? <NoHits pane={pane} search={search} /> : <NoRows pane={pane} onGo={goTo} onSearch={startSearch} onStop={pane.leave && (() => along(pane.leave))} />}
       />
       <WalkNotes pane={pane} />
       <div className={styles['foot']}>

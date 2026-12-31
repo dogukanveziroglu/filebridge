@@ -120,7 +120,7 @@ test('the answer about names that are in use does not hold at another server', a
   show(documents, `${backup}:photos`)
   await row('Right', 'a.txt')
   drop(pane('Right').getByRole('grid'), filesOf('a.txt', 'b.txt'), false)
-  const question = await screen.findByRole('dialog', { name: '1 of 2 names is in use here' })
+  const question = await screen.findByRole('dialog', { name: '1 of 2 names is there already' })
   await lead(backup, folder({ photos: folder({ 'a.txt': file(70), 'b.txt': file(71) }) }))
   await user.click(within(question).getByRole('button', { name: 'Replace' }))
   expect(await screen.findByText(/^Nothing was copied\. .* This connection leads somewhere else/)).toBeTruthy()

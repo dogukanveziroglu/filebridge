@@ -26,8 +26,8 @@ const field = (help: string, change: Partial<Field> = {}): Field => ({
 })
 
 test('the first sentence of a help text is always there, the rest on demand', () => {
-  expect(helpOf(field('SSH host to\nconnect to.\n\nE.g. "example.com".\n'))).toEqual({
-    short: 'SSH host to connect to.',
+  expect(helpOf(field('The site to\nconnect to.\n\nE.g. "example.com".\n'))).toEqual({
+    short: 'The site to connect to.',
     more: 'E.g. "example.com".',
   })
   expect(helpOf(field('Port.'))).toEqual({ short: 'Port.', more: '' })
@@ -39,7 +39,7 @@ test('the first sentence of a help text is always there, the rest on demand', ()
 
 test('nobody is told to leave a field of a saved connection blank, because that keeps the old value', () => {
   const saved = (help: string) => helpOf(field(help), true)
-  expect(saved('SSH password, leave blank to use ssh-agent.')).toEqual({ short: 'SSH password.', more: '' })
+  expect(saved('SSH password, leave blank to use ssh-agent.')).toEqual({ short: 'Your password on the server.', more: '' })
   expect(saved('OAuth Client Secret.\n\nLeave blank normally.')).toEqual({ short: 'OAuth Client Secret.', more: '' })
   expect(saved('Client Secret\nLeave blank to use the shared one, or a service account.\nEnter it here.').more).toBe('Enter it here.')
   expect(saved('Key (Base64). If you leave it blank, it is calculated.').short).toBe('Key (Base64).')

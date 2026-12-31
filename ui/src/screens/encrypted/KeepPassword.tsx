@@ -58,7 +58,7 @@ export function KeepPassword({ connection: { label }, recovery, onDone }: { conn
       <div ref={box} className={styles['part']}>
         <p>
           filebridge has encrypted “{visibleText(label)}” with this password. Write it down, or save it in your password manager now. If you
-          lose it, the files are lost. Later only the command line on this computer can show it.
+          lose it, the files are lost. Later only a command on this computer can show it: <code>filebridge connections recovery</code>
         </p>
         {/* It has the focus, and not a button: the key that has made the folder can still be down. */}
         <Shown name="Password" text={password} isFirst />

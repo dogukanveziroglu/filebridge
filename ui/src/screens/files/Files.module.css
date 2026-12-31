@@ -210,6 +210,22 @@
   flex: none;
 }
 
+/* The first thing to do, next to why. */
+.begin {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s2);
+  padding: 2px var(--s2) 2px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.begin > span {
+  padding-left: var(--s2);
+  color: var(--text-muted);
+}
+
 /* Below the rows. Most of the room stays theirs. */
 .about {
   flex: none;

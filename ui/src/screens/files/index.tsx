@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { navigate, useQuery } from '../../app/router'
+import { Button } from '../../components/Button'
 import { MenuButton } from '../../components/Menu'
 import { SplitPane } from '../../components/SplitPane'
 import { panelProps, TabList } from '../../components/Tabs'
@@ -127,6 +128,8 @@ export function FilesScreen() {
   const uploads = useUploads(tasks.adopt)
   const look = useLook(panes, active, focusList)
   const { data: connections } = useConnections()
+  // As at the first start, when both sides show the same and nothing says how there can be anything else.
+  const isAlone = connections !== null && connections.every((each) => each.built_in)
   /** A drop with Shift, as long as nobody has said what to do with it. */
   const [dropped, setDropped] = useState<{ picked: Picked; target: Location; to: string; note: string | undefined; seen: readonly Entry[] } | null>(null)
   useMoved([dropped?.picked.from.connection, dropped?.target.connection], () => setDropped(null))
@@ -379,6 +382,14 @@ export function FilesScreen() {
       <h1 tabIndex={-1} className="visually-hidden">
         Files
       </h1>
+      {isAlone && (
+        <div className={styles['begin']}>
+          <Button variant="quiet" icon="plus" onClick={() => navigate('connections', { add: '' })}>
+            Add a server or a cloud service
+          </Button>
+          <span>Both sides show this computer until then.</span>
+        </div>
+      )}
       <div className={styles['panes']}>
         {narrow && (
           <TabList
