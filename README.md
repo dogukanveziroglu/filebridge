@@ -33,6 +33,7 @@ What it can do now:
   FTP and WebDAV,
 - show a server or a service as a folder of this computer, or as a drive with a letter on Windows, so that every program can
   read what is there, and on Linux also save there if you want that,
+- start by itself when you sign in to the computer, with these folders,
 - make a link with which others can open a file in S3, for up to 7 days,
 - list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
   of them to this computer,
@@ -92,7 +93,8 @@ all the same.
 
 ## First steps
 
-Start the engine. It runs until you press Ctrl+C, or until `./filebridge engine stop`:
+Start the engine. It runs until you press Ctrl+C, or until `./filebridge engine stop`. `engine start` does the same in the
+background, see below:
 
 ```
 ./filebridge engine run
@@ -156,6 +158,48 @@ sign-in* next to the connection, and the copy goes on.
 filebridge never copies its own folders and its key file, also not when they are inside of a
 folder that you copy. They are named as skipped. It does not move or delete them either, nor a
 folder that they are in, nor your home folder.
+
+### In the background, and when you sign in
+
+`engine run` needs its terminal. This starts the engine in the background, says when it is ready or why it is not, and lets
+you close the terminal:
+
+```
+./filebridge engine start
+```
+
+And this starts it whenever you sign in to the computer. The same switch is on the screens, in the menu
+*Settings* at the top right:
+
+```
+./filebridge engine at-sign-in on
+./filebridge engine at-sign-in        # says how it is
+./filebridge engine at-sign-in off
+```
+
+It is only about you, needs no administrator, and starts or ends nothing at that moment. Folders of servers that you have
+mounted with `--at-start` are there again after each sign-in, as soon as the engine and the server are.
+
+- **Put the program into its place first.** The system starts it from where it is now. If you move it, switch this on once
+  more there; `at-sign-in` says when the program is missing or is another one. A new version at the same place is started
+  the next time. With `--home`, each folder has a switch of its own.
+- **Before you delete the program**, run `engine at-sign-in off` and `engine stop`. Then nothing is left that starts.
+- **`engine stop`** ends the engine until your next sign-in. If it crashes, systemd starts it again, and so does macOS while this
+  is switched on, but not more than five times within a few minutes. `filebridge status` says why the last one has failed.
+- **Your keyring** on Linux can still be closed at that moment. The engine waits for 20 seconds, and then your system asks for its
+  password. If you say no there, everything goes on as soon as the keyring is opened for another program.
+- **A folder for `--home` on another disk** can come later. The engine waits for it, and makes no new one in its place.
+- **On Linux**, it is a service of systemd (`systemctl --user status filebridge`). It ends when you have signed out
+  everywhere, and programs get the time to finish what they save. On a server you may want it to run from the start of the
+  computer on: `loginctl enable-linger` does that for your account. If that is refused, an administrator can do it, with your
+  name behind it. Without systemd, your desktop starts it.
+- **On a Mac**, it is an agent of yours for launchd. macOS may tell you that something was added that can run in the background,
+  and lets you switch that off in the System Settings, under *Login Items*.
+- **On Windows**, it is an entry in the registry that starts it without a window. Windows starts it only at the desktop, and not over
+  SSH. If it crashes, it comes back at the next sign-in or with `engine start`.
+
+A proxy that is only set in your terminal is not known at the sign-in, and `at-sign-in on` tells you so. If you or another
+program change the file in which the start is written, filebridge leaves it alone from then on, and says where it is.
 
 ### A server as a folder of this computer
 

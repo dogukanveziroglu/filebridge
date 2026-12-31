@@ -94,7 +94,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M10: internal/volume: `TestServiceNames`; ui/src/screens/connections/volumeWords.test.ts: `a new volume gets the name of its folder or its connection, with nothing that a name cannot have`
 - M11: internal/acceptance: `TestDriveKeepsItsLetter`, `TestDriveLettersThatWindowsKeeps`; internal/volume: `TestServiceLetters`
 - M12: internal/acceptance: `TestVolume`, `TestDrive`; internal/volume/nfsfront: `TestMacReads`
-- M13: internal/acceptance: `TestVolumeAtStart`, `TestVolumeOfAKilledEngine`
+- M13: internal/acceptance: `TestVolumeAtStart`, `TestVolumeOfAKilledEngine`, `TestDriveKeepsItsLetter`; internal/autostart: `TestRealSignIn`
 - M14: internal/acceptance: `TestVolumeOfAServerInTrouble`, `TestVolumeWithANewPassword`, `TestDriveOfAServerInTrouble`, `TestDriveWithAWrongPassword`; ui/src/screens/connections/volumes.test.tsx: `a folder whose server is away waits by itself, and nobody is asked for anything`
 - M162: internal/acceptance: `TestVolumeAtStart`
 - M15: internal/acceptance: `TestVolume`, `TestVolumeInBrowser`; internal/volume/fusefront: `TestSomebodyElseUnmounts`; internal/volume/nfsfront: `TestMacSomebodyElseUnmounts`
@@ -141,6 +141,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M103: internal/rcl/transfer: `TestVersionsOfNextcloud`
 - M105: internal/acceptance: `TestReplaceAFolder`, `TestReplaceInBrowser`, `TestLinksAreNotReplacedOnRealServers`, `TestEncryptedFolderOnRealServers`, `TestVersionsWithCommands`, `TestKilledWhileFilesAreReplaced`, `TestKilledWhileOldVersionsComeBack`; internal/rcl/transfer: `TestReplace`
 - M107: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`, `TestLinkThatIsRefused`, `TestLinkAndTheEndOfTheEngine`
+- M136: internal/autostart: `TestRealSignIn`, `TestRealSignInWithOddPaths`, `TestRealSignInOpensNoWindow`; cmd/filebridge: `TestEngineStart`, `TestAtSignInOverTheAPI`; ui/src/app/Settings.test.tsx: `the start at the sign-in is switched on and off, and says what else has to be known`
 - M139: cmd/filebridge: `TestServerFromStartToEnd`; internal/acceptance: `TestCriterion16SecretsStayInside`
 - M146: see L19
 - M152: internal/rcl: `TestLongPathsOfWindows`
@@ -239,6 +240,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - L11: internal/acceptance: `TestWebScreensInBrowser`, `TestCopyInBrowser`, `TestMovesInBrowser`, `TestBetweenInBrowser`, `TestKilledDuringACopy`, `TestKilledDuringAMove`
 - L12: internal/acceptance: `TestVolume`, `TestVolumeOfAServerInTrouble`, `TestVolumeOfAKilledEngine`, `TestVolumeWithProgramsThatSave`, `TestVolumeIsLikeADisk`, `TestVolumeOfAnEngineKilledWhileProgramsSave`; internal/volume/fusefront: `TestFilesAndFolders`, `TestWritingIsAsOnADisk`
 - L16: internal/acceptance: `TestFirstStartOnADesktop`, `TestCopyWaitsForTheVault`, `TestKeyFileRules`, `TestCriterion5WrongKeyAndDamage`; internal/vault: `TestGnomeKeyring`
+- L17: internal/autostart: `TestRealSignIn`, `TestRealSignInWithOddPaths`; internal/acceptance: `TestEngineStartsBeforeTheKeyring`
 - L19: internal/engine: `TestDrivesAreListed`, `TestOwnFilesOnWindows`; internal/rcl/transfer: `TestErase`; internal/queue: `TestRealBackend`; by hand on 2026-12-31: first start and restart, SSH with a key, and emptying the trash of this computer, on Windows Server 2025
 - L21: internal/acceptance: `TestDriveAfterTheInstallation`, `TestDrive`, `TestDriveOfAServerInTrouble`, `TestDriveOfAKilledEngine`
 - L24: internal/vault: `TestVaultOfWindows`, `TestDamagedDataProtection`, `TestProtected`; internal/store: `TestWhereTheKeyIsOnWindows`; by hand on 2026-12-31: a restart, and a password of the account that was changed, reset and set back, with the whole program on Windows Server 2025
