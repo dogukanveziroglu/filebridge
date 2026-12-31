@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
@@ -79,6 +80,8 @@ type run struct {
 	isAsked bool
 	// isSending is only for an uploading step: it sends what a program has saved in a volume, see send.go.
 	isSending bool
+	// isGivenUp says that nobody waits for this step any more, see GiveUp. Whatever it finds out, it writes nothing down.
+	isGivenUp atomic.Bool
 }
 
 func (r *run) leadTo(n needs) { r.connections, r.servers = n.connections, n.servers }

@@ -751,6 +751,11 @@ func (w *worker) looks(ctx context.Context) (left int64, reason *wire.ErrorPaylo
 // takes writes the results of a part into the rows, in the transaction that removes the part.
 func (w *worker) takes(ctx context.Context, part wire.Transfer) error {
 	err := w.DB.Write(ctx, func(tx *sql.Tx) error {
+		if w.run.givesUp {
+			if err := w.Queue.GiveUp(tx, part.ID); err != nil {
+				return err
+			}
+		}
 		// First, because the transfer goes. With an error, all of this is undone.
 		if err := w.marksTrash(tx, part.ID); err != nil {
 			return err
@@ -812,7 +817,7 @@ func (w *worker) marksTrash(tx *sql.Tx, id string) error {
 			var path, id string
 			err := row.Scan(&side, &path, &id)
 			return fmt.Sprintf("An unfinished copy of “%s” may still be in %s, with “%s” in its name.", w.inSide(side, path), w.name(w.job, side), id), err
-		}, "SELECT e.side, u.target_path, u.id FROM (SELECT * FROM uploads WHERE "+queue.Rests+") u JOIN items i ON i.n = u.item JOIN entries e ON e.n = i.entry ORDER BY u.n", n)
+		}, "SELECT e.side, u.target_path, u.id FROM (SELECT * FROM uploads WHERE "+queue.Rests+") u JOIN items i ON i.n = u.item JOIN entries e ON e.n = i.entry WHERE i.transfer = ? ORDER BY u.n", n)
 		warnings = append(warnings, left...)
 	}
 	if err != nil || len(warnings) == 0 {
@@ -911,10 +916,22 @@ func (w *worker) renamesOld(tx *sql.Tx, e *entry) error {
 }
 
 // withParts adds what the parts of a run have done so far to its numbers, which only know those that have ended. Both are from one transaction, so
-// nothing counts twice.
+// nothing counts twice. Of a run that is ending, it also says what the server can still do.
 func (s *Service) withParts(tx *sql.Tx, r run) (run, error) {
-	if r.stage != stageWorking && !(r.stage == stageClosing && r.result != "") {
+	isEnding := r.stage == stageClosing && r.result != ""
+	if r.stage != stageWorking && !isEnding {
 		return r, nil
+	}
+	if isEnding {
+		var err error
+		if r.unanswered, err = s.Queue.Unanswered(tx, r.id); err != nil {
+			return r, err
+		}
+		if r.unanswered != nil {
+			for i, id := range r.unanswered.Servers {
+				r.unanswered.Servers[i] = s.Files.Label(id)
+			}
+		}
 	}
 	s.working.mu.Lock()
 	at := s.working.runs[r.id]

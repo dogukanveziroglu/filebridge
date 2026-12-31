@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables, trustTable, speedTable, jobTables, goneColumn}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables, trustTable, speedTable, jobTables, goneColumn, givenUpColumn}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -594,4 +594,9 @@ CREATE INDEX trash_by_run ON trash (run) WHERE run <> '';
 // goneColumn is for the runs of a job that are not kept, see "Limits" in docs/design/sync.md.
 const goneColumn = `
 ALTER TABLE jobs ADD COLUMN runs_gone INTEGER NOT NULL DEFAULT 0; -- how many of its runs are not kept any more
+`
+
+// givenUpColumn is for a run whose server never comes back, see "Crash, cancel, pause" in docs/design/sync.md.
+const givenUpColumn = `
+ALTER TABLE runs ADD COLUMN gives_up INTEGER NOT NULL DEFAULT 0; -- 1 if a person has said that nobody waits for an answer any more
 `

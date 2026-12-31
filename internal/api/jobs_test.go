@@ -20,6 +20,7 @@ type fakeJobs struct {
 	run     wire.Run
 	entries wire.RunEntries
 	err     error
+	gaveUp  func() error // the end of GiveUp, if set
 
 	changed func(wire.Job)
 	removed func(id string)
@@ -91,6 +92,12 @@ func (j *fakeJobs) Resume(_ context.Context, run string) (wire.Run, error) {
 func (j *fakeJobs) Cancel(_ context.Context, run string) (wire.Run, error) {
 	return j.run, j.note("cancel", run)
 }
+func (j *fakeJobs) GiveUp(_ context.Context, run string) (wire.Run, error) {
+	if err := j.note("give up", run); err != nil || j.gaveUp == nil {
+		return j.run, err
+	}
+	return j.run, j.gaveUp()
+}
 func (j *fakeJobs) Subscribe(job func(wire.Job), removed func(id string), run func(wire.Run)) {
 	j.changed, j.removed, j.ran = job, removed, run
 }
@@ -125,6 +132,8 @@ func TestJobRoutes(t *testing.T) {
 		{"POST /v1/runs/r_1/pause", "", 200, `pause "r_1"`},
 		{"POST /v1/runs/r_1/resume", "", 200, `resume "r_1"`},
 		{"POST /v1/runs/r_1/cancel", "", 200, `cancel "r_1"`},
+		{"POST /v1/runs/r_1/cancel", `{}`, 200, `cancel "r_1"`},
+		{"POST /v1/runs/r_1/cancel", `{"give_up":true}`, 200, `give up "r_1"`},
 	} {
 		method, path, _ := strings.Cut(test.request, " ")
 		f := newFixture()
@@ -144,6 +153,27 @@ func TestJobRoutes(t *testing.T) {
 		f.jobs.err = wire.Errorf(wire.CodeNeedsAnswer, "a brake")
 		if w := f.do(method, path, test.body, nil); w.Code != http.StatusConflict {
 			t.Errorf("%s: an error gives %d %s", test.request, w.Code, w.Body)
+		}
+	}
+}
+
+// Without a word about it, nobody gives up a server that has not answered. With it, only the run that waits for one is given up before its job goes.
+func TestRemoveAJobThatWaits(t *testing.T) {
+	for query, want := range map[string]string{"": `remove "j_1"`, "?give_up=true": `give up "r_1"`} {
+		f := newFixture()
+		f.jobs.call = "nothing yet" // so a look at the job is no call
+		f.jobs.job = wire.Job{ID: "j_1", LastRun: &wire.Run{ID: "r_1", Unanswered: &wire.Unanswered{Deletions: 1}}}
+		f.jobs.gaveUp = func() error { return wire.Errorf(wire.CodeInternal, "the disk is full") }
+		if query == "" {
+			f.jobs.gaveUp = nil
+		}
+		w := f.do(http.MethodDelete, "/v1/jobs/j_1"+query, "", nil)
+		if f.jobs.call != want || (w.Code == http.StatusNoContent) != (query == "") {
+			t.Errorf("%q: %d, %s", query, w.Code, f.jobs.call)
+		}
+		f.jobs.gaveUp, f.jobs.job.LastRun.Unanswered = nil, nil
+		if w := f.do(http.MethodDelete, "/v1/jobs/j_1"+query, "", nil); w.Code != http.StatusNoContent || f.jobs.call != `remove "j_1"` {
+			t.Errorf("%q, and nothing waits: %d, %s", query, w.Code, f.jobs.call)
 		}
 	}
 }
@@ -172,6 +202,9 @@ func TestRefusedJobRequests(t *testing.T) {
 		{"POST /v1/runs/r_1/start", `{"seen":"x","hold":["none"]}`, "hold"},
 		{"POST /v1/runs/r_1/start", `{"seen":"x","accept":["went_back"],"hold":["went_back"]}`, "hold"},
 		{"POST /v1/runs/r_1/start", `{"seen":"x","accept":null}`, "accept"},
+		{"POST /v1/runs/r_1/cancel", `{"give_up":null}`, "give_up"},
+		{"POST /v1/runs/r_1/cancel", `{"giveup":true}`, ""},
+		{"DELETE /v1/jobs/j_1?give_up=false", "", "give_up"},
 	} {
 		f := newFixture()
 		method, path, _ := strings.Cut(test.request, " ")

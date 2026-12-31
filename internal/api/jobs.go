@@ -32,6 +32,8 @@ type Jobs interface {
 	Pause(ctx context.Context, run string) (wire.Run, error)
 	Resume(ctx context.Context, run string) (wire.Run, error)
 	Cancel(ctx context.Context, run string) (wire.Run, error)
+	// GiveUp is for a run that was cancelled and waits for a server which never comes back.
+	GiveUp(ctx context.Context, run string) (wire.Run, error)
 
 	Subscribe(job func(wire.Job), removed func(id string), run func(wire.Run))
 }
@@ -51,7 +53,7 @@ func (s *server) jobRoutes() []route {
 		{pattern: "POST /v1/jobs/check", status: ok, handle: s.checkJob, body: true},
 		{pattern: "GET " + jobPath, status: ok, handle: s.oneJob(s.Jobs.Job)},
 		{pattern: "PATCH " + jobPath, status: ok, handle: s.changeJob, body: true},
-		{pattern: "DELETE " + jobPath, status: http.StatusNoContent, handle: s.removeJob},
+		{pattern: "DELETE " + jobPath, status: http.StatusNoContent, handle: s.removeJob, query: []string{"give_up"}},
 		{pattern: "POST " + jobPath + "/pause", status: ok, handle: s.oneJob(s.pauseJob(true))},
 		{pattern: "POST " + jobPath + "/resume", status: ok, handle: s.oneJob(s.pauseJob(false))},
 		{pattern: "POST " + jobPath + "/ask", status: ok, handle: s.askAgain, body: true},
@@ -63,7 +65,7 @@ func (s *server) jobRoutes() []route {
 		{pattern: "POST " + runPath + "/start", status: ok, handle: s.startRun, body: true},
 		{pattern: "POST " + runPath + "/pause", status: ok, handle: s.oneRun(s.Jobs.Pause)},
 		{pattern: "POST " + runPath + "/resume", status: ok, handle: s.oneRun(s.Jobs.Resume)},
-		{pattern: "POST " + runPath + "/cancel", status: ok, handle: s.oneRun(s.Jobs.Cancel)},
+		{pattern: "POST " + runPath + "/cancel", status: ok, handle: s.cancelRun, body: true},
 	}
 }
 
@@ -130,8 +132,37 @@ func (s *server) changeJob(r *http.Request) (any, error) {
 	return s.job(j), err
 }
 
+// removeJob does not wait with give_up for a server that never comes back, if the last run of the job was cancelled and waits for one, as cancelRun.
 func (s *server) removeJob(r *http.Request) (any, error) {
-	return nil, s.Jobs.Remove(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	giveUp := r.URL.Query().Get("give_up")
+	if giveUp != "" && giveUp != "true" {
+		return nil, wire.Errorf(wire.CodeBadRequest, "give_up must be true or left out").WithField("give_up")
+	}
+	if giveUp != "" {
+		j, err := s.Jobs.Job(r.Context(), id)
+		if err == nil && j.LastRun != nil && j.LastRun.Unanswered != nil {
+			_, err = s.Jobs.GiveUp(r.Context(), j.LastRun.ID)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return nil, s.Jobs.Remove(r.Context(), id)
+}
+
+// cancelRun has no body in most requests.
+func (s *server) cancelRun(r *http.Request) (any, error) {
+	var c wire.CancelRun
+	if r.ContentLength != 0 {
+		if err := decodeWithoutNull(r, &c); err != nil {
+			return nil, err
+		}
+	}
+	if c.GiveUp {
+		return s.oneRun(s.Jobs.GiveUp)(r)
+	}
+	return s.oneRun(s.Jobs.Cancel)(r)
 }
 
 // askAgain means more without paths, so null is no way to leave them out, and an empty list is a mistake.

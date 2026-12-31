@@ -229,6 +229,8 @@ type fakeQueue struct {
 	does    func(p queue.Part) []queue.Result
 	changed func(wire.Transfer)
 	count   int
+	// unanswered is what a server can still do for a run that is ending.
+	unanswered *wire.Unanswered
 }
 
 func (q *fakeQueue) Use(c queue.Checks) {
@@ -253,6 +255,18 @@ func (q *fakeQueue) AddPart(_ *sql.Tx, p queue.Part) (string, error) {
 	q.parts[id] = p
 	return id, nil
 }
+func (q *fakeQueue) GiveUp(*sql.Tx, string) error { return nil }
+
+// Unanswered returns another one each time, because the service puts names into it.
+func (q *fakeQueue) Unanswered(*sql.Tx, string) (*wire.Unanswered, error) {
+	if q.unanswered == nil {
+		return nil, nil
+	}
+	is := *q.unanswered
+	is.Servers = slices.Clone(is.Servers)
+	return &is, nil
+}
+
 func (q *fakeQueue) TakePart(_ *sql.Tx, id string) ([]queue.Result, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()

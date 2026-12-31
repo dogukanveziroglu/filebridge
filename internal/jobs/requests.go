@@ -60,7 +60,7 @@ func (s *Service) errAtWork(r run, j job) error {
 	text := fmt.Sprintf("“%s” is at work. Wait for the end of that, or cancel it.", s.called(j))
 	switch {
 	case r.result != "": // somebody has cancelled it, or it was stopped
-		text = fmt.Sprintf("“%s” is ending, and waits for a server that has not answered yet. Try again when it has ended.", s.called(j))
+		text = fmt.Sprintf("“%s” is ending, and waits for a server that has not answered yet. Try again when it has ended, or end it without waiting if that server never comes back.", s.called(j))
 	case r.stage == stageClosing:
 		text = fmt.Sprintf("“%s” is about to end. Try again in a moment.", s.called(j))
 	case r.paused:
@@ -262,7 +262,7 @@ func (s *Service) viewRun(r run, job string) wire.Run {
 		v.State, v.WaitsSince = wire.RunPaused, r.waitsSince
 		return v
 	case r.stage == stageWorking, r.stage == stageClosing:
-		v.State = wire.RunWorking
+		v.State, v.Unanswered = wire.RunWorking, r.unanswered
 	default:
 		v.State = wire.RunLooking
 	}
@@ -273,6 +273,9 @@ func (s *Service) viewRun(r run, job string) wire.Run {
 		v.Reason, v.WaitsSince = w.calls[0].reason, new(w.since.UTC())
 	} else if r.paused || r.result != "" {
 		v.Reason = &wire.ErrorPayload{Code: wire.CodeInUse, Message: "This stops as soon as a server has answered what it was asked for."}
+		if r.result != "" {
+			v.WaitsSince = r.waitsSince
+		}
 	}
 	return v
 }
@@ -1374,6 +1377,19 @@ func (s *Service) Cancel(ctx context.Context, id string) (wire.Run, error) {
 			return false, nil
 		}
 		return true, s.breakOff(tx, r, wire.ResultCancelled, nil)
+	})
+}
+
+// GiveUp ends a run that was cancelled or stopped, and that waits for a server which never comes back, as a person has said. Each thing of which nobody
+// knows what has become of it has failed then. changed: the run still works, so it has to be cancelled first. The mark is written down, so also a crash in
+// between changes nothing.
+func (s *Service) GiveUp(ctx context.Context, id string) (wire.Run, error) {
+	return s.changeRun(ctx, id, true, func(tx *sql.Tx, r run) (bool, error) {
+		if r.stage != stageClosing || r.result == "" {
+			return false, wire.Errorf(wire.CodeChanged, "this run was not cancelled, so it waits for its work and not only for an answer; cancel it first")
+		}
+		_, err := tx.Exec("UPDATE runs SET gives_up = 1 WHERE n = ?", r.n)
+		return !r.givesUp, err
 	})
 }
 

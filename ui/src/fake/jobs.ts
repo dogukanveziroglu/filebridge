@@ -2,6 +2,7 @@ import type {
   AskAgain,
   Brake,
   BrakeKind,
+  CancelRun,
   Choose,
   Code,
   ErrorPayload,
@@ -40,6 +41,8 @@ const groups: readonly RunGroup[] = ['new', 'changed', 'moved', 'returns', 'kind
 const choices: readonly RunChoice[] = ['nothing', 'do', 'leave', 'never', 'a', 'b', 'both', 'newer', 'same', 'read']
 const states: readonly RunEntry['state'][] = ['open', 'given', 'done', 'failed', 'left']
 const brakes: readonly BrakeKind[] = ['other_side', 'empty', 'no_room', 'many_deleted', 'many_replaced', 'went_back', 'emptied_folder']
+/** How many things of a run a server is asked for at the same time. */
+const atOnce = 5
 /** The errors that no time heals. */
 const asksSomebody: readonly Code[] = ['remote_auth_failed', 'wrong_password', 'trust_required', 'code_required', 'setup_required', 'store_locked', 'store_wrong_key', 'store_uninitialised', 'store_damaged']
 
@@ -72,6 +75,8 @@ export interface FakeRun {
   choices: number
   needsYou: number
   parts: Transfer[]
+  /** What a server was asked for, and nobody has got an answer. */
+  unheard: Row[]
 }
 
 /** A job as the engine has it right after somebody has made it. */
@@ -106,6 +111,7 @@ export function newRun(id: string, job: Job, by: RunBy, now: Date): FakeRun {
     choices: 0,
     needsYou: 0,
     parts: [],
+    unheard: [],
     shown: {
       id,
       job: job.id,
@@ -115,6 +121,7 @@ export function newRun(id: string, job: Job, by: RunBy, now: Date): FakeRun {
       result: '',
       reason: null,
       waits_since: null,
+      unanswered: null,
       look: { folders: 0, folders_known: 1, files_a: 0, files_b: 0, newest_a: null, newest_b: null, equal: 0, now: '', now_names: 0, now_since: null, left_out: found.leftOut },
       groups: [],
       brakes: [],
@@ -181,9 +188,12 @@ export class FakeJobs {
         return { status: 200, body: this.view(this.job(id)) }
       case 'PATCH /jobs/*':
         return { status: 200, body: this.change(id, body(...options)) }
-      case 'DELETE /jobs/*':
+      case 'DELETE /jobs/*': {
+        const waits = this.runsOf(this.job(id).id).find(({ shown }) => shown.unanswered !== null)
+        if (query.get('give_up') === 'true' && waits) this.giveUp(waits)
         this.remove(id)
         return { status: 204 }
+      }
       case 'POST /jobs/*/pause':
       case 'POST /jobs/*/resume':
         this.job(id).paused = what === 'pause'
@@ -204,8 +214,9 @@ export class FakeJobs {
         return { status: 200, body: this.start(id, body('seen', 'accept', 'hold') as StartRun) }
       case 'POST /runs/*/pause':
       case 'POST /runs/*/resume':
-      case 'POST /runs/*/cancel':
         return { status: 200, body: this.control(id, what) }
+      case 'POST /runs/*/cancel':
+        return { status: 200, body: (body('give_up') as Partial<CancelRun>).give_up ? this.giveUp(this.run(id)) : this.control(id, what) }
       default:
         return undefined
     }
@@ -432,7 +443,8 @@ export class FakeJobs {
   }
 
   private atWork({ shown }: FakeRun, job: Job): Failure {
-    const text = shown.state === 'paused' ? 'was paused in the middle of its work. Go on with that, or cancel it.' : 'is at work. Wait for the end of that, or cancel it.'
+    const text = shown.unanswered !== null ? 'is ending, and waits for a server that has not answered yet. Try again when it has ended, or end it without waiting if that server never comes back.'
+      : shown.state === 'paused' ? 'was paused in the middle of its work. Go on with that, or cancel it.' : 'is at work. Wait for the end of that, or cancel it.'
     return new Failure('in_use', `“${this.called(job)}” ${text}`, { run: shown.id })
   }
 
@@ -631,7 +643,43 @@ export class FakeJobs {
       run.parts = []
     } else if (action === 'resume' && shown.state === 'paused') {
       Object.assign(shown, { state: run.stage === 'working' ? 'working' : 'looking', waits_since: null })
-    } else if (action === 'cancel' && run.stage !== 'ended') this.end(run, 'cancelled')
+    } else if (action === 'cancel' && run.stage !== 'ended') {
+      if (run.stage === 'working' && shown.reason !== null && run.parts.length > 0) this.waitsForAnswers(run)
+      else this.end(run, 'cancelled')
+    }
+    return this.tellRun(run)
+  }
+
+  /** What was asked of a server that is away now can still happen there, so the run does not end yet. */
+  private waitsForAnswers(run: FakeRun): void {
+    if (run.shown.unanswered !== null) return
+    const step = run.parts[0]?.operation
+    run.unheard = run.rows.filter((row) => row.shown.state === 'open' && row.shown.step === step && !run.held.has(row)).slice(0, atOnce)
+    const count = (is: (row: Row) => boolean) => run.unheard.filter(is).length
+    const { b } = this.job(run.shown.job)
+    run.parts = run.parts.map((part) => ({ ...part, state: 'cancelled' }))
+    Object.assign(run.shown, {
+      reason: payload('in_use', 'Nobody knows yet whether the last things that the server was asked for have happened.'),
+      unanswered: {
+        servers: [this.connection(b.connection)?.label ?? ''],
+        renames: count(({ shown }) => shown.step === 'move'),
+        deletions: count(({ shown }) => shown.step === 'delete'),
+        replacements: count(({ shown, b: old }) => shown.step === 'copy' && old !== null),
+        copies: count(({ shown, b: old }) => shown.step === 'copy' && old === null),
+      },
+    })
+  }
+
+  /** Ends such a run without an answer. Nobody knows what has become of the last things. */
+  private giveUp(run: FakeRun): Run {
+    if (run.stage === 'ended') return this.show(run)
+    if (run.shown.unanswered === null) throw new Failure('changed', 'this run was not cancelled, so it waits for its work and not only for an answer; cancel it first')
+    const { b } = this.job(run.shown.job)
+    for (const { shown } of run.unheard) {
+      Object.assign(shown, { state: 'failed', error: payload('remote_error', `nobody knows whether this has happened; look for “${shown.path}” in “${join(b.path, shown.path)}” and in the trash there: the run was ended without waiting for an answer of the server`) })
+      run.shown.steps.failed++
+    }
+    this.end(run, 'cancelled')
     return this.tellRun(run)
   }
 
@@ -654,6 +702,11 @@ export class FakeJobs {
           const connection = this.connection(id)
           if (connection) this.world.reach(connection)
         }
+        if (run.shown.unanswered !== null) {
+          this.end(run, 'cancelled')
+          this.tellRun(run)
+          continue
+        }
         Object.assign(run.shown, { reason: null, waits_since: null })
         if (run.stage === 'looking') this.looks(run, job, seconds)
         else if (run.stage === 'reading') this.reads(run, job)
@@ -662,7 +715,7 @@ export class FakeJobs {
         if (!(err instanceof Failure)) throw err
         const { code } = err.payload
         if (['path_not_found', 'not_a_folder', 'bad_request', 'not_found'].includes(code)) this.end(run, 'stopped', err.payload)
-        else {
+        else if (run.shown.unanswered === null) {
           run.shown.waits_since ??= this.now().toISOString()
           run.shown.reason = err.payload
           run.parts = run.parts.map((part) => ({ ...part, state: 'waiting', reason: err.payload }))
@@ -888,7 +941,7 @@ export class FakeJobs {
     if (result === undefined) run.needsYou = run.rows.filter(waits).length + run.found.unread.length
     run.stage = 'ended'
     run.parts = []
-    Object.assign(shown, { state: 'ended', result: result ?? (run.needsYou > 0 ? 'needs_you' : 'done'), reason, waits_since: null, ended_at: this.now().toISOString() })
+    Object.assign(shown, { state: 'ended', result: result ?? (run.needsYou > 0 ? 'needs_you' : 'done'), reason, waits_since: null, unanswered: null, ended_at: this.now().toISOString() })
   }
 
   private printAt(run: FakeRun, path: string): Print | null {

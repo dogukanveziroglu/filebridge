@@ -18,7 +18,7 @@ import type { Asking } from './index'
 import styles from './Jobs.module.css'
 import { Plan, Sides } from './Plan'
 import { RunsDialog } from './RunsDialog'
-import { CancelQuestion, LookView, Report, Waits, WorkView } from './RunView'
+import { CancelQuestion, GiveUpQuestion, LookView, Report, Waits, WorkView } from './RunView'
 import { useCompare } from './useCompare'
 import { modeText, type Names, stageText } from './words'
 
@@ -34,6 +34,7 @@ export function JobPage({ job, connections, runId, onAsk }: { job: Job; connecti
   const { again, swap, getBack, busy } = useCompare(job)
   /** The run that somebody wants to end in the middle. It can come to its end by itself while the question is open. */
   const [ending, setEnding] = useState<string | null>(null)
+  const [givingUp, setGivingUp] = useState<string | null>(null)
   const [isAsked, setAsked] = useState(false)
   const [showsRuns, setShowsRuns] = useState(false)
 
@@ -41,6 +42,8 @@ export function JobPage({ job, connections, runId, onAsk }: { job: Job; connecti
   const run = isOld ? null : job.last_run
   const isSaved = job.name !== ''
   const state = run?.state
+  /** Somebody has ended it, or it was stopped, and it waits for the answer of a server. */
+  const isEnding = run !== null && isAtWork(run) && run.unanswered !== null
   const control = (action: 'pause' | 'resume' | 'cancel') => {
     if (!run) return
     setAsked(true)
@@ -77,7 +80,7 @@ export function JobPage({ job, connections, runId, onAsk }: { job: Job; connecti
           <Name>{isSaved ? job.name : `${names.a} and ${names.b}`}</Name>
         </h1>
         <div className={styles['actions']}>
-          {(state === 'working' || state === 'looking') && (
+          {(state === 'working' || state === 'looking') && !isEnding && (
             <Button icon="pause" busy={isAsked} onClick={() => control('pause')}>
               Pause
             </Button>
@@ -87,7 +90,12 @@ export function JobPage({ job, connections, runId, onAsk }: { job: Job; connecti
               Go on
             </Button>
           )}
-          {run && isAtWork(run) && (
+          {run && isEnding && (
+            <Button icon="stop" onClick={() => setGivingUp(run.id)}>
+              End it without waiting
+            </Button>
+          )}
+          {run && isAtWork(run) && !isEnding && (
             <Button icon="stop" onClick={() => (run.steps.done > 0 ? setEnding(run.id) : control('cancel'))}>
               {state === 'looking' ? 'Stop comparing' : 'End it'}
             </Button>
@@ -124,7 +132,8 @@ export function JobPage({ job, connections, runId, onAsk }: { job: Job; connecti
         </Body>
       )}
       {showsRuns && <RunsDialog job={job} title={isSaved ? job.name : `${names.a} and ${names.b}`} onClose={() => setShowsRuns(false)} />}
-      {run && ending === run.id && isAtWork(run) && <CancelQuestion run={run} onClose={() => setEnding(null)} />}
+      {run && ending === run.id && isAtWork(run) && !isEnding && <CancelQuestion run={run} onClose={() => setEnding(null)} />}
+      {run && givingUp === run.id && isEnding && <GiveUpQuestion run={run} onClose={() => setGivingUp(null)} />}
     </div>
   )
 }

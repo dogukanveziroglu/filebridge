@@ -791,3 +791,56 @@ test('the trash is read again when a run has put something there, because no tra
   for (let n = 0; n < 4; n++) await work()
   expect(await row('x\\.txt')).toBeTruthy()
 })
+
+test('only a person can say that a server never comes back, and then nobody knows what has become of the last things', async () => {
+  const both = sides(files(4, (n) => `f ${n}.txt`, 100), files(3, (n) => `x ${n}.txt`, 100))
+  fake.jobs.pace = { folders: 40, things: 3, bytes: 1_000_000 }
+  await plan()
+  await user.click(await button('Copy 4 files to NAS and delete 3 there'))
+  await work()
+  await work()
+  await screen.findByText(/^4 of 7 steps done/)
+  const server = fake.connections.find(({ id }) => id === backup)
+  if (!server) throw new Error('no server')
+  fake.jobs.pace = { ...fake.jobs.pace, things: 0 }
+  await work() // the deletions are on their way
+  server.fails = ['remote_unreachable', 'no route to host']
+  await work()
+  await user.click(screen.getByRole('button', { name: 'End it' }))
+  await user.click(within(screen.getByRole('dialog', { name: 'End it in the middle?' })).getByRole('button', { name: 'End it now' }))
+  await screen.findByRole('heading', { name: 'It waits for the last answer of a server' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.queryByRole('button', { name: /^(Pause|End it)$/ })).toBeNull()
+  await work(100 * 24 * 60 * 60)
+  await user.click(screen.getByRole('button', { name: 'End it without waiting' })) // it still waits
+  const dialog = screen.getByRole('dialog', { name: 'End it without waiting?' })
+  expect(dialog.textContent).toMatch(/“Backup server” has not answered since .+ It may still delete 3 files or folders\. filebridge will not notice\./)
+  await user.click(within(dialog).getByRole('button', { name: 'Go on waiting' }))
+  await user.click(screen.getByRole('button', { name: 'End it without waiting' }))
+  await user.click(within(screen.getByRole('dialog', { name: 'End it without waiting?' })).getByRole('button', { name: 'End it without waiting' }))
+  await screen.findByRole('heading', { name: 'Cancelled in the middle' })
+  expect((await row('x 1.txt')).textContent).toContain('Failed: Nobody knows whether this has happened; look for “x 1.txt”')
+  expect(find(both.b, 'x 1.txt')).toBeTruthy()
+})
+
+test('a run that has ended is over as soon as its server has answered', async () => {
+  sides({}, { 'x.txt': file(1, 9) })
+  fake.jobs.pace = { folders: 40, things: 0, bytes: 1_000_000 }
+  const job = fake.jobs.add(asked())
+  const run = fake.jobs.finish(fake.jobs.compare(job.id).id)
+  fake.jobs.startNow(run.id)
+  fake.jobs.step(60)
+  const server = fake.connections.find(({ id }) => id === backup)
+  if (!server) throw new Error('no server')
+  const { fails } = server
+  server.fails = ['remote_unreachable', 'no route to host']
+  fake.jobs.step(60)
+  expect(await store.controlRun(run.id, 'cancel')).toMatchObject({ state: 'working', result: '', unanswered: { servers: ['Backup server'], deletions: 1 } })
+  await expect(store.removeJob(job.id)).rejects.toThrow(/end it without waiting/)
+  if (fails) server.fails = fails
+  else delete server.fails
+  fake.jobs.step(60)
+  expect(await store.giveUpRun(run.id)).toMatchObject({ state: 'ended', result: 'cancelled', unanswered: null, steps: { failed: 0 } })
+  await store.removeJob(job.id)
+  expect(fake.jobs.jobs).toEqual([])
+})

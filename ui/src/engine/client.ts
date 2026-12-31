@@ -540,6 +540,11 @@ export class EngineClient {
     return this.json('POST', path`/v1/runs/${id}/${action}`)
   }
 
+  /** Ends a run that was cancelled and waits for a server, because that never comes back. */
+  giveUpRun(id: string): Promise<Run> {
+    return this.json('POST', path`/v1/runs/${id}/cancel`, { body: { give_up: true } })
+  }
+
   async deleteTransfer(id: string): Promise<void> {
     await this.send('DELETE', path`/v1/transfers/${id}`)
   }
