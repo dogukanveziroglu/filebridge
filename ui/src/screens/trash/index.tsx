@@ -15,6 +15,7 @@ import type { Connection, Transfer, TrashEntry, TrashTotals } from '../../engine
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { formatBytes, formatCount, formatTime } from '../../lib/format'
+import { keysText } from '../../lib/keys'
 import { visibleText } from '../../lib/text'
 import { baseName, connectionName, isTooEarly, parentOf, placeName } from '../transfers/words'
 import { EntryDialog } from './EntryDialog'
@@ -241,7 +242,7 @@ export function TrashScreen() {
             {...(whole.length > 0 && { variant: 'primary' as const })}
             disabled={whole.length === 0 && !isEarly}
             off={isEarly ? tooEarly : undefined}
-            data-tip={tab === 'deleted' ? 'Ctrl+Enter' : 'Ctrl+Enter. If its name is taken, an old version gets another one'}
+            data-tip={tab === 'deleted' ? keysText('Ctrl+Enter') : `${keysText('Ctrl+Enter')}. If its name is taken, an old version gets another one`}
             onClick={() => {
               // The button cannot be used without a selection, and would lose the focus with it.
               grid()?.focus()
@@ -255,7 +256,7 @@ export function TrashScreen() {
             <Button
               icon="trash"
               disabled={chosen.length === 0}
-              data-tip="Del"
+              data-tip={keysText('Del')}
               onClick={() => {
                 grid()?.focus()
                 askToErase(chosen)

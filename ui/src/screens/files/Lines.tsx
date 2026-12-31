@@ -12,6 +12,7 @@ import type { Code, Connection, ErrorPayload, Transfer, TransferItem } from '../
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { formatBytes, formatCount, formatPercent, formatSpeed, plural } from '../../lib/format'
+import { keysText } from '../../lib/keys'
 import { sentence, visibleText } from '../../lib/text'
 import {
   cancelledInStore,
@@ -203,7 +204,7 @@ function Line({
           </span>
         </span>
         {(operation === 'delete' || originals !== null) && ended && inTrash > 0 && !parts.some(isTooEarly) && (
-          <Button icon="putBack" busy={restoring} data-tip="Ctrl+Z" onClick={onPutBack}>
+          <Button icon="putBack" busy={restoring} data-tip={keysText('Ctrl+Z')} onClick={onPutBack}>
             {originals === null ? 'Put back' : 'Put the originals back'}
           </Button>
         )}

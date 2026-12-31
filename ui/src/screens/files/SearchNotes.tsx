@@ -7,6 +7,7 @@ import { fromPayload } from '../../engine/errors'
 import type { ErrorPayload, Location } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatCount, plural } from '../../lib/format'
+import { keysText } from '../../lib/keys'
 import { sentence, visibleText } from '../../lib/text'
 import { Notice, SignIn } from './Contents'
 import styles from './Files.module.css'
@@ -24,10 +25,10 @@ export function SearchBar({ pane, onSearch }: { pane: PaneState; onSearch: () =>
       {search && <Found pane={pane} place={place} search={search} />}
       {filter !== '' && filter !== search?.text && (
         <div className={styles['offer']}>
-          <Button variant="quiet" icon="search" data-tip="Shift+Enter" onClick={onSearch}>
+          <Button variant="quiet" icon="search" data-tip={keysText('Shift+Enter')} onClick={onSearch}>
             Search all folders below
           </Button>
-          <kbd aria-hidden="true">Shift+Enter</kbd>
+          <kbd aria-hidden="true">{keysText('Shift+Enter')}</kbd>
         </div>
       )}
     </>

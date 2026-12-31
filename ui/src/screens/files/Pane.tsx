@@ -14,6 +14,7 @@ import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
+import { isMac, keysText } from '../../lib/keys'
 import { visibleText } from '../../lib/text'
 import { AddFolder } from '../encrypted/AddFolder'
 import { NewEncrypted } from '../encrypted/NewEncrypted'
@@ -377,15 +378,21 @@ export function Pane({
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget) return
     const command = event.ctrlKey || event.metaKey
+    const isFinder = event.metaKey && isMac() // elsewhere, that key is for the desktop
     if (command && event.key === 'Enter') copy()
     // A Mac has no key for Delete, and its file manager uses this one.
     else if (event.key === 'Delete' || (event.metaKey && event.key === 'Backspace')) remove()
     else if (event.key === 'F2') rename()
     else if (event.key === 'F3') onLook('preview')
-    else if (event.altKey && event.key === 'Enter') onLook('details')
+    else if ((event.altKey && event.key === 'Enter') || (isFinder && event.key.toLowerCase() === 'i')) onLook('details')
     else if (event.key === 'F7') add(event.shiftKey ? 'file' : 'folder')
     else if (command && event.key.toLowerCase() === 'f') filterField.current?.focus()
     else if (command && event.key.toLowerCase() === 'd') duplicate()
+    // The keys of the Finder for the folder above and for what is selected.
+    else if (isFinder && event.key === 'ArrowUp') along(goUp)
+    else if (isFinder && event.key === 'ArrowDown') {
+      if (only) open(only)
+    }
     else if (command) return
     else if (event.key === 'Escape') {
       if (clip?.operation === 'move') onForget(clip)
@@ -541,6 +548,7 @@ export function Pane({
           place={place}
           server={pane.server}
           root={pane.connection?.root ?? ''}
+          home={pane.connection?.home}
           typing={typing}
           onTyping={(next) => (next ? setTyping(true) : closeField())}
           onGo={goTo}
@@ -564,6 +572,8 @@ export function Pane({
         }}
         onSelectAll={selectAll}
         onOpen={open}
+        // As in the Finder.
+        onSpace={isMac() ? () => onLook('preview') : undefined}
         onMenu={(clicked, at) => setMenu({ row: clicked, at })}
         onKeyDown={onKeyDown}
         sort={pane.sort}
@@ -587,7 +597,7 @@ export function Pane({
         <div role="group" aria-label="Actions" className={styles['actions']}>
           <span className={styles['buttons']}>
             <IconButton icon="newFolder" label="New folder" tip="New folder (F7)" disabled={!canAdd} onClick={() => add('folder')} />
-            <IconButton icon="newFile" label="New file" tip="New file (Shift+F7)" disabled={!canAdd} onClick={() => add('file')} />
+            <IconButton icon="newFile" label="New file" tip={`New file (${keysText('Shift+F7')})`} disabled={!canAdd} onClick={() => add('file')} />
             <MenuButton
               icon="upload"
               iconOnly
@@ -602,7 +612,7 @@ export function Pane({
             <IconButton
               icon="trash"
               label="Delete"
-              tip="Delete (Del)"
+              tip={`Delete (${keysText('Del')})`}
               disabled={chosen.length === 0}
               busy={isBusy('delete')}
               onClick={remove}
@@ -625,7 +635,7 @@ export function Pane({
             disabled={chosen.length === 0}
             busy={isBusy('copy')}
             off={off}
-            data-tip={['Ctrl+Enter', copyNote].filter(Boolean).join('. ')}
+            data-tip={[keysText('Ctrl+Enter'), copyNote].filter(Boolean).join('. ')}
             aria-description={copyNote}
             className={styles['copy']}
             onClick={copy}
