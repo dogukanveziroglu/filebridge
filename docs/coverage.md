@@ -44,11 +44,11 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 | Heading | Rows | rclone: full | part | nothing | other | Status: yes | partial | form |
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 69 | 37 |
-| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 9 | 52 | 0 |
+| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 9 | 54 | 0 |
 | 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 24 | 52 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 7 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 54 | 187 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 54 | 189 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -441,7 +441,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| M67 Menu bar or tray icon that shows activity and pause | yes ([md-sync]) | - | nothing | no | 4 |
+| M67 Menu bar or tray icon that shows activity and pause | yes ([md-sync]) | - | nothing | partial: the icon shows both, on Linux too, but nothing pauses everything at once: see [design/tray.md](design/tray.md) | 4 |
 | M68 Light per bookmark: not connected, connected and idle, working | yes ([md-ui]) | - | part: `vfs/stats` | no | 4 |
 | M69 Sync list with speed, amount done, amount left and pending files | yes, 5 entries ([md-sync]) | - | part: `core/stats`, `vfs/queue` | partial: of a folder only what was not sent yet, without speed and progress | 4 |
 | M70 Activity panel: running tasks, waiting tasks, pending mounts, with cancel | yes, version 5 ([md-ui]) | yes ([cd-browser]) | part: `job/list`, `job/stop`, `core/stats` | partial: in three places: transfers, files that were not sent, and folders that wait, under Connections | 4 |
@@ -552,7 +552,7 @@ All rows need our own code. rclone's `crypt` backend is a different format and i
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| M135 Menu bar app on macOS, tray app on Windows; Dock icon as an option | yes ([md-ui]); the Dock icon is an expert setting ([md-issues]) | - | nothing | no | 4 |
+| M135 Menu bar app on macOS, tray app on Windows; Dock icon as an option | yes ([md-ui]); the Dock icon is an expert setting ([md-issues]) | - | nothing | partial: an icon with a menu, on Linux too, which opens the folders and the screens; no icon in the Dock, and it is no app that somebody can install | 4 |
 | M136 Start at sign-in | yes ([md-prefs]) | - | nothing | partial: nobody has tried a sign-in at the screen of a Mac; there, launchd reads the file as at a sign-in | 2 |
 | M137 Update check and self-update, with release, beta and snapshot channels | yes ([md-prefs]) | yes ([cd-prefs]) | nothing usable: `selfupdate` replaces the rclone program | no | 5? |
 | M138 User interface in many languages | 22 languages ([md-home]), Norwegian since 5.1.0 (changelog) | thirty languages ([cd-prefs]) | nothing | no | 5? |
