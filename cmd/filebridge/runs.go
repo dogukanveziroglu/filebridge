@@ -197,7 +197,7 @@ func (a *app) listRuns(ctx context.Context, name string) error {
 			isEmpty = false
 			state := string(r.State)
 			if hasEndedRun(r) {
-				state = string(r.Result)
+				state = resultText(r.Result)
 			}
 			say(w, "%s\t%s\t%s\t%s\t%d/%d\t%d\t%s\n", r.ID, r.StartedAt.Local().Format(timeFormat), begunBy(r.By), state, r.Steps.Done, r.Steps.Total, r.Steps.Failed, units.Size(r.Bytes.Total))
 		}
@@ -326,7 +326,7 @@ func (a *app) showRun(ctx context.Context, id, group string) error {
 		say(a.out, "Nothing is in the group %s.\n", group)
 	}
 	if r.State == wire.RunReady && group == "" {
-		a.sayHowToGoOn(r, tallyOf(r))
+		a.sayHowToGoOn(r, tallyOf(r), s)
 	}
 	return nil
 }
@@ -491,11 +491,12 @@ func (a *app) choose(ctx context.Context, id, group string, paths []string, choi
 	if a.json {
 		return a.show(ctx, http.MethodGet, runPath(id, ""), nil, nil)
 	}
-	if err := a.printPlan(ctx, r, a.sidesOf(ctx, j)); err != nil {
+	s := a.sidesOf(ctx, j)
+	if err := a.printPlan(ctx, r, s); err != nil {
 		return err
 	}
 	will := tallyOf(r)
-	a.sayHowToGoOn(r, will)
+	a.sayHowToGoOn(r, will, s)
 	if len(r.Brakes) == 0 && will.steps() == 0 { // without that, the next run would ask again, or delete what shall stay
 		say(a.out, "Nothing would be changed. Keep what you have said with: %s\n", a.command("runs", "start", id))
 	}
@@ -600,12 +601,12 @@ The exit codes are those of "filebridge compare".`,
 			err := a.startRun(ctx, j, r, wire.StartRun{Seen: r.Seen, Accept: accept, Hold: hold})
 			if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeNeedsAnswer {
 				if e.Details != nil && len(e.Details.Brakes) > 0 && !a.json {
-					open := r
+					open, s := r, a.sidesOf(ctx, j)
 					open.Brakes = e.Details.Brakes
-					if err := a.printBrakes(ctx, open, a.sidesOf(ctx, j)); err != nil {
+					if err := a.printBrakes(ctx, open, s); err != nil {
 						return err
 					}
-					a.sayHowToGoOn(r, tallyOf(r))
+					a.sayHowToGoOn(r, tallyOf(r), s)
 				}
 				return staysError{err}
 			}

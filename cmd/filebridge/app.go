@@ -313,7 +313,12 @@ func (a *app) report(ctx context.Context, err error) int {
 		a.sayWhichJobs(ctx, e.Details.Jobs)
 	}
 	if e.Details != nil && e.Details.Run != "" {
-		say(a.errOut, "The run: %s\nEnd it with: %s\n", a.command("runs", "show", e.Details.Run), a.command("runs", "cancel", e.Details.Run))
+		say(a.errOut, "The run: %s\n", a.command("runs", "show", e.Details.Run))
+		var r wire.Run
+		if _, err := a.call(ctx, http.MethodGet, runPath(e.Details.Run, ""), nil, &r); err == nil && r.State == wire.RunPaused {
+			say(a.errOut, "Go on with it: %s\n", a.command("runs", "resume", r.ID))
+		}
+		say(a.errOut, "End it with: %s\n", a.command("runs", "cancel", e.Details.Run))
 	}
 	return exitError
 }

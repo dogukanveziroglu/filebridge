@@ -26,7 +26,7 @@ func (c *comparison) atTheTerminal(t *testing.T, typed string, args ...string) r
 
 // Only a yes to the plan that is on the screen begins the work. After a STOP nobody is asked, because a yes comes too easily there.
 func TestQuestionAboutAPlan(t *testing.T) {
-	const question = "\nCopy 52 files to backup (NAS) and delete 1,204 there? [y/N] "
+	const question = "\nCopy 12 files to backup (NAS), replace 40 there and delete 1,204 there? [y/N] "
 	begun := []string{"compare j_1 false", `start r_1 {"seen":"r_1.7"}`}
 	for name, test := range map[string]struct {
 		typed   string

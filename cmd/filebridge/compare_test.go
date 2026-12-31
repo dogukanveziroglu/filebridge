@@ -225,6 +225,9 @@ func looking() wire.Run {
 	return wire.Run{ID: "r_1", Job: "j_1", State: wire.RunLooking, Look: wire.LookProgress{Folders: 12400, FoldersKnown: 15500, FilesA: 400000, FilesB: 12000}}
 }
 
+// goOnText is what begins the plan, before the command for that.
+const goOnText = "Copy 12 files to backup (NAS), replace 40 there and delete 1,204 there with: "
+
 const planText = said + `12,359 files are the same.
 12 new files: copy them to backup (NAS), 92.3 MB
 40 changed files: replace them in backup (NAS), 1.26 GB
@@ -234,7 +237,7 @@ const planText = said + `12,359 files are the same.
 func TestCompare(t *testing.T) {
 	c := newComparison(t, looking(), planned())
 	r := c.run(t, "", "compare", "--delete-extra", "--leave-out", "*.tmp", "--leave-out", "/a b", "/srv/Documents/", "NAS:backup/")
-	want := planText + "Go on with: " + c.home + " runs start r_1\n"
+	want := planText + goOnText + c.home + " runs start r_1\n"
 	if r.code != exitSkipped || r.out != want {
 		t.Errorf("got %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
@@ -258,7 +261,7 @@ func TestCompare(t *testing.T) {
 	// Files that somebody has left as they are do not come up again, but the two folders are not the same.
 	same.Look.FilesB += 3
 	r = newComparison(t, same).run(t, "", "run", "pictures")
-	if r.code != exitOK || !strings.HasSuffix(r.out, ".\n12,359 files are the same.\nThere is no new difference. What you have left as it is before is not shown again.\nr_1: done\n") {
+	if r.code != exitOK || !strings.HasSuffix(r.out, ".\n12,359 files are the same.\nThere is no new difference. If you have left something as it is before, that is not shown again.\nr_1: done\n") {
 		t.Errorf("with files that were left: %+v", r)
 	}
 
@@ -313,18 +316,28 @@ func TestExitCodesOfRuns(t *testing.T) {
 	stopped.Brakes = []wire.Brake{{Kind: wire.BrakeEmpty, Side: "a", Files: 13603, Of: 12411}}
 	gone := ended(wire.ResultStopped, 0, 0)
 	gone.Reason = &wire.ErrorPayload{Code: wire.CodePathNotFound, Message: "Documents is not there"}
+	full, noTarget := stopped, gone
+	full.Brakes = []wire.Brake{{Kind: wire.BrakeNoRoom, Side: "b", Files: 4096, Of: 1024}}
+	noTarget.Reason = &wire.ErrorPayload{Code: wire.CodePathNotFound, Message: `backup (NAS): "backup" does not exist`}
+	empty := ended(wire.ResultDone, 0, 0)
+	empty.Mode, empty.Look.FilesA, empty.Look.Equal, empty.Steps = wire.ModeCopy, 0, 0, wire.StepCounts{}
+	empty.Groups = []wire.GroupCount{{Group: "gone", Files: 42}}
 	for name, test := range map[string]struct {
 		end   wire.Run
 		code  int
 		texts []string
 	}{
 		"done":      {ended(wire.ResultDone, 1256, 0), exitOK, []string{"r_1: done, 1,256 of 1,256 steps done\n"}},
-		"undecided": {undecided, exitSkipped, []string{"r_1: done, but something needs you, 52 of 1,256 steps done\n", "nothing has failed, but 4 files need you. See: filebridge"}},
+		"undecided": {undecided, exitSkipped, []string{"r_1: done, but something needs you, 52 of 1,256 steps done\n", "nothing has failed, but 4 files or folders need you. See: filebridge"}},
 		"failed":    {ended(wire.ResultNeedsYou, 1254, 2), exitError, []string{"1,254 of 1,256 steps done, 2 failed", "failed: a.txt: it was changed\n", "trash restore e_9\n", "not everything was done: 2 steps have failed"}},
 		"cancelled": {ended(wire.ResultCancelled, 0, 0), exitError, []string{"the run was cancelled", "\nmissing in backup (NAS): b.txt: the old one is in the trash, and the new one was not copied. Put it back with: ", "trash restore e_8\n", "!c.txt"}},
 		"an accident": {stopped, exitError, []string{"\nSTOP: None of the 12,411 files of the last run is in Documents. If you go on, 13,603 files in backup (NAS) go to its trash. Is the disk there?\n",
-			"so nothing was done. Look at it, and decide, with: ", " run Pictures\n", "!runs start"}},
-		"gone": {gone, exitError, []string{"r_1: stopped, 0 of 1,256 steps done: Documents is not there\n", "the run was stopped"}},
+			"the plan looks like an accident, so nothing was done. Look at it, and decide, with: ", " run Pictures\n", "!runs start"}},
+		"a full disk": {full, exitError, []string{"there is not enough room for the copies, so nothing was done. ", "!accident"}},
+		"gone":        {gone, exitError, []string{"r_1: stopped, 0 of 1,256 steps done: Documents is not there\n", "the run was stopped\n", "!mkdir"}},
+		"no target":   {noTarget, exitError, []string{"If this folder shall be new, make it first with: ", " mkdir c_nas:backup\n"}},
+		// Nothing is deleted there, so no brake speaks of it. A script would take that for a good backup, night after night.
+		"an empty original": {empty, exitSkipped, []string{"r_1: done\n", "filebridge: Documents is empty, so there was nothing to copy. Is its disk there?\n"}},
 	} {
 		c := newComparison(t, looking(), test.end)
 		c.all[0].NeedsYou, c.all[0].LastRun = 4, &test.end
@@ -356,7 +369,7 @@ func TestStop(t *testing.T) {
 	}{
 		"many deleted": {[]wire.Brake{{Kind: wire.BrakeManyDeleted, Side: "b", Files: 1204, Of: 13603}},
 			[]string{"\nSTOP: 1,204 files are 9 % of backup (NAS), and more than 1,000. They would go to the trash of backup (NAS). The first ones: c.jpg, photos/2019/, b.jpg, …\n",
-				"Do only the rest with: ", "runs start r_1 --hold many_deleted\n", "runs start r_1 --accept many_deleted\n"}},
+				"Leave these files alone for now, and do only the rest with: ", "runs start r_1 --hold many_deleted\n", "\n" + goOnText, "runs start r_1 --accept many_deleted\n"}},
 		"empty": {[]wire.Brake{{Kind: wire.BrakeEmpty, Side: "a", Files: 13603}},
 			[]string{"STOP: Documents is empty. If you go on, 13,603 files in backup (NAS) go to its trash. Is the disk there?\n", "--accept empty\n", "!--hold"}},
 		"held": {[]wire.Brake{{Kind: wire.BrakeEmpty, Side: "a", Files: 3, Of: 20, Held: true}},
