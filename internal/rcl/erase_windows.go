@@ -220,7 +220,7 @@ func (t *TrashOnDisk) Look(name string) (wire.Entry, error) {
 	case n.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && n.tag != packed: // as in lookOnDisk, where Go decides
 		entry.Kind, entry.Size = wire.Special, nil
 	}
-	if n.mtime.Unix() != 0 { // as in modTime
+	if SaysTime(n.mtime) {
 		entry.MTime = &n.mtime
 	}
 	return entry, nil

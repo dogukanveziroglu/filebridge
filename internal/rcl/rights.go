@@ -443,7 +443,7 @@ func saysMode(info os.FileInfo) bool {
 }
 
 // saysTime reports whether an answer of an SFTP server has the time.
-func saysTime(info os.FileInfo) bool { return info.ModTime().Unix() != 0 }
+func saysTime(info os.FileInfo) bool { return SaysTime(info.ModTime()) }
 
 func (b *Backend) open(ctx context.Context, name string, made os.FileInfo, prove func(*os.File) error) (opened, error) {
 	switch f := b.Fs.(type) {

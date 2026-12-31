@@ -228,7 +228,7 @@ func (t *TrashOnDisk) Look(name string) (wire.Entry, error) {
 	case unix.S_IFLNK:
 		entry.Kind = wire.Link
 	}
-	if n.mtime.Unix() != 0 { // as in modTime
+	if SaysTime(n.mtime) {
 		entry.MTime = &n.mtime
 	}
 	return entry, nil

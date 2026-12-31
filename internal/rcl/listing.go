@@ -305,6 +305,13 @@ func shownMode(mode os.FileMode) uint32 {
 	return 0o600
 }
 
+// SaysTime reports whether a time says anything. Backends have the zero time and the start of 1970 for one that they do not know. And JSON has only the
+// years 0 to 9999: with any other one, which a damaged disk or a hostile server can show, nobody would get the list that it is in.
+func SaysTime(t time.Time) bool {
+	year := t.UTC().Year()
+	return !t.IsZero() && t.Unix() != 0 && year >= 0 && year <= 9999
+}
+
 // modTime returns the modification time of an entry, or nil if there is none. Backends
 // have three ways to say that: the zero time, the start of 1970 and the current time.
 func modTime(ctx context.Context, f fs.Fs, entry fs.DirEntry, start time.Time) *time.Time {
@@ -313,7 +320,7 @@ func modTime(ctx context.Context, f fs.Fs, entry fs.DirEntry, start time.Time) *
 		asked = start // the backend may have made the time up while it was listing
 	}
 	t := entry.ModTime(ctx)
-	if isOnDisk(entry) && t.Unix() != 0 {
+	if isOnDisk(entry) && SaysTime(t) {
 		// A disk makes nothing up. And the clock of Windows stands still for some milliseconds, so what was just written there has the time of
 		// now. Without a time, it would be the same as an older file of its size.
 		t = t.UTC()
@@ -337,7 +344,7 @@ func isOnDisk(entry fs.DirEntry) bool {
 // knownTime returns nil for the times with which backends say that they know none. One of them is the current time, so nothing that is
 // younger than asked counts.
 func knownTime(t, asked time.Time) *time.Time {
-	if t.IsZero() || t.Unix() == 0 || !t.Before(asked) && !t.After(time.Now()) {
+	if !SaysTime(t) || !t.Before(asked) && !t.After(time.Now()) {
 		return nil
 	}
 	t = t.UTC()

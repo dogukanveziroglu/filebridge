@@ -150,7 +150,7 @@ type davProps struct {
 
 // time is nil if the server does not say it.
 func (p davProps) time() *time.Time {
-	if t := (*time.Time)(p.Modified); t != nil && t.Unix() != 0 { // as in modTime
+	if t := (*time.Time)(p.Modified); t != nil && SaysTime(*t) {
 		return t
 	}
 	return nil
