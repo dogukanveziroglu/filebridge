@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
-	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 // front implements volume.Front.
@@ -21,6 +20,8 @@ type front struct {
 	every   time.Duration // between two looks at whether the drive is still there
 	busyFor time.Duration // for so long an unmount waits for programs that are just about to end
 	self    uint32        // the process of the engine, which must never wait for its own drive
+	// heard gets a line for each call of the driver, if it is not nil.
+	heard func(line string)
 }
 
 var (
@@ -30,9 +31,7 @@ var (
 )
 
 // MayWrite implements volume.Limited.
-func (f *front) MayWrite() error {
-	return wire.Errorf(wire.CodeCannotWrite, "On Windows, programs can only read in such a drive so far, and not save there")
-}
+func (f *front) MayWrite() error { return nil }
 
 // ClosesFiles implements volume.Limited.
 func (f *front) ClosesFiles() bool { return true }

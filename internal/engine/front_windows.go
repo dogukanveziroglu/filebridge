@@ -7,7 +7,6 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
-	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/volume/winfspfront"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -31,5 +30,5 @@ func asPrograms(entries []wire.Entry) map[string]string {
 	return again
 }
 
-// isKept reports whether a name stays on this computer, whatever programs write there. They only read here so far.
-func isKept(name string) bool { return fusefront.IsKept(name) }
+// isKept reports whether a name stays on this computer, whatever programs write there.
+func isKept(name string) bool { return winfspfront.IsKept(name) }

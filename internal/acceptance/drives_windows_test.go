@@ -67,7 +67,7 @@ func TestDriveAfterTheInstallation(t *testing.T) {
 	install(installers[0])
 	missing("with an old one", "This computer has WinFsp 2.1", "every program could get all rights", "https://winfsp.dev", "without a new start")
 	install(installers[1])
-	if has := about(); has.Problem != nil || len(has.Drives) == 0 || has.Drives[0] != "Z:" || has.OnlyRead == "" || !has.ClosesFiles {
+	if has := about(); has.Problem != nil || len(has.Drives) == 0 || has.Drives[0] != "Z:" || has.OnlyRead != "" || !has.ClosesFiles {
 		t.Errorf("with a new one: %+v, %+v", has, has.Problem)
 	}
 	wantTexts(t, "the command", e.must("mount", id+":", "S:"), "“server” is the drive S:. Programs can only read there.", `at \\filebridge\server.`)
@@ -145,7 +145,6 @@ func TestDrive(t *testing.T) {
 	for what, words := range map[string][]string{`C:\NAS`: {"is not the letter of a drive", "would delete its copy"}, "C:": {"C: is a disk of this computer"}, "z:": {"Z: is the drive of “NAS” already"}} {
 		e.fails(words, "mount", id+":docs", what)
 	}
-	e.fails([]string{"programs can only read"}, "mount", id+":docs", "--write")
 
 	// A terminal is on the drive, and then only force helps.
 	stands := exec.Command("cmd", "/k")

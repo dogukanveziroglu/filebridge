@@ -33,6 +33,7 @@ type names struct {
 	all  []volume.Named          // in the order of keys
 	keys []string                // the folded names. To fold them again for each comparison took a quarter of a second for 50,000 of them.
 	by   map[string]volume.Named // by the folded name that programs see
+	own  map[string]string       // the name that the core gives those with a number, by the folded one that programs see
 	err  error                   // of the list: something in it is missing, or everything
 	till time.Time
 }
@@ -50,7 +51,7 @@ func namesOf(list []volume.Named, err error, now time.Time) *names {
 		err = wire.Errorf(wire.CodeRemoteError, "%d names in the folder cannot be shown on Windows", len(list)-len(some))
 	}
 	list = some
-	n := &names{by: make(map[string]volume.Named, len(list)), err: err, till: now.Add(knownFor)}
+	n := &names{by: make(map[string]volume.Named, len(list)), own: map[string]string{}, err: err, till: now.Add(knownFor)}
 	slices.SortFunc(list, func(a, b volume.Named) int { return cmp.Compare(a.Name, b.Name) })
 	var again []volume.Named
 	for _, item := range list { // all that keep their name come first, so that a number never takes one of these
@@ -62,7 +63,7 @@ func namesOf(list []volume.Named, err error, now time.Time) *names {
 		n.by[key] = item
 	}
 	for _, item := range again {
-		ending := path.Ext(item.Name)
+		own, ending := item.Name, path.Ext(item.Name)
 		if item.Kind == wire.Folder || ending == item.Name || lettersOf(ending) > longestEnding {
 			ending = ""
 		}
@@ -79,6 +80,7 @@ func namesOf(list []volume.Named, err error, now time.Time) *names {
 			}
 		}
 		n.by[folded(item.Name)] = item
+		n.own[folded(item.Name)] = own
 	}
 	n.keys = slices.Sorted(maps.Keys(n.by))
 	n.all = make([]volume.Named, len(n.keys))
@@ -147,9 +149,20 @@ type tree struct {
 
 	mu    sync.Mutex
 	known map[string]*names // by the path of the folder
+	// since is what programs have done in a folder since its list was made, by the folded name. To make the list of a large folder anew after each new file
+	// would take most of the time.
+	since map[string]map[string]doneThere
 }
 
-func newTree(v volume.View) *tree { return &tree{view: v, known: map[string]*names{}} }
+// doneThere is the last thing that a program has done with a name: it has given it to something, in just this spelling, or taken it away.
+type doneThere struct {
+	name string // or "", if it was taken away
+	at   time.Time
+}
+
+func newTree(v volume.View) *tree {
+	return &tree{view: v, known: map[string]*names{}, since: map[string]map[string]doneThere{}}
+}
 
 // list returns the names of a folder. The error of the list is in them.
 func (t *tree) list(ctx context.Context, folder volume.Node) *names {
@@ -167,6 +180,10 @@ func (t *tree) list(ctx context.Context, folder volume.Node) *names {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	maps.DeleteFunc(t.since[folder.Path], func(_ string, is doneThere) bool { return is.at.Before(now) })
+	if len(t.since[folder.Path]) == 0 {
+		delete(t.since, folder.Path)
+	}
 	maps.DeleteFunc(t.known, func(_ string, old *names) bool { return !now.Before(old.till) })
 	t.known[folder.Path] = n
 	return n
@@ -179,41 +196,135 @@ func (t *tree) forgets(folder string) {
 	delete(t.known, folder)
 }
 
+// forgetsAll is for a folder that has got another name, with everything in it.
+func (t *tree) forgetsAll() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	clear(t.known)
+	clear(t.since)
+}
+
+// has notes that a program has given a name in a folder to something, or with "" for is that it has taken it away.
+func (t *tree) has(folder, name, is string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.since[folder] == nil {
+		t.since[folder] = map[string]doneThere{}
+	}
+	t.since[folder][folded(name)] = doneThere{is, time.Now()}
+}
+
+// now is list for whoever shows the names to a program: it has just what is there after everything that programs have done.
+func (t *tree) now(ctx context.Context, folder volume.Node) *names {
+	t.mu.Lock()
+	if len(t.since[folder.Path]) > 0 {
+		delete(t.known, folder.Path)
+	}
+	t.mu.Unlock()
+	return t.list(ctx, folder)
+}
+
+// place is where something is, or where something new would be.
+type place struct {
+	folder  volume.Node // the one that it is in
+	name    string      // in it, as the core has it
+	real    string      // the path as the folders have it
+	node    volume.Node // of what is there
+	isThere bool
+}
+
 // look finds something by a path such as \DOCS\a.txt. real is the same path as the folders have it, and isBelow says that a folder on the way is
 // missing, and not the thing itself.
 func (t *tree) look(ctx context.Context, at string) (n volume.Node, real string, isBelow bool, err error) {
-	n = t.view.Root()
+	is, isBelow, err := t.find(ctx, at)
+	if err == nil && !is.isThere {
+		err = wire.Errorf(wire.CodePathNotFound, "%s is not there", at)
+	}
+	if err != nil {
+		return is.node, "", isBelow, err
+	}
+	return is.node, is.real, false, nil
+}
+
+// find is look for a path at which nothing has to be. Then the place says how a new thing there would be called. isBelow is only true with an error.
+func (t *tree) find(ctx context.Context, at string) (is place, isBelow bool, err error) {
+	is = place{node: t.view.Root(), real: `\`, isThere: true}
 	rest := strings.Trim(at, `\`)
 	for rest != "" {
-		var name string
+		name := ""
 		name, rest, _ = strings.Cut(rest, `\`)
-		if n.Kind != wire.Folder {
-			return n, "", true, wire.Errorf(wire.CodePathNotFound, "%s is not a folder", n.Path)
+		if !is.isThere || is.node.Kind != wire.Folder {
+			return is, true, wire.Errorf(wire.CodePathNotFound, "%s is not a folder", is.real)
 		}
-		listed := t.list(ctx, n)
-		item, isListed := listed.by[folded(name)]
-		if isListed && listed.err != nil && item.Name != name {
-			// Something is missing in the list. If that is what a program has seen under exactly this name before, the one that differs from it in case
-			// is another file.
-			exact, err := t.view.Look(ctx, n, name)
-			switch {
-			case err == nil:
-				item = volume.Named{Name: name, Node: exact}
-			case wire.CodeOf(err) != wire.CodePathNotFound:
-				return n, "", rest != "", err
-			}
+		above := strings.TrimSuffix(is.real, `\`)
+		is, err = t.step(ctx, is.node, name)
+		is.real = above + `\` + is.real
+		if err != nil {
+			return is, rest != "", err
 		}
-		if !isListed {
-			// The core knows more than its list says: whether somebody may see the name although nobody may list the folder, and whether it is really
-			// gone or only out of reach.
-			item.Name = name
-			if item.Node, err = t.view.Look(ctx, n, name); err != nil {
-				return n, "", rest != "", err
-			}
-		}
-		n, real = item.Node, real+`\`+item.Name
 	}
-	return n, cmp.Or(real, `\`), false, nil
+	return is, false, nil
+}
+
+// step finds something in a folder by the name that programs give it. The real path is only the name.
+func (t *tree) step(ctx context.Context, folder volume.Node, name string) (is place, err error) {
+	name = tidied(name)
+	is = place{folder: folder, name: name, real: name}
+	key, listed := folded(name), t.list(ctx, folder)
+	t.mu.Lock()
+	since, isChanged := t.since[folder.Path][key]
+	t.mu.Unlock()
+	switch {
+	case isChanged && since.name == "": // or it could not be taken away after all, and only the list knows how it is written
+		listed = t.now(ctx, folder)
+	case isChanged:
+		is.name = since.name
+		if is.node, err = t.view.Look(ctx, folder, is.name); err == nil {
+			is.real, is.isThere = is.name, true
+			return is, nil
+		} else if wire.CodeOf(err) != wire.CodePathNotFound {
+			return is, err
+		}
+		is.name = name
+		return is, nil
+	}
+	item, isListed := listed.by[key]
+	if isListed && listed.err != nil && item.Name != name {
+		// Something is missing in the list. If that is what a program has seen under exactly this name before, the one that differs from it in case
+		// is another file.
+		exact, err := t.view.Look(ctx, folder, name)
+		switch {
+		case err == nil:
+			is.node, is.isThere = exact, true
+			return is, nil
+		case wire.CodeOf(err) != wire.CodePathNotFound:
+			return is, err
+		}
+	}
+	if isListed {
+		is.node, is.real, is.isThere = item.Node, item.Name, true
+		is.name = cmp.Or(listed.own[key], item.Name)
+		return is, nil
+	}
+	// The core knows more than its list says: whether somebody may see the name although nobody may list the folder, and whether it is really
+	// gone or only out of reach.
+	is.node, err = t.view.Look(ctx, folder, name)
+	if is.isThere = err == nil; err != nil && wire.CodeOf(err) == wire.CodePathNotFound {
+		err = nil
+	}
+	return is, err
+}
+
+// tidied is a name as programs see it. Windows takes a dot or a space away from its end, unless a program says that it means it (\\?\). Such a name is shown with
+// another letter there, and both are the same.
+func tidied(name string) string {
+	if rest, isIt := strings.CutSuffix(name, "."); isIt {
+		return rest + "．"
+	}
+	if rest, isIt := strings.CutSuffix(name, " "); isIt {
+		return rest + "␠"
+	}
+	return name
 }
 
 // folderOf is the path of the folder in which something is.
@@ -229,4 +340,10 @@ func folderOf(p string) string {
 func ticks(t time.Time) uint64 {
 	const until1970, last = 11644473600, 900_000_000_000 // in seconds, and the last one is far behind the year 9999
 	return uint64((min(max(t.Unix(), -until1970), last)+until1970)*1e7 + int64(t.Nanosecond()/100))
+}
+
+// timeOf is the opposite of ticks.
+func timeOf(ticks uint64) time.Time {
+	const until1970 = 11644473600
+	return time.Unix(int64(ticks/1e7)-until1970, int64(ticks%1e7)*100)
 }

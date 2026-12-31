@@ -1,7 +1,6 @@
 package winfspfront
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -24,14 +23,12 @@ const (
 	// threads is how many calls of programs can wait at the same time. Each one keeps a thread as long as the server needs. The core gives up
 	// after 30 seconds.
 	threads = 64
-	// waits is how long one of them has. After stands, the driver gives up those for which there was no thread; less than a minute is not possible.
-	waits, stands = 45 * time.Second, time.Minute
 	// remembered is for how long Windows keeps the size and the time of a file. It is nothing: all that have one path open share what is kept, and a
 	// program that copies the new version of a file would get the size of the old one from it, if another program still has that open. The content is never
 	// kept either: Windows does that only if this is for ever.
 	remembered = 0 * time.Second
-	// leavesFor is how long an open waits for the end of an older version of the file, see makesRoom.
-	leavesFor = time.Second
+	// endsFor is how long programs have to end what they write before an unmount with force.
+	endsFor = 2 * time.Second
 	// oldest is version 2.2 of WinFsp. With older ones, any program of this computer can get the rights of the system (CVE-2026-3006).
 	oldest = 2<<16 | 2
 )
@@ -63,31 +60,22 @@ func missing(text string) error {
 
 // mounted implements volume.Mounted.
 type mounted struct {
-	front        *front
-	library      *library
-	tree         *tree
-	volume, name string
-	drive        string // such as S:
-	share        string // such as \\filebridge\NAS, which leads to the same volume
-	target       string // what the system says about the drive
-	number       uint32
-	fs           uintptr // of WinFsp
+	*programs
+	front   *front
+	library *library
+	name    string
+	drive   string // such as S:
+	share   string // such as \\filebridge\NAS, which leads to the same volume
+	target  string // what the system says about the drive
+	number  uint32
+	fs      uintptr // of WinFsp
 
 	user                         *windows.SID // who may use the volume
 	fileSecurity, folderSecurity []byte
-	readFile, readFolder         []byte // for those who want every right that they can get
+	readFile, readFolder         []byte // for those who want every right that they can get where programs can only read
 
-	ctx    context.Context // ends with the volume, and all calls that wait with it
-	cancel func()
-	leave  sync.Once
-	gone   chan struct{}
-
-	mu    sync.Mutex
-	open  map[uintptr]*opened // by the context that WinFsp has for it
-	last  uintptr
-	files map[string][]*opened // the files among them, by the folded path
-	// telling is held during a call of hasChanged.
-	telling sync.Mutex
+	leave sync.Once
+	gone  chan struct{}
 }
 
 var _ volume.Finder = (*mounted)(nil)
@@ -114,9 +102,8 @@ func (f *front) Mount(v volume.View, at volume.Mount) (volume.Mounted, error) {
 	}
 
 	sum := sha256.Sum256([]byte(at.Volume))
-	m := &mounted{front: f, library: l, tree: newTree(v), volume: at.Volume, name: at.Name, drive: drive, number: binary.LittleEndian.Uint32(sum[:]) | 1,
-		gone: make(chan struct{}), open: map[uintptr]*opened{}, files: map[string][]*opened{}}
-	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m := &mounted{front: f, library: l, name: at.Name, drive: drive, number: binary.LittleEndian.Uint32(sum[:]) | 1, gone: make(chan struct{})}
+	m.programs = newPrograms(at.Volume, v, f.log, func(path string, isNew bool) bool { return l.hasChanged(m.fs, path, isNew) })
 	if err = m.securities(); err != nil {
 		return nil, wire.Errorf(wire.CodeInternal, "nobody can say who uses this computer: %w", err)
 	}
@@ -147,7 +134,12 @@ func (f *front) Mount(v volume.View, at volume.Mount) (volume.Mounted, error) {
 func (m *mounted) creates(share string) error {
 	p := volumeParams{Version: uint16(unsafe.Sizeof(volumeParams{})), SectorSize: unit, SectorsPerUnit: 1, MaxComponentLength: longest, CreationTime: ticks(time.Now()),
 		SerialNumber: m.number, IrpTimeout: uint32(stands.Milliseconds()), FileInfoTimeout: uint32(remembered.Milliseconds()),
-		Flags: casePreserved | unicodeOnDisk | persistentACLs | readOnlyVolume | postCleanupModified | purgeOnCleanup | contextIsOfTheOpen}
+		Flags: casePreserved | unicodeOnDisk | persistentACLs | purgeOnCleanup | contextIsOfTheOpen}
+	if m.writes == nil {
+		p.Flags |= readOnlyVolume | postCleanupModified
+	} else { // without the second one above, each close is one here too: a program that has set all times and attributes would close its file without a word
+		p.Flags |= likePOSIX
+	}
 	copy(p.Prefix[:len(p.Prefix)-1], windows.StringToUTF16(`\filebridge\`+share))
 	copy(p.FileSystemName[:len(p.FileSystemName)-1], windows.StringToUTF16("filebridge"))
 	r, _, _ := m.library.create.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(netDevice))), uintptr(unsafe.Pointer(&p)), uintptr(unsafe.Pointer(doors())),
@@ -172,12 +164,12 @@ func errorNumber(err error) windows.NTStatus {
 	return n
 }
 
-// securities say who may use files and folders: this user, and nobody else. The front refuses each change, so that a program hears why. Nothing
+// securities say who may use files and folders: this user, and nobody else. Where programs can only read, the front refuses each change, so that they hear why. Nothing
 // can be started from a volume, because no file has the right for that. Folders belong to nobody: git starts programs that the settings of a
 // repository name, and refuses that only if the folder belongs to somebody else.
 //
 // A program can ask for every right that it can get. With one to write, it could change its memory of a file, and nobody would tell it that this is lost.
-// So it gets the rights to read.
+// So it gets the rights to read where it can only do that.
 func (m *mounted) securities() error {
 	is, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
@@ -237,20 +229,14 @@ func (m *mounted) isGone() {
 
 // ends takes the volume away. Programs get an error for what they have open.
 func (m *mounted) ends() {
-	m.cancel() // WinFsp waits for the calls that are at work
+	m.cancel()       // WinFsp waits for the calls that are at work
+	m.telling.Lock() // and nobody may ask it for anything after that
 	m.library.removeMountPoint.Call(m.fs)
 	m.library.stop.Call(m.fs)
 	shows.Delete(m.fs) // the next one can get the same address
 	m.library.remove.Call(m.fs)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, o := range m.open {
-		if o.reader != nil {
-			o.reader.Close()
-		}
-	}
-	clear(m.open)
-	clear(m.files)
+	m.telling.Unlock()
+	m.goesAway()
 }
 
 // Places implements volume.Mounted.
@@ -273,6 +259,9 @@ func (m *mounted) Unmount(force bool) error {
 		if time.Now().After(end) {
 			return inUse(all)
 		}
+	}
+	if m.writes != nil {
+		m.lets(endsFor) // the close of a file says nothing of an error
 	}
 	m.isGone()
 	<-m.gone

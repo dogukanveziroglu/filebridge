@@ -3,6 +3,7 @@ package winfspfront
 import (
 	"context"
 	"errors"
+	"io"
 	"syscall"
 
 	"golang.org/x/sys/windows"
@@ -26,13 +27,39 @@ func statusOf(err error) windows.NTStatus {
 		return gone
 	case errors.Is(err, syscall.ENAMETOOLONG): // see lens.Place.Error
 		return windows.STATUS_NAME_TOO_LONG
+	case errors.Is(err, io.EOF):
+		return windows.STATUS_END_OF_FILE
+	case errors.Is(err, errNoFile):
+		return windows.STATUS_INVALID_DEVICE_REQUEST
+	case errors.Is(err, errNoFolder):
+		return windows.STATUS_OBJECT_PATH_NOT_FOUND
+	case errors.Is(err, errLeaves):
+		return windows.STATUS_DELETE_PENDING
+	case errors.Is(err, errBusy):
+		return windows.STATUS_SHARING_VIOLATION
+	case errors.Is(err, volume.ErrFull):
+		return windows.STATUS_DISK_FULL
+	case errors.Is(err, volume.ErrNotEmpty):
+		return windows.STATUS_DIRECTORY_NOT_EMPTY
+	case errors.Is(err, volume.ErrElsewhere): // then programs copy
+		return windows.STATUS_NOT_SAME_DEVICE
+	case errors.Is(err, volume.ErrName), errors.Is(err, volume.ErrLink):
+		return windows.STATUS_ACCESS_DENIED
+	case errors.Is(err, errors.ErrUnsupported):
+		return windows.STATUS_NOT_SUPPORTED
 	}
 	switch wire.CodeOf(err) {
 	case wire.CodePathNotFound:
 		return windows.STATUS_OBJECT_NAME_NOT_FOUND
 	case wire.CodeNotAFolder:
 		return windows.STATUS_NOT_A_DIRECTORY
-	case wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired, wire.CodeCodeRequired,
+	case wire.CodeExists:
+		return windows.STATUS_OBJECT_NAME_COLLISION
+	case wire.CodeInUse:
+		return windows.STATUS_SHARING_VIOLATION
+	case wire.CodeCannotWrite:
+		return windows.STATUS_MEDIA_WRITE_PROTECTED
+	case wire.CodeRemoteDenied, wire.CodeCannotMove, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired, wire.CodeCodeRequired,
 		wire.CodeStoreUninitialised, wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed:
 		return windows.STATUS_ACCESS_DENIED
 	case wire.CodeRemoteUnreachable:
