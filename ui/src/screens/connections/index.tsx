@@ -31,6 +31,7 @@ import { ConnectionForm } from './ConnectionForm'
 import { ConnectionRow } from './ConnectionRow'
 import { DetailsPage } from './DetailsPage'
 import { DuplicateDialog } from './DuplicateDialog'
+import { ExportDialog } from './ExportDialog'
 import { Imported, NoServers } from './Imported'
 import { ImportPage } from './Import'
 import { someOf } from './importWords'
@@ -608,6 +609,7 @@ function ConnectionList({
   const rows = useRef<HTMLUListElement>(null)
   const [deleting, setDeleting] = useState<Connection | null>(null)
   /** With an address, the second one has its root and opens there. */
+  const [exporting, setExporting] = useState<Connection | null>(null)
   const [copying, setCopying] = useState<{ connection: Connection; root?: string; address?: string } | null>(null)
   // An address that can mean several connections.
   const [unclear, setUnclear] = useState<Address | null>(null)
@@ -664,7 +666,7 @@ function ConnectionList({
 
   const asked = data?.find((each) => each.id === asking)
   const challenge = asked && challengeIn(checks[asked.id])
-  const isAnother = Boolean(changing || copying || unclear || mounting || deleting)
+  const isAnother = Boolean(changing || copying || exporting || unclear || mounting || deleting)
   const hasServers = data?.some((each) => !each.built_in) ?? false
   return (
     <Screen
@@ -758,6 +760,7 @@ function ConnectionList({
                 onFolder={() => setMounting(connection)}
                 onDetails={() => onLeave({ change: id })}
                 onDuplicate={() => setCopying({ connection })}
+                onExport={() => setExporting(connection)}
                 onDelete={() => setDeleting(connection)}
                 onSignIn={(client) => onLeave({ sign_in: id, ...(client && { client: 'new' }) })}
                 onPassword={() => setChanging(connection)}
@@ -845,6 +848,7 @@ function ConnectionList({
           }}
         />
       )}
+      {exporting && <ExportDialog key={exporting.id} connection={exporting} onClose={() => setExporting(null)} />}
       {unclear && data && (
         <WhichConnection
           address={unclear}

@@ -1136,6 +1136,34 @@ export interface NewImport {
   password?: string
 }
 
+/** Which connections go into a file for another person or another computer. No password goes along. */
+export interface NewExport {
+  connections: string[]
+  /** With the names of the users. */
+  users: boolean
+  notes: boolean
+}
+
+export interface Export {
+  /** The text of the file. */
+  file: string
+  /** The labels of the connections in it, and of those among them that nobody has chosen, but that others need. */
+  names: string[]
+  added: string[]
+  /** What is not in the file beside passwords. */
+  left_out: ExportNote[]
+  /** The connections whose folder or address has the name of the user in it, although nobody wanted the names. */
+  still_named: string[]
+}
+
+export interface ExportNote {
+  /** The label. */
+  connection: string
+  /** The option, or "". */
+  field: string
+  message: string
+}
+
 /** What can be taken over. Nothing is saved before the user has chosen, and it lives for some minutes only. */
 export interface Import {
   id: string

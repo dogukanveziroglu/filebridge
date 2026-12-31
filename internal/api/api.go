@@ -36,6 +36,8 @@ type Backend interface {
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
 	// Address says what somebody means with an address, and asks no server.
 	Address(typed wire.TypedAddress) (wire.Address, error)
+	// Export gives connections away as a file without passwords. The client writes it.
+	Export(n wire.NewExport) (wire.Export, error)
 	// Delete refuses while a transfer needs the connection. With force it does not care about
 	// an unfinished copy that would stay there.
 	Delete(id string, force bool) error

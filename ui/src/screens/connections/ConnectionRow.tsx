@@ -41,6 +41,7 @@ export function ConnectionRow({
   onFolder,
   onDetails,
   onDuplicate,
+  onExport,
   onDelete,
   onSignIn,
   onPassword,
@@ -78,6 +79,8 @@ export function ConnectionRow({
   onDetails: () => void
   /** Makes a second one like it. */
   onDuplicate: () => void
+  /** Writes it into a file, for another computer or another person. */
+  onExport: () => void
   onDelete: () => void
   /** Signs in again, for a service that has asked for that before. With `client`, it needs another client id for that. */
   onSignIn: (client: boolean) => void
@@ -181,6 +184,7 @@ export function ConnectionRow({
               ...(isVault ? [{ label: 'Enter another password…', icon: 'key' as const, onSelect: onPassword }] : []),
               { label: 'Duplicate…', icon: 'copy', onSelect: onDuplicate },
               ...(connection.address === '' ? [] : [{ label: 'Copy address', icon: 'link', onSelect: () => void copyAddress(connection.address) } as const]),
+              { label: 'Export…', icon: 'file', onSelect: onExport },
               'separator',
               { label: isOnOthers ? 'Remove…' : 'Delete…', icon: 'trash', danger: true, onSelect: onDelete },
             ]}

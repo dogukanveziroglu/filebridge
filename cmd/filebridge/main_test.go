@@ -93,6 +93,8 @@ type fakeEngine struct {
 	summaries   []wire.ProviderSummary
 	change      wire.ConnectionChange // that Update was asked for
 	copied      wire.NewCopy          // that Copy was asked for
+	exports     []wire.NewExport      // that Export was asked for
+	exported    wire.Export           // its answer
 	copyOf      string
 	copyNotes   []wire.ImportNote
 	addresses   map[string]wire.Address // the answers of Address; it is an error for all others
@@ -145,6 +147,11 @@ func (f *fakeEngine) Provider(typ string) (wire.Provider, error) {
 		{Name: "pass", Kind: wire.KindPassword, Class: "secret"},
 		{Name: "key_file_pass", Kind: wire.KindPassword, Class: "secret"},
 	}, f.fields...)}, nil
+}
+
+func (f *fakeEngine) Export(n wire.NewExport) (wire.Export, error) {
+	f.exports = append(f.exports, n)
+	return f.exported, nil
 }
 
 func (f *fakeEngine) Address(typed wire.TypedAddress) (wire.Address, error) {
