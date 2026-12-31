@@ -9,7 +9,7 @@ import (
 
 // Problem implements volume.Front.
 func (f *front) Problem() error {
-	return wire.Errorf(wire.CodeMountUnavailable, "filebridge can show servers as folders only on Linux so far")
+	return wire.Errorf(wire.CodeMountUnavailable, "filebridge can show servers as folders only on Linux and on a Mac so far")
 }
 
 // Mount implements volume.Front.

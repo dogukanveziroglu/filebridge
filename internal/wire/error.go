@@ -120,7 +120,7 @@ type Details struct {
 	// Entry is the key of the one that an import cannot take over, and Line the number of the line that nobody can read.
 	Entry string `json:"entry,omitempty"`
 	Line  int    `json:"line,omitempty"`
-	// Missing are the parts of this computer that a mount needs, for mount_unavailable: "fuse3" or "/dev/fuse".
+	// Missing are the parts of this computer that a mount needs, for mount_unavailable: "fuse3" or "/dev/fuse", and on a Mac "/sbin/mount_nfs".
 	Missing []string `json:"missing,omitempty"`
 	// Programs are those that use a folder, and Volumes the ids of the volumes that are in the way, for in_use.
 	Programs []Program `json:"programs,omitempty"`

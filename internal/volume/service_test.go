@@ -997,6 +997,43 @@ func TestServiceComesBackOnASlowDisk(t *testing.T) {
 	}
 }
 
+// The system can need longer than a disk may take until it has taken away what a crash has left. That is no fault of the disk, and the volume comes back by itself.
+func TestServiceComesBackAfterASlowCleanUp(t *testing.T) {
+	c := newServiceComputer(t)
+	c.open(t)
+	id := c.create(t, wire.NewVolume{AtStart: true}).ID
+	c.mount(t, id)
+	c.crash(t)
+	c.start(t)
+	release := make(chan struct{})
+	c.front.cleanUp = func(string, uint32) error { <-release; return nil }
+	c.cfg.placeLimit, c.cfg.pauses = 50*time.Millisecond, slices.Repeat([]time.Duration{100 * time.Millisecond}, 1000)
+	c.open(t)
+	v := c.until(t, id, wire.VolumeOff)
+	if v.Reason == nil || v.Reason.Code != wire.CodeRemoteTimeout || !strings.Contains(v.Reason.Message, "After a crash, it can need some seconds") {
+		t.Errorf("got %+v", v.Reason)
+	}
+	close(release)
+	c.until(t, id, wire.VolumeOn)
+}
+
+// A Mac can need some seconds until it says something about a folder. That is no error for whoever mounts something just then.
+func TestServiceMountsOnAMacThatStandsStill(t *testing.T) {
+	c := newServiceComputer(t)
+	c.cfg.Front = limitedFront{c.front}
+	c.cfg.placeLimit = 200 * time.Millisecond
+	isSlow := false
+	c.cfg.MayUse = func(context.Context, string) error {
+		if isSlow {
+			time.Sleep(2 * c.cfg.placeLimit)
+		}
+		return nil
+	}
+	c.open(t)
+	isSlow = true
+	c.mount(t, c.create(t, wire.NewVolume{}).ID)
+}
+
 func TestServiceInUse(t *testing.T) {
 	c := newServiceComputer(t)
 	c.open(t)
