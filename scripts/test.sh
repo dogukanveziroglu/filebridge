@@ -333,6 +333,15 @@ people() {
 	need people $tests_of_mounts TestGitStartsNothingWherePeopleWrite # not in a namespace with one user
 }
 
+# drives has the tests that show a server as a drive of Windows. They have a computer for themselves: other tests ask all drives there are, and a
+# drive whose engine stands still lets everybody wait.
+drives() {
+	windows || { echo "the part drives is only for Windows" >&2 && exit 2; }
+	FRONT_TEST_NEEDS_WINFSP=1 start drives packages ./internal/volume/winfspfront
+	need drives TestReadThroughADrive TestNobodyCanChangeAnything TestNoFolderLooksEmptyWhileTheServerIsAway TestNoFolderLooksEmptyAfterAKill \
+		TestKilledAtAnyMoment TestEngineThatStandsStill TestEngineNeverWaitsForItself TestAnotherUser
+}
+
 # engine is for Linux. With the race detector its tests take 20 minutes and more beside the others, because they run one after the other.
 engine() {
 	linux || { echo "the part engine is only for Linux" >&2 && exit 2; }
@@ -344,14 +353,14 @@ engine() {
 # includes the licence list (internal/licences).
 others() {
 	local all unformatted
-	if ! windows; then somewhere mounts; fi
+	if windows; then somewhere drives; else somewhere mounts; fi
 	if linux; then somewhere people && somewhere engine; fi
 	unformatted=$(gofmt -l cmd internal) || exit 1
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront)|cmd/filebridge)(/|$)') || exit 1
 	if windows; then
-		# Nothing uses these two before a server can be shown as a folder there. And the commands would be with the programs, which do not run
-		# there yet.
+		# Nothing uses these two before a server can be shown as a drive there, and the part drives has the rest. And the commands would be with the
+		# programs, which do not run there yet.
 		start others packages $(echo "$all" | grep -v -E '/internal/(spool|volume)(/|$)') ./cmd/filebridge
 		# They are skipped where there is only one drive, where a disk makes no short names, or where a user may not do something.
 		need others TestDrivesAreListed TestTransfersOnDrives TestWhatIsOnNoDrive TestOwnFilesOnDrives TestNamesFromAnotherSystem TestOwnFilesOnWindows \
@@ -396,7 +405,7 @@ for part; do
 		;;
 	lens-alias | lens-crypt | lens-readable) lens "${part#lens-}" ;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
-	state | engine | rcl-rest | others | mounts | people) "${part/-/_}" ;;
+	state | engine | rcl-rest | others | mounts | people | drives) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done

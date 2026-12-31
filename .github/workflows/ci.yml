@@ -220,6 +220,7 @@ jobs:
           - { os: windows-latest, parts: rcl-files-1-of-2 }
           - { os: windows-latest, parts: rcl-files-2-of-2 }
           - { os: windows-latest, parts: rcl-rest others }
+          - { os: windows-latest, parts: drives }
     runs-on: ${{ matrix.os }}
     # The same part has taken 13 minutes on one of these computers and 26 on another one.
     timeout-minutes: 45
@@ -244,6 +245,12 @@ jobs:
       # only that one makes.
       - if: contains(matrix.parts, 'queue')
         run: printf '%s\n' "TEMP=$RUNNER_TEMP" "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # The driver with which a server is a drive, see internal/volume/winfspfront.
+      - if: contains(matrix.parts, 'drives')
+        run: |
+          curl -fsSL --retry 5 --max-time 300 -o "$RUNNER_TEMP/winfsp.msi" https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi
+          echo "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19 *$RUNNER_TEMP/winfsp.msi" | sha256sum -c
+          MSYS_NO_PATHCONV=1 msiexec /i "$(cygpath -w "$RUNNER_TEMP/winfsp.msi")" /qn /norestart
       - env:
           RACE: ''
           LOGS: ${{ runner.temp }}/logs
