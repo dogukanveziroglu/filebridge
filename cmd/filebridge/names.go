@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -75,4 +76,31 @@ func (a *app) idOf(ctx context.Context, name string) (string, error) {
 		}
 	}
 	return "", wire.Errorf(wire.CodeNotFound, "no connection has the ID or the name %q%s; to see all of them, use: %s", name, perhaps, a.command("connections"))
+}
+
+// placesOf returns a function that writes a place as people do, with the name of its connection, such as NAS:backup. Each command takes that. Where the name is not
+// the only one, or could be read as something else, it is the ID.
+func (a *app) placesOf(ctx context.Context) func(at wire.Location) string {
+	all, _ := a.saved(ctx) // the ids have to do then
+	return func(at wire.Location) string {
+		if at.Connection == wire.LocalID {
+			return printPlace(at)
+		}
+		label, others := "", 0
+		for _, c := range all {
+			if c.ID == at.Connection {
+				label = c.Label
+			}
+		}
+		for _, c := range all {
+			if c.ID != at.Connection && (sameLabel(c.Label, label) || c.ID == label) {
+				others++
+			}
+		}
+		isClear := utf8.RuneCountInString(label) > 1 && !strings.ContainsAny(label, `:/\`) && label == strings.TrimSpace(label) && label == escape(label) && label != wire.LocalID && !isID(label) && !strings.HasPrefix(label, "c_")
+		if !isClear || others > 0 {
+			return printPlace(at)
+		}
+		return label + ":" + at.Path
+	}
 }

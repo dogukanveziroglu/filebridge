@@ -1035,10 +1035,10 @@ func (a *app) sayWhatIsMissing(ctx context.Context, to io.Writer, j wire.Job, r 
 func (a *app) endOf(ctx context.Context, j wire.Job, r wire.Run) error {
 	switch {
 	case r.Result == wire.ResultStopped && r.Reason == nil && len(r.Brakes) > 0:
-		return endedError{whyStopped(r.Brakes) + ", so nothing was done. Look at it, and decide, with: " + a.againWith(j), exitError}
+		return endedError{whyStopped(r.Brakes) + ", so nothing was done. Look at it, and decide, with: " + a.againWith(ctx, j), exitError}
 	case r.Result == wire.ResultStopped && r.Reason != nil && r.Reason.Code == wire.CodePathNotFound && j.LastComplete == nil && strings.HasPrefix(r.Reason.Message, a.sidesOf(ctx, j).b+": "):
 		// After the first run, its disk is missing, and a new folder would be the wrong answer.
-		return endedError{"the run was stopped. If this folder shall be new, make it first with: " + a.command("mkdir", quote(printPlace(j.B))), exitError}
+		return endedError{"the run was stopped. If this folder shall be new, make it first with: " + a.command("mkdir", quote(a.placesOf(ctx)(j.B))), exitError}
 	case r.Result == wire.ResultStopped:
 		return endedError{"the run was stopped", exitError}
 	case r.Result == wire.ResultCancelled:
@@ -1085,7 +1085,7 @@ func isEmptyOriginal(r wire.Run) bool {
 }
 
 // againWith is the command that compares the two folders of a job once more and asks.
-func (a *app) againWith(j wire.Job) string {
+func (a *app) againWith(ctx context.Context, j wire.Job) string {
 	if j.Name != "" {
 		return a.command("run", named(j.Name))
 	}
@@ -1096,7 +1096,8 @@ func (a *app) againWith(j wire.Job) string {
 	for _, line := range j.LeaveOut {
 		args = append(args, "--leave-out", quote(line))
 	}
-	return a.command(append(args, "--", quote(printPlace(j.A)), quote(printPlace(j.B)))...)
+	place := a.placesOf(ctx)
+	return a.command(append(args, "--", quote(place(j.A)), quote(place(j.B)))...)
 }
 
 // eachEntry goes through the entries of a run that match, folder by folder, as long as do is true.

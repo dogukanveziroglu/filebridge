@@ -398,11 +398,11 @@ func (a *app) listJobs(ctx context.Context) error {
 		say(a.out, "There are no jobs. To compare two folders, see: %s\n", a.command("compare", "--help"))
 		return nil
 	}
-	now := time.Now()
+	now, place := time.Now(), a.placesOf(ctx)
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 	say(w, "NAME\tORIGINAL\tTARGET\tNEXT RUN\tLAST RUN\tNEEDS YOU\n")
 	for _, j := range all {
-		say(w, "%s\t%s\t%s\t%s\t%s\t%s\n", cmp.Or(j.Name, j.ID), printPlace(j.A), printPlace(j.B), nextRun(j), lastRun(j), cmp.Or(whatItNeeds(j, now), "-"))
+		say(w, "%s\t%s\t%s\t%s\t%s\t%s\n", cmp.Or(j.Name, j.ID), place(j.A), place(j.B), nextRun(j), lastRun(j), cmp.Or(whatItNeeds(j, now), "-"))
 	}
 	return w.Flush()
 }
@@ -510,8 +510,9 @@ func (a *app) printJob(ctx context.Context, j wire.Job) error {
 	line := func(name, text string) { say(a.out, "%-12s%s\n", name+":", text) }
 	line("Name", cmp.Or(j.Name, "none, so it goes seven days after its last run"))
 	line("ID", j.ID)
-	line("Original", printPlace(j.A))
-	line("Target", printPlace(j.B))
+	place := a.placesOf(ctx)
+	line("Original", place(j.A))
+	line("Target", place(j.B))
 	line("Does", whatItDoes(j.Mode, a.sidesOf(ctx, j)))
 	for i, pattern := range j.LeaveOut {
 		name, found := "", ""

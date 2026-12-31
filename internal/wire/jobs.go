@@ -87,6 +87,9 @@ type Keep struct {
 type Job struct {
 	ID string `json:"id"` // "j_" and 12 characters
 	NewJob
+	// NameA and NameB are what sentences call the two folders, such as "backup (NAS)". Of a connection, the sides have only the id.
+	NameA string `json:"a_name"`
+	NameB string `json:"b_name"`
 	// Seen is false until somebody has begun a run of the job as it is now. Until then, no schedule runs it.
 	Seen    bool       `json:"seen"`
 	Paused  bool       `json:"paused"` // the schedule

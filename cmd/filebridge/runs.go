@@ -286,7 +286,8 @@ func (a *app) showRun(ctx context.Context, id, group string) error {
 	}
 	s, now := a.sidesOf(ctx, j), time.Now()
 	if group == "" {
-		say(a.out, "Original: %s\nTarget:   %s\nBegan:    %s\n", printPlace(j.A), printPlace(j.B), r.StartedAt.Local().Format(timeFormat))
+		place := a.placesOf(ctx)
+		say(a.out, "Original: %s\nTarget:   %s\nBegan:    %s\n", place(j.A), place(j.B), r.StartedAt.Local().Format(timeFormat))
 		if r.EndedAt != nil {
 			say(a.out, "Ended:    %s\n", r.EndedAt.Local().Format(timeFormat))
 		}

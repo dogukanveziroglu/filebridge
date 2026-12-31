@@ -115,7 +115,7 @@ func TestListOfJobs(t *testing.T) {
 	few.ID, few.Name, few.Needs, few.NeedsYou, few.LastRun = "j_4", "Few", "entries", 4, ptr(ended(wire.ResultNeedsYou, 3, 1))
 	c.all = []wire.Job{old, few, none}
 	r := c.run(t, "", "jobs")
-	contains(t, "the list", r.out, "NAME", "ORIGINAL", `A\x0aB\u202e  `+onScreen("/srv/Documents")+"  c_nas:backup  by hand   looking", "waits since today ", ": the password of NAS was refused\\x07\n",
+	contains(t, "the list", r.out, "NAME", "ORIGINAL", `A\x0aB\u202e  `+onScreen("/srv/Documents")+"  NAS:backup  by hand   looking", "waits since today ", ": the password of NAS was refused\\x07\n",
 		"Few ", "needs you, 2026-12-31 10:01:00  4 files or folders need you\n", "j_2 ", "never", "!\x07", "!\u202e")
 	if lines := strings.Count(r.out, "\n"); r.code != exitOK || lines != 4 {
 		t.Errorf("%d lines in %+v", lines, r)
@@ -150,7 +150,7 @@ func TestOneJob(t *testing.T) {
 	want := `Name:       Pictures
 ID:         j_1
 Original:   ` + onScreen("/srv/Documents") + `
-Target:     c_nas:backup
+Target:     NAS:backup
 Does:       backup (NAS) becomes like Documents. What is only in backup (NAS) goes to the trash there.
 Leaves out: *.tmp (1,204 names in the last run)
 Stops:      if more than 7 files would be deleted
@@ -185,4 +185,24 @@ func TestRemoveTheConnectionOfAJob(t *testing.T) {
 		t.Errorf("got %+v", r)
 	}
 	contains(t, "errors", r.errOut, "  "+c.home+" jobs rm -- "+quote("-odd name")+"\n", "  "+c.home+" jobs rm j_gone\n", "runs cancel r_1\n")
+}
+
+// What a command prints as a place is what the next one takes: the name of the connection, or its ID where the name could mean something else.
+func TestPlacesWithNames(t *testing.T) {
+	c := newComparison(t, planned())
+	j := pictures()
+	for label, want := range map[string]string{
+		"NAS": "NAS:backup", "My server": "My server:backup", "a/b": "c_nas:backup", "C": "c_nas:backup", "x:y": "c_nas:backup", "local": "c_nas:backup", "c_other": "c_nas:backup", "Twice": "c_nas:backup", "": "c_nas:backup",
+		"N\u202eSA": "c_nas:backup", // a terminal shows it in another way, and what it shows is no name
+	} {
+		c.listed = []wire.Connection{{ID: "local", Label: "This computer", BuiltIn: true}, {ID: "c_nas", Label: label}, {ID: "c_2", Label: "Twice"}}
+		c.all = []wire.Job{j}
+		if r := c.run(t, "", "jobs"); !strings.Contains(r.out, "  "+want+"  by hand") {
+			t.Errorf("%q: want %q in %s", label, want, r.out)
+		}
+	}
+	c.all[0].NameA, c.all[0].NameB = "Documents", "backup (NAS)"
+	if r := c.run(t, "", "jobs", "--json"); !strings.Contains(r.out, `"b":{"connection":"c_nas","path":"backup"}`) || !strings.Contains(r.out, `"b_name":"backup (NAS)"`) {
+		t.Errorf("as JSON: %s", r.out)
+	}
 }

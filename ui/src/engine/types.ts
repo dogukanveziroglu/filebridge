@@ -1583,6 +1583,9 @@ export interface Keep {
 
 export interface Job extends NewJob {
   id: string
+  /** What sentences call the two folders, such as "backup (NAS)". The screens have `sideNames`, which also follows a connection that gets another name. */
+  a_name: string
+  b_name: string
   /** False until somebody has begun a run of the job as it is now. */
   seen: boolean
   /** Only the schedule. */

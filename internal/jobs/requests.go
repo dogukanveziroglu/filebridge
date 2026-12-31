@@ -159,6 +159,7 @@ func (j job) asNew() wire.NewJob {
 
 func (s *Service) viewJob(tx *sql.Tx, j job) (wire.Job, error) {
 	v := wire.Job{ID: j.id, NewJob: j.asNew(), Seen: j.seen, Paused: j.paused, CreatedAt: j.createdAt}
+	v.NameA, v.NameB = s.named(j.a, j.b)
 	last, err := scanRun(tx.QueryRow("SELECT "+runColumns+" FROM runs WHERE job = ? ORDER BY n DESC LIMIT 1", j.n))
 	if errors.Is(err, sql.ErrNoRows) {
 		v.Needs = s.needs(v, "", false)

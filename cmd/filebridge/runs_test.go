@@ -42,7 +42,7 @@ func TestShowARun(t *testing.T) {
 		}
 	}
 	plain := strings.Join(strings.Fields(r.out), " ")
-	contains(t, "the plan", plain, "Original: "+onScreen("/srv/Documents")+" Target: c_nas:backup Began: 2026-12-31 10:00:00 r_1: the plan waits for an answer Documents: 12,411 files",
+	contains(t, "the plan", plain, "Original: "+onScreen("/srv/Documents")+" Target: NAS:backup Began: 2026-12-31 10:00:00 r_1: the plan waits for an answer Documents: 12,411 files",
 		`1 thing cannot be compared or copied: z/link: it is a link\x07`, `one hour later.\x07`,
 		"GROUP STATE PATH DOCUMENTS BACKUP (NAS) WHAT HAPPENS",
 		"new open docs/ a folder - copy", "new open docs/a.txt 2026-03-03 12:00:00, 2.05 kB - copy", "changed open docs/b.txt 2026-03-03 12:00:00, 1 B 2026-03-03 12:00:00, 2 B replace",
