@@ -34,7 +34,7 @@ What it can do now:
 - delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
   FTP and WebDAV,
 - show a server or a service as a folder of this computer, or as a drive with a letter on Windows, so that every program can
-  read what is there, and on Linux also save there if you want that,
+  read what is there, and on Linux and macOS also save there if you want that,
 - start by itself when you sign in to the computer, with these folders,
 - make a link with which others can open a file in S3, for up to 7 days,
 - list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
@@ -67,7 +67,7 @@ What it cannot do yet:
 - open or preview a file on the screens,
 - share a file at another service than S3, share a folder, or take back a link,
 - put an old version that S3 or Nextcloud has kept back in its place, or list those of another service,
-- let programs save in the folder of a server on macOS and on the drive of one on Windows, and in the folder of an object store,
+- let programs save on the drive of a server on Windows, and in the folder of an object store,
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
 - write to what rclone keeps in several places (`union`, `chunker` and `compress`), and open a vault of Cryptomator,
@@ -76,9 +76,11 @@ What it cannot do yet:
 
 What is built for Windows has not been tried there by people yet.
 The tests run on Linux and macOS, and most of them on Windows, with servers that are made for them and with real ones:
-OpenSSH, Samba, Apache, vsftpd and ProFTPD. Folders that show a server were tried with command line programs,
-and with no file manager or desktop program yet. Nothing has been tried with real cloud services yet: the
-sign-in and S3 are tested with programs that stand for them. Try S3 with files first that you can lose.
+OpenSSH, Samba, Apache, vsftpd and ProFTPD. Folders that show a server were tried with command line programs.
+On a Mac, Finder has also copied and renamed files there, and a small program has saved documents as those of
+macOS do. On Linux and Windows, no file manager and no desktop program was tried yet. Nothing has been tried with
+real cloud services yet: the sign-in and S3 are tested with programs that stand for them. Try S3 with files first
+that you can lose.
 
 ## Build
 
@@ -380,16 +382,21 @@ macOS shows the folder with its own client for NFS, and filebridge is the server
 need no driver and no password of an administrator. The folder is in `~/filebridge`, and Finder also shows it
 beside the disks. Most of the above holds there too. This is different:
 
-- **Programs can only read there so far.** `--write` is refused.
+- **Saving** works as described [below](#saving-in-such-a-folder), with some differences that are named there.
 - **macOS can ask for each program** whether it may look at files on a network volume. That is this folder. If you
   have said no, change it in *System Settings*, *Privacy & Security*, *Files & Folders*.
 - **With `--force`, or with *Eject* in Finder,** a program gets an error for the files that it has open there. On
   Linux it could go on reading them. A program that stands in the folder, such as a terminal, hears "No such file
-  or directory" about everything in it.
-- **If the engine was killed,** programs that use the folder stand still for some seconds and then get an error.
-  After about 10 seconds macOS takes the folder away by itself, and the next engine does it at once. If the engine
-  only stands still, for example in a debugger, that happens after half a minute to a minute, and you have to turn
-  the folder on again.
+  or directory" about everything in it. With `--force`, and when filebridge ends, programs have two seconds to finish
+  what they are saving. Finder does not wait, so close your documents before you press *Eject*.
+- **If the engine was killed,** programs that save there get an error at once, and those that read stand still for
+  some seconds first. A second process sees to that: `filebridge engine guard`, which runs as long as there is a
+  folder in which programs can save. It knows no password and no server. After 12 seconds at most, the folder has
+  gone, and the next engine shows it again.
+- **If the engine stands still,** for example because you have stopped it with Ctrl+Z, programs wait for it. If one
+  of them is saving, it gets an error after about 15 seconds, and the folder goes. *Connections* says so, and you can
+  turn the folder on again as soon as the engine goes on. If nobody saves, but a program wants to read, macOS takes
+  the folder away after half a minute to a minute.
 - **filebridge makes the folder itself.** A folder that is there already is refused, also an empty one, and nothing
   of it is changed: choose another name, or delete the empty folder first. If the engine was killed, macOS takes the
   volume away, and programs see the folder below it. One that filebridge has made is closed then. In your own,
@@ -527,6 +534,41 @@ like one on your disk. To change that later, unmount the folder first.
 - **In some folders programs can only read,** because filebridge could not keep the old versions: object
   stores such as S3, connections of the types union, chunker and compress, and the folder at the server that
   belongs to an encrypted one. The encrypted folder itself can be a folder of this computer too.
+
+*On a Mac:*
+
+- **Tags, comments and other attributes of a file stay on this Mac.** So does how Finder shows a folder. macOS
+  keeps them in files such as `._letter.odt` and `.DS_Store`, and others would find those at the server. If you
+  remove the folder from the list, the attributes are gone. A folder can have no tags there.
+- **macOS keeps no resource fork there.** Only few files have one, such as old fonts and files with an icon of their
+  own. `cp` and `ditto` end with an error for such a file, but `mv` from a disk only says *unable to move extended
+  attributes*, and deletes the original.
+- **`cp -p` from there to a disk** leaves out the right to start a file, because nothing starts from such a folder.
+  `cp -R`, `ditto` and `rsync -a` keep it.
+- **An error can come late.** macOS sends what a program has written when the program closes the file, or a few
+  seconds later. If your disk is full, or the server does not let you save there, a program hears that when it
+  closes the file. Some do not look, such as `echo` in a shell, `vim`, and `sed -i` after its rename. And once in a
+  while macOS keeps such an error for itself, and no program hears it. If your disk is full, *Not sent* shows what is
+  missing. If the server refuses the file, only the program can tell you.
+- **`mv` from another disk can delete its original although the copy is not whole,** if filebridge crashes or your disk
+  becomes full just at its end. It only says *set times: Input/output error*. If you have a file only once, use `cp`,
+  and delete the original after that.
+- **macOS does not say which program saves.** If somebody else has changed a file since any program here has read
+  it, or you have in the window of filebridge, what is saved there gets the name of a conflict, also if that program
+  has never seen the file. A program that gives such a file another name, or another file its name, can hear
+  "Resource busy" once, and the next try works.
+- **If filebridge is killed or stands still,** what programs have saved in the second before that waits in *Not sent*,
+  until you say that it is whole. A program that had a file open gets an error. But not every program tells you about
+  it, and one that closes its file more than ten seconds later can hear nothing. So save once more what was open at
+  that moment, also if no program has complained. The version before is still at the server.
+- **A program that is killed right after it has begun with a file** can leave a half at the server: filebridge needs
+  a moment to see which program writes. So can one that you have started with `sudo`, if it is killed or pauses for
+  longer than a minute. The version before is in the trash.
+- **To change a part of a large file,** filebridge fetches all of it first, and a program waits for that for up to 44
+  seconds. After that it gets "Host is down", and nothing has changed. Try it again a little later: the file is
+  here then. To save all of a file anew takes no such time. While the server is away, a program can go on only with
+  files into which it has written before. After about a minute, programs find nothing in the folder until the server
+  is back, also not what was not sent yet. *Not sent* still has that.
 
 ### Moving to another connection
 

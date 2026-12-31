@@ -79,7 +79,7 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `ui/` | the web screens in TypeScript and React; `ui/README.md` describes them | 1 |
 | `apple/`, `windows/` | Swift (0 trial, 3), Windows shell (6) | |
 
-`internal/rcl/safety` and everything of phase 3 and later do not exist yet. Of `internal/volume`, the fronts for macOS and Windows are missing.
+`internal/rcl/safety` and everything of phase 3 and later do not exist yet. Of `internal/volume`, saving on Windows is missing.
 
 **Import rule, checked by a test:** only `internal/rcl` and packages below it import `github.com/rclone/...`. An rclone upgrade then touches one folder.
 

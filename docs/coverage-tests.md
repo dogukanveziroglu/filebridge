@@ -90,18 +90,18 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 
 ## 2. Mountain Duck features
 
-- M1: internal/acceptance: `TestVolume`, `TestDrive`, `TestVolumeFollowsTheServer`, `TestVolumeWithProgramsThatSave`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`
+- M1: internal/acceptance: `TestVolume`, `TestDrive`, `TestVolumeFollowsTheServer`, `TestVolumeWithProgramsThatSave`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithAProgramThatThinks`
 - M8: internal/acceptance: `TestVolumeAtStart`, `TestVolumesOverOnePlace`, `TestDrivesOfOtherConnections`
 - M9: internal/acceptance: `TestVolumeWithAMistakeInItsPath`, `TestVolumeOnAnotherDisk`
 - M10: internal/volume: `TestServiceNames`; ui/src/screens/connections/volumeWords.test.ts: `a new volume gets the name of its folder or its connection, with nothing that a name cannot have`
 - M11: internal/acceptance: `TestDriveKeepsItsLetter`, `TestDriveLettersThatWindowsKeeps`; internal/volume: `TestServiceLetters`
-- M12: internal/acceptance: `TestVolume`, `TestDrive`; internal/volume/nfsfront: `TestMacReads`
+- M12: internal/acceptance: `TestVolume`, `TestDrive`, `TestVolumeWithProgramsThatSave`; internal/volume/nfsfront: `TestMacReads`
 - M13: internal/acceptance: `TestVolumeAtStart`, `TestVolumeOfAKilledEngine`, `TestDriveKeepsItsLetter`; internal/autostart: `TestRealSignIn`
 - M14: internal/acceptance: `TestVolumeOfAServerInTrouble`, `TestVolumeWithANewPassword`, `TestDriveOfAServerInTrouble`, `TestDriveWithAWrongPassword`; ui/src/screens/connections/volumes.test.tsx: `a folder whose server is away waits by itself, and nobody is asked for anything`
 - M162: internal/acceptance: `TestVolumeAtStart`
 - M15: internal/acceptance: `TestVolume`, `TestVolumeInBrowser`; internal/volume/fusefront: `TestSomebodyElseUnmounts`; internal/volume/nfsfront: `TestMacSomebodyElseUnmounts`
 - M17: internal/rcl/transfer: `TestSpace`; internal/volume: `TestCoreSpace`; internal/volume/nfsfront: `TestSpace`
-- M21: internal/acceptance: `TestVolumeKeepsRights`, `TestVolumeWithoutRights`
+- M21: internal/acceptance: `TestVolumeKeepsRights`, `TestVolumeWithoutRights`, `TestVolumeWithProgramsOfMacOS`
 - M31: internal/acceptance: `TestCopyInBrowser`, `TestNoSpaceOnTheServer`, `TestVolumeWithAKilledProgram`; cmd/filebridge: `TestTransfers`
 - M32: ui/src/screens/files/files.test.tsx: `when a second reading fails, the old list stays and is called old`; ui/src/screens/files/actions.test.tsx: `after a rename that has failed, nobody waits for the new name`; internal/acceptance: `TestWebScreensInBrowser`
 - M33: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`; ui/src/screens/files/share.test.tsx: `a link is made only after the sentence that says who can open the file and until when`
@@ -112,16 +112,17 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M47: internal/acceptance: `TestDropsOnAFullDisk`; internal/volume/fusefront: `TestRoomToSave`; internal/spool: `TestRoom`
 - M50: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`; cmd/filebridge: `TestUnsentFilesAreInTheWay`
 - M51: internal/acceptance: `TestVolumeFollowsTheServer`
-- M53: internal/volume/fusefront: `TestNamesThatStayHere`; internal/volume: `TestWriteNames`, `TestWriteRemoveBeforeItWasSent`
+- M53: internal/volume/fusefront: `TestNamesThatStayHere`; internal/volume: `TestWriteNames`, `TestWriteRemoveBeforeItWasSent`; internal/volume/nfsfront: `TestFilesOfTheSystemStayHere`
 - M54: internal/acceptance: `TestCriterion11Names`, `TestCopyInAllDirections`, `TestKilledDuringACopy`, `TestVolume`, `TestVolumeWithASlashInAName`
 - M164: internal/acceptance: `TestCriterion11Names`, `TestCopyInAllDirections`, `TestReplaceANameInOtherLetters`, `TestVolume`; internal/volume/nfsfront: `TestMacNamesInTwoForms`
-- M56: internal/acceptance: `TestVolumeWithProgramsThatSave`, `TestVolumeOnAnFTPServer`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`
-- M57: internal/acceptance: `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestKilledDuringACopy`; cmd/filebridge: `TestTransfersAfterARestart`
+- M55: internal/volume/nfsfront: `TestFilesOfTheSystemStayHere`; internal/acceptance: `TestVolumeWithProgramsOfMacOS`
+- M56: internal/acceptance: `TestVolumeWithProgramsThatSave`, `TestVolumeOnAnFTPServer`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithProgramsOfMacOS`, `TestVolumeInFinder`, `TestVolumeWithOutagesWhileProgramsSave`
+- M57: internal/acceptance: `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestKilledDuringACopy`, `TestVolumeOfAKilledEngineWithOpenFiles`, `TestVolumeOfAnEngineThatStandsStill`, `TestVolumeOfAnEngineStoppedWhileProgramsSave`, `TestVolumeGuard`; cmd/filebridge: `TestTransfersAfterARestart`
 - M58: internal/acceptance: `TestCopyInBrowser`; cmd/filebridge: `TestTransfersAfterARestart`, `TestInterruptedCopyToAFrozenServer`
 - M59: internal/acceptance: `TestCutConnectionDuringACopy`, `TestPasswordChangesDuringACopy`, `TestServerKeyChangesDuringACopy`, `TestVolumeWithSomebodyElseAndAnOutage`
 - M165: internal/engine: `TestSleepOfTheEngine`, `TestSleepWhileProgramsWait`, `TestLogind`, `TestNaps`
 - M60: internal/acceptance: `TestCancelledCopy`, `TestCopyInBrowser`; cmd/filebridge: `TestGiveUpAtTheTerminal`; internal/volume: `TestUnsentGiveUp`
-- M61: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithAProgramThatGoesOn`
+- M61: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithAProgramThatGoesOn`; internal/volume/nfsfront: `TestSaveOverWhatSomebodyElseHasSaved`
 - M166: internal/acceptance: `TestVolumeFollowsTheServer`
 - M62: internal/acceptance: `TestReplaceInBrowser`, `TestUpdateCopiesWhatWasChanged`, `TestReplaceAFolder`, `TestFileIsSavedDuringTheUpload`, `TestKilledWhileFilesAreReplaced`
 - M64: internal/queue: `TestVolumeDeletesOnlyWhatItsProgramHasSeen`
@@ -245,7 +246,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 ## 5. Platforms
 
 - L1: internal/acceptance: `TestCommandLine`
-- L3: internal/acceptance: `TestVolume`, `TestVolumeInAMirror`, `TestVolumeOfAServerInTrouble`, `TestVolumeNeedsItsOwnFolder`; internal/volume/nfsfront: `TestMacReads`, `TestMacDeadEngine`
+- L3: internal/acceptance: `TestVolume`, `TestVolumeInAMirror`, `TestVolumeOfAServerInTrouble`, `TestVolumeNeedsItsOwnFolder`, `TestVolumeWithProgramsThatSave`, `TestVolumeWithProgramsOfMacOS`, `TestVolumeInFinder`; internal/volume/nfsfront: `TestMacReads`, `TestMacDeadEngine`
 - L6: internal/vault: `TestKeychain`
 - L10: internal/acceptance: `TestCommandLine`
 - L11: internal/acceptance: `TestWebScreensInBrowser`, `TestCopyInBrowser`, `TestMovesInBrowser`, `TestBetweenInBrowser`, `TestKilledDuringACopy`, `TestKilledDuringAMove`
