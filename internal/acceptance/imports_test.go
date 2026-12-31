@@ -107,7 +107,7 @@ func TestOnlyKnownFunctionsOfRclone(t *testing.T) {
 // libraries of its backends, of Go, and of internal/rcl itself.
 var deleting = []string{
 	"CleanUp", "Delete", "DeleteObject", "DeleteObjects", "DirMove", "Move", "PosixRename", "Purge", "Remove", "RemoveAll", "RemoveDirectory", "Rename",
-	"RenamexNp", "Renameat", "Renameat2", "MoveFileEx", "Rmdir", "Unlink", "Unlinkat",
+	"RenamexNp", "Renameat", "Renameat2", "MoveFileEx", "NtSetInformationFile", "SetFileInformationByHandle", "Rmdir", "Unlink", "Unlinkat",
 	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "RenameOnSFTP", "RenameOnSMB", "remove", "removeFile", "removeIf", "removeMany", "removeOnce", "removeTouched", "setInfo", "unlinkAt",
 }
 
@@ -125,6 +125,10 @@ var whereItIsSafe = map[string]string{
 	"erase_unix.go leave":                    "a folder that the walk has emptied, after a look that its name still leads to it",
 	"erase_unix.go unlinkAt":                 "one name in an open folder; the system never follows a link for it",
 	"erase_unix.go visit":                    "a name in an open folder that the walk has come to from the trash, on the same disk",
+	"erase_windows.go leave":                 "the open folder that the walk has emptied, and which nobody else can move or delete meanwhile",
+	"erase_windows.go mark":                  "deletes nothing: on a disk such as FAT it takes the mark \"read-only\" away from what goes, if that has no second name",
+	"erase_windows.go remove":                "what is open, after a look at it: a file, a link itself or an empty folder; the system refuses a full one",
+	"erase_windows.go visit":                 "what is open and was looked at, in an open folder that the walk has come to from the trash",
 	"lens/crypt.go LooksWritten":             "takes a version off the end of a name, and asks nobody",
 	"newfile.go leave":                       "moves the complete file of an upload out of the folder that was made for it, and removes that one",
 	"newfile.go putOnDisk":                   "the file of an upload that has failed, which it has made itself",

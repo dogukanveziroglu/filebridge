@@ -634,7 +634,7 @@ An entry can also only seem to be inside, because the list has shown a link as t
 4. On this computer, the thing is no place of the engine and has none inside, at any path at which its disk is mounted (see "The places of the engine" above). The engine looks at everything in the thing right before. A folder of the user that nobody may read keeps the whole thing; one of somebody else does not, because the engine cannot delete anything in there either.
 
 **How each kind of connection deletes** is in [erase.md](erase.md). In short:
-- *This computer:* a walk that opens each folder from the one above it, without links, and compares the numbers of the mounts. If a disk is mounted anywhere inside, all of it stays.
+- *This computer:* a walk that opens each folder from the one above it, without links, and compares the numbers of the mounts. If a disk is mounted anywhere inside, all of it stays. On Windows, so it does if a program has something in it open, or if the user may not delete it.
 - *SFTP:* each folder is moved into a folder of our own in the trash, and emptied there. A server refuses that move for a mounted disk, and nobody can exchange the folder for a link afterwards.
 - *SMB:* no Samba says for certain what is a link, and some versions delete what it leads to. So the engine asks with renames that cannot happen, and deletes only what that has proven.
 - *WebDAV:* only files, and only on Apache and Nextcloud. Folders stay, because nobody can see from outside whether a disk or a link is in them.
@@ -833,7 +833,7 @@ rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`
 
 **Linux.** A systemd user unit with `Restart=on-failure` and `RestartPreventExitStatus=3`. It must not use `PrivateMounts=`, `ProtectSystem=` or similar options, because mounts made inside such a unit are invisible to the rest of the system (`man systemd.exec`). Nor `NoNewPrivileges=`: `fusermount3`, which mounts for a user, is a program with more rights. Mounts left over from a crash are removed at start, using the paths in the database and the numbers in `mounts.json`. While something is mounted, the engine holds a delay lock of logind, so that no program waits for a server when the computer goes to sleep.
 
-**Windows.** A normal process started at logon, not a service, because drive letters and Explorer integration belong to the user's session. Whether Go can call the Cloud Files API without cgo is unverified and is the first task of phase 6. Until then there are no volumes on Windows, and nothing is deleted for good there on this computer.
+**Windows.** A normal process started at logon, not a service, because drive letters and Explorer integration belong to the user's session. Whether Go can call the Cloud Files API without cgo is unverified and is the first task of phase 6. Until then there are no volumes on Windows.
 
 ## 11. Threat model
 

@@ -214,7 +214,10 @@ rcl_rest() {
 			TestOpenSSHFreezesBehindAnother TestNoServerIsNoSuccess TestEraseLeavesDisksAlone TestEraseWithoutStatx \
 			TestEraseWhereNobodyKnowsTheDisks TestEraseBelowADisk TestDeadNames
 	elif windows; then
-		need rcl-rest TestDrivesOfWindows TestLongPathsOfWindows TestJunctions TestShortNamesOfWindows TestAccessOfAReplacedFile
+		need rcl-rest TestDrivesOfWindows TestLongPathsOfWindows TestJunctions TestShortNamesOfWindows TestAccessOfAReplacedFile \
+			TestEraseEndsAnywhere TestEraseJunctions TestEraseInATrashThatIsAJunction TestEraseLeavesAMountedDiskAlone TestEraseByAShortName \
+			TestEraseNamesThatWindowsChanges TestEraseVeryDeepOnWindows TestEraseWhatIsReadOnly TestEraseWhatAProgramHasOpen TestEraseOneNameOfAReadOnlyFile TestEraseARepository \
+			TestEraseAProgramThatRuns TestEraseHoldsItsFolders TestEraseWhatNobodyMayDelete TestEraseNothingOfAnotherComputer
 	fi
 }
 
@@ -233,6 +236,9 @@ rcl_files() { # NUMBER OF
 		for server in openssh samba apache vsftpd proftpd; do
 			need rcl-files TestOriginalsLookTheSameInTheTrash/$server TestTrashOnlyToFindOut/$server TestTrashInAClosedFolder/$server
 		done
+	elif windows; then
+		need rcl-files TestErase/local TestEraseALink/local TestEraseTellsOfLinks/local TestEraseEndsWhatItHasNotBegunWith/local \
+			TestEraseOnlyWhatWasPutThere/local TestEraseInAnotherFolder/local TestEraseReadOnlyFolders/local TestEraseSettles TestEraseBesideWhatIsAboutToGo
 	fi
 }
 
@@ -307,7 +313,8 @@ others() {
 			TestShortNamesOnDrives TestThroughLensesOnDrives TestSourceOnADriveInAnError TestPartsOnTwoDrives TestUnionOnTwoDrives TestAliasOfDrives \
 			TestOwnFilesThroughLensesOnDrives TestEncryptedFolderOnADriveIsKnown TestBuiltBehindALinkToAnotherDrive TestRestOfDrivesThroughLenses \
 			TestPlaceOfAFileThatWaits TestNamesOfWindowsInEncryptedFolders TestEncryptedFolderBehindAShortName \
-			TestEncryptedFolderOnADriveThatStandsForAFolder TestAnswersOfDrives TestFileThatOthersCanUseOnWindows
+			TestEncryptedFolderOnADriveThatStandsForAFolder TestAnswersOfDrives TestFileThatOthersCanUseOnWindows \
+			TestEraseWhereSomethingOfAnotherKindIs TestEraseLeavesWhatIsOfOthers TestEraseLooksBehindNoLink
 		return
 	fi
 	start others packages $all

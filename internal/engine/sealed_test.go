@@ -44,14 +44,6 @@ func encrypted(id, password string, on wire.Reference, options ...string) store.
 	return c
 }
 
-// onlyWhereItErases skips a test where nothing is deleted for good yet.
-func onlyWhereItErases(t *testing.T) {
-	t.Helper()
-	if names.HasDrives {
-		t.Skip("filebridge deletes nothing for good on a computer with Windows")
-	}
-}
-
 // withVaults adds encrypted folders on this computer: one, one in that one, and one with names that everybody can read.
 func (d *disk) withVaults(t *testing.T) *through {
 	t.Helper()
@@ -774,7 +766,6 @@ func (r refusing) Upload(context.Context, queue.Upload, func(queue.Progress)) (q
 // Somebody puts a folder where a file was in the trash, or the other way round. With readable names, both are there under another name than
 // the thing that shall be deleted for good. Nobody has asked to delete that, and nothing says that the thing has gone.
 func TestEraseWhereSomethingOfAnotherKindIs(t *testing.T) {
-	onlyWhereItErases(t)
 	d := newDisk(t)
 	l := d.withVaults(t)
 	ctx, old := t.Context(), time.Now().Add(-time.Hour)
@@ -895,7 +886,6 @@ func TestEraseEndsBeforeItBegins(t *testing.T) {
 // A folder that somebody has deleted has a file of somebody else in it, which was shown in grey. It can be the only one, so the folder stays in
 // the trash, and all others go.
 func TestEraseLeavesWhatIsOfOthers(t *testing.T) {
-	onlyWhereItErases(t)
 	d := newDisk(t)
 	l := d.withVaults(t)
 	ctx := t.Context()
@@ -998,10 +988,9 @@ func (silent) IsLink(context.Context, wire.Location, string) (bool, error) { ret
 // Most servers show a link as the folder to which it leads. Only the link goes, so nobody has to look at what is behind it. And with two that
 // lead back, a look at everything would never end. What nobody can look into stays, and the others go.
 func TestEraseLooksBehindNoLink(t *testing.T) {
-	onlyWhereItErases(t)
 	d := newDisk(t)
 	own := d.withVaults(t).own.files
-	isRoot := os.Getuid() == 0 // for whom no folder is closed, also in a namespace
+	isRoot := os.Getuid() == 0 || names.HasDrives // for whom no folder is closed, also in a namespace, and on Windows a mode closes none
 	ctx := t.Context()
 	const operation = "2026-01-02_030405_abcdefghijkl"
 	if err := errors.Join(os.Mkdir(filepath.Join(d.folder, "linked"), 0o700), os.MkdirAll(filepath.Join(d.folder, "theirs", "in"), 0o700), os.WriteFile(filepath.Join(d.folder, "theirs", "in", "thesis.doc"), nil, 0o600),

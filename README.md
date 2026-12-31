@@ -69,8 +69,8 @@ What it cannot do yet:
 - write to what rclone keeps in several places (`union`, `chunker` and `compress`), and open a vault of Cryptomator,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
 - connect without encryption (plain FTP, `http://`), except to this computer,
-- keep the key of the connections in the vault of Windows (a key file does, with `filebridge init`), and delete
-  anything on a computer with Windows for good. What is built for Windows has not been tried there by people yet.
+- keep the key of the connections in the vault of Windows (a key file does, with `filebridge init`). What is
+  built for Windows has not been tried there by people yet.
 
 The tests run on Linux and macOS, and most of them on Windows, with servers that are made for them and with real ones:
 OpenSSH, Samba, Apache, vsftpd and ProFTPD. Folders that show a server were tried with command line programs,
@@ -374,6 +374,9 @@ lists everything that is there, and puts it back.
   good with that folder. *Empty the trash* leaves the folder if there can be something new in it.
 - A folder in which a disk is mounted stays completely. If only a part of a folder can be deleted, the
   rest of it stays in the list, with the reason, and cannot be put back any more.
+- On Windows, a file stays that a program has open or that you may not delete, and with it the whole folder that
+  you have deleted, so it can still be put back. The reason names the first one. Close the program and try again.
+  What is on a drive that stands for a shared folder of another computer stays too.
 - In S3 it is different, see the next part.
 - If the folder belongs to somebody else, yours has a longer name: `.filebridge-trash-` and the time.
 - When you copy a folder, what is in its trash is not copied with it.
