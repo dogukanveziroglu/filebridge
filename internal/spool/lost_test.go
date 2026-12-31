@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -30,7 +31,7 @@ type saved struct {
 	at      time.Time
 }
 
-var usual = Config{Folder: "/state/spool", Database: "one", Most: 1 << 30, Leave: 0}
+var usual = Config{Folder: filepath.FromSlash("/state/spool"), Database: "one", Most: 1 << 30, Leave: 0}
 
 func newSaver(t *testing.T, seed uint64) *saver {
 	return &saver{T: t, disk: newFakeDisk(seed), random: rand.New(rand.NewPCG(seed, 8)), rows: map[int64]bool{}, promised: map[int64]saved{}}

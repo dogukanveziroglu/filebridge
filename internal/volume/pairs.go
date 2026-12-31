@@ -2,11 +2,8 @@ package volume
 
 import (
 	"container/list"
-	"errors"
 	"maps"
-	"os"
 	"slices"
-	"syscall"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
@@ -51,16 +48,6 @@ func (p *pairs) keyOf(by Program) programKey {
 		by.Start = start
 	}
 	return programKey{by.PID, by.Start.UnixNano()}
-}
-
-// isRunning reports whether a program can still run. Where the system does not say it, each of them can.
-func isRunning(pid int) bool {
-	process, err := os.FindProcess(pid)
-	if err != nil {
-		return true
-	}
-	defer process.Release()
-	return !errors.Is(process.Signal(syscall.Signal(0)), os.ErrProcessDone)
 }
 
 type pairKey struct {

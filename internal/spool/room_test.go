@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"syscall"
@@ -17,7 +18,7 @@ func newRoom(t *testing.T, most, leave int64, canShare bool) (*folder, *fakeDisk
 	t.Helper()
 	d := newFakeDisk(1)
 	d.size, d.canShare = 1000+int64(len("one")), canShare // with the name of the database
-	s, _, err := open(Config{Folder: "/state/spool", Database: "one", Most: most, Leave: leave}, d)
+	s, _, err := open(Config{Folder: filepath.FromSlash("/state/spool"), Database: "one", Most: most, Leave: leave}, d)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,6 +42,32 @@ func made(t *testing.T, s *folder, n, size int64) File {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// Another program can have a file open that nobody needs any more, and then Windows does not delete it. It goes with one of the next.
+func TestFileThatSomebodyHasOpen(t *testing.T) {
+	s, d := newRoom(t, 300, 100, false)
+	for n := range int64(3) {
+		made(t, s, n+1, 100).Close()
+	}
+	d.keepsAll = true
+	if err := errors.Join(s.Delete(1), s.Delete(1)); err == nil {
+		t.Error("it is gone")
+	}
+	s.wantRoom(t, "with a file that stays", 0)
+	d.keepsAll = false
+	if err := s.Delete(2); err != nil {
+		t.Error(err)
+	}
+	s.wantRoom(t, "after the next one", 200)
+	if f, err := s.Open(3); err != nil {
+		t.Error(err)
+	} else {
+		f.Close()
+	}
+	if len(s.stays) != 0 {
+		t.Errorf("%v would be deleted once more", s.stays)
+	}
 }
 
 // The spool has a limit of its own, and leaves some of the disk to others. Nothing that is refused changes the file.
