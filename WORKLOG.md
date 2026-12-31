@@ -2008,3 +2008,9 @@
 - **Result:** on real Macs, 2 of 3,000 closes after a crash were lost without a word before, and none of 3,000 after (53024185428, 53027856512). The second half of the tests with folders passed whole twice.
 - **Files:** `internal/volume/nfsfront/guard.go`, `internal/acceptance/volumewriting_test.go`, `docs/design/volumes.md`
 - **Next / open issue:** on a full disk, a program can still miss its error in that moment (34 of 2,400). Why a handle was stale once, right after a rename of its folder over WebDAV, is not known.
+
+## 2026-12-31 18:45 — The first hour of somebody who has just installed filebridge
+- **Done:** Used the whole program as a person with a NAS and a laptop: screens, commands, mounted folder, encrypted folder, plug pulled, engine killed. Corrected what was small: the first step at the first start, plain words for errors of servers and for the fields of a server, a double click that shows a file, addresses in the path field, sentences that were not true, beginner's words in the commands, a tested script for a nightly backup in the README.
+- **Result:** Nothing was lost in any step. One fault corrected: the search for the password of an encrypted folder kept a core busy for 30 seconds after it had found it. One open: an engine that cron starts on a desktop has no way to the keyring and stays without connections.
+- **Files:** `internal/rcl/{search,plainly}.go`, `ui/src/screens/{files,connections}`, `cmd/filebridge`, `README.md`
+- **Next / open issue:** `cp` waits without end if the server is away (an option to give up), the screens open at the first connection and not where the person was, a new port after each start of the engine.
