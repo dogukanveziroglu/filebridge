@@ -121,6 +121,7 @@ func (p Place) entry(e wire.Entry) (wire.Entry, opening) {
 	case rest == "": // the name of a base is not the one of the lens
 		e.Name = lastOf(base)
 	case p.IsSealed():
+		e.Hash = "" // it is that of what is stored
 		if rest, is = p.openedPath(rest, e.Kind); is != isOpen {
 			e.Kind = wire.Foreign
 		} else if e.Name = lastOf(rest); e.Kind == wire.File && e.Size != nil {

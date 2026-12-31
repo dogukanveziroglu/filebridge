@@ -8,6 +8,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -85,8 +86,11 @@ func (t *Files) KnowsModes(at wire.Location) bool {
 
 // SHA256 implements queue.Files.
 func (t *Files) SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (string, error) {
-	hasher := sha256.New()
+	hasher, said := sha256.New(), queue.NewsOf(ctx)
 	err := t.Read(ctx, at, seen, func(content io.Reader) error {
+		if said != nil {
+			content = &told{Reader: content, said: said}
+		}
 		_, err := io.Copy(hasher, content)
 		return err
 	})
@@ -94,6 +98,22 @@ func (t *Files) SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (
 		return "", err // the function may still be running
 	}
 	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// told says how many bytes somebody has read.
+type told struct {
+	io.Reader
+	size int64
+	said func(soFar int64)
+}
+
+func (t *told) Read(p []byte) (int, error) {
+	n, err := t.Reader.Read(p)
+	if n > 0 {
+		t.size += int64(n)
+		t.said(t.size)
+	}
+	return n, err
 }
 
 // Read gives a whole file to a function, which has to read it to its end. The error is changed if it is another one than seen, or if it

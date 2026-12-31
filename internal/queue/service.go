@@ -69,6 +69,7 @@ type Service struct {
 	renewed   map[string]uint64
 	settled   map[wire.Code]uint64
 	volumes   forVolumes
+	checks    Checks // nil until somebody checks the steps of parts, see Use
 }
 
 // memory is what the queue knows about a transfer without writing it down.
@@ -229,11 +230,14 @@ func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer
 }
 
 // orNoRoom says what add could not do on a full disk. With this code, a page keeps the files that it has handed over, and tries again.
-func orNoRoom(t wire.Transfer, err error) (wire.Transfer, error) {
+func orNoRoom(t wire.Transfer, err error) (wire.Transfer, error) { return t, NoRoom(err) }
+
+// NoRoom gives the error of a database on a full disk the words that a person needs. Every other one stays as it is.
+func NoRoom(err error) error {
 	if state.IsFull(err) {
-		err = wire.Errorf(wire.CodeNoRoom, "The disk of this computer is full, so filebridge cannot write down what it has to do. Make room, and try it again: %w", err)
+		return wire.Errorf(wire.CodeNoRoom, "The disk of this computer is full, so filebridge cannot write down what it has to do. Make room, and try it again: %w", err)
 	}
-	return t, err
+	return err
 }
 
 // add writes down a new transfer, unless another one is in its way. Whoever calls it explains a full disk.

@@ -437,7 +437,7 @@ func TestDoubtsThatEnd(t *testing.T) {
 	})
 }
 
-// beforeNews, beforeMoves, beforeObjects, beforeVolumes, beforeChanges, beforeUses, beforeOrigin, beforeLinks, beforeLenses, beforeTrust and beforeSpeed take the tables back to the version before each of these updates, the last one first.
+// beforeNews, beforeMoves, beforeObjects, beforeVolumes, beforeChanges, beforeUses, beforeOrigin, beforeLinks, beforeLenses, beforeTrust, beforeSpeed and beforeJobs take the tables back to the version before each of these updates, the last one first.
 var (
 	beforeNews  = []string{"ALTER TABLE trash DROP COLUMN news", "ALTER TABLE trash DROP COLUMN news_at", "ALTER TABLE trash DROP COLUMN news_after"}
 	beforeMoves = []string{
@@ -468,6 +468,11 @@ var (
 	}
 	beforeTrust = []string{"DROP TABLE trusted_servers"}
 	beforeSpeed = []string{"DROP TABLE speed", "ALTER TABLE transfers DROP COLUMN speed_limit"}
+	beforeJobs  = []string{
+		"ALTER TABLE transfers DROP COLUMN other", "DROP TABLE jobs", "DROP TABLE memory", "DROP TABLE runs", "DROP TABLE folders", "DROP TABLE entries",
+		"ALTER TABLE items DROP COLUMN entry", "ALTER TABLE items DROP COLUMN result", "DROP INDEX trash_by_job", "DROP INDEX trash_by_run",
+		"ALTER TABLE trash DROP COLUMN job", "ALTER TABLE trash DROP COLUMN run", "ALTER TABLE trash DROP COLUMN job_age", "ALTER TABLE trash DROP COLUMN now_path",
+	}
 )
 
 // The database is from a version that could not delete anything for good, and in which only the items knew of a
@@ -486,7 +491,7 @@ func TestDoubtsAfterAnUpdate(t *testing.T) {
 		b.finish(b.restoreOne("k").ID)
 		b.prepare = func() {
 			b.prepare = nil
-			for _, statement := range slices.Concat(beforeSpeed, beforeTrust, beforeLenses, beforeLinks, beforeOrigin, beforeUses, beforeChanges, beforeVolumes, beforeObjects, beforeMoves, beforeNews, []string{
+			for _, statement := range slices.Concat(beforeJobs, beforeSpeed, beforeTrust, beforeLenses, beforeLinks, beforeOrigin, beforeUses, beforeChanges, beforeVolumes, beforeObjects, beforeMoves, beforeNews, []string{
 				// The one before that. The update replaces these triggers.
 				"DROP TRIGGER items_added", "CREATE TRIGGER items_added AFTER INSERT ON items BEGIN SELECT 1; END",
 				"DROP TRIGGER items_changed", "CREATE TRIGGER items_changed AFTER INSERT ON items BEGIN SELECT 1; END",

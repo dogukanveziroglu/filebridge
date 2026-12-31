@@ -358,6 +358,8 @@ func TestIsSame(t *testing.T) {
 		{wire.Entry{Size: size(1), MTime: at(0)}, wire.Entry{Size: size(1), MTime: at(0)}, true, true},
 		{wire.Entry{Size: size(1), MTime: at(0)}, wire.Entry{Size: size(1), MTime: at(stepOfDisk)}, false, true},
 		{wire.Entry{Size: size(1), MTime: at(time.Second)}, wire.Entry{Size: size(1), MTime: at(0)}, false, false},
+		{wire.Entry{Size: size(1), MTime: at(0), Stamp: "a"}, wire.Entry{Size: size(1), MTime: at(0), Stamp: "b"}, false, false},
+		{wire.Entry{Size: size(1), MTime: at(0), Stamp: "a"}, wire.Entry{Size: size(1), MTime: at(0)}, true, true},
 	} {
 		if got := isSame(disk, test.a, test.b); got != test.disk {
 			t.Errorf("%d on disk: %v", i, got)

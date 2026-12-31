@@ -108,13 +108,14 @@ type transfer struct {
 	asked *wire.Location
 	// unencrypted says that its things may go into an encrypted folder as they are, see staysReadable.
 	unencrypted bool
-	speedLimit  int64 // for each of the two ways, in bytes per second, or 0
+	speedLimit  int64          // for each of the two ways, in bytes per second, or 0
+	other       *wire.Location // of a part, see Part.Other
 }
 
 const transferColumns = `n, id, operation, connections, target_connection, target_path, name, target_has, target_mount, emptied, on_conflict, state,
 	warnings, more_warnings, outdated, created_at, finished_at, total, done, skipped, failed, bytes_total, bytes_done,
 	coalesce((SELECT target_path FROM uploads WHERE transfer = transfers.n AND item = 0 AND receipt IS NOT NULL), ''),
-	time_step, replaced, unchanged, volume, origin, apart, asked, unencrypted, speed_limit`
+	time_step, replaced, unchanged, volume, origin, apart, asked, unencrypted, speed_limit, other`
 
 // scanner is a sql.Row or sql.Rows.
 type scanner interface{ Scan(dest ...any) error }
@@ -124,11 +125,11 @@ func scanTransfer(row scanner) (transfer, error) {
 	var connections, warnings string
 	var createdAt int64
 	var finishedAt sql.NullInt64
-	var asked sql.NullString
+	var asked, other sql.NullString
 	err := row.Scan(&t.n, &t.id, &t.operation, &connections, &t.target.Connection, &t.target.Path, &t.name, &t.targetHas, &t.mount, &t.emptied, &t.onConflict, &t.state,
 		&warnings, &t.moreWarnings, &t.outdated, &createdAt, &finishedAt,
 		&t.files.Total, &t.files.Done, &t.files.Skipped, &t.files.Failed, &t.bytes.Total, &t.bytes.Done, &t.marker,
-		&t.timeStep, &t.files.Replaced, &t.files.Unchanged, &t.volume, &t.origin, &t.apart, &asked, &t.unencrypted, &t.speedLimit)
+		&t.timeStep, &t.files.Replaced, &t.files.Unchanged, &t.volume, &t.origin, &t.apart, &asked, &t.unencrypted, &t.speedLimit, &other)
 	if err != nil {
 		return transfer{}, err
 	}
@@ -139,6 +140,9 @@ func scanTransfer(row scanner) (transfer, error) {
 	}
 	if asked.Valid {
 		err = json.Unmarshal([]byte(asked.String), &t.asked)
+	}
+	if other.Valid {
+		err = errors.Join(err, json.Unmarshal([]byte(other.String), &t.other))
 	}
 	return t, damaged(errors.Join(err, json.Unmarshal([]byte(connections), &t.connections), json.Unmarshal([]byte(warnings), &t.warnings)))
 }
@@ -222,6 +226,7 @@ type item struct {
 	trash         int64  // the number of what the item brings back from the trash or deletes for good, or 0
 	change        int64  // the one that it sends or deletes for a program in a volume, or 0
 	server        string // see Service.serverOf
+	entry         int64  // Thing.Key for a part of a run, or 0
 }
 
 // isOriginal reports whether an item stands for the original of something that goes to another connection. Its
@@ -270,14 +275,14 @@ func inTrashAt(e trashRow) (known seen) {
 }
 
 const itemColumns = `n, transfer, parent, place, kind, source_connection, source_path, target_path,
-	state, size, mtime, verified, attempts, renames, error, inside, existed, problem, how, seen, trash, change, server`
+	state, size, mtime, verified, attempts, renames, error, inside, existed, problem, how, seen, trash, change, server, entry`
 
 func scanItem(row scanner) (item, error) {
 	var it item
 	var size sql.NullInt64
 	var mtime, reason, problem, shown sql.NullString
 	err := row.Scan(&it.n, &it.transfer, &it.parent, &it.place, &it.kind, &it.source.Connection, &it.source.Path, &it.targetPath,
-		&it.state, &size, &mtime, &it.verified, &it.attempts, &it.renames, &reason, &it.inside, &it.existed, &problem, &it.how, &shown, &it.trash, &it.change, &it.server)
+		&it.state, &size, &mtime, &it.verified, &it.attempts, &it.renames, &reason, &it.inside, &it.existed, &problem, &it.how, &shown, &it.trash, &it.change, &it.server, &it.entry)
 	if err != nil {
 		return item{}, err
 	}
@@ -296,12 +301,12 @@ func scanItem(row scanner) (item, error) {
 
 // insertItem adds an item with its values and returns its number.
 const insertItem = `INSERT INTO items (transfer, parent, place, kind, source_connection, source_path, target_path, state, size, mtime, error, inside, existed,
-	verified, how, seen, trash, change, server) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
+	verified, how, seen, trash, change, server, entry) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
 
 func (it item) values() []any {
 	return []any{it.transfer, it.parent, it.place, it.kind, it.source.Connection, it.source.Path, it.targetPath,
 		it.state, packSize(it.size), packTime(it.mtime), packReason(it.reason), it.inside, it.existed,
-		it.verified, cmp.Or(it.how, byCopy), packSeen(it.seen), it.trash, it.change, it.server}
+		it.verified, cmp.Or(it.how, byCopy), packSeen(it.seen), it.trash, it.change, it.server, it.entry}
 }
 
 func packSeen(s seen) any {

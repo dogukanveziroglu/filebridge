@@ -29,6 +29,7 @@ type trashRow struct {
 	id         string // the same as that of the Move that has brought it there
 	transfer   int64  // which can be gone
 	transferID string
+	run        string // the id of the run whose part has put it there, or ""; internal/jobs writes it
 	connection string
 	path       string // where it was
 	place      string // where it is
@@ -63,7 +64,7 @@ type trashRow struct {
 	earlier wire.Versions
 }
 
-const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, news, news_at, news_after, behind, replaced, moved_to, seal, refused, forgotten, more, coalesce(" + canBeHidden + ", 0), way, until, objects, earlier, earlier_bytes"
+const trashColumns = "n, id, transfer, transfer_id, connection, path, place, kind, size, mtime, created_at, upload, restore, erased, problem, news, news_at, news_after, behind, replaced, moved_to, seal, refused, forgotten, more, coalesce(" + canBeHidden + ", 0), way, until, objects, earlier, earlier_bytes, run"
 
 func scanTrash(row scanner) (trashRow, error) {
 	var e trashRow
@@ -72,7 +73,7 @@ func scanTrash(row scanner) (trashRow, error) {
 	var createdAt, newsAt int64
 	err := row.Scan(&e.n, &e.id, &e.transfer, &e.transferID, &e.connection, &e.path, &e.place, &e.kind, &size, &mtime, &createdAt, &e.upload, &e.restore,
 		&e.erased, &problem, &news, &newsAt, &e.newsAfter, &e.behind, &e.replaced, &movedTo, &e.seal, &e.refused, &e.forgotten, &e.more, &e.isHidden,
-		&e.way, &e.until, &e.objects, &e.earlier.Count, &e.earlier.Bytes)
+		&e.way, &e.until, &e.objects, &e.earlier.Count, &e.earlier.Bytes, &e.run)
 	if err != nil {
 		return trashRow{}, err
 	}
@@ -1028,6 +1029,9 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 	if which.Transfer != nil {
 		query, args = query+" AND transfer_id = ?", append(args, *which.Transfer)
 	}
+	if which.Run != nil {
+		query, args = query+" AND run = ?", append(args, *which.Run)
+	}
 	if err := checkFilter(which); err != nil {
 		return page, err
 	}
@@ -1170,10 +1174,13 @@ func (e trashRow) keepAround(tx *sql.Tx) error {
 	return nil
 }
 
-// checkFilter refuses an empty id. Whoever sends one means a transfer and not everything.
+// checkFilter refuses an empty id. Whoever sends one means a transfer or a run and not everything.
 func checkFilter(which wire.TrashFilter) error {
 	if which.Transfer != nil && *which.Transfer == "" {
 		return wire.Errorf(wire.CodeBadRequest, "the id of the transfer is empty").WithField("transfer")
+	}
+	if which.Run != nil && *which.Run == "" {
+		return wire.Errorf(wire.CodeBadRequest, "the id of the run is empty").WithField("run")
 	}
 	return nil
 }

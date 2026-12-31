@@ -242,6 +242,9 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 	if err == nil && it.isOver() {
 		err = s.lookAtOver(ctx, r, &it, u)
 	}
+	if err == nil && t.isPart() {
+		err = s.checkedBefore(ctx, r, it)
+	}
 	if err == nil {
 		err = s.beginMove(r, t, &it, &u)
 	}
@@ -1520,6 +1523,8 @@ func (s *Service) nameInUse(r *run, t transfer, it *item, u *upload, taken []str
 		}); err != nil {
 			return err
 		}
+	case t.isPart():
+		return errTaken(u.Target)
 	default:
 		wanted = t.nameOf(it.source)
 		if t.onConflict != wire.KeepBoth {

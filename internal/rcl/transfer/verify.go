@@ -291,9 +291,10 @@ func stamp(ctx context.Context, b *rcl.Backend, o fs.Object) (text string, hasID
 }
 
 // isSame reports whether two entries can be the same version of a file. The backend of the
-// file may give its time in one of them with less precision.
+// file may give its time in one of them with less precision. Two stamps that differ are certainly two versions, also if a program has kept the
+// size and the time.
 func isSame(f fs.Fs, a, b wire.Entry) bool {
-	if a.Size != nil && b.Size != nil && *a.Size != *b.Size {
+	if a.Size != nil && b.Size != nil && *a.Size != *b.Size || a.Stamp != "" && b.Stamp != "" && a.Stamp != b.Stamp {
 		return false
 	}
 	if a.MTime == nil || b.MTime == nil || a.MTime.Equal(*b.MTime) {

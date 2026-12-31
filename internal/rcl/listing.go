@@ -133,6 +133,9 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	if ctx.Value(unhurriedKey{}) != nil {
 		Patience(ctx, folderPatience)
 	}
+	if _, isS3 := f.(*s3.Fs); isS3 {
+		ctx = WithStamps(ctx)
+	}
 	listing := contents{
 		Listing:  wire.Listing{Entries: []wire.Entry{}, Complete: true, Warnings: []string{}},
 		allNames: true,
@@ -147,7 +150,10 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	var count listCount
 	add := func(entries fs.DirEntries) error {
 		progress(ctx)
-		for _, entry := range entries {
+		for i, entry := range entries {
+			if i > 0 && i%1000 == 0 { // some backends give all of a large folder at once
+				progress(ctx)
+			}
 			if err := count.add(1, len(path.Base(entry.Remote()))); err != nil {
 				return err
 			}
@@ -167,10 +173,15 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 			}
 			listing.Entries = append(listing.Entries, newEntry(ctx, f, entry, name, start))
 		}
+		more(ctx, int64(count.names))
 		return ctx.Err()
 	}
 
-	if err := eachPart(ctx, f, dir, add); err != nil {
+	reading := ctx
+	if isLocal {
+		reading = &perThousand{Context: ctx}
+	}
+	if err := eachPart(reading, f, dir, add); err != nil {
 		return contents{}, err
 	}
 	if isLocal {
@@ -269,6 +280,7 @@ func newEntry(ctx context.Context, f fs.Fs, entry fs.DirEntry, name string, star
 		e.Listed = listedTime(entry, start)
 	}
 	e.Mode = modeOf(entry)
+	e.Stamp, e.Hash = saysOf(ctx, entry)
 	return e
 }
 

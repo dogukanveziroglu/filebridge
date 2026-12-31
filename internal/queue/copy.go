@@ -207,6 +207,9 @@ func (s *Service) progress(r *run, size *int64, p Progress) {
 // next attempt. Then it looks at the target. It returns the error that counts.
 func (s *Service) refresh(ctx context.Context, r *run, t transfer, it *item, cause error) error {
 	missing := wire.CodeOf(cause) == wire.CodePathNotFound
+	if t.isPart() && wire.CodeOf(cause) == wire.CodeNotAFolder {
+		missing = true // a folder on the way is a file by now. Windows says that at once, and other systems only if somebody asks for the file
+	}
 	if unsettled(cause) || errors.As(cause, new(held)) || hopeless(wire.CodeOf(cause)) && !missing {
 		return cause
 	}
@@ -399,6 +402,9 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 		}
 		if errors.Is(err, ErrExists) {
 			switch t.ruleFor(it) {
+			case exactly:
+				s.abandon(r, u, failed, errTaken(u.Target))
+				return
 			case wire.KeepBoth:
 			case wire.Replace:
 				s.replace(r, t, it, u)
@@ -566,6 +572,10 @@ func (s *Service) isHeldUp(r *run) bool {
 // the upload has written anything. So nothing has to be deleted.
 func (s *Service) renameItem(ctx context.Context, r *run, t transfer, it item, u upload) {
 	forget := sqlf("DELETE FROM uploads WHERE n = ?", u.n)
+	if t.isPart() {
+		s.conclude(r, it, queued, errTaken(u.Target), forget)
+		return
+	}
 	if rule := t.ruleFor(it); rule != wire.KeepBoth {
 		if rule != wire.Skip && !u.Replaces && it.renames < mostNames {
 			s.takenSince(r, it, u)

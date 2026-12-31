@@ -29,7 +29,9 @@ import (
 //   - No receipt: there is no row either. The rest of the upload is deleted, as for every copy.
 
 // replaces reports whether the transfer can give a file the name that another one has.
-func (t transfer) replaces() bool { return t.onConflict == wire.Replace || t.onConflict == wire.Update }
+func (t transfer) replaces() bool {
+	return t.onConflict == wire.Replace || t.onConflict == wire.Update || t.onConflict == exactly
+}
 
 // overOld reports whether an item is to be copied over a file that has its name at the target.
 func (it item) overOld() bool { return it.how == byCopy && it.seen.Kind != "" }
@@ -39,6 +41,8 @@ func (it item) overOld() bool { return it.how == byCopy && it.seen.Kind != "" }
 // trash would name something else then.
 func (t transfer) ruleFor(it item) string {
 	switch {
+	case t.isPart():
+		return exactly
 	case t.takesAway() && it.parent != 0:
 		return wire.KeepBoth // skip is about what was chosen, and its folder is a new one
 	case !t.replaces():
@@ -177,6 +181,10 @@ func (s *Service) lookAtOld(ctx context.Context, r *run, t transfer, it *item, u
 	now, isOutdated := seen{}, false
 	var stays error
 	switch {
+	case t.isPart():
+		if now = it.seen; isFree || it.seen.compare(found) != nil {
+			stays = errTaken(u.Target)
+		}
 	case isFree:
 	case found.Kind != wire.File:
 		stays = errNoFile(*u)
@@ -454,7 +462,7 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			return
 		}
 		old := Old{Place: row.place, Ask: now.state == cancelled || last != nil}
-		if now.onConflict == wire.Update {
+		if now.onConflict == wire.Update || now.isPart() {
 			old.Seen = it.seen.entry()
 		}
 		kept, err := s.askReplace(r, now, u, old)
@@ -508,6 +516,9 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			s.abandon(r, u, failed, wire.Errorf(wire.CodeChanged,
 				"something else has the name of %q, and the copy is gone, so nothing was done with it; perhaps the copy had the name before, and somebody has changed it or the server has damaged it since; look at it, and delete it if you want to copy the file again; the old version is in the trash, at %q",
 				shown(u.Target), shown(wire.Location{Connection: row.connection, Path: row.place})), settled...)
+			return
+		case isChanged && now.isPart():
+			s.abandon(r, u, failed, errTaken(u.Target), settled...)
 			return
 		case isChanged && now.onConflict == wire.Update:
 			s.copyAgain(r, now, it, u, errOtherVersion(u), settled...)

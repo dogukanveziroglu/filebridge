@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
@@ -348,6 +349,57 @@ func (t *through) look(ctx context.Context, at wire.Location, look func(context.
 	}
 	_, found, err := t.findAt(ctx, forms, look)
 	return found, t.errorAt(ctx, err, forms...)
+}
+
+// Detail implements queue.Files. The hash of what is stored in an encrypted folder is not that of the file, see lens.Place.Entry.
+func (t *through) Detail(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	return t.look(ctx, at, t.own.Detail)
+}
+
+// Facts implements queue.Files. The root of a combine is like the list of the drives.
+func (t *through) Facts(ctx context.Context, at wire.Location) (queue.Facts, error) {
+	p, err := t.Below(ctx, at, wire.Folder)
+	if err == nil && p.Parts != nil {
+		err = wire.Errorf(wire.CodeBadRequest, besideText).WithField("path")
+	}
+	if err != nil {
+		return queue.Facts{}, err
+	}
+	facts, err := t.own.Facts(ctx, p.Location)
+	if err != nil {
+		return queue.Facts{}, t.errorAt(ctx, err, p)
+	}
+	if isHidden, _ := p.Names(); isHidden { // see Names
+		facts.IgnoreCase = false
+	}
+	if t.readOnly(at) != nil {
+		facts.Writes, facts.Replaces, facts.Deletes, facts.Erases = false, false, false, false
+	}
+	return facts, nil
+}
+
+// Disks implements queue.Files, like Facts. The disks below a folder have the names of folders, which an encrypted folder can hide.
+func (t *through) Disks(ctx context.Context, at wire.Location) ([]queue.Disk, error) {
+	p, err := t.Below(ctx, at, wire.Folder)
+	if err == nil && p.Parts != nil {
+		err = wire.Errorf(wire.CodeBadRequest, besideText).WithField("path")
+	}
+	if err != nil {
+		return nil, err
+	}
+	disks, err := t.own.Disks(ctx, p.Location)
+	if err != nil {
+		return nil, t.errorAt(ctx, err, p)
+	}
+	shown := make([]queue.Disk, len(disks))
+	for i, disk := range disks {
+		if disk.Inside != "" {
+			inside := p.Entry(wire.Entry{Name: lastName(disk.Inside), Path: below(p.Path, disk.Inside), Kind: wire.Folder}).Path
+			disk.Inside = strings.TrimPrefix(strings.TrimPrefix(inside, at.Path), "/")
+		}
+		shown[i] = disk
+	}
+	return shown, nil
 }
 
 // List implements queue.Files.
@@ -697,6 +749,9 @@ func (t *through) Upload(ctx context.Context, u queue.Upload, progress func(queu
 			return queue.Receipt{}, t.errorAt(ctx, err, from, to)
 		}
 		return queue.Receipt{}, t.errorAt(ctx, err, to, from)
+	}
+	if r.Shown != nil {
+		r.Shown = compare.Save(to.Entry(r.Shown.Entry()))
 	}
 	r.Size, err = to.Plain(r.Size)
 	return r, err

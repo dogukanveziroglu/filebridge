@@ -43,6 +43,8 @@ type S3 struct {
 	FirstLists bool
 	// OldSignature is the option v2_auth.
 	OldSignature bool
+	// HasSums is false if rclone knows of the provider or of an option that no ETag is the MD5 of an object.
+	HasSums bool
 	// What the connection says about new objects and about each request.
 	ACL        types.ObjectCannedACL
 	Encryption types.ServerSideEncryption
@@ -85,6 +87,9 @@ func optionsOfS3(o *opening, of fs.Fs) *S3 {
 		Class:     types.StorageClass(opt.StorageClass),
 		MostParts: int64(opt.MaxUploadParts), FirstLists: opt.ListVersion == 1, OldSignature: opt.V2Auth,
 		root: f.Root(), names: opt.Enc, canMove: f.Root() != "" && opt.Endpoint == "",
+	}
+	if other := reflect.ValueOf(f).Elem().FieldByName("etagIsNotMD5"); other.IsValid() {
+		s.HasSums = !other.Bool()
 	}
 	if opt.RequesterPays {
 		s.Payer = types.RequestPayerRequester
