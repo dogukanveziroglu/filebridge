@@ -1875,3 +1875,10 @@
 - **Result:** 32 MB over SMB with 10 ms: 0.5 s, as before the limits (10 s in between). Without a limit, a large copy needs up to about 10 % more processor time than before and mostly less memory; 50 downloads at once need about a third more. Small files are the same. The entry of 11:00 says that a copy is as fast as before; for SMB that was wrong.
 - **Open:** SMB files of about 500 kB are still 15 to 20 % slower with 10 ms. The time zone on Windows is only compiled.
 - **Files:** `internal/pace/pace.go`, `internal/rcl/{pace,reading}.go`, `internal/rcl/transfer/{ahead,upload,source}.go`, `internal/queue/copy.go`, `internal/speed/`, `docs/design/engine.md`
+
+## 2026-12-31 11:38 — A read right after a restart of the server
+- **Done:** a server that is started again leaves dead connections behind, and whoever comes first does not hear of it. That held for the question about a file, but not for the request for its content right after it, and not if several streams gave back dead connections one after the other. Then a program heard "broken pipe" once, although the server was there. Both are asked again now.
+- **How it was seen:** `TestReadAfterARestart` failed about once in 500 runs. With streams that end three milliseconds later it failed in every round.
+- **Result:** `TestReadWhileStreamsEnd` gives six dead connections back at the two moments that count, and fails without each half of the correction. A server that says that it is full is still asked only once; one that ends each new connection without a word, four times in place of two.
+- **Also:** vsftpd ends a connection with TLS by a text without TLS ("500 OOPS: ..."). That counted as an error of the server and cost a file one of its attempts; now the transfer waits, as after every lost connection. Seen once on GitHub (run 52932967036), and not again in 8 rounds here.
+- **Files:** `internal/rcl/{dead,errors}.go`, `internal/rcl/transfer/open.go`
