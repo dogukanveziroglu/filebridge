@@ -217,6 +217,25 @@ func (t *Files) bucketOf(ctx context.Context, b *rcl.Backend, path string) (s *b
 	return &bucket{s3: server, name: name, state: store.buckets[place], turns: store.turns, partsStay: new(atomic.Bool), sizes: new(sizes)}, key, nil
 }
 
+// storedAt returns what an S3 store has under a name, before somebody finds out whose it is. Only that one is deleted then: a program can save a new file
+// there between the look and the deletion, and rclone names no condition, and even asks a second time if an answer is lost. The bucket is nil if the server
+// does not say it, and for everything else than S3.
+func storedAt(ctx context.Context, b *rcl.Backend, path string) (*bucket, stored) {
+	server, err := b.S3()
+	if err != nil || server.InTheWay != "" {
+		return nil, stored{}
+	}
+	if server.Client, err = b.Locate(ctx, path); err != nil {
+		return nil, stored{}
+	}
+	name, key := server.Key(path)
+	about, err := send(ctx, answersWithin, server.Client.HeadObject, &s3.HeadObjectInput{Bucket: &name, Key: &key, RequestPayer: server.Payer})
+	if err != nil || strings.Trim(aws.ToString(about.ETag), `"`) == "" {
+		return nil, stored{}
+	}
+	return &bucket{s3: server, name: name}, stored{key: key, etag: aws.ToString(about.ETag)}
+}
+
 // place returns the key of storeState.buckets for a path.
 func (s *storeState) place(path string) string {
 	if s.isInRoot {

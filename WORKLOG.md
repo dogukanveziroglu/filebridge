@@ -1510,3 +1510,9 @@
 - **Not changed:** names of conflicts in four encrypted folders in each other (only an import can bring them), the password dialog and uploads beside a grey file (both are so on purpose), and empty lists over FTP (a test with three real servers covers them).
 - **Result:** the 1,977 tests of the screens pass, and those of imports, connection, rcl, queue and the command line. `TestLinksOfTheEngine` has a home folder of its own now; it made a folder in the real one.
 - **Files:** `internal/imports/`, `internal/rcl/{begins,names}.go`, `internal/rcl/transfer/newfile.go`, `internal/queue/plan.go`, `cmd/filebridge/encrypt.go`, `ui/src/`
+
+## 2026-12-31 14:54 — A file that somebody has just saved in a bucket
+- **Done:** when a copy that is outdated or known to be bad is taken back from an S3 store, the store is asked to delete it only if it is still that object (`If-Match`). Before, a file that a program had saved under the same name right before the request was deleted for good, in a bucket without versions.
+- **When it happened:** the source changes during its upload, and in the time of one request somebody saves the same name. Seen in 1 of 20 random worlds that change a file right before single requests; with the correction, 65 more worlds lost nothing.
+- **Result:** `TestDiscardLeavesWhatSomebodyHasJustSaved` fails without it with "a does not exist". A gateway that shows another ETag than it compares still lets its own copy be deleted, after a second look.
+- **Files:** `internal/rcl/transfer/{upload,store_s3}.go`, `docs/design/engine.md` ("Discard")

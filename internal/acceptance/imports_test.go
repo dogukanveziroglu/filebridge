@@ -213,7 +213,7 @@ var whereItIsSafe = map[string]string{
 	"transfer/store_trial.go mayShow":        "a random name that nobody has, only to find out whether the key may do it",
 	"transfer/trash.go Tidy":                 "only folders of the trash, and only where the server refuses that if something is in them",
 	"transfer/trash.go makeTrash":            "only folders that this call has made, and only where the server refuses that if something is in them",
-	"transfer/upload.go discard":             "only a file of which this process knows that it was written by the upload",
+	"transfer/upload.go discardDirect":       "only a file of which this process knows that it was written by the upload",
 	"transfer/upload.go discardHidden":       "only the temporary names of the upload, of which the server shows one",
 	"transfer/upload.go discardPartial":      "only the temporary name of the upload, which has its id",
 	"transfer/upload.go remove":              "one file; its callers know that an upload has written it",

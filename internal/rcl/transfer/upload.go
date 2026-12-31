@@ -886,7 +886,16 @@ func discard(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, hasSo
 		i.settle()
 		return nil
 	}
+	return discardDirect(ctx, b, u, i, hasSource, true)
+}
 
+// discardDirect is discard for a file under its final name. With isAsked, an S3 store is asked to delete it only if it is still the same object.
+func discardDirect(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, hasSource func() bool, isAsked bool) error {
+	var store *bucket
+	var now stored
+	if isAsked {
+		store, now = storedAt(ctx, b, u.Target.Path)
+	}
 	o, err := lookAt(ctx, b, u.Target.Path)
 	if errors.Is(err, queue.ErrExists) || err == nil && o == nil {
 		i.forget()
@@ -916,7 +925,13 @@ func discard(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, hasSo
 		if !i.suspect && !hasSource() {
 			return kept
 		}
-		if err := remove(ctx, b, o); err != nil {
+		if store == nil {
+			err = remove(ctx, b, o)
+		} else if _, err = store.removeOne(ctx, now); errors.Is(err, errAnother) || outcomeOf(err) == isUnmet {
+			// Somebody has just saved another one, or a gateway shows another ETag than the store compares. The next look tells which.
+			return discardDirect(ctx, b, u, i, hasSource, false)
+		}
+		if err != nil {
 			return err
 		}
 	case unknown:
