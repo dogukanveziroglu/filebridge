@@ -195,37 +195,94 @@ func TestAccessOfAReplacedFile(t *testing.T) {
 		_ = windows.CloseHandle(file)
 		return list.String()
 	}
+	setList := func(name, text string) {
+		t.Helper()
+		list, err := windows.SecurityDescriptorFromString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		acl, _, err := list.DACL()
+		if err != nil && !errors.Is(err, windows.ERROR_OBJECT_NOT_FOUND) {
+			t.Fatal(err)
+		}
+		const only = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
+		if err := windows.SetNamedSecurityInfo(name, windows.SE_FILE_OBJECT, only, nil, nil, acl, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newFile := func(folder string) *os.File {
+		t.Helper()
+		made, _, err := makeOnDisk(`\\?\`+filepath.Join(folder, "new"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := accessOf(filepath.Join(folder, "new")), "D:P(A;;FA;;;OW)"; got != want {
+			t.Errorf("before anybody has looked, a new file has %s, want %s", got, want)
+		}
+		return made
+	}
 	for name, change := range map[string]func(old string){
 		"as every file there":         func(string) {},
 		"closed for the others":       func(old string) { icacls(old, "/inheritance:r", "/grant:r", me+":F") },
 		"open for one more":           func(old string) { icacls(old, "/grant", "*S-1-5-11:R") },
 		"without what the folder has": func(old string) { icacls(old, "/inheritance:d"); icacls(old, "/remove", "*S-1-5-32-545") },
+		"moved here from a closed folder": func(old string) {
+			from := t.TempDir()
+			icacls(from, "/inheritance:r", "/grant:r", me+":(OI)(CI)F")
+			moved := filepath.Join(from, "old")
+			if err := errors.Join(os.WriteFile(moved, nil, 0o600), os.Remove(old), os.Rename(moved, old)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"with no list, so for everybody": func(old string) { setList(old, "D:NO_ACCESS_CONTROL") },
 	} {
 		folder := t.TempDir()
 		icacls(folder, "/grant", me+":(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)R")
-		old, made := filepath.Join(folder, "old"), filepath.Join(folder, "new")
-		if err := errors.Join(os.WriteFile(old, nil, 0o600), os.WriteFile(made, nil, 0o600)); err != nil {
-			t.Fatal(err)
-		}
+		write(t, folder, "old")
+		old := filepath.Join(folder, "old")
 		change(old)
 		want := accessOf(old)
-		if err := takeAccess(`\\?\`+made, `\\?\`+old); err != nil {
+		made := newFile(folder)
+		took, err := takeAccess(made, `\\?\`+old)
+		if err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
-		if got := accessOf(made); !sameAccess(got, want) {
+		if got := accessOf(filepath.Join(folder, "new")); !sameAccess(got, want) {
 			t.Errorf("%s: the new file has %s, want %s", name, got, want)
 		}
-		if err := os.WriteFile(made, []byte("x"), 0o600); err != nil {
+		// Where the folder would have opened it for a moment, somebody can have the first one open.
+		if isOther := took != made; isOther != (name == "moved here from a closed folder") {
+			t.Errorf("%s: another file has its place: %t", name, isOther)
+		}
+		if _, err := took.WriteString("x"); err != nil {
 			t.Errorf("%s: nobody can write it: %v", name, err)
 		}
+		_ = took.Close()
 	}
-	if err := takeAccess(filepath.Join(t.TempDir(), "new"), filepath.Join(t.TempDir(), "gone")); err != nil {
+	folder := t.TempDir()
+	icacls(folder, "/grant", me+":(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)R")
+	made := newFile(folder)
+	// With nobody in the list, not even the owner can open the old file. So nobody knows who may read it, and the new one stays closed.
+	write(t, folder, "shut")
+	setList(filepath.Join(folder, "shut"), "D:P")
+	if took, err := takeAccess(made, filepath.Join(folder, "shut")); !errors.Is(err, os.ErrPermission) || took != made {
+		t.Errorf("with nobody in its list: %v, want the reason", err)
+	}
+	if got, want := accessOf(filepath.Join(folder, "new")), "D:P(A;;FA;;;OW)"; got != want {
+		t.Errorf("with nobody in the list of the old file, the new one has %s, want %s", got, want)
+	}
+	write(t, folder, "every")
+	if _, err := takeAccess(made, filepath.Join(folder, "gone")); err != nil {
 		t.Errorf("without an old file: %v", err)
 	}
+	if got, want := accessOf(filepath.Join(folder, "new")), accessOf(filepath.Join(folder, "every")); !sameAccess(got, want) {
+		t.Errorf("without an old file, the new one has %s, want %s", got, want)
+	}
+	_ = made.Close()
 
 	// Whoever may only read a file can replace it all the same if the folder is theirs.
 	r, s := testRuntime(t, nil)
-	folder := t.TempDir()
+	folder = t.TempDir()
 	write(t, folder, "old")
 	icacls(filepath.Join(folder, "old"), "/inheritance:r", "/grant:r", me+":R")
 	icacls(filepath.Join(folder, "old"), "/remove:g", "*S-1-5-32-544") // the administrators, or one of them could still do everything

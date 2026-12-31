@@ -109,10 +109,25 @@ func platformDirs(goos string, getenv func(string) string, userHome func() (stri
 // Create makes all directories with mode 0700, or on Windows with an access list that says the same. It fails if they are in a place where every
 // user of the computer could replace them.
 func (d Dirs) Create() error {
+	if d.Root != "" {
+		if err := closeAround(d.Root); err != nil {
+			return err
+		}
+	}
 	for _, dir := range []string{d.Config, d.State, d.Cache, d.Runtime} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
+		if err := closeFolder(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Check looks at the directories once more. Under the locks, nobody can exchange them any more, but somebody could have done it before.
+func (d Dirs) Check() error {
+	for _, dir := range []string{d.Config, d.State, d.Cache, d.Runtime} {
 		if err := closeFolder(dir); err != nil {
 			return err
 		}
@@ -146,7 +161,7 @@ func MakeFolder(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil || runtime.GOOS != "windows" {
 		return err
 	}
-	return shut(dir)
+	return closeFolder(dir)
 }
 
 // Temp is the folder for files that are needed only for a moment. Some backends keep a whole file there during an
@@ -226,6 +241,12 @@ func writeNew(name string, data []byte) error {
 // the key that proves the engine's identity, so it has to be one that only this user can
 // have written.
 func (d Dirs) ReadRuntime() (wire.RuntimeFile, error) {
+	// Where others can exchange the folder, no engine starts, but one of them could pose as one.
+	if err := checkPlace(d.Runtime); errors.Is(err, fs.ErrNotExist) {
+		return wire.RuntimeFile{}, ErrNoEngine
+	} else if err != nil {
+		return wire.RuntimeFile{}, err
+	}
 	// The folder first: afterwards, nobody else can exchange the file.
 	for _, path := range []string{d.Runtime, d.runtimeFile()} {
 		if err := checkOwner(path); errors.Is(err, fs.ErrNotExist) {

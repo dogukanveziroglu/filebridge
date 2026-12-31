@@ -71,3 +71,39 @@ func TestAccessListOfAFolder(t *testing.T) {
 		}
 	}
 }
+
+// Whoever can move a folder, or something in it, can put one of his in its place. The lists are those that Windows gives.
+func TestWhoCanMoveAFolder(t *testing.T) {
+	const signedIn, changes = "S-1-5-11", 0x1301BF // what icacls calls M, which has DELETE and not FILE_DELETE_CHILD
+	line := func(who string, mask uint32) accessLine { return accessLine{who: who, mask: mask} }
+	forNew := func(who string) accessLine { return accessLine{who: who, mask: changes, isForNew: true} }
+	list := func(owner string, more ...accessLine) accessList {
+		return accessList{owner: owner, lines: append([]accessLine{line(sidSystem, full), line(sidAdministrators, full), line(users, 0x1200A9)}, more...)}
+	}
+	for name, test := range map[string]struct {
+		list           accessList
+		isRoot, isLink bool
+		want           string
+	}{
+		"the disk of Windows":            {list: list(sidInstaller, line(signedIn, 0x4), forNew(signedIn), line(sidInstaller, full)), isRoot: true},
+		"another disk":                   {list: list(sidAdministrators, line(signedIn, changes), forNew(signedIn)), isRoot: true},
+		"a disk for everybody":           {list: list(sidSystem, line(everyone, full)), isRoot: true, want: everyone},
+		"a disk without lists":           {list: accessList{owner: everyone, isOpen: true}, isRoot: true, want: everyone},
+		"a new folder on another disk":   {list: list(me, line(signedIn, changes)), want: signedIn},
+		"a folder of the user":           {list: list(me, line(me, full))},
+		"others can add something":       {list: list(me, line(users, 0x6))},
+		"others can delete what is in":   {list: list(me, line(users, 0x40)), want: users},
+		"others can take it over":        {list: list(me, line(users, 0x80000)), want: users},
+		"another user has made it":       {list: list(somebody, line(me, full)), want: somebody},
+		"the owner, whoever that is":     {list: list(me, line(sidOwner, full), line(sidMaker, full))},
+		"a link of the user":             {list: list(me, line(me, full)), isLink: true},
+		"others can turn a link":         {list: list(me, line(users, 0x100)), isLink: true, want: users},
+		"others can mark a folder":       {list: list(me, line(users, 0x100))},
+		"a link that others have made":   {list: list(somebody), isLink: true, want: somebody},
+		"one who has it and may do more": {list: list(somebody, line(somebody, full)), want: somebody},
+	} {
+		if got := strings.Join(test.list.movers(me, test.isRoot, test.isLink), " "); got != test.want {
+			t.Errorf("%s: %q, want %q", name, got, test.want)
+		}
+	}
+}

@@ -1670,3 +1670,9 @@
 - **Done:** on Windows the engine closes its folders for all but the user, the administrators and the system, and does not start where a disk cannot keep that, such as FAT. The other faults are corrected where they were.
 - **Result:** each correction has a test that passes on Windows Server and fails without it. There, a second account cannot read the runtime file any more. The parts `others`, `rcl-rest` and `rcl-files` of the CI passed on Windows; those of the queue were not run again. Not tried: `--home` on a drive of a NAS.
 - **Files:** `internal/home/private_windows.go`, `internal/vault/file_windows.go`, `internal/engine/own.go`, `internal/rcl/errors.go`, `internal/rcl/transfer/{move,verdict}.go`, `internal/names/link.go`, `cmd/filebridge/place.go`, `docs/design/{engine,connections}.md`
+
+## 2026-12-31 20:47 — Windows: nobody else can exchange the folders of the engine
+- **Done:** The engine closes the folder of `--home` too, and looks at every folder and link on the way to its own, once more under the locks; a client does the same before it believes `engine.json`. The new version of a file is closed from its first moment and gets the old access list through its own handle. A file without an access list can be replaced.
+- **Result:** Tried with a second account on Windows Server: before, it could exchange the folder of an engine directly on `C:`, and read a private file while that was replaced; now neither. Replacing files also works on FAT32 and over a share of the same computer.
+- **Files:** `internal/home/private_windows.go`, `internal/vault/access.go`, `internal/rcl/access_windows.go`, `docs/design/engine.md` | **PR:** #40
+- **Next / open issue:** `--home` below a folder that everybody can rename is refused now, with a sentence that says what helps. Not tried with a Samba share.

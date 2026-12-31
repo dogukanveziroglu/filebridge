@@ -25,6 +25,9 @@ func Init(ctx context.Context, dirs home.Dirs, keyFiles vault.Source, path strin
 		return err
 	}
 	defer unlock()
+	if err := dirs.Check(); err != nil {
+		return fmt.Errorf("cannot use the engine's folders: %w", err)
+	}
 	if err := checkOutside(dirs, path); err != nil {
 		return err
 	}

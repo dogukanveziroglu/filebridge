@@ -92,6 +92,9 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir,
 		return err
 	}
 	defer unlock()
+	if err := opts.Dirs.Check(); err != nil {
+		return fmt.Errorf("cannot use the engine's folders: %w", err)
+	}
 	// Under the locks, a runtime file can only be left over from a crash. Clients and a
 	// second engine would take its process id for ours.
 	if err := opts.Dirs.RemoveRuntime(); err != nil {

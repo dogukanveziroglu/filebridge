@@ -50,6 +50,42 @@ func Others(path string) (who []string, isForeign bool, err error) {
 	return who, false, nil
 }
 
+// Movers returns who can put something else in the place of a folder of this computer, or of what is in it, besides the user of this process, the
+// administrators and the system. It looks at a link itself, and isLink says that it is one. isRoot says that path is the root folder of a disk.
+func Movers(path string, isRoot bool) (who []string, isLink bool, err error) {
+	fail := func(err error) ([]string, bool, error) {
+		return nil, false, fmt.Errorf("filebridge cannot find out who can change %s: %w", path, err)
+	}
+	name, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return fail(err)
+	}
+	const forAll = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	h, err := windows.CreateFile(name, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES, forAll, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return fail(err)
+	}
+	f := os.NewFile(uintptr(h), path)
+	defer f.Close()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return fail(err)
+	}
+	isLink = info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return fail(err)
+	}
+	list, err := accessOf(f)
+	if err != nil {
+		return fail(err)
+	}
+	for _, sid := range list.movers(user.User.Sid.String(), isRoot, isLink) {
+		who = append(who, nameOfSID(sid))
+	}
+	return who, isLink, nil
+}
+
 // The kinds of lines in an access list that golang.org/x/sys has no names for. See ACE_HEADER in the documentation of Windows.
 const (
 	deniesObject         = 6

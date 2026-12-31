@@ -256,9 +256,15 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 		return nil, 0, 0, err
 	}
 	if n.Replaces != "" {
-		if err := takeAccess(name, pathOnDisk(f, n.Replaces)); err != nil {
+		// It can be another file then, which has to be known before it can be deleted.
+		took, err := takeAccess(out, pathOnDisk(f, n.Replaces))
+		if out = took; err != nil {
 			return nil, 0, 0, err
 		}
+		if mine, err = statOnDisk(out); err != nil {
+			return nil, 0, 0, err
+		}
+		made = mine
 	}
 	now = made.Mode().Perm()
 	if n.Replaces != "" && now&forOthers != 0 { // such as on a disk without permissions, where Shuts means nothing

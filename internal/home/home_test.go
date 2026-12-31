@@ -260,6 +260,30 @@ func TestCreateInAPublicPlace(t *testing.T) {
 	}
 }
 
+// Somebody can have exchanged a folder right before the locks. And a client believes no file from a place in which no engine would start.
+func TestPlaceThatOpensLater(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a mode says nothing there, see TestPlacesThatOthersCanExchange")
+	}
+	above := t.TempDir()
+	dirs, err := Resolve(filepath.Join(above, "home"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(dirs.Create(), dirs.Check(), dirs.WriteRuntime(example("token"))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(above, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := dirs.Check(); err == nil || !strings.Contains(err.Error(), above) {
+		t.Errorf("the second look: %v", err)
+	}
+	if _, err := dirs.ReadRuntime(); err == nil || errors.Is(err, ErrNoEngine) || !strings.Contains(err.Error(), above) {
+		t.Errorf("a client: %v", err)
+	}
+}
+
 func example(token string) wire.RuntimeFile {
 	return wire.RuntimeFile{
 		API: 1, URL: "http://127.0.0.1:41733", Client: "owner", Token: token, ProofKey: "proof",

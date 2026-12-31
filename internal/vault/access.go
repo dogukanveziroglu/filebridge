@@ -41,6 +41,7 @@ const (
 	sidAdministrators = "S-1-5-32-544"
 	sidOwner          = "S-1-3-4" // whoever is the owner
 	sidMaker          = "S-1-3-0" // whoever makes something in a folder, only in lines for new things
+	sidEveryone       = "S-1-1-0"
 )
 
 // harmless are the rights to see that a file is there, how large it is and who may use it.
@@ -48,7 +49,10 @@ const harmless = 0x00020000 | 0x00100000 | 0x0080 | 0x0008 // READ_CONTROL, SYNC
 
 // others returns everybody but this user, the administrators and the system who can read or change the file, or give themselves the right
 // to it. A line that takes rights away does not count, so in a doubt this says one too many.
-func (l accessList) others(user string) (who []string) {
+func (l accessList) others(user string) []string { return l.whoMay(user, ^uint32(harmless)) }
+
+// whoMay returns everybody but this user, the administrators and the system who has one of these rights.
+func (l accessList) whoMay(user string, rights uint32) (who []string) {
 	for _, line := range l.lines {
 		switch {
 		case line.isForNew, line.denies:
@@ -56,7 +60,7 @@ func (l accessList) others(user string) (who []string) {
 		case line.isUnknown:
 			who = append(who, "somebody whom filebridge does not know")
 			continue
-		case line.mask&^harmless == 0, isAllowed(line.who, user), line.who == sidOwner:
+		case line.mask&rights == 0, isAllowed(line.who, user), line.who == sidOwner:
 			continue
 		case strings.HasPrefix(line.who, "S-1-15-2-"), strings.HasPrefix(line.who, "S-1-15-3-"):
 			// Programs from the store and what they may do. Such a line gives nothing to anybody who is not allowed by another one too.
@@ -71,6 +75,41 @@ func (l accessList) others(user string) (who []string) {
 
 func isAllowed(who, user string) bool {
 	return who == user || who == sidAdministrators || who == sidSystem
+}
+
+// The rights with which somebody can put a folder of his in the place of another one, or give himself the right to.
+const (
+	takesAway  = 0x00010000 | 0x00040000 | 0x00080000 | 0x10000000 // DELETE, WRITE_DAC, WRITE_OWNER, GENERIC_ALL
+	takesBelow = takesAway&^0x00010000 | 0x0040                    // the same for what is in it, with FILE_DELETE_CHILD
+	leadsAway  = 0x0002 | 0x0100 | 0x40000000                      // FILE_WRITE_DATA, FILE_WRITE_ATTRIBUTES, GENERIC_WRITE: a link gets another target
+)
+
+// sidInstaller is the owner of what comes with Windows, such as the root folder of its disk.
+const sidInstaller = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+
+// movers returns everybody but this user, the administrators and the system who can put something else in the place of a folder, or of what is
+// in it. isRoot says that it is the root folder of a disk, which nobody can move.
+func (l accessList) movers(user string, isRoot, isLink bool) (who []string) {
+	if l.isOpen {
+		return []string{sidEveryone}
+	}
+	rights := uint32(takesAway | takesBelow)
+	switch {
+	case isRoot:
+		rights = takesBelow
+	case isLink:
+		rights |= leadsAway
+	}
+	for _, sid := range l.whoMay(user, rights) {
+		if sid != sidInstaller && sid != sidMaker {
+			who = append(who, sid)
+		}
+	}
+	// The owner can give himself every right.
+	if !isAllowed(l.owner, user) && l.owner != sidInstaller && !slices.Contains(who, l.owner) {
+		who = append(who, l.owner)
+	}
+	return who
 }
 
 // check returns an error if anybody but this user, the administrators and the system can read or change the key file at path. name returns

@@ -316,6 +316,7 @@ others() {
 			TestOwnFilesThroughLensesOnDrives TestEncryptedFolderOnADriveIsKnown TestBuiltBehindALinkToAnotherDrive TestRestOfDrivesThroughLenses \
 			TestPlaceOfAFileThatWaits TestNamesOfWindowsInEncryptedFolders TestEncryptedFolderBehindAShortName \
 			TestEncryptedFolderOnADriveThatStandsForAFolder TestAnswersOfDrives TestFileThatOthersCanUseOnWindows TestFoldersThatOthersCanUseOnWindows \
+			TestPlacesThatOthersCanExchange TestUsualPlaceOnWindows \
 			TestHomeFolderBehindALinkWithoutADrive TestJunctionWithASlash TestConnectionWithTheNameOfADrive \
 			TestEraseWhereSomethingOfAnotherKindIs TestEraseLeavesWhatIsOfOthers TestEraseLooksBehindNoLink \
 			TestVaultOfWindows TestDamagedDataProtection
