@@ -558,8 +558,8 @@ func (a *app) printPlan(ctx context.Context, r wire.Run, s sides) error {
 	case len(r.Groups) > 0:
 	case r.Result == wire.ResultNeedsYou: // the list of a folder lacks something, and no row can say what. A note does, below
 		say(a.out, "There is no difference in what could be read, but not everything could.\n")
-	case r.Look.Equal < max(r.Look.FilesA, r.Look.FilesB): // nobody shows again what somebody has once left. Files that are only seconds old are not counted either
-		say(a.out, "There is no new difference. If you have left something as it is before, that is not shown again.\n")
+	case r.Look.Equal < max(r.Look.FilesA, r.Look.FilesB): // nobody shows again what somebody has once left
+		say(a.out, "There is no new difference. What you have left as it is before is not shown again.\n")
 	default:
 		say(a.out, "There is no difference.\n")
 	}

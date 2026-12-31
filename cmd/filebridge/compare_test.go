@@ -268,7 +268,7 @@ func TestCompare(t *testing.T) {
 	// Files that somebody has left as they are do not come up again, but the two folders are not the same.
 	same.Look.FilesB += 3
 	r = newComparison(t, same).run(t, "", "run", "pictures")
-	if r.code != exitOK || !strings.HasSuffix(r.out, ".\n12,359 files are the same.\nThere is no new difference. If you have left something as it is before, that is not shown again.\nr_1: done\n") {
+	if r.code != exitOK || !strings.HasSuffix(r.out, ".\n12,359 files are the same.\nThere is no new difference. What you have left as it is before is not shown again.\nr_1: done\n") {
 		t.Errorf("with files that were left: %+v", r)
 	}
 

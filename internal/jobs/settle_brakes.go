@@ -443,6 +443,17 @@ func (p *plan) countsGroups(tx *sql.Tx) (sides [2]compare.Numbers, err error) {
 	slices.SortFunc(n.Groups, func(a, b wire.GroupCount) int {
 		return cmp.Or(cmp.Compare(slices.Index(groups, compare.Group(a.Group)), slices.Index(groups, compare.Group(b.Group))), cmp.Compare(a.To, b.To))
 	})
+	// A file that was only saved in the last seconds is no proof in a list, and one with an unclear time is read, so these have rows.
+	if n.Listed == nil {
+		n.Listed = new(n.Look.Equal)
+	}
+	var settled int64
+	err = tx.QueryRow(`SELECT count(*) FROM entries WHERE run = ? AND kind = 'file' AND grp = '' AND a ->> '$.Entry.k' = 'file' AND b ->> '$.Entry.k' = 'file'
+		AND line ->> '$.l' IS NULL`, p.run.n).Scan(&settled)
+	if err != nil {
+		return sides, err
+	}
+	n.Look.Equal = *n.Listed + settled
 	// A file that makes room for a folder goes, too. What is in a folder that makes room has rows of its own.
 	for _, side := range p.changing() {
 		var files int64
