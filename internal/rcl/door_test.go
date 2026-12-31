@@ -347,6 +347,35 @@ func TestFlush(t *testing.T) {
 	}
 }
 
+// A file system without the call to bring something to the disk is no failure. Each system says it with another number.
+func TestDisksThatCannotFlush(t *testing.T) {
+	for number, want := range map[syscall.Errno]bool{
+		syscall.EINVAL: true, syscall.ENOSYS: true, syscall.ENOTSUP: true, syscall.EIO: false, syscall.ENOSPC: false,
+		1: runtime.GOOS == "windows", // ERROR_INVALID_FUNCTION, and EPERM elsewhere
+	} {
+		if got := hasNoSync(&os.PathError{Op: "sync", Path: "file", Err: number}); got != want {
+			t.Errorf("%d (%v): %t, want %t", number, number, got, want)
+		}
+	}
+	if hasNoSync(nil) {
+		t.Error("no error counts as a disk without the call")
+	}
+	if runtime.GOOS == "darwin" {
+		return // it says something else about a device
+	}
+	f, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Sync(); err == nil {
+		t.Error("a device can be brought to the disk, so this shows nothing")
+	}
+	if err := Sync(f); err != nil {
+		t.Errorf("a device: %v", err)
+	}
+}
+
 func TestRenameOnDisk(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	s.add("c_memory", "memory", nil)

@@ -1681,3 +1681,9 @@
 - **Done:** `D:link/.` and `C:.` follow a link; `~` is an error if there is no home folder on a disk here; a saved old version is synced before it is closed; the root of a drive is shown as `C:/`; a download folder that was put back is no change; `C:\` in the path field is changed only for this computer.
 - **Result:** The tests for `~`, the sync and the screens fail without the corrections; the one for links passes on Windows. The note about `devices.go` was wrong: an upload makes no folder.
 - **Files:** `cmd/filebridge/cp.go`, `internal/connection/find.go`, `internal/rcl/transfer/versions.go`, `ui/src/lib/paths.ts` | **PR:** #40
+
+## 2026-12-31 21:22 — Windows: second review of the access lists and the flush
+- **Done:** If the access list of a replaced file cannot be set, no empty file stays behind. A disk that has no call to flush counts as one without it, for uploads and for saved old versions (`rcl.Sync`). A new file that replaces none has the list of its folder. Two tests of the queue wait for what a folder and a busy database need a moment for.
+- **Result:** All of `internal/rcl` and the tests for replacing, uploads and versions pass on Windows; each new test fails there without its correction. The note about plan9, js and wasip1 was wrong: rclone itself does not build there.
+- **Files:** `internal/rcl/access_windows.go`, `internal/rcl/newfile.go`, `internal/rcl/door.go`, `internal/queue/{away,volume_core}_test.go` | **PR:** #40
+- **Next / open issue:** When programs can save on a drive of Windows, somebody has to decide what a file that a program wants to be private gets there.

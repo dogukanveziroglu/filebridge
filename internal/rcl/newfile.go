@@ -2,6 +2,7 @@ package rcl
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -237,7 +238,7 @@ func (a allowed) forUpload(gid int) fs.FileMode {
 
 func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made os.FileInfo, first, now fs.FileMode, err error) {
 	name := pathOnDisk(f, n.Name)
-	out, first, err := makeOnDisk(name, n.Replaces != "" || n.Shuts != 0)
+	out, first, err := makeOnDisk(name, n.Replaces != "", n.Shuts != 0)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -256,15 +257,15 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 		return nil, 0, 0, err
 	}
 	if n.Replaces != "" {
-		// It can be another file then, which has to be known before it can be deleted.
 		took, err := takeAccess(out, pathOnDisk(f, n.Replaces))
-		if out = took; err != nil {
+		// It can be another file then, also after an error, and only a file that is known here is deleted.
+		info, statErr := statOnDisk(took)
+		if out = took; statErr == nil {
+			mine, made = info, info
+		}
+		if err = cmp.Or(err, statErr); err != nil {
 			return nil, 0, 0, err
 		}
-		if mine, err = statOnDisk(out); err != nil {
-			return nil, 0, 0, err
-		}
-		made = mine
 	}
 	now = made.Mode().Perm()
 	if n.Replaces != "" && now&forOthers != 0 { // such as on a disk without permissions, where Shuts means nothing

@@ -13,7 +13,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -482,14 +481,8 @@ func save(ctx context.Context, old *oldFile, name string, waits func(isWaiting b
 	return nil
 }
 
-// syncFile brings what was written into a file to the disk. Tests change it.
-var syncFile = func(file *os.File) error {
-	err := file.Sync()
-	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) {
-		return nil // some file systems have no such call, as for Flush
-	}
-	return err
-}
+// syncFile is changed by tests.
+var syncFile = rcl.Sync
 
 // removeHalf takes a temporary file of SaveVersion away. Nobody else gives such names, and the caller has the turn for this one.
 func removeHalf(name string) error { return os.Remove(name) }

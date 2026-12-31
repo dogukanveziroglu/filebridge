@@ -503,12 +503,21 @@ func (b *Backend) Flush(path string) error {
 	return flushAndClose(f)
 }
 
-func flushAndClose(f *os.File) error {
-	err := f.Sync()
-	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) {
-		err = nil // some file systems, mostly those in a network, have no such call
+func flushAndClose(f *os.File) error { return errors.Join(Sync(f), f.Close()) }
+
+// Sync returns when what is in an open file survives a power failure. Some file systems, mostly those in a network, have no such call, and then it
+// returns at once.
+func Sync(f *os.File) error {
+	if err := f.Sync(); !hasNoSync(err) {
+		return err
 	}
-	return errors.Join(err, f.Close())
+	return nil
+}
+
+// hasNoSync reports whether an error says that a file system has no such call. Windows has a number for it that Go does not know, and that is EPERM
+// on all other systems.
+func hasNoSync(err error) bool {
+	return errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1))
 }
 
 // IsSame reports whether two paths of the local disk are one name in one folder, although they are not

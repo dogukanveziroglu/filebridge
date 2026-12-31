@@ -214,7 +214,7 @@ rcl_rest() {
 			TestOpenSSHFreezesBehindAnother TestNoServerIsNoSuccess TestEraseLeavesDisksAlone TestEraseWithoutStatx \
 			TestEraseWhereNobodyKnowsTheDisks TestEraseBelowADisk TestDeadNames
 	elif windows; then
-		need rcl-rest TestDrivesOfWindows TestLongPathsOfWindows TestJunctions TestShortNamesOfWindows TestAccessOfAReplacedFile \
+		need rcl-rest TestDrivesOfWindows TestLongPathsOfWindows TestJunctions TestShortNamesOfWindows TestAccessOfAReplacedFile TestAccessOfFilesThatAreNotFinished \
 			TestEraseEndsAnywhere TestEraseJunctions TestEraseInATrashThatIsAJunction TestEraseLeavesAMountedDiskAlone TestEraseByAShortName \
 			TestEraseNamesThatWindowsChanges TestEraseVeryDeepOnWindows TestEraseWhatIsReadOnly TestEraseWhatAProgramHasOpen TestEraseOneNameOfAReadOnlyFile TestEraseARepository \
 			TestEraseAProgramThatRuns TestEraseHoldsItsFolders TestEraseWhatNobodyMayDelete TestEraseNothingOfAnotherComputer

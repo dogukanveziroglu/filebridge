@@ -13,10 +13,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// makeOnDisk makes an empty file and leaves it open. With isPrivate, nobody else could ever open it, until takeAccess: a new file has the list of its
-// folder, and whoever has opened it before it gets another one would see what is written into it later. first is the mode that every new file gets there.
-func makeOnDisk(name string, isPrivate bool) (out *os.File, first fs.FileMode, err error) {
-	if !isPrivate {
+// makeOnDisk makes an empty file and leaves it open. If it replaces another one, nobody else could ever open it, until takeAccess: a new file has the
+// list of its folder, and whoever has opened it before it gets another one would see what is written into it later. All others keep the list of the
+// folder, also if a program wants to shut somebody out: that is a mode, which nothing keeps here. first is the mode that every new file gets there.
+func makeOnDisk(name string, replaces, _ bool) (out *os.File, first fs.FileMode, err error) {
+	if !replaces {
 		out, err = file.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666) // others may rename it meanwhile
 		return out, 0, err
 	}
@@ -123,14 +124,15 @@ func makeAgain(made *os.File) (*os.File, error) {
 		return made, err
 	}
 	_ = made.Close()
-	again, _, err := makeOnDisk(made.Name(), true)
+	again, _, err := makeOnDisk(made.Name(), true, false)
 	if err != nil {
 		return made, err
 	}
 	return again, nil
 }
 
-func setAccess(made *os.File, acl *windows.ACL, kind windows.SECURITY_INFORMATION) error {
+// setAccess is changed by tests.
+var setAccess = func(made *os.File, acl *windows.ACL, kind windows.SECURITY_INFORMATION) error {
 	return windows.SetSecurityInfo(windows.Handle(made.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|kind, nil, nil, acl, nil)
 }
 
@@ -167,11 +169,7 @@ func finishNew(file *os.File, t *time.Time) error {
 			return os.NewSyscallError("SetFileTime", err)
 		}
 	}
-	err := file.Sync()
-	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, windows.ERROR_INVALID_FUNCTION) {
-		return nil // some file systems have no such call
-	}
-	return err
+	return Sync(file)
 }
 
 // hasTime reports whether a file has a time, as exactly as Windows keeps one.

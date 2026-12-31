@@ -212,7 +212,7 @@ func TestAccessOfAReplacedFile(t *testing.T) {
 	}
 	newFile := func(folder string) *os.File {
 		t.Helper()
-		made, _, err := makeOnDisk(`\\?\`+filepath.Join(folder, "new"), true)
+		made, _, err := makeOnDisk(`\\?\`+filepath.Join(folder, "new"), true, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -310,6 +310,73 @@ func TestAccessOfAReplacedFile(t *testing.T) {
 	}
 	if content, err := os.ReadFile(filepath.Join(folder, "new")); string(content) != "new" {
 		t.Errorf("it has %q, %v", content, err)
+	}
+}
+
+// What is not finished goes away, also if another file had to take the place of the first one, and a new file that replaces none has the list of its
+// folder, whatever a program wants to keep from others: that is a mode, and nothing keeps those here.
+func TestAccessOfFilesThatAreNotFinished(t *testing.T) {
+	if err := testaccess.LikePeople(); err != nil {
+		t.Fatal(err)
+	}
+	me := testaccess.Me()
+	folder, closed := t.TempDir(), t.TempDir()
+	if err := errors.Join(testaccess.Icacls(folder, "/grant", me+":(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)R"), testaccess.Icacls(closed, "/inheritance:r", "/grant:r", me+":(OI)(CI)F")); err != nil {
+		t.Fatal(err)
+	}
+	r, s := testRuntime(t, nil)
+	_ = s.Add(store.Connection{ID: "c_disk", Type: "local", Root: folder})
+	put := func(n NewFile) error {
+		return r.Use(t.Context(), []string{"c_disk"}, func(ctx context.Context, b []*Backend) error {
+			n.Name, n.Time, n.Size, n.Content = "new", time.Now(), 3, strings.NewReader("new")
+			_, _, err := b[0].PutNew(ctx, n)
+			return err
+		})
+	}
+	accessOf := func(name string) string {
+		t.Helper()
+		file, list, err := accessTo(filepath.Join(folder, name), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = windows.CloseHandle(file)
+		return list.String()
+	}
+
+	write(t, folder, "every")
+	if err := put(NewFile{Shuts: 0o077}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := accessOf("new"), accessOf("every"); got != want {
+		t.Errorf("a new file that a program wants to be private has %s, want %s", got, want)
+	}
+
+	// With the list of its folder, this one would be open to more people than before.
+	write(t, closed, "old")
+	if err := errors.Join(os.Remove(filepath.Join(folder, "new")), os.Rename(filepath.Join(closed, "old"), filepath.Join(folder, "old"))); err != nil {
+		t.Fatal(err)
+	}
+	was := setAccess
+	defer func() { setAccess = was }()
+	var made []os.FileInfo
+	setAccess = func(file *os.File, acl *windows.ACL, kind windows.SECURITY_INFORMATION) error {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if made = append(made, info); len(made) > 1 {
+			return windows.ERROR_ACCESS_DENIED
+		}
+		return was(file, acl, kind)
+	}
+	if err := put(NewFile{Replaces: "old"}); !errors.Is(err, ErrTooOpen) {
+		t.Errorf("got %v, want an error", err)
+	}
+	if len(made) != 2 || os.SameFile(made[0], made[1]) {
+		t.Fatalf("the list was given to %d files, want 2 different ones", len(made))
+	}
+	if info, err := os.Lstat(filepath.Join(folder, "new")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the empty file is still there: %v, %v", info, err)
 	}
 }
 
