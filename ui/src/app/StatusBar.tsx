@@ -44,6 +44,7 @@ export function StatusBar({ warnings }: { warnings: EngineWarnings }) {
 /** Its link leads to the list, and not to the transfer that was open last. */
 function TransferIndicator() {
   const { data, error } = useTransfers()
+  const { data: jobs } = useJobs()
   if (data === null) {
     return (
       <a {...linkTo('transfers', {})} className={styles['item']}>
@@ -64,7 +65,7 @@ function TransferIndicator() {
       )}
       <span className={styles['text']}>
         {[
-          ...sentences(activity),
+          ...sentences(activity, (jobs ?? []).some(({ last_run: run }) => run !== null && isAtWork(run))),
           progress !== null && formatPercent(progress),
           active > 0 && speed > 0 && formatSpeed(speed),
         ]
@@ -134,13 +135,14 @@ function UnsentIndicator() {
   )
 }
 
-function sentences({ active, waiting, paused, warned }: Activity): string[] {
+/** What a run of a job copies is in no list of the transfers, and beside its line "No transfers running" would not be true. */
+function sentences({ active, waiting, paused, warned }: Activity, isJobAtWork: boolean): string[] {
   const parts = [
     active > 0 && `${active} running`,
     waiting > 0 && `${waiting} waiting`,
     paused > 0 && `${paused} paused`,
   ].filter((part) => part !== false)
-  if (parts.length === 0) parts.push('No transfers running')
+  if (parts.length === 0) parts.push(isJobAtWork ? 'No other transfers' : 'No transfers running')
   if (warned > 0) parts.push(`${warned} with warnings`)
   return parts
 }

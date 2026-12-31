@@ -18,7 +18,7 @@ test('two folders are compared, and the plan says what the button does', async (
   const gone = page.getByText(/^\d+ files? (is|are) only in .+: delete (it|them) there$/)
   await expect(gone).toBeVisible()
   await expect(page.getByRole('button', { name: /^(Sync|OK|Go on anyway)$/ })).toHaveCount(0)
-  const begin = page.getByRole('button', { name: /^Copy \d+ files? to .+ and delete \d+ there$/ })
+  const begin = page.getByRole('button', { name: /^Copy \d+ files? to .+, replace \d+ there and delete \d+ there$/ })
   await expect(begin).toBeEnabled()
 
   // Whoever leaves something out reads another number on the button.
@@ -30,7 +30,7 @@ test('two folders are compared, and the plan says what the button does', async (
 
   await begin.click()
   await expect(page.getByRole('heading', { name: /^Done|need you$/ })).toBeVisible()
-  await expect(page.getByRole('button', { name: /^Put back the \d+ deleted files?$/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Put back the \d+ deleted files? in / })).toBeVisible()
   await expect(page.getByRole('link', { name: /^Jobs/ })).toBeVisible()
 })
 
@@ -41,7 +41,7 @@ interface Folder {
   children: Map<string, unknown>
 }
 declare const fake: {
-  connections: { id: string; fails?: unknown; tree: Folder }[]
+  connections: { id: string; label: string; fails?: unknown; tree: Folder }[]
   jobs: { add: (asked: object) => unknown; addMany: (n: number, asked: object) => { shown: { job: string } }; pace: { folders: number; things: number; bytes: number } }
 }
 
@@ -53,13 +53,13 @@ async function open(page: Page): Promise<void> {
   await expect(page.getByRole('row', { name: /^cover\.png/ }).first()).toBeVisible()
 }
 
-/** What is wider than the window, or than the dialog that it is in. */
+/** What is wider than the window, or than the dialog that it is in. A bar without a number has something in it that moves through its edge. */
 const tooWide = (page: Page) =>
   page.evaluate(() => {
     const dialog = document.querySelector('dialog[open]')
     const edge = dialog?.getBoundingClientRect().right ?? innerWidth
     return [...(dialog ?? document.querySelector('main') ?? document).querySelectorAll('*')]
-      .filter((each) => !each.closest('[role="grid"]') && each.checkVisibility() && each.getBoundingClientRect().right > Math.min(edge, innerWidth) + 1 && each.getBoundingClientRect().width > 1)
+      .filter((each) => !each.closest('[role="grid"], [role="progressbar"]') && each.checkVisibility() && each.getBoundingClientRect().right > Math.min(edge, innerWidth) + 1 && each.getBoundingClientRect().width > 1)
       .map((each) => `${each.tagName} ${each.textContent?.slice(0, 40)}`)
   })
 
@@ -67,6 +67,8 @@ test('with the keys alone: two folders are compared, a file is left out, and the
   await open(page)
   await page.getByRole('button', { name: 'Compare…' }).press('Enter')
   const dialog = page.getByRole('dialog', { name: /^Compare/ })
+  await expect(dialog.getByRole('radio', { name: 'Album', exact: true })).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(dialog.getByRole('radio', { name: /Nothing is deleted there\.$/ })).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await expect(dialog.getByRole('radio', { name: /becomes like/ })).toBeChecked()
@@ -74,16 +76,17 @@ test('with the keys alone: two folders are compared, a file is left out, and the
 
   // The page begins at its title, because the button that led here is gone.
   await expect(page.getByRole('heading', { level: 1, name: 'Album and Album (Backup server)' })).toBeFocused()
-  const begin = page.getByRole('button', { name: 'Copy 10 files to Album (Backup server) and delete 4 there' })
+  const begin = page.getByRole('button', { name: 'Copy 9 files to Album (Backup server), replace 1 there and delete 4 there' })
   await expect(begin).toBeVisible()
   await page.getByRole('button', { name: /^4 files are only in/ }).press('Enter')
   const list = page.getByRole('grid', { name: /only in/ })
   await expect(list).toBeVisible()
+  await page.keyboard.press('Tab') // “Get files back from …” is in the same line
   await page.keyboard.press('Tab')
   await expect(list).toBeFocused()
   await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Space')
-  await expect(page.getByRole('button', { name: 'Copy 10 files to Album (Backup server) and delete 3 there' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Copy 9 files to Album (Backup server), replace 1 there and delete 3 there' })).toBeVisible()
   await expect(list).toBeFocused()
   await page.keyboard.press('Shift+F10')
   await page.getByRole('menuitem', { name: 'Take it in again' }).press('Enter')
@@ -93,7 +96,7 @@ test('with the keys alone: two folders are compared, a file is left out, and the
   await begin.press('Enter')
   await expect(page.getByRole('heading', { level: 1 })).toBeFocused()
   await expect(page.getByRole('heading', { name: 'Done', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: 'Put back the 4 deleted files' }).press('Enter')
+  await page.getByRole('button', { name: 'Put back the 4 deleted files in Album (Backup server)' }).press('Enter')
   await expect(page.getByText('4 things are on the way back.')).toBeVisible()
 })
 
@@ -135,20 +138,35 @@ test('a run that waits for a password goes on by itself after the sign-in works'
   await expect(page.getByRole('link', { name: 'Jobs (1)' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Change the sign-in of “Backup server”' })).toBeVisible()
   await fails(null)
-  await expect(page.getByRole('button', { name: 'Copy 10 files to Album (Backup server)' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Copy 9 files to Album (Backup server) and replace 1 there' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Jobs', exact: true })).toBeVisible()
 })
+
+/** Gives a server a name for which no button has room in one line, also with narrow letters, and that has a word without a place to break. */
+const nameItLong = (page: Page) =>
+  page.addInitScript((id) => {
+    let made: typeof fake
+    Object.defineProperty(window, 'fake', {
+      configurable: true,
+      get: () => made,
+      set(value: typeof fake) {
+        made = value
+        for (const each of made.connections) if (each.id === id) each.label = 'Backup server of the whole family at nas-in-the-cellar.behind-the-washing-machine.example.com'
+      },
+    })
+  }, backup)
 
 for (const width of [320, 420, 760]) {
   test(`everything has room in a window of ${width} pixels`, async ({ page }) => {
     await page.setViewportSize({ width, height: 700 })
+    await nameItLong(page)
     await open(page)
     await page.getByRole('button', { name: 'Compare…' }).click()
     expect(await tooWide(page)).toEqual([])
     const dialog = page.getByRole('dialog', { name: /^Compare/ })
     await dialog.getByRole('radio', { name: /becomes like/ }).check()
     await dialog.getByRole('button', { name: 'Compare', exact: true }).click()
-    const begin = page.getByRole('button', { name: /^Copy 10 files/ })
+    const begin = page.getByRole('button', { name: /^Copy 9 files/ })
     await expect(begin).toBeInViewport()
     await page.getByRole('button', { name: /^4 files are only in/ }).click()
     await expect(page.getByRole('row', { name: /^old 1/ })).toBeVisible()
@@ -165,6 +183,38 @@ for (const width of [320, 420, 760]) {
     await page.getByRole('link', { name: 'All jobs' }).click()
     await expect(page.getByRole('list', { name: 'Jobs' }).getByRole('listitem')).toHaveCount(3)
     await expect(page.getByRole('link', { name: 'Album', exact: true })).toBeFocused()
+    expect(await tooWide(page)).toEqual([])
+  })
+}
+
+for (const width of [320, 760]) {
+  test(`a question, the work, the report and the list have room for a long name in a window of ${width} pixels`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 700 })
+    await nameItLong(page)
+    await open(page)
+    await page.evaluate((id) => {
+      const children = new Map(Array.from({ length: 30 }, (_, i) => [`f ${i}`, { kind: 'file', size: 5, mtime: '2026-01-02T03:04:05Z' }]))
+      fake.connections.find((each) => each.id === 'local')?.tree.children.set('none', { kind: 'folder', mtime: null, trouble: {}, children: new Map() })
+      fake.connections.find((each) => each.id === id)?.tree.children.set('many', { kind: 'folder', mtime: null, trouble: {}, children })
+      fake.jobs.add({ name: 'Empty', a: { connection: 'local', path: 'none' }, b: { connection: id, path: 'many' }, mode: 'mirror', leave_out: [], with_system_files: false, keep_both: false, may_delete: null, schedule: null, keep: null })
+      fake.jobs.pace.things = 1
+    }, backup)
+    await page.getByRole('link', { name: 'Jobs' }).click()
+    await page.getByRole('link', { name: 'Empty' }).click()
+    await page.getByRole('button', { name: 'Compare', exact: true }).click()
+    const question = page.getByRole('region', { name: 'The original is empty' })
+    await expect(question.getByRole('button', { name: /^Get files back from many/ })).toBeVisible()
+    await expect(question.getByRole('button', { name: /^Leave them in many/ })).toBeVisible()
+    expect(await tooWide(page)).toEqual([])
+    await question.getByRole('radio', { name: /^Delete these 30 files in many/ }).check()
+    await page.getByRole('button', { name: /^Delete 30 files in many/ }).click()
+    await expect(page.getByRole('list', { name: 'What it does now' }).getByText(/^Deletes in many/)).toBeVisible()
+    expect(await tooWide(page)).toEqual([])
+    await page.evaluate(() => (fake.jobs.pace.things = 1000))
+    await expect(page.getByRole('button', { name: /^Put back the 30 deleted files in many/ })).toBeVisible()
+    expect(await tooWide(page)).toEqual([])
+    await page.getByRole('link', { name: 'All jobs' }).click()
+    await expect(page.getByText(/^30 files deleted in many .+ on /)).toBeVisible()
     expect(await tooWide(page)).toEqual([])
   })
 }

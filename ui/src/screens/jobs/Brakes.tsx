@@ -151,8 +151,8 @@ export function BrakeQuestion({ job, run, waiting: { kind, brakes }, lines, name
             <RadioGroup
               labelledBy={`${id}-answer`}
               options={[
-                { value: 'accept', label: accept },
                 ...(isWhole ? [] : [{ value: 'hold', label: texts.hold, hint: texts.holdHint }]),
+                { value: 'accept', label: accept },
               ]}
               value={answer ?? ''}
               onChange={(next) => onAnswer(next === 'hold' ? 'hold' : 'accept')}

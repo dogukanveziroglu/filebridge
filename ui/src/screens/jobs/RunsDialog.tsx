@@ -10,10 +10,10 @@ import type { Job, Run } from '../../engine/types'
 import { formatMoment } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import styles from './Jobs.module.css'
-import { lastText } from './words'
+import { lastText, type Names } from './words'
 
 /** What each run of a job has done, the newest first. A link leads to its report. */
-export function RunsDialog({ job, title, onClose }: { job: Job; title: string; onClose: () => void }) {
+export function RunsDialog({ job, names, title, onClose }: { job: Job; names: Names; title: string; onClose: () => void }) {
   const { client } = useEngine()
   const [olderGone, setOlderGone] = useState(false)
   const list = useMemo(
@@ -46,7 +46,7 @@ export function RunsDialog({ job, title, onClose }: { job: Job; title: string; o
         {items?.map((run) => (
           <li key={run.id}>
             <a {...linkTo('jobs', { id: job.id, ...(run.id !== job.last_run?.id && { run: run.id }) }, onClose)}>{formatMoment(run.started_at)}</a>
-            <span className={styles['muted']}>{lastText({ last_run: run })}</span>
+            <span className={styles['muted']}>{lastText({ last_run: run }, names)}</span>
           </li>
         ))}
       </ul>

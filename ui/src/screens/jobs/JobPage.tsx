@@ -131,7 +131,7 @@ export function JobPage({ job, connections, runId, onAsk }: { job: Job; connecti
           {run.state === 'ended' && <Report job={job} run={run} names={names} needsYou={job.needs_you} />}
         </Body>
       )}
-      {showsRuns && <RunsDialog job={job} title={isSaved ? job.name : `${names.a} and ${names.b}`} onClose={() => setShowsRuns(false)} />}
+      {showsRuns && <RunsDialog job={job} names={names} title={isSaved ? job.name : `${names.a} and ${names.b}`} onClose={() => setShowsRuns(false)} />}
       {run && ending === run.id && isAtWork(run) && !isEnding && <CancelQuestion run={run} onClose={() => setEnding(null)} />}
       {run && givingUp === run.id && isEnding && <GiveUpQuestion run={run} onClose={() => setGivingUp(null)} />}
     </div>

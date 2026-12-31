@@ -5,6 +5,7 @@ import { App } from '../../app/App'
 import { navigate } from '../../app/router'
 import { EngineProvider } from '../../engine/hooks'
 import type { EngineStore } from '../../engine/store'
+import { likelyOriginal } from '../jobs/CompareDialog'
 import type { FakeEngine } from '../../fake/engine'
 import { type FakeFolder, file, folder } from '../../fake/tree'
 import { signedIn } from '../../test/engine'
@@ -53,6 +54,23 @@ test('it asks what shall happen, which one is the original, and shows the plan',
     for (let n = 0; n < 3; n++) fake.jobs.step(60)
   })
   await screen.findByRole('button', { name: 'Copy 1 file to Pictures and delete 1 there' })
+})
+
+test('the original is the folder on this computer, whichever pane was used last, and never an empty one', async () => {
+  const [here, there] = [{ connection: 'local', path: 'Pictures' }, { connection: backup, path: 'store' }]
+  expect(likelyOriginal([here, there], [false, false])).toBe(0)
+  expect(likelyOriginal([there, here], [false, false])).toBe(1)
+  expect(likelyOriginal([there, there], [false, false])).toBe(0)
+  expect(likelyOriginal([here, there], [true, true])).toBe(0)
+  expect(likelyOriginal([here, there], [true, false])).toBe(1)
+
+  await open('local:Pictures', `${backup}:store`)
+  // People open the original first and then its copy, so the pane with the copy is the one that they have used last.
+  await user.click(await screen.findByRole('row', { name: /^b\.jpg/ }))
+  const dialog = await compare()
+  expect(within(dialog).getByRole<HTMLInputElement>('radio', { name: 'Pictures' }).checked).toBe(true)
+  // They also know from copying that a folder comes into the open one.
+  expect(within(dialog).getByText('What is in Pictures goes right into store (Backup server), not into a folder “Pictures” there. If you want such a folder, make it first and open it.')).toBeTruthy()
 })
 
 test('one folder inside of the other is refused, with both names', async () => {

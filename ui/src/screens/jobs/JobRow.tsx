@@ -37,7 +37,7 @@ export function JobRow({ job, connections, onAsk }: { job: Job; connections: rea
         )}
         <p className={styles['muted']}>{modeText(job.mode, names)}</p>
         <p>
-          {lastText(job)}.{!isBusy && run?.state !== 'ready' && ' It runs only when you begin it.'}
+          {lastText(job, names)}.{!isBusy && run?.state !== 'ready' && ' It runs only when you begin it.'}
         </p>
         {needs !== null && (
           <p className={cx(styles['needs'])}>

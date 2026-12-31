@@ -12,9 +12,26 @@ import { visibleText } from '../../lib/text'
 import { placeName } from '../transfers/words'
 import { compareFolders } from './begin'
 import styles from './Jobs.module.css'
-import { modeText } from './words'
+import { lastName, modeText, type Names } from './words'
 
-/** Asks what shall happen with the differences between two folders, and which one is the original. Nothing is changed before somebody has seen the plan. */
+/**
+ * Which of two folders is the original, as long as nobody has said it: never one that is empty beside one that is not. Else it is the one on this computer,
+ * and between two of one kind the one on the left. The pane that was used last says nothing: people open the original first and then its copy.
+ */
+export function likelyOriginal(folders: readonly [Location, Location], isEmpty: readonly [boolean, boolean]): 0 | 1 {
+  if (isEmpty[0] !== isEmpty[1]) return isEmpty[0] ? 1 : 0
+  const [isHere, isThere] = folders.map(({ connection }) => connection === 'local')
+  return !isHere && isThere ? 1 : 0
+}
+
+/** People know from copying that a folder comes into the open one. Here the two folders themselves are compared. */
+function intoText(a: Location, b: Location, names: Names): string | null {
+  const [from, to] = [a, b].map(({ path }) => lastName(path))
+  if (!from || from.toLowerCase() === to?.toLowerCase()) return null
+  return `What is in ${names.a} goes right into ${names.b}, not into a folder “${visibleText(from)}” there. If you want such a folder, make it first and open it.`
+}
+
+/** Asks which one of two folders is the original, and what shall happen with the differences. Nothing is changed before somebody has seen the plan. */
 export function CompareDialog({ folders, first, onClose }: { folders: readonly [Location, Location]; first: 0 | 1; onClose: () => void }) {
   const engine = useEngine()
   const { data: connections } = useConnections()
@@ -65,15 +82,6 @@ export function CompareDialog({ folders, first, onClose }: { folders: readonly [
       }
     >
       <fieldset className={styles['question']}>
-        <legend id={`${id}-mode`}>What shall happen?</legend>
-        <RadioGroup
-          labelledBy={`${id}-mode`}
-          options={(['copy', 'mirror'] as const).map((value) => ({ value, label: modeText(value, names) }))}
-          value={mode}
-          onChange={(next) => setMode(next === 'mirror' ? 'mirror' : 'copy')}
-        />
-      </fieldset>
-      <fieldset className={styles['question']}>
         <legend id={`${id}-original`}>Which one is the original?</legend>
         <RadioGroup
           labelledBy={`${id}-original`}
@@ -82,6 +90,16 @@ export function CompareDialog({ folders, first, onClose }: { folders: readonly [
           onChange={(next) => setOriginal(next === '1' ? 1 : 0)}
         />
       </fieldset>
+      <fieldset className={styles['question']}>
+        <legend id={`${id}-mode`}>What shall happen?</legend>
+        <RadioGroup
+          labelledBy={`${id}-mode`}
+          options={(['copy', 'mirror'] as const).map((value) => ({ value, label: modeText(value, names) }))}
+          value={mode}
+          onChange={(next) => setMode(next === 'mirror' ? 'mirror' : 'copy')}
+        />
+      </fieldset>
+      {intoText(a, b, names) && <p className={styles['muted']}>{intoText(a, b, names)}</p>}
       <p className={styles['muted']}>Both folders are read first. Nothing is changed before you have seen what would happen.</p>
       {error && <ErrorPanel title={error.details?.field ? 'These two folders cannot be compared' : undefined} error={error} />}
       {run && (

@@ -16,10 +16,11 @@ import { formatBytes, formatCount, formatMoment, plural } from '../../lib/format
 import { visibleText } from '../../lib/text'
 import { someOf } from '../connections/importWords'
 import { statusOf } from '../transfers/words'
+import { canComeBack, isBusy } from '../trash/words'
 import { Entries } from './Entries'
 import { patiently } from './rows'
 import styles from './Jobs.module.css'
-import { brakeTexts, endText, type Found, giveUpText, lastName, linesOf, lookTexts, type Names, progressText, reportText, workOf } from './words'
+import { brakeTexts, endText, type Found, giveUpText, lastName, linesOf, lookTexts, type Names, nothingText, progressText, reportText, stayTexts, workOf } from './words'
 
 /** What a run waits for, and what helps. */
 export function Waits({ job, run }: { job: Job; run: Run }) {
@@ -35,7 +36,7 @@ export function Waits({ job, run }: { job: Job; run: Run }) {
       {/* Something else is at work in the same folder, or a server has not answered yet what it was asked before a pause. */}
       <ErrorPanel title={isEnding ? 'It waits for the last answer of a server' : reason.code === 'in_use' ? 'It has to wait for a moment' : errorTitle(reason, connections)} error={fromPayload(reason)} />
       <p>
-        {run.waits_since !== null && `It waits since ${formatMoment(run.waits_since)}. `}
+        {run.waits_since !== null && `It has waited since ${formatMoment(run.waits_since)}. `}
         {isEnding
           ? 'It ends by itself as soon as there is an answer.'
           : isSignIn || reason.code === 'code_required'
@@ -188,7 +189,7 @@ export function Notes({ run: { notes } }: { run: Pick<Run, 'notes'> }) {
   )
 }
 
-const lists = { failed: 'Failed', left: 'Left', done: 'Done' } as const
+const lists = { failed: 'Failed', left: 'Not changed', done: 'Done' } as const
 type ListName = keyof typeof lists
 const listNames: readonly ListName[] = ['failed', 'left', 'done']
 
@@ -202,11 +203,21 @@ export function Report({ job, run, names, needsYou }: { job: Job; run: Run; name
   const missing = useMissing(run)
   const { data: connections } = useConnections()
   const { deleted: all, kinds } = workOf(linesOf(run))
+  const stay = stayTexts(run, names)
   return (
     <>
       <section aria-label="The end" className={styles['report']}>
         <h2>{endText(run, needsYou)}</h2>
         {(steps.done > 0 || steps.failed > 0) && <p>{reportText(run, names)}</p>}
+        {result === 'done' && steps.done === 0 && <p>{nothingText(run, names, job.name === '')}</p>}
+        {stay.length > 0 && (
+          <ul className={styles['stay']}>
+            {stay.map((text) => (
+              <li key={text}>{text}</li>
+            ))}
+          </ul>
+        )}
+        {result === 'needs_you' && steps.failed === 0 && <p>“Compare again” shows once more what needs you, with what you can choose.</p>}
         {/* Such as a folder whose list lacks something: no row says that, and it is among what needs somebody. */}
         <Notes run={run} />
         {result === 'stopped' && reason && <ErrorPanel title={errorTitle(reason, connections)} error={fromPayload(reason)} />}
@@ -227,20 +238,33 @@ export function Report({ job, run, names, needsYou }: { job: Job; run: Run; name
         )}
         {/* The button above is about the same things if there are no others. */}
         {trash.things > missing.length && (
-          <PutBack run={run.id} onDone={trash.retry}>
-            {trash.entries && trash.entries.every(({ kind }) => kind !== 'folder')
-              ? `Put back the ${plural(trash.things, 'deleted file')}`
-              : steps.done === steps.total && all > 0 && kinds === 0 // what has made room comes back too, and is not among these
-                ? `Put back the ${plural(all, 'deleted file')}`
-                : `Put back the ${plural(trash.things, 'deleted file or folder', 'deleted files and folders')}`}
-          </PutBack>
+          <>
+            <PutBack run={run.id} onDone={trash.retry}>
+              {`Put back the ${
+                trash.entries && trash.entries.every(({ kind }) => kind !== 'folder')
+                  ? plural(trash.things, 'deleted file')
+                  : steps.done === steps.total && all > 0 && kinds === 0 // what has made room comes back too, and is not among these
+                    ? plural(all, 'deleted file')
+                    : plural(trash.things, 'deleted file or folder', 'deleted files and folders')
+              } in ${names.b}`}
+            </PutBack>
+            {/* People who have lost something in the original look for it there. */}
+            <p className={styles['muted']}>
+              They do not come back in {names.a}. If you want them there too, choose “Get files back from {names.b}…” in the menu above after that.
+            </p>
+          </>
+        )}
+        {trash.old > 0 && (
+          <p>
+            The old versions of replaced files are in the trash of {names.b}. <a {...linkTo('trash', { connection: job.b.connection, show: 'replaced' })}>Look at them</a>
+          </p>
         )}
       </section>
       {run.groups.length > 0 && (
         <div className={styles['lists']}>
           <Tabs
             label="What became of it"
-            tabs={listNames.map((id) => ({ id, label: lists[id], ...(id !== 'left' && { extra: formatCount(id === 'done' ? steps.done : steps.failed) }) }))}
+            tabs={listNames.map((id) => ({ id, label: lists[id], ...(id === 'failed' && { extra: formatCount(steps.failed) }) }))} // a folder with all in it is one step, so theirs is no number of files
             value={list}
             onChange={setList}
           >
@@ -311,13 +335,13 @@ function PutBack({ run, ids = [], onDone, children }: { run?: string; ids?: read
   )
 }
 
-const canReturn = ({ restoring, erasing, incomplete }: TrashEntry) => !restoring && !erasing && !incomplete
+const canReturn = (entry: TrashEntry) => !isBusy(entry) && canComeBack(entry)
 
-/** What a run has deleted and can still be put back. `entries` is null if there are more of them than one page has. */
-function useInTrash(run: Run): { things: number; entries: readonly TrashEntry[] | null; retry: () => void } {
+/** What a run has deleted and can still be put back. `entries` is null if there are more of them than one page has. `old` is how many old versions there are, or 200 of more. */
+function useInTrash(run: Run): { things: number; entries: readonly TrashEntry[] | null; old: number; retry: () => void } {
   const { client } = useEngine()
   const [round, setRound] = useState(0)
-  const [found, setFound] = useState<{ run: string; things: number; entries: readonly TrashEntry[] | null }>({ run: '', things: 0, entries: null })
+  const [found, setFound] = useState<{ run: string; things: number; entries: readonly TrashEntry[] | null; old: number }>({ run: '', things: 0, entries: null, old: 0 })
   // Somebody can put things back or delete them for good on another page, and only those transfers tell of it.
   const sign = useEngineState(({ transfers }) =>
     (transfers.data ?? []).flatMap(({ id, operation, state }) => (operation === 'restore' || operation === 'erase' ? `${id} ${state}` : [])).join(),
@@ -325,15 +349,16 @@ function useInTrash(run: Run): { things: number; entries: readonly TrashEntry[] 
   useEffect(() => {
     const attempt = new AbortController()
     const look = async () => {
-      const { entries, next, totals } = await client.trash({ run: run.id, replaced: false }, attempt.signal)
+      const list = (replaced: boolean) => client.trash({ run: run.id, replaced }, attempt.signal)
+      const [{ entries, next, totals }, { entries: old }] = await Promise.all([list(false), list(true)])
       const there = entries.filter(canReturn)
-      setFound({ run: run.id, things: next === null || totals === null ? there.length : totals.things + totals.left, entries: next === null ? there : null })
+      setFound({ run: run.id, things: next === null || totals === null ? there.length : totals.things + totals.left, entries: next === null ? there : null, old: old.filter(canReturn).length })
     }
     look().catch(() => {})
     return () => attempt.abort()
     // oxlint-disable-next-line react/exhaustive-effect-dependencies
   }, [client, run.id, sign, round])
-  return { ...(found.run === run.id ? found : { things: 0, entries: null }), retry: () => setRound(round + 1) }
+  return { ...(found.run === run.id ? found : { things: 0, entries: null, old: 0 }), retry: () => setRound(round + 1) }
 }
 
 /**

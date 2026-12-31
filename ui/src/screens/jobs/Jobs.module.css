@@ -375,10 +375,15 @@
   background: var(--surface);
 }
 
-/* The name of a side can be long. */
-.begin button {
+/* The name of a side can be long, and it is in many buttons. */
+:is(.line, .brake, .begin, .report) button {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* What the line says needs most of it. */
+.line > .open ~ button {
+  max-width: 45%;
 }
 
 .look {
@@ -399,23 +404,32 @@
 
 .parts li {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--s2);
   min-width: 0;
 }
 
-.parts li > :is(svg, strong, .muted) {
+.parts li > :is(svg, .muted) {
   flex: none;
 }
 
 .parts strong {
+  min-width: 0;
   font-weight: var(--medium);
+  overflow-wrap: anywhere;
 }
 
 .report {
   display: grid;
   gap: var(--s2);
   justify-items: start;
+  overflow-wrap: anywhere;
+}
+
+.stay {
+  display: grid;
+  gap: var(--s1);
 }
 
 .missing {
@@ -524,6 +538,10 @@
 
   .line {
     flex-wrap: wrap;
+  }
+
+  .line > .open ~ button {
+    max-width: 100%;
   }
 
   /* Beside it is room for the box and for one button with an icon. A longer one goes below it. */
