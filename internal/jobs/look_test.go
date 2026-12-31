@@ -1198,7 +1198,10 @@ type lookMany struct {
 	later          func(side string, i int) time.Duration
 	during         func(ctx context.Context) // while a folder is listed
 	full, tooMany  atomic.Int64              // lists with more names than mostNames, and the folders that were begun beside them
+	isLong         atomic.Bool               // the longest list has as many by now
 }
+
+const longest = "folder 00003" // of the four that begin at once
 
 func (f *lookMany) List(ctx context.Context, at wire.Location) (l wire.Listing, err error) {
 	l.Complete = true
@@ -1218,16 +1221,22 @@ func (f *lookMany) List(ctx context.Context, at wire.Location) (l wire.Listing, 
 		when := lookNoon.Add(time.Duration(i)*time.Second + f.later(at.Connection, i))
 		l.Entries = append(l.Entries, wire.Entry{Name: name, Path: joined(at.Path, name), Kind: wire.File, Size: new(int64(i + 1)), MTime: &when})
 		if said != nil && i%1000 == 999 {
-			if said(int64(i + 1)); int64(i) >= mostNames && int64(i) < mostNames+1000 {
+			if said(int64(i + 1)); int64(i) >= mostNames && int64(i) < mostNames+1000 && at.Path < "folder 00004" { // its own other side is no other folder
 				f.full.Add(1)
 				defer f.full.Add(-1)
+				if at.Path == longest {
+					f.isLong.Store(true)
+				}
 			}
 		}
 	}
 	if f.during != nil {
 		f.during(ctx)
-		if at.Path == "folder 00003" { // longer than the others
+		if at.Path == longest {
 			time.Sleep(300 * time.Millisecond)
+		}
+		for at.Path != longest && !f.isLong.Load() && ctx.Err() == nil { // or the next folder begins before anybody knows
+			time.Sleep(time.Millisecond)
 		}
 	}
 	return l, nil

@@ -167,6 +167,9 @@ func (s *Service) viewJob(tx *sql.Tx, j job) (wire.Job, error) {
 	if err != nil {
 		return v, err
 	}
+	if last, err = s.withParts(tx, last); err != nil {
+		return v, err
+	}
 	v.LastRun = new(s.viewRun(last, j.id))
 	// The last one and not the latest: that can be from a time in which the clock was wrong. And a job can have had many thousand runs.
 	var complete sql.NullInt64
@@ -241,7 +244,7 @@ func period(c wire.Schedule) time.Duration {
 
 // viewRun is a run as clients see it.
 func (s *Service) viewRun(r run, job string) wire.Run {
-	v := wire.Run{ID: r.id, Job: job, By: r.by, Look: r.numbers.Look, Groups: r.numbers.Groups, Bytes: r.numbers.Bytes, Steps: r.numbers.Steps, RoomA: r.numbers.RoomA, RoomB: r.numbers.RoomB,
+	v := wire.Run{ID: r.id, Job: job, By: r.by, Mode: r.jobAs.Mode, Look: r.numbers.Look, Groups: r.numbers.Groups, Bytes: r.numbers.Bytes, Steps: r.numbers.Steps, RoomA: r.numbers.RoomA, RoomB: r.numbers.RoomB,
 		Notes: r.notes, StartedAt: r.startedAt, EndedAt: r.endedAt}
 	for _, b := range r.brakes {
 		v.Brakes = append(v.Brakes, b.Brake)
@@ -610,6 +613,9 @@ func (s *Service) Runs(ctx context.Context, job, cursor string) (page wire.Runs,
 				}
 				ids[r.job] = j.id
 			}
+			if r, err = s.withParts(tx, r); err != nil {
+				return err
+			}
 			page.Runs = append(page.Runs, s.viewRun(r, ids[r.job]))
 		}
 		return nil
@@ -625,6 +631,9 @@ func (s *Service) Run(ctx context.Context, id string) (wire.Run, error) {
 func (s *Service) oneRun(ctx context.Context, where string, args ...any) (v wire.Run, err error) {
 	err = s.DB.Read(ctx, func(tx *sql.Tx) error {
 		r, j, err := findRun(tx, where, args...)
+		if err == nil {
+			r, err = s.withParts(tx, r)
+		}
 		if err == nil {
 			v = s.viewRun(r, j.id)
 		}
@@ -797,7 +806,7 @@ func (e rowIn) pathOf(j job) string {
 func (e rowIn) keyOf() string { return belowRoot(e.in.path, e.key) }
 
 func (s *Service) viewEntry(tx *sql.Tx, r run, j job, e rowIn) (wire.RunEntry, error) {
-	v := wire.RunEntry{ID: "e_" + strconv.FormatInt(e.n, 10), Path: e.pathOf(j), Kind: e.kind, Group: string(e.group), Step: string(e.step), To: string(e.to), A: sideOf(e.a), B: sideOf(e.b),
+	v := wire.RunEntry{ID: "e_" + strconv.FormatInt(e.n, 10), Path: e.pathOf(j), Kind: e.kind, Group: string(e.group), Step: shownStep(e.step), To: string(e.to), A: sideOf(e.a), B: sideOf(e.b),
 		Choices: make([]string, 0, len(e.choices)), Choice: shownChoice(e.choice), State: e.state}
 	for _, c := range e.choices {
 		v.Choices = append(v.Choices, shownChoice(c))
@@ -813,6 +822,9 @@ func (s *Service) viewEntry(tx *sql.Tx, r run, j job, e rowIn) (wire.RunEntry, e
 	}
 	if v.Error == nil && e.group == compare.GroupLeft {
 		v.Error = &wire.ErrorPayload{Code: wire.CodeNotCopied, Message: s.whyLeft(j, e)}
+	}
+	if why := cmp.Or(e.a.Why, e.b.Why); v.Error == nil && e.whole == stopped && e.step == compare.StepNone && why != "" { // nobody else would say why the choice does nothing
+		v.Error = &wire.ErrorPayload{Code: wire.CodeNotCopied, Message: why}
 	}
 	if e.other != 0 {
 		old, err := rowsIn(tx, "e.n = ?", e.other)
@@ -1143,7 +1155,7 @@ func (s *Service) writeNever(tx *sql.Tx, j job, choice compare.Choice, chosen st
 			}
 		}
 		if _, err := compare.Patterns(now.LeaveOut, now.WithSystemFiles); err != nil {
-			return wire.Errorf(wire.CodeBadRequest, "no pattern can stand for one of these names: %s", err.Error()).WithField("choice")
+			return wire.Errorf(wire.CodeBadRequest, "no pattern can stand for one of these names: %s", textOf(err)).WithField("choice")
 		}
 	}
 	// What is in a folder with that choice has it as well, so there can be many more rows than patterns. A pattern that stays by mistake is worse than

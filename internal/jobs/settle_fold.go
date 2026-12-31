@@ -678,6 +678,9 @@ func (p *plan) follows(tx *sql.Tx, areas []area, canRelease bool) (folds []int64
 	return folds, nil
 }
 
+// lastCopy begins the reason of a file that waits for another one.
+const lastCopy = "it can be the last copy of "
+
 // waitsFor decides which files with one trace can be deleted.
 func (p *plan) waitsFor(tx *sql.Tx, trace []byte, canRelease bool) (folds []int64, err error) {
 	all, err := list(tx, func(row scanner) (t twin, err error) {
@@ -689,7 +692,11 @@ func (p *plan) waitsFor(tx *sql.Tx, trace []byte, canRelease bool) (folds []int6
 	}
 	isGone := func(t twin) bool { return t.group == compare.GroupGone || t.group == compare.GroupOnlyThere }
 	isNew := func(t twin) bool { return t.group != "" && !isGone(t) && (!t.hasLine || t.isChanged) }
-	if !slices.ContainsFunc(all, isGone) || !slices.ContainsFunc(all, isNew) {
+	// The new one can be the same at both sides by now, because somebody has had the two read. Then nothing is missing, and the old one can go.
+	waited := func(t twin) bool {
+		return canRelease && isGone(t) && t.step == compare.StepNone && t.choice == compare.ChoiceNothing
+	}
+	if !slices.ContainsFunc(all, isGone) || !slices.ContainsFunc(all, isNew) && !slices.ContainsFunc(all, waited) {
 		return nil, nil
 	}
 	path := func(t twin) (path string, err error) {
@@ -736,14 +743,16 @@ func (p *plan) waitsFor(tx *sql.Tx, trace []byte, canRelease bool) (folds []int6
 		}
 		found := e.on(t.to)
 		switch {
+		case in == nil && !strings.HasPrefix(found.Why, lastCopy):
+			continue // it stays for another reason
 		case in == nil:
 			found.Why, e.choice, e.step, e.whole = "", e.choices[0], compare.StepDelete, 0
 			err = saveDecision(tx, &e, true)
 		case in.group == compare.GroupLeft && !in.isFolderish:
-			err = p.leaves(tx, &e, t.to, fmt.Sprintf("it can be the last copy of “%s”, which cannot be copied to this side", p.shownPath(tx, in)))
+			err = p.leaves(tx, &e, t.to, fmt.Sprintf(lastCopy+"“%s”, which cannot be copied to this side", p.shownPath(tx, in)))
 		default:
 			e.whole = stopped
-			found.Why, e.choice, e.step = fmt.Sprintf("it can be the last copy of “%s”, which is not copied to this side", p.shownPath(tx, in)), "", compare.StepNone
+			found.Why, e.choice, e.step = fmt.Sprintf(lastCopy+"“%s”, which is not copied to this side", p.shownPath(tx, in)), "", compare.StepNone
 			err = saveDecision(tx, &e, true)
 		}
 		if err != nil {

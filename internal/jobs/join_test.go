@@ -27,19 +27,9 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// The questions in this file are about what several people have built at the same time, see section 12 of the design: the look and the memory (A), the
-// parts in the queue (B), the servers (C), the service (D), the plan (E) and the work (F). Each is one that none of them can answer alone, with the real
-// queue and real files. F makes them pass, because the work comes last. Two more are in internal/engine/jobs_join_test.go (G) and in
-// ui/e2e/fake.jobs.spec.ts (H).
-//
-// FILEBRIDGE_JOIN=1 runs them. When all of them pass, waitsFor goes.
-
-func waitsFor(t *testing.T, whom string) {
-	t.Helper()
-	if os.Getenv("FILEBRIDGE_JOIN") == "" {
-		t.Skip("waits for " + whom + "; FILEBRIDGE_JOIN=1 runs it all the same")
-	}
-}
+// The questions in this file are about everything that a run needs: the look and the memory, the plan, the service, the work, the parts in the queue and
+// the servers. Each is one that none of these can answer alone, with the real queue and real files. Two more are in internal/engine/jobs_join_test.go and
+// in ui/e2e/fake.jobs.spec.ts.
 
 // files are those of this computer, and say what otherwise internal/engine says.
 type files struct {
@@ -47,6 +37,15 @@ type files struct {
 	queue.OnePlace
 	// hides returns what the list of a folder lacks, although it says that it is complete.
 	hides func(folder string) []string
+	// asked is called right before somebody asks for one name.
+	asked func(path string)
+}
+
+func (f *files) Detail(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if f.asked != nil {
+		f.asked(at.Path)
+	}
+	return f.Files.Detail(ctx, at)
 }
 
 func (f *files) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
@@ -290,10 +289,9 @@ func groups(r wire.Run) (all []string) {
 	return all
 }
 
-// 1. Does a mirror make B like A, and does the next look find nothing? What the target shows of a copy (C) becomes a result (B) and then a line (A), and
+// 1. Does a mirror make B like A, and does the next look find nothing? What the target shows of a copy becomes a result and then a line, and
 // the list of the next look has to say the same as that line. Renames are renames, and nothing that B had is lost.
 func TestJoinMirrorAndLookAgain(t *testing.T) {
-	waitsFor(t, "F")
 	w := newWorld(t)
 	random := rand.New(rand.NewPCG(1, 2))
 	for i := range 30 {
@@ -328,9 +326,8 @@ func TestJoinMirrorAndLookAgain(t *testing.T) {
 	w.nothingIsLost("at the end")
 }
 
-// 2. Is only that done which the plan has shown? Between the plan (E) and its step (B and F), people go on working at both sides.
+// 2. Is only that done which the plan has shown? Between the plan and its step, people go on working at both sides.
 func TestJoinChangesAfterThePlan(t *testing.T) {
-	waitsFor(t, "F")
 	w := newWorld(t)
 	twice := w.write("a", "edited") // both sides write over it, so it is gone by the will of people
 	for _, name := range []string{"replaced", "deleted", "back", "folder/one", "folder/two"} {
@@ -371,10 +368,9 @@ func TestJoinChangesAfterThePlan(t *testing.T) {
 	w.nothingIsLost("after the next run", twice)
 }
 
-// 3. Does an engine that ends at any moment leave a run that goes on, and nothing twice? The rows of the plan (E), the parts (B) and the stage of the run (D)
+// 3. Does an engine that ends at any moment leave a run that goes on, and nothing twice? The rows of the plan, the parts and the stage of the run
 // are three things in one database.
 func TestJoinEngineEnds(t *testing.T) {
-	waitsFor(t, "F")
 	for seed := range uint64(12) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			w, random := newWorld(t), rand.New(rand.NewPCG(seed, 3))
@@ -416,9 +412,8 @@ func TestJoinEngineEnds(t *testing.T) {
 	}
 }
 
-// 4. Is nothing deleted because of a list that lies? A name that the list of A lacks is asked for (C) right before its step (F), one by one and for many at once.
+// 4. Is nothing deleted because of a list that lies? A name that the list of A lacks is asked for right before its step, one by one and for many at once.
 func TestJoinListHidesNames(t *testing.T) {
-	waitsFor(t, "F")
 	for _, hidden := range []int{1, 15} {
 		t.Run(fmt.Sprint(hidden), func(t *testing.T) {
 			w := newWorld(t)
@@ -449,9 +444,8 @@ func TestJoinListHidesNames(t *testing.T) {
 	}
 }
 
-// 5. Is a run that is paused in nobody's way? Its parts (B) hold the places of files until they are taken back, and the page (D) says that nothing happens any more.
+// 5. Is a run that is paused in nobody's way? Its parts hold the places of files until they are taken back, and the page says that nothing happens any more.
 func TestJoinPauseFreesAllPlaces(t *testing.T) {
-	waitsFor(t, "F")
 	w := newWorld(t)
 	for i := range 200 {
 		w.write("a", fmt.Sprintf("%03d", i), strings.Repeat("x", 200_000))
@@ -492,10 +486,9 @@ func TestJoinPauseFreesAllPlaces(t *testing.T) {
 	}
 }
 
-// 6. Does a choice change exactly what it says, also around it? A choice (D) for one file deep in a folder that would go settles all folders above it (E), and whoever
+// 6. Does a choice change exactly what it says, also around it? A choice for one file deep in a folder that would go settles all folders above it, and whoever
 // has seen the plan before can not begin it any more.
 func TestJoinChoiceInAFolderThatGoes(t *testing.T) {
-	waitsFor(t, "F")
 	w := newWorld(t)
 	w.write("a", "stays")
 	for _, name := range []string{"old/deep/er/keep", "old/deep/er/go", "old/other/go"} {
@@ -527,10 +520,9 @@ func TestJoinChoiceInAFolderThatGoes(t *testing.T) {
 	}
 }
 
-// 7. Does an empty original cost nothing until somebody says so? The brake is found with the plan (E), asked about by the service (D), and what goes then can be found in
-// the trash by the run (B and F).
+// 7. Does an empty original cost nothing until somebody says so? The brake is found with the plan, asked about by the service, and what goes then can be found in
+// the trash by the run.
 func TestJoinEmptyOriginal(t *testing.T) {
-	waitsFor(t, "F")
 	w := newWorld(t)
 	for i := range 12 {
 		w.write("a", fmt.Sprintf("%d/%d", i%3, i))
@@ -566,9 +558,8 @@ func TestJoinEmptyOriginal(t *testing.T) {
 	w.nothingIsLost("after the run")
 }
 
-// 8. Can the engine find out that two files are the same, and does it remember that? Reading (C and E) begins with a choice (D) and ends with a line (A), and copies nothing.
+// 8. Can the engine find out that two files are the same, and does it remember that? Reading begins with a choice and ends with a line, and copies nothing.
 func TestJoinSameContent(t *testing.T) {
-	waitsFor(t, "F")
 	w := newWorld(t)
 	same := w.write("a", "same")
 	w.writeAs("b", "same", same) // later

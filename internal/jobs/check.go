@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +22,7 @@ const longestName = 100
 
 // refuse returns bad_request with the field for a job that nobody has to ask a server about. Only the sides are left then.
 func refuse(n wire.NewJob) error {
-	wrong := func(field, format string, args ...any) error {
+	wrong := func(field, format string, args ...any) *wire.Error {
 		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField(field)
 	}
 	switch {
@@ -43,7 +44,11 @@ func refuse(n wire.NewJob) error {
 		return wrong("may_delete", "the limit must be a number of files, from 1 on; leave it out for the usual ones")
 	}
 	if _, err := compare.Patterns(n.LeaveOut, n.WithSystemFiles); err != nil {
-		return wrong("leave_out", "%s", err.Error())
+		refused := wrong("leave_out", "%s", textOf(err))
+		if e, ok := errors.AsType[*wire.Error](err); ok && e.Details != nil {
+			refused.Details.Line = e.Details.Line
+		}
+		return refused
 	}
 	return nil
 }
@@ -74,20 +79,35 @@ func (s *Service) mayBe(ctx context.Context, n wire.NewJob) error {
 func (s *Service) mayStillBe(ctx context.Context, j job) error {
 	changesA := j.asked.Mode == wire.ModeBoth || j.asked.Mode == wire.ModeMerge
 	if err := s.Files.MayBeSide(ctx, j.a, changesA); err != nil {
-		return wire.AboutField(err, "a")
+		return aboutSide(err, "a")
 	}
 	if err := s.Files.MayBeSide(ctx, j.b, true); err != nil {
-		return wire.AboutField(err, "b")
+		return aboutSide(err, "b")
 	}
 	if changesA {
 		if err := s.Files.Exposes(j.a, wire.Folder, time.Time{}); err != nil {
-			return wire.AboutField(err, "a")
+			return aboutSide(err, "a")
 		}
 	}
 	if err := s.Files.Exposes(j.b, wire.Folder, time.Time{}); err != nil {
-		return wire.AboutField(err, "b")
+		return aboutSide(err, "b")
 	}
 	return s.areApart(ctx, j.a, j.b)
+}
+
+// aboutSide names the side in an error about a place, whatever else that says already. The names of a request with one path mean nothing here.
+func aboutSide(err error, field string) error {
+	e, ok := errors.AsType[*wire.Error](err)
+	if !ok {
+		return err
+	}
+	about, details := e.WithMessage(e.Message), wire.Details{}
+	if e.Details != nil {
+		details = *e.Details
+	}
+	details.Field = field
+	about.Details = &details
+	return about
 }
 
 // areApart refuses two sides that are one place, or one inside of the other: a mirror of that would delete its own original.
