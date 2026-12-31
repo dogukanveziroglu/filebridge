@@ -68,7 +68,7 @@ func (a *app) engineRunCommand() *cobra.Command {
 				Dirs:        dirs,
 				KeyFiles:    vault.File{},
 				Vault:       vault.System(dirs.Config),
-				InitCommand: a.command("init", "--key-file", "PATH"),
+				InitCommand: a.commandAnywhere("init", "--key-file", "PATH"),
 				Self:        self,
 				Debug:       debug,
 			}

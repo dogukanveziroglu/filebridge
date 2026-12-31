@@ -512,8 +512,11 @@ func (a *app) readTyped() line {
 	}
 }
 
+// readLine reads what somebody has typed, or what another program sends. PowerShell can put a mark for the order of the bytes in front of that, which
+// nobody sees and which would be a part of a password.
 func readLine(r *bufio.Reader) (string, error) {
 	line, err := r.ReadString('\n')
+	line = strings.TrimPrefix(line, "\ufeff")
 	if errors.Is(err, io.EOF) && line != "" {
 		err = nil
 	}

@@ -449,7 +449,7 @@ func (a *app) sayHowToUndo(w io.Writer, t wire.Transfer) {
 	case t.Operation == wire.OperationDelete:
 		say(w, "Afterwards, put it back with: %s\n", a.command("transfers", "restore", t.ID))
 	case t.Operation == wire.OperationMove && t.Name != "" && len(t.Sources) == 1:
-		say(w, "Afterwards, give it its old name again with: %s\n", a.command("rename", quote(printTarget(t)), quote(nameOf(t.Sources[0]))))
+		say(w, "Afterwards, give it its old name again with: %s\n", a.command("rename", quote(printTarget(t)), named(nameOf(t.Sources[0]))))
 	case t.Operation == wire.OperationMove: // where it can have got another name
 		say(w, "Afterwards, move it back with: %s\n", a.command("mv", "SOURCE...", "TARGET"))
 	case t.Operation == wire.OperationRestore:

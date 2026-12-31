@@ -187,8 +187,8 @@ func (a *app) unmountFirst(err error, v wire.Volume) error {
 	return a.hinted(err, "Use: "+a.command("unmount", named(v.Name)))
 }
 
-// named is the name of a volume in a command. One can begin with a hyphen, which the engine puts in the place of a dot, and would be
-// taken for an option.
+// named is a name in a command. That of a volume can begin with a hyphen, which the engine puts in the place of a dot, and would be
+// taken for an option. A file can have such a name too.
 func named(name string) string {
 	if strings.HasPrefix(name, "-") {
 		return "-- " + quote(name)

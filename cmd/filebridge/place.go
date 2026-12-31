@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -51,6 +52,116 @@ func (a *app) parsePlace(ctx context.Context, arg string) (wire.Location, error)
 		return wire.Location{}, err
 	}
 	return at, checkUTF8(full) // also the folders above it
+}
+
+// parseListed is parsePlace for a command that also takes the name of a connection alone, as in "ls NAS". So a path on this computer has to look like one.
+func (a *app) parseListed(ctx context.Context, arg string) (wire.Location, error) {
+	path := filepath.ToSlash(arg)
+	begin, _, _ := strings.Cut(path, "/")
+	if filepath.VolumeName(arg) != "" || path == begin && slices.Contains([]string{".", "..", "~"}, begin) ||
+		path != begin && slices.Contains([]string{"", ".", "..", "~"}, begin) {
+		return a.parseTarget(ctx, arg)
+	}
+	return a.parseConnection(ctx, arg)
+}
+
+// matching puts the files in the place of a word such as *.jpg. No shell of Windows does that for a program, and no name there has such a sign.
+// Everywhere else, the shell has done it, and what is left can be a name.
+func (a *app) matching(ctx context.Context, args []string) ([]string, error) {
+	if !ourNames.HasDrives {
+		return args, nil
+	}
+	return a.filesFor(ctx, args)
+}
+
+func (a *app) filesFor(ctx context.Context, args []string) (all []string, err error) {
+	for _, arg := range args {
+		if _, _, isElsewhere := cutConnection(arg); isElsewhere || !hasSign(arg[len(filepath.VolumeName(arg)):]) {
+			all = append(all, arg)
+			continue
+		}
+		// What comes out of this is a full path, and nobody asks any more whether D:*.jpg is on the drive or in the connection with that name.
+		full, err := absolute(arg)
+		if err == nil {
+			err = a.checkSlash(ctx, arg)
+		}
+		if err == nil {
+			err = a.checkDrive(ctx, arg, full)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if ourNames.IsNetworkPath(full) { // which is refused, and until then nobody asks that computer
+			all = append(all, arg)
+			continue
+		}
+		found, isLeftOut, err := fitting(full, os.IsPathSeparator(arg[len(arg)-1]))
+		switch {
+		case err != nil:
+			return nil, err
+		case len(found) == 0 && isLeftOut:
+			return nil, usageError{fmt.Errorf("nothing on this computer fits %q but what is hidden; write the name of that in full", arg)}
+		case len(found) == 0:
+			return nil, usageError{fmt.Errorf("nothing on this computer fits %q", arg)}
+		}
+		all = append(all, found...)
+	}
+	return all, nil
+}
+
+func hasSign(path string) bool { return strings.ContainsAny(path, "*?") }
+
+// fitting returns what a full path with such signs means on Windows, in the order of the names. A is the same as a there, or *.jpg would leave out the pictures of
+// a camera. What is hidden is left out, as del and Remove-Item do it, and isLeftOut says that there was something like that. A folder that cannot be read is an
+// error, because nobody would hear what a copy lacks.
+func fitting(path string, isFolder bool) (all []string, isLeftOut bool, err error) {
+	drive := filepath.VolumeName(path)
+	parts := strings.FieldsFunc(filepath.ToSlash(path[len(drive):]), func(r rune) bool { return r == '/' })
+	all = []string{drive + string(filepath.Separator)}
+	for i, part := range parts {
+		isInside := i < len(parts)-1 || isFolder // so it has to be a folder
+		var next []string
+		for _, folder := range all {
+			if !hasSign(part) {
+				if at := filepath.Join(folder, part); !hasSign(filepath.Join(parts[:i]...)) || isThere(at, isInside) {
+					next = append(next, at)
+				}
+				continue
+			}
+			entries, err := os.ReadDir(folder)
+			if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+				return nil, false, fmt.Errorf("nobody can say what fits, because a folder cannot be read: %w", err)
+			}
+			for _, entry := range entries {
+				// A bracket is a sign like any other for the shells there.
+				fits, err := filepath.Match(strings.ReplaceAll(strings.ToLower(part), "[", "[[]"), strings.ToLower(entry.Name()))
+				if err != nil {
+					return nil, false, err
+				}
+				at := filepath.Join(folder, entry.Name())
+				if !fits || isInside && !isThere(at, true) {
+					continue
+				}
+				if info, err := entry.Info(); err == nil && isHidden(info) {
+					isLeftOut = true
+					continue
+				}
+				next = append(next, at)
+			}
+		}
+		all = next
+	}
+	return all, isLeftOut, nil
+}
+
+// isThere reports whether there is something at a path, or a folder.
+func isThere(path string, isFolder bool) bool {
+	if !isFolder {
+		_, err := os.Lstat(path)
+		return err == nil
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 // onComputer returns where a full path of this computer is in the built-in connection.

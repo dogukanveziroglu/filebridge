@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -85,6 +88,37 @@ func TestQuoteOnWindows(t *testing.T) {
 	}
 }
 
+// A file at a server can have any name. In a line that somebody copies into a shell, it is one word and runs nothing.
+func TestQuoteForOtherShells(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("see TestQuoteForTheShellsOfWindows")
+	}
+	words := []string{
+		"c_1:docs/ü.txt", "with space", "it's", "$(touch x)", "`touch x`", "a;touch x", "{a,b}", "x{1..3}", "=ls", "~", "~root", "a!b", "!!", "*", "[a]", "a^b", "^a^b", "100%", "%self", "#a", "a\nb", `a\b`,
+		"-rf", "a&b|c<d>e", "\ttab", "“NAS”", "👩\u200d💻", "a=b", "@x", "a,b",
+	}
+	line := `for word in "$@"; do printf '%s\n\0' "$word"; done`
+	var quoted []string
+	for _, word := range words {
+		quoted = append(quoted, quote(word))
+	}
+	for shell, before := range map[string]string{"sh": "", "bash": "shopt -s extglob; ", "zsh": "setopt extendedglob; "} {
+		if _, err := exec.LookPath(shell); err != nil {
+			t.Logf("%s is not here", shell)
+			continue
+		}
+		c := exec.Command(shell, "-c", before+"show() { "+line+"; }; show "+strings.Join(quoted, " "))
+		c.Dir = t.TempDir()
+		out, err := c.CombinedOutput()
+		if got := strings.Split(strings.TrimSuffix(string(out), "\n\x00"), "\n\x00"); err != nil || !slices.Equal(got, words) {
+			t.Errorf("%s: %v, %q", shell, err, got)
+		}
+		if left, _ := os.ReadDir(c.Dir); len(left) > 0 {
+			t.Errorf("%s has made %v", shell, left)
+		}
+	}
+}
+
 // badNames has a file whose name turns the direction of the text and begins a command of the terminal.
 type badNames struct{ api.Contents }
 
@@ -94,6 +128,48 @@ func (badNames) Info(context.Context, wire.Location, wire.EntryKind) (wire.Info,
 
 // A server can put signs into a name that a terminal takes for commands, also newer ones than those that JSON writes out. A program still reads the
 // same name.
+// Whoever has downloaded the program for one system starts it under the name of that file, and no other one is in the PATH.
+func TestCommandsHaveTheNameOfTheFile(t *testing.T) {
+	here := t.TempDir()
+	t.Chdir(here)
+	here, err := os.Getwd() // which can lead to it on another way
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(here, "bin", "filebridge-new")
+	cases := map[string]string{
+		"filebridge": "filebridge", "./filebridge": "filebridge", filepath.Join(here, "FileBridge.exe"): "filebridge", "": "filebridge",
+		"filebridge-linux-amd64": "filebridge-linux-amd64", other: other,
+		filepath.Join(here, "filebridge-new"): "." + string(filepath.Separator) + "filebridge-new",
+	}
+	if runtime.GOOS == "windows" {
+		cases[`C:\Users\Ada Example\filebridge-new.exe`] = `& "C:\Users\Ada Example\filebridge-new.exe"`
+		cases[filepath.Join(here, "filebridge-new (1).exe")] = `& ".\filebridge-new (1).exe"` // the second download has such a name
+		cases["filebridge-new (1).exe"] = `"filebridge-new (1).exe"`                          // typed for cmd
+	} else {
+		cases["filebridge-new (1)"] = "'filebridge-new (1)'"
+		cases["./filebridge-darwin-arm64"] = "./filebridge-darwin-arm64"
+		cases["/home/ada/my programs/filebridge-new"] = "'/home/ada/my programs/filebridge-new'"
+		cases[filepath.Join(here, "filebridge-new (1)")] = "'./filebridge-new (1)'"
+	}
+	for word, want := range cases {
+		if got := calledAs(word); got != want {
+			t.Errorf("%s is %s, and not %s", word, got, want)
+		}
+	}
+	// The engine passes a line on to clients that can be in other folders.
+	for word, want := range map[string]string{"./filebridge": "filebridge", "filebridge-new": "filebridge-new", "./filebridge-new": quote(filepath.Join(here, "filebridge-new")), other: quote(other)} {
+		if got := calledAnywhere(word); got != want {
+			t.Errorf("%s is %s for others, and not %s", word, got, want)
+		}
+	}
+	called = calledAs("filebridge-new")
+	defer func() { called = "filebridge" }()
+	if got := (&app{}).command("engine", "stop"); got != "filebridge-new engine stop" {
+		t.Errorf("the line is %s", got)
+	}
+}
+
 func TestJSONForATerminal(t *testing.T) {
 	table, err := os.ReadFile("../../ui/src/lib/text.cases.json")
 	if err != nil {

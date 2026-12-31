@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -81,9 +82,51 @@ func (a *app) encode(value any) error {
 	return err
 }
 
+// called is what starts this program in the lines that it prints for people.
+var called = "filebridge"
+
+// calledAs returns the first word of the command line as somebody can type it again, if the file has another name, such as
+// ./filebridge-darwin-arm64 after a download. Nothing else would start it. PowerShell gives the full path in its place.
+func calledAs(word string) string {
+	here, _ := os.Getwd()
+	return calledIn(here, word)
+}
+
+func calledIn(here, word string) string {
+	folder, name := filepath.Split(word)
+	if name == "" || strings.TrimSuffix(strings.ToLower(name), ".exe") == "filebridge" {
+		return "filebridge"
+	}
+	isFull := filepath.IsAbs(word)
+	if isFull && filepath.Clean(folder) == here {
+		word = "." + string(filepath.Separator) + name
+	}
+	line := quote(word)
+	if runtime.GOOS == "windows" && line != word && isFull {
+		line = "& " + line // PowerShell takes a word in quotes for a text. For cmd, which leaves the word as it was typed, this would be wrong
+	}
+	return line
+}
+
+// calledAnywhere is calledAs for somebody in another folder.
+func calledAnywhere(word string) string {
+	if folder, _ := filepath.Split(word); folder != "" {
+		if full, err := filepath.Abs(word); err == nil {
+			word = full
+		}
+	}
+	return calledIn("", word)
+}
+
 // command returns a command line of this program that works for the same home folder.
-func (a *app) command(args ...string) string {
-	line := "filebridge"
+func (a *app) command(args ...string) string { return a.lineOf(called, args) }
+
+// commandAnywhere is command for the clients of an engine, to which it passes the line on.
+func (a *app) commandAnywhere(args ...string) string {
+	return a.lineOf(calledAnywhere(os.Args[0]), args)
+}
+
+func (a *app) lineOf(line string, args []string) string {
 	if a.home != "" {
 		folder := a.home
 		// The full path, because the engine passes the line on to clients in other folders.
@@ -100,7 +143,8 @@ func quote(s string) string {
 	if runtime.GOOS == "windows" {
 		return quoteOnWindows(s)
 	}
-	if !strings.ContainsAny(s, " \t\n'\"\\$&|;<>()*?[]#~`!") {
+	// {a,b} would be two words, and zsh looks for a program with the name behind a = at the beginning.
+	if !strings.ContainsAny(s, " \t\n'\"\\$&|;<>()*?[]{}#~`!^") && !strings.HasPrefix(s, "=") {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
