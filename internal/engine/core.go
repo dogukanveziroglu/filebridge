@@ -48,6 +48,7 @@ type realCore struct {
 	sleeper  *sleeper
 	uses     *uses
 	contacts *contacts
+	screens  *lastShown
 	trusted  *trusted
 	speeds   *speed.Service
 	started  chan struct{} // closed when all of these are there, see signedIn
@@ -88,7 +89,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	if c.db, err = state.Open(stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	c.contacts = newContacts()
+	c.contacts, c.screens = newContacts(), openShown(stateDir)
 	if c.uses, err = openUses(context.Background(), c.db); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
@@ -151,6 +152,9 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 
 // Speeds returns the limits for the speed.
 func (c *realCore) Speeds() api.Speeds { return c.speeds }
+
+// LastShown keeps what the screens have shown last.
+func (c *realCore) LastShown() api.Shown { return c.screens }
 
 // Contacts says which servers answer.
 func (c *realCore) Contacts() api.Contacts { return c.contacts }

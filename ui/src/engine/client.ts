@@ -63,6 +63,7 @@ import type {
   Session,
   SharedLink,
   Size,
+  Shown,
   Speed,
   SpeedLimits,
   SpeedOff,
@@ -121,6 +122,14 @@ export class EngineClient {
   /** It neither starts nor ends an engine now. */
   setAtSignIn(body: AtSignInChange): Promise<AtSignIn> {
     return this.json('PUT', '/v1/at-sign-in', { body })
+  }
+
+  shown(signal?: AbortSignal): Promise<Shown> {
+    return this.json('GET', '/v1/shown', { signal })
+  }
+
+  setShown(body: Shown): Promise<void> {
+    return this.json('PUT', '/v1/shown', { body })
   }
 
   speed(signal?: AbortSignal): Promise<Speed> {

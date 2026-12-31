@@ -6,7 +6,7 @@ import { MenuButton } from '../../components/Menu'
 import { SplitPane } from '../../components/SplitPane'
 import { panelProps, TabList } from '../../components/Tabs'
 import { toast } from '../../components/Toast'
-import { useConnections, useEngine } from '../../engine/hooks'
+import { useConnections, useEngine, useEngineState } from '../../engine/hooks'
 import { canBeRenamed } from '../../engine/lens'
 import type { Entry, Location } from '../../engine/types'
 import { cx } from '../../lib/cx'
@@ -221,6 +221,7 @@ export function FilesScreen() {
   useKeptFocus(bottom, () => listOf(active))
 
   useEffect(() => save({ left: left.saved, right: right.saved, active, onConflict }))
+  useShown(left.place, right.place, active, setActive, begin.isNew)
   // A pane has gone on to another folder. By the next copy, nobody may think of the choice any more.
   const isLeft = sides.some((side) => side in into && !isInto(side))
   const endChoice = useEffectEvent(() => {
@@ -459,6 +460,28 @@ function whyUnseen(entry: Entry, { filter, showHidden }: PaneState): string | nu
   const { rows, hidden } = visibleRows(toRows([entry]), filter, showHidden)
   if (rows.length > 0) return null
   return hidden > 0 ? 'hidden entries are not shown' : 'the filter hides it'
+}
+
+/** How long somebody has to stay in a folder until the next window begins there. A drag opens folders on its way, for example. */
+const settled = 1000
+
+/** Keeps in the engine where both panes are, for the next window, and gives a new window the side that was in use. */
+function useShown(left: Location | null, right: Location | null, active: Side, setActive: (side: Side) => void, isNew: boolean): void {
+  const engine = useEngine()
+  const last = useEngineState((state) => state.shown)
+  const [isBegun, setBegun] = useState(!isNew)
+  if (!isBegun && last !== undefined) {
+    setBegun(true)
+    if (last && last.active !== active) setActive(last.active)
+  }
+  useEffect(() => {
+    if (!isBegun || !left || !right) return
+    const timer = setTimeout(() => {
+      // One that nobody looks at must not take the place of the one in which somebody works.
+      if (document.visibilityState === 'visible') engine.keepShown({ left, right, active })
+    }, settled)
+    return () => clearTimeout(timer)
+  }, [engine, left, right, active, isBegun])
 }
 
 /**

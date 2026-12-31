@@ -238,6 +238,13 @@ export interface Connection {
   asks_person: boolean
 }
 
+/** What the last window has shown, see `EngineStore.keepShown`. */
+export interface Shown {
+  left: Location | null
+  right: Location | null
+  active: 'left' | 'right'
+}
+
 /** How it was when the engine has used a server for the last time, whatever for. All of it is null if nothing was asked since the engine has started. */
 export interface Contact {
   connection: string

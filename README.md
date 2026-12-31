@@ -137,7 +137,7 @@ instead:
 4. **See how it goes.** The line below the panes shows the copy, *Show details* every file.
    You can close the page: the engine does the work. Only files from another program have to
    be handed over first, and the page says when that is over. After a restart of the engine, open the
-   screens again with `./filebridge ui`.
+   screens again with `./filebridge ui`. A new window begins with the two folders in which you were.
 
 If a name exists already at the target, the copy gets a new one, such as `name (2).ext`. At
 the bottom right you can choose something else: skip such files, replace them, or replace them

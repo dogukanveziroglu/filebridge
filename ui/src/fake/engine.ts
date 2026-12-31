@@ -21,6 +21,7 @@ import type {
   Entry,
   EraseTrash,
   ErrorPayload,
+  Shown,
   Field,
   ForgetTrash,
   ForgottenTrash,
@@ -178,6 +179,7 @@ export class FakeEngine {
     this.volumes.tell()
     this.changes.tell()
   })
+  lastShown: Shown = { left: null, right: null, active: 'left' }
   atSignIn: AtSignIn = { on: false, file: '', notes: [] }
   speed: Speed = { up: 0, down: 0, times: [], off: false, until: null, now: { up: 0, down: 0 }, changes: null }
   readonly volumes = new FakeVolumes({
@@ -297,6 +299,11 @@ export class FakeEngine {
         this.atSignIn = { on, file: on ? '/home/ada/.config/systemd/user/filebridge.service' : '', notes: this.atSignIn.notes }
         return { status: 200, body: this.atSignIn }
       }
+      case 'GET /shown':
+        return { status: 200, body: this.lastShown }
+      case 'PUT /shown':
+        this.lastShown = fields(body, 'left', 'right', 'active') as unknown as Shown
+        return { status: 204, body: null }
       case 'GET /speed':
         return { status: 200, body: this.speed }
       case 'PUT /speed':

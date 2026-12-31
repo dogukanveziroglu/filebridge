@@ -157,6 +157,7 @@ type Config struct {
 	AtSignIn    AtSignIn
 	Speeds      Speeds
 	Contacts    Contacts
+	Shown       Shown
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -203,7 +204,7 @@ func New(cfg Config) http.Handler {
 
 func (s *server) allRoutes() []route {
 	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.signInRoutes(), s.walkRoutes(), s.dropRoutes(), s.contentRoutes(),
-		s.atSignInRoutes(), s.speedRoutes())
+		s.atSignInRoutes(), s.speedRoutes(), s.shownRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

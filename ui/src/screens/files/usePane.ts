@@ -107,7 +107,12 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
 
   // The address says where the pane is. Without it, the pane is where it was before.
   const first = side === 'left' ? connections?.[0] : (connections?.find((each) => !each.built_in && !isOnlyAWay(each)) ?? connections?.[0])
-  const asked = readPlace(query.get(side)) ?? placeAt(trail) ?? (first ? startOf(first) : null)
+  // Where the last window was, also before a restart of the engine. A connection of that time can be gone.
+  const last = useEngineState((state) => state.shown)
+  const kept = last?.[side] ?? null
+  const isKept = kept !== null && (connections?.some((each) => each.id === kept.connection && !isOnlyAWay(each)) ?? false)
+  const beginning = last === undefined ? null : isKept ? kept : first ? startOf(first) : null
+  const asked = readPlace(query.get(side)) ?? placeAt(trail) ?? beginning
   const here = asked && placeText(asked)
   // The same object as long as it is the same place.
   const place = useMemo(() => readPlace(here), [here])
@@ -115,6 +120,12 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     const next = follow(trail, place)
     if (placeAt(trail) !== placeAt(next)) setTrail(next)
   }
+
+  /** The place of the last window as long as this one has gone nowhere else. */
+  const [begun, setBegun] = useState<string | null>(null)
+  /** The next step to a folder that is still there. */
+  const [climb, setClimb] = useState<{ from: string; to: string } | null>(null)
+  if (isKept && asked === kept && begun !== here) setBegun(here)
 
   const [moves, setMoves] = useState(0)
   /** The first folder of the connection, if it does not exist. */
@@ -186,6 +197,20 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   useEffect(() => {
     if (isLost) leaveLost()
   }, [isLost])
+  // The folder of the last window can be gone by now. Then the one above it is the closest.
+  const isBeginning = here !== null && (here === begun || here === climb?.to)
+  if (isBeginning && !isSearch && !isLost && place && place.path !== '' && view.error && hasGone(view.error) && climb?.from !== here) {
+    setClimb({ from: here, to: placeText({ ...place, path: parentOf(place.path) }) })
+  }
+  const goAbove = useEffectEvent((to: string) => {
+    const present = Object.fromEntries(new URLSearchParams(window.location.search)) // as in leaveLost
+    navigate('files', { ...present, [side]: to }, { replace: true })
+  })
+  useEffect(() => {
+    if (climb) goAbove(climb.to)
+  }, [climb])
+  const left = readPlace(climb?.from ?? null)
+  if (left && place && here === climb?.to && trail.places.some((each) => samePlace(each, left))) setTrail(without(trail, left, place))
   const isAtBeginning = lost !== null && place !== null && samePlace(place, { ...lost, path: '' })
   if (isAtBeginning && trail.places.some((each) => samePlace(each, lost))) setTrail(without(trail, lost, place))
   // It can come back, for example because the user makes it. A server that lists it but does not open it has it no more than before.
