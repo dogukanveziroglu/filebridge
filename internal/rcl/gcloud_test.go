@@ -22,7 +22,7 @@ import (
 // has to read what is there then.
 func TestNewSignInOfGcloud(t *testing.T) {
 	if runtime.GOOS != "linux" {
-		t.Skip("elsewhere, Go asks the system for its certificates, and the file has another place")
+		t.Skip("elsewhere, the file has another place")
 	}
 	const inner = "FILEBRIDGE_TEST_GCLOUD"
 	if os.Getenv(inner) == "" { // Go reads the variables for a proxy only once in a process

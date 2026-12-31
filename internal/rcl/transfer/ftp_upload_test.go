@@ -11,7 +11,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,9 +32,6 @@ func lateTickets(version uint16) *tls.Config {
 // With TLS 1.3, a server sends something on the connection for a file, too. The end of an upload must not take from the server what
 // it has not read yet.
 func TestUploadToFTPWithTLS(t *testing.T) {
-	if goruntime.GOOS != "linux" {
-		t.Skip("Go asks the system here which certificates it trusts")
-	}
 	t.Parallel()
 	source, files := localDisk(t), New(runtime)
 	for name, version := range map[string]uint16{"TLS 1.2": tls.VersionTLS12, "TLS 1.3": tls.VersionTLS13} {
@@ -68,9 +64,6 @@ func TestUploadToFTPWithTLS(t *testing.T) {
 
 // To delete a copy that the server does not show, the engine makes it anew first. That is an upload too.
 func TestDiscardHiddenOnFTPWithTLS(t *testing.T) {
-	if goruntime.GOOS != "linux" {
-		t.Skip("Go asks the system here which certificates it trusts")
-	}
 	t.Parallel()
 	source, files := localDisk(t), New(runtime)
 	source.write(".htaccess", "new")

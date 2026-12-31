@@ -99,10 +99,10 @@ func (c *Cloud) Proxy() string { return c.proxy.URL }
 // CAFile returns the file with the certificate that a client has to trust.
 func (c *Cloud) CAFile() string { return c.caFile }
 
-// Env returns the variables that lead another process to the cloud. On macOS and Windows, Go asks the system for its
-// certificates and does not read them.
+// Env returns the variables that lead another process to the cloud. The last one is for macOS and Windows, where filebridge asks the system for
+// its certificates otherwise.
 func (c *Cloud) Env() []string {
-	return []string{"HTTPS_PROXY=" + c.Proxy(), "SSL_CERT_FILE=" + c.caFile, "SSL_CERT_DIR=" + filepath.Dir(c.caFile)}
+	return []string{"HTTPS_PROXY=" + c.Proxy(), "SSL_CERT_FILE=" + c.caFile, "SSL_CERT_DIR=" + filepath.Dir(c.caFile), "GODEBUG=x509sslcertoverrideplatform=1"}
 }
 
 // Change changes how the cloud behaves from now on.

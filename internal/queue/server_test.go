@@ -533,11 +533,13 @@ func copyAndUnmount(t *testing.T, runtime *rcl.Runtime, connection, disk string,
 	rename := func(from, to string) {
 		t.Helper()
 		err := os.Rename(from, to)
-		for end := time.Now().Add(20 * time.Second); err != nil && os.PathSeparator == '\\' && time.Now().Before(end); err = os.Rename(from, to) {
-			time.Sleep(time.Millisecond) // Windows refuses it as long as the server has a file open there
+		// Windows refuses it as long as the server has a file open there. And a busy Mac has said once that the name was taken, right after it had become
+		// free. If something really has it, that stays.
+		for end := time.Now().Add(20 * time.Second); err != nil && (os.PathSeparator == '\\' || errors.Is(err, fs.ErrExist)) && time.Now().Before(end); err = os.Rename(from, to) {
+			time.Sleep(time.Millisecond)
 		}
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%v; there are %q", err, filesIn(t, to))
 		}
 	}
 	rename(disk, away)
