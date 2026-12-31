@@ -209,7 +209,13 @@ func (s *Service) Close(ctx context.Context) error {
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		s.common.ending(ctx) // while programs can still reach their files
+		// Where an unmount ends what programs have open, the front lets them close it first, and their writes must not be refused until then: some programs overlook
+		// the error of a write.
+		front, isLimited := s.cfg.Front.(Limited)
+		isLater := isLimited && front.ClosesFiles()
+		if !isLater {
+			s.common.ending(ctx) // while programs can still reach their files
+		}
 		var together sync.WaitGroup
 		for _, v := range all {
 			together.Go(func() {
@@ -221,6 +227,9 @@ func (s *Service) Close(ctx context.Context) error {
 			})
 		}
 		together.Wait()
+		if isLater {
+			s.common.ending(ctx)
+		}
 		s.common.Close() // what a program still has open gets an error, and nobody waits any more
 		s.working.Wait()
 	}()

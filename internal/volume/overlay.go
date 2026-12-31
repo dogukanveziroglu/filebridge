@@ -508,6 +508,18 @@ func (w *writable) Written(folder Node, name string) (string, bool) {
 	return w.nameIn(w.place(folder.Path), nil, name)
 }
 
+// Here implements Writable.
+func (w *writable) Here(folder Node, name string) (Node, bool) {
+	w.writes.mu.Lock()
+	defer w.writes.mu.Unlock()
+	dir := w.place(folder.Path)
+	own, _ := w.nameIn(dir, nil, name)
+	if e := w.writes.places[w.place(join(folder.Path, own))]; e != nil && e.isShown() {
+		return w.nodeOfEdit(e, ""), true
+	}
+	return Node{}, false
+}
+
 // nameOf is nameIn for something that a program does with a name. A new one is written as the server does it.
 func (w *writable) nameOf(ctx context.Context, folder Node, shown string) (string, error) {
 	c, dir := w.writes, w.place(folder.Path)
@@ -624,6 +636,11 @@ func (w *writable) Now(file Node) Node {
 	}
 	if f, isOurs := c.sent[folderOf(at)][at.Path[strings.LastIndexByte(at.Path, '/')+1:]]; isOurs && f.File == file.File {
 		file.Size, file.MTime, file.Version = f.Base.Size, new(f.Shown), f.text
+		if is, isThere := w.listedAt(at); file.IsWeak && isThere { // a file with a new time can be one whose versions differ
+			if now := w.nodeAt(folderOf(at), "", is); now.File == file.File {
+				file.IsWeak = now.IsWeak
+			}
+		}
 	}
 	// Half a file is nowhere any more. As long as its version is the last that somebody has seen, he must hear how long it is, or he would take
 	// what he has read for all of it, and never ask for the rest and get the error.

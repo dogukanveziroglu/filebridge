@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -339,7 +340,7 @@ func TestWriteServiceWithoutRoom(t *testing.T) {
 	}
 }
 
-// limitedFront is one with which programs can only read, as on a Mac.
+// limitedFront is one with which programs can only read, and an unmount ends what they have open, as on a Mac.
 type limitedFront struct{ *serviceFront }
 
 func (limitedFront) MayWrite() error    { return wire.Errorf(wire.CodeCannotWrite, "only to read here") }
@@ -375,5 +376,51 @@ func TestServiceWithAFrontThatOnlyReads(t *testing.T) {
 	}
 	if now := c.until(t, v.ID, wire.VolumeOff); now.Reason == nil || !strings.Contains(now.Reason.Message, "or macOS has") {
 		t.Errorf("somebody else, or the system, has unmounted it: %+v", now.Reason)
+	}
+}
+
+// closingFront is one with which programs can save, and an unmount ends what they have open.
+type closingFront struct{ limitedFront }
+
+func (closingFront) MayWrite() error { return nil }
+
+// The engine ends while a program saves. Where an unmount leaves a program its files, whoever begins just then hears it at once, and the unmount comes after the
+// others. Where it ends them, the front gives the program time to finish, and until then the core takes what it writes.
+func TestServiceEndsWhileAProgramSaves(t *testing.T) {
+	for _, closesFiles := range []bool{false, true} {
+		t.Run(fmt.Sprint("closes files: ", closesFiles), func(t *testing.T) {
+			c, server := newServiceComputer(t), newCoreServer()
+			steps := newWriteSteps(t, server)
+			steps.db = c.db
+			c.cfg.Files, c.cfg.Writing = server, steps.writing()
+			if closesFiles {
+				c.cfg.Front = closingFront{limitedFront{c.front}}
+			}
+			c.open(t)
+			v, err := c.s.Create(t.Context(), wire.NewVolume{Connection: "c_1", Name: "saves"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.mount(t, v.ID)
+			w := c.front.mounted()["saves"].view.(Writable)
+			tried := make(chan error, 1)
+			c.front.change(func(f *serviceFront) {
+				f.unmount = func() error {
+					f, err := w.Create(context.Background(), w.Root(), "letter", Access{Write: true, IsNew: true}, program(1))
+					if err == nil {
+						_, _, err = f.Write(context.Background(), []byte("text"), 0)
+						f.Close()
+					}
+					tried <- err
+					return nil
+				}
+			})
+			if err := c.s.Close(context.Background()); err != nil {
+				t.Error(err)
+			}
+			if err := <-tried; (err == nil) != closesFiles || err != nil && wire.CodeOf(err) != wire.CodeEngineStopping {
+				t.Errorf("while the folder goes, a program hears %v", err)
+			}
+		})
 	}
 }

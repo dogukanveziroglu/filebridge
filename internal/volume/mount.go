@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"slices"
@@ -366,7 +367,11 @@ func (s *Service) finish(v *volume, l *live) {
 		defer s.mu.Unlock()
 		v.live, v.state, v.space, v.left = nil, wire.VolumeOff, nil, time.Now()
 		if !l.isWanted {
-			v.reason = &wire.ErrorPayload{Code: wire.CodeChanged, Message: s.goneText()}
+			why := ""
+			if e, ok := l.mounted.(Explained); ok {
+				why = e.WhyGone()
+			}
+			v.reason = &wire.ErrorPayload{Code: wire.CodeChanged, Message: cmp.Or(why, s.goneText())}
 		}
 		s.announce(v.id)
 	})

@@ -99,6 +99,18 @@ func TestWriteMakesRoom(t *testing.T) {
 		if room := b.Room(); room != 5 {
 			t.Errorf("there is room for %d", room)
 		}
+		if err := b.MakesRoom(); err != nil || len(b.rows()) != 3 {
+			t.Errorf("with some room: %v, %q", err, b.rows())
+		}
+		b.spool.Set(func(s *testspool.Spool) { s.Most = 30 })
+		if err := b.MakesRoom(); err != nil {
+			t.Error(err)
+		}
+		b.is("changes when nothing had room", b.rows(), []string{"settling third", "settling fourth"})
+		b.spool.Set(func(s *testspool.Spool) { s.Most = 20 })
+		if err := b.MakesRoom(); !errors.Is(err, ErrFull) {
+			t.Errorf("when nothing can go: %v", err)
+		}
 	})
 }
 
@@ -1073,18 +1085,18 @@ func TestWritePairs(t *testing.T) {
 	for i := range mostPairs - 1 {
 		p.sees(other, at(decimal(int64(i))), pair{})
 	}
-	if p.of(reader, at("first")) == nil || p.canHaveLost(reader, at("0")) || p.canHaveLost(other, at("0")) {
+	if p.of(reader, at("first")) == nil || p.canHaveLost(reader, at("0"), nil) || p.canHaveLost(other, at("0"), nil) {
 		t.Error("something is gone too early")
 	}
 	p.sees(other, at("one more"), pair{}) // the pair of the reader was just used, so another one goes
-	if p.of(reader, at("first")) == nil || !p.canHaveLost(other, at("0")) || len(p.known) != mostPairs {
+	if p.of(reader, at("first")) == nil || !p.canHaveLost(other, at("0"), nil) || len(p.known) != mostPairs {
 		t.Errorf("the wrong pair went, and %d are left", len(p.known))
 	}
-	if p.canHaveLost(other, at("never seen")) || p.canHaveLost(reader, at("0")) {
+	if p.canHaveLost(other, at("never seen"), nil) || p.canHaveLost(reader, at("0"), nil) {
 		t.Error("a program can have lost what it has never opened")
 	}
 	p.sees(other, at("0"), pair{})
-	if p.canHaveLost(other, at("0")) || !p.canHaveLost(other, at("1")) {
+	if p.canHaveLost(other, at("0"), nil) || !p.canHaveLost(other, at("1"), nil) {
 		t.Error("whoever opens a file once more knows it again, and another one goes")
 	}
 	p.goes(other, at("1"), at("one"))
@@ -1093,7 +1105,7 @@ func TestWritePairs(t *testing.T) {
 		p.sees(other, at("more/"+decimal(int64(i))), pair{})
 	}
 	p.follows(at("docs"), at("letters"))
-	if p.canHaveLost(other, at("1")) || !p.canHaveLost(other, at("one")) || p.canHaveLost(other, at("docs/1")) || !p.canHaveLost(other, at("letters/1")) {
+	if p.canHaveLost(other, at("1"), nil) || !p.canHaveLost(other, at("one"), nil) || p.canHaveLost(other, at("docs/1"), nil) || !p.canHaveLost(other, at("letters/1"), nil) {
 		t.Error("what was forgotten has not gone along with a rename")
 	}
 	p.sees(reader, at("first"), pair{base: changes.Base{Size: 1}})

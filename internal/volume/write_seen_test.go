@@ -195,12 +195,12 @@ func TestWritePairsOfManyPrograms(t *testing.T) {
 		p.sees(running, at("running", i), pair{})
 		p.of(other, at("other", 0))
 	}
-	if len(p.dropped) != 0 || !p.canHaveLost(running, at("never seen", 0)) || p.canHaveLost(other, at("never seen", 0)) {
+	if len(p.dropped) != 0 || !p.canHaveLost(running, at("never seen", 0), nil) || p.canHaveLost(other, at("never seen", 0), nil) {
 		t.Errorf("%d places are left, and the programs are %v", len(p.dropped), p.lost)
 	}
 	again := newPairs()
 	again.loads(p.all(), nil)
-	if !again.canHaveLost(running, at("never seen", 0)) || again.of(other, at("other", 0)) == nil || again.of(running, at("running", mostPairs+mostDropped-1)) == nil {
+	if !again.canHaveLost(running, at("never seen", 0), nil) || again.of(other, at("other", 0)) == nil || again.of(running, at("running", mostPairs+mostDropped-1)) == nil {
 		t.Error("the next engine knows something else")
 	}
 	if !isRunning(os.Getpid()) || isRunning(1<<30) {
