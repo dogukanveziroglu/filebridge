@@ -887,8 +887,8 @@ somebody has shared with you, it is in the file.
 
 `backup` has to exist on the server: `cp` copies into a folder and never makes that folder
 itself. It follows the copy to its end and prints what was not copied and why. The exit code is 0 if
-everything was copied, 4 if something was only skipped, and 1 if something has failed. Ctrl+C
-pauses the copy. Files that are only half copied at a pause, or when the engine stops, begin
+everything was copied, 4 if something was only skipped, 5 if the time of `--give-up-after` was over
+first, and 1 if something has failed. Ctrl+C pauses the copy. Files that are only half copied at a pause, or when the engine stops, begin
 again from the start.
 
 If you can reach a server only through another SSH server, add that one first: with the type `ssh` if it
@@ -990,18 +990,25 @@ that cron can send, and ends with 1:
 ```
 #!/bin/sh
 # Copies what is new or changed in ~/Documents into the folder "laptop" on the server NAS. The folder has to be there.
-timeout -s INT 4h filebridge cp --update ~/Documents NAS:laptop >~/backup.log 2>&1
+filebridge cp --update --give-up-after 4h ~/Documents NAS:laptop >~/backup.log 2>&1
 code=$?
 case $code in
 0) ;; # everything is there, and was read back and compared
 4) echo "The backup is there, but something was left out:"; grep '^skipped:' ~/backup.log ;;
+5) echo "THE TIME WAS OVER, and something is missing:"; tail -n 20 ~/backup.log
+   id=$(sed -n 's/^Give it up with: .* //p' ~/backup.log) # a paused copy would be in the way of the next one
+   [ -z "$id" ] || filebridge transfers cancel "$id"
+   exit 1 ;;
 *) echo "THE BACKUP HAS FAILED ($code):"; tail -n 20 ~/backup.log; exit 1 ;;
 esac
 ```
 
-- **`timeout` is needed.** If the server does not answer, `cp` waits until it does, also for days: that is right while you
-  are there, and a script would never say that its backup is missing. After four hours, this one ends with 124. The transfer is
-  paused then. `filebridge transfers` shows it, and `filebridge transfers cancel ID` gives it up. The next night begins a new one.
+- **`--give-up-after` is needed.** If the server does not answer, `cp` waits until it does, also for days: that is right while
+  you are there, and a script would never say that its backup is missing. After four hours, this one ends with 5, also if it is
+  still copying. The transfer is paused then. Two copies with `--update` cannot work at the same place, also if one of them is
+  paused, so the script cancels it. What it has copied stays, and the next night copies only what is missing. If the server was
+  gone in the middle of a file, filebridge deletes the unfinished part of it within five minutes after the server is back. A copy
+  that begins before that ends with 1, and says that another transfer still works there.
 - **If the server wants something from you,** such as a new password or an answer about its key, `cp` ends with 1 at once.
 - **4 is no failure.** Symbolic links are left out, for example, and named. Look at the list once, and decide.
 - What the target has and you have deleted here stays there. The old versions of changed files are in the trash of the server, and
