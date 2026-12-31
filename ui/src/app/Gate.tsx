@@ -116,7 +116,7 @@ export function Unreachable() {
           check that it is still open.
         </p>
         <p>If the engine has stopped, start it, and then open the screens again:</p>
-        <pre>{'filebridge engine run\nfilebridge ui'}</pre>
+        <pre>{'filebridge engine start\nfilebridge ui'}</pre>
         <div>
           <Button icon="refresh" busy={trying} onClick={() => void tryNow()}>
             Try now

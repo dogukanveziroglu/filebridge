@@ -96,7 +96,7 @@ func TestCriterion3OneEngine(t *testing.T) {
 	if _, err := e.dirs.ReadRuntime(); !errors.Is(err, home.ErrNoEngine) {
 		t.Errorf("reading the runtime file: %v", err)
 	}
-	if _, errOut, code := e.run("", "status"); code != 1 || !strings.Contains(errOut, "engine run") {
+	if _, errOut, code := e.run("", "status"); code != 1 || !strings.Contains(errOut, "engine start") {
 		t.Errorf("status without an engine: code %d, %s", code, errOut)
 	}
 }

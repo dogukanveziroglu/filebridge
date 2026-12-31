@@ -1,6 +1,8 @@
 import { EngineError, isAbort } from './errors'
 import type {
   Address,
+  AtSignIn,
+  AtSignInChange,
   Change,
   Check,
   ClearedTransfers,
@@ -99,6 +101,15 @@ export class EngineClient {
 
   engine(signal?: AbortSignal): Promise<Engine> {
     return this.json('GET', '/v1/engine', { signal })
+  }
+
+  atSignIn(signal?: AbortSignal): Promise<AtSignIn> {
+    return this.json('GET', '/v1/at-sign-in', { signal })
+  }
+
+  /** It neither starts nor ends an engine now. */
+  setAtSignIn(body: AtSignInChange): Promise<AtSignIn> {
+    return this.json('PUT', '/v1/at-sign-in', { body })
   }
 
   providers(signal?: AbortSignal): Promise<ProviderSummary[]> {

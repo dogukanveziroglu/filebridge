@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/autostart"
 	"github.com/dogukanveziroglu/filebridge/internal/client"
 	"github.com/dogukanveziroglu/filebridge/internal/engine"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
@@ -210,8 +211,11 @@ func (a *app) report(ctx context.Context, err error) int {
 		// engine in the standard folders.
 		if dirs, err := a.dirs(); err == nil {
 			say(a.errOut, "This is about the folder %s. For an engine with another one, use --home or FILEBRIDGE_HOME.\n", cmp.Or(dirs.Root, dirs.Config))
+			if why := autostart.ReadAttempts(dirs.State).Problem; why != "" {
+				say(a.errOut, "The last start in the background has failed: %s\n", why)
+			}
 		}
-		say(a.errOut, "Start it with: %s\n", a.command("engine", "run"))
+		say(a.errOut, "Start it with: %s\n", a.command("engine", "start"))
 		return exitError
 	}
 	e, ok := errors.AsType[*wire.Error](err)

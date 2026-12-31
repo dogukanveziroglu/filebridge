@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/autostart"
 	"github.com/dogukanveziroglu/filebridge/internal/engine"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
@@ -20,45 +21,63 @@ import (
 const stopWait = 70 * time.Second
 
 func (a *app) engineCommand() *cobra.Command {
-	return a.group(&cobra.Command{Use: "engine", Short: "Run or stop the engine"},
-		a.engineRunCommand(), a.engineStopCommand())
+	return a.group(&cobra.Command{Use: "engine", Short: "Start or stop the engine, now or whenever you sign in"},
+		a.engineStartCommand(), a.engineRunCommand(), a.engineStopCommand(), a.engineAtSignInCommand())
 }
 
 func (a *app) engineRunCommand() *cobra.Command {
-	var debug bool
+	var debug, unattended bool
 	c := &cobra.Command{
 		Use:   "run",
 		Short: "Run the engine in this terminal until it is stopped",
 		Args:  usage(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			dirs, err := a.dirs()
+			self, dirs, err := a.thisEngine()
 			if err != nil {
 				return err
 			}
 			if err := dirs.UseTemp(); err != nil {
 				return err
 			}
-			neverPause(func() {
-				say(a.errOut, "The engine goes on, because programs that use a folder of it could not even be ended while it is stopped. Stop it with Ctrl+C or: %s\n",
-					a.command("engine", "stop"))
-			})
-			return engine.Run(cmd.Context(), engine.Options{
+			options := engine.Options{
 				Dirs:        dirs,
 				KeyFiles:    vault.File{},
 				Vault:       vault.System(dirs.Config),
 				InitCommand: a.command("init", "--key-file", "PATH"),
+				Self:        self,
 				Debug:       debug,
-				Ready: func(info wire.Engine) {
-					say(a.errOut, "The engine is running (process %d). Stop it with Ctrl+C or: %s\n",
-						info.PID, a.command("engine", "stop"))
-					for _, w := range info.Warnings {
-						say(a.errOut, "NOTICE: %s\n", w)
-					}
-				},
+			}
+			ctx, stop := context.WithCancel(cmd.Context())
+			ended := make(chan struct{})
+			defer close(ended)
+			defer stop()
+			if err := endWithSession(stop, ended); err != nil {
+				say(a.errOut, "Windows will end the engine at once when you sign out: %s\n", err)
+			}
+			if unattended {
+				options.Vault = vault.Patient(options.Vault, vaultWait)
+				return a.runUnattended(ctx, self, dirs, func(ready func()) error {
+					options.Ready = func(wire.Engine) { ready() }
+					return engine.Run(ctx, options)
+				})
+			}
+			neverPause(func() {
+				say(a.errOut, "The engine goes on, because programs that use a folder of it could not even be ended while it is stopped. Stop it with Ctrl+C or: %s\n",
+					a.command("engine", "stop"))
 			})
+			options.Ready = func(info wire.Engine) {
+				_ = autostart.ReadAttempts(dirs.State).Forget() // what they say is over
+				say(a.errOut, "The engine is running (process %d). Stop it with Ctrl+C or: %s\n",
+					info.PID, a.command("engine", "stop"))
+				for _, w := range info.Warnings {
+					say(a.errOut, "NOTICE: %s\n", w)
+				}
+			}
+			return engine.Run(ctx, options)
 		},
 	}
 	c.Flags().BoolVar(&debug, "debug", false, "log every request and what rclone does")
+	unattendedOption(c, &unattended)
 	return c
 }
 

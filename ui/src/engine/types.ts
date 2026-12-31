@@ -12,6 +12,24 @@ export interface Engine {
   volumes: VolumeSupport
 }
 
+/** Whether the system starts this engine when the user signs in. */
+export interface AtSignIn {
+  on: boolean
+  /** Where that is written: a file, or a value in the registry of Windows. It is empty if there is nothing. */
+  file: string
+  /** What the system starts, if it is another program than this engine. */
+  program?: string
+  /** Why no engine will start although it is on, or why it cannot be switched. */
+  problem?: string
+  /** It is on, and to switch it on once more ends the problem. */
+  can_repair?: boolean
+  notes: string[]
+}
+
+export interface AtSignInChange {
+  on: boolean | null
+}
+
 export interface ProviderSummary {
   type: string
   title: string

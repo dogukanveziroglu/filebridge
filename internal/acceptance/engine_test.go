@@ -126,6 +126,7 @@ type engine struct {
 	env     []string
 	keyFile string          // holds the key of the store
 	wrap    func(*exec.Cmd) // changes how the engine is started
+	options []string        // of "engine run"
 	process *exec.Cmd
 	done    chan struct{} // closed when the process has ended
 	log     string        // the path of the log
@@ -188,7 +189,7 @@ func (e *engine) launch() {
 		e.t.Fatal(err)
 	}
 	defer log.Close()
-	process, done := e.command("engine", "run", "--debug"), make(chan struct{})
+	process, done := e.command(append([]string{"engine", "run", "--debug"}, e.options...)...), make(chan struct{})
 	if e.wrap != nil {
 		e.wrap(process)
 		testssh.EndWithTests(process)

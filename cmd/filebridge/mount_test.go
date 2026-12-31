@@ -526,7 +526,7 @@ func TestUnmountWhenTheEngineEnds(t *testing.T) {
 	if r.code != exitError {
 		t.Errorf("got %+v", r)
 	}
-	contains(t, "the advice", r.errOut, "no engine is running", "This is about the folder "+f.home+". ", "Start it with: filebridge --home "+f.home+" engine run\n")
+	contains(t, "the advice", r.errOut, "no engine is running", "This is about the folder "+f.home+". ", "Start it with: filebridge --home "+f.home+" engine start\n")
 }
 
 func TestRemoveFromTheListOfMounts(t *testing.T) {
