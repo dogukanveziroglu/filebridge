@@ -182,6 +182,8 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T32: ui/src/screens/files/browse.test.tsx: `a server that says nothing can be left again`
 - T33: cmd/filebridge: `TestTransfersAfterARestart`; internal/acceptance: `TestKilledDuringACopy`, `TestCopyInBrowser`
 - T34: internal/acceptance: `TestCopyInBrowser`, `TestCancelledCopy`; cmd/filebridge: `TestTransfersAfterARestart`, `TestInterruptedCopyToAFrozenServer`
+- T35: internal/acceptance: `TestGoesOnAtRealServers`, `TestGoesOnAtRealStores`, `TestGoesOnInAnEncryptedFolder`; internal/rcl/transfer: `TestGoesOnAfterABrokenLine`, `TestHalfIsEncryptedOnce`, `TestGoesOnWithParts`, `TestHalvesModel`; internal/queue: `TestHalfStays`, `TestModelWithHalves`
+- T36: internal/acceptance: `TestGoesOnAtRealServers`, `TestGoesOnInAnEncryptedFolder`; internal/rcl/transfer: `TestGoesOnAfterABrokenLine`, `TestHalvesModel`; internal/queue: `TestHalfStays`, `TestModelWithHalves`
 - T37: internal/acceptance: `TestUploadInBrowser`; ui/src/screens/files/upload.test.tsx: `names that are in use are asked for before anything is handed over`
 - T38: internal/acceptance: `TestReplaceAFolder`, `TestUpdateCopiesWhatWasChanged`, `TestKilledWhileFilesAreReplaced`, `TestReplaceInBrowser`; cmd/filebridge: `TestCopyFromStartToEnd`
 - T39: cmd/filebridge: `TestCopyFromStartToEnd`; internal/acceptance: `TestNameThatAppearsDuringTheCopy`, `TestCutConnectionDuringACopy`

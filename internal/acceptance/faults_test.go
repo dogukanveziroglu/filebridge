@@ -172,6 +172,7 @@ type cable struct {
 	cut    bool
 	conns  map[net.Conn]bool
 	seen   func(way net.Conn, sent []byte) // is asked by one connection after the other about everything that goes to the server
+	came   func(n int)                     // hears how much comes back
 	frozen chan struct{}                   // nothing gets to the server until it is closed; nil if everything does
 }
 
@@ -240,7 +241,19 @@ func (c *cable) join(in net.Conn, to string) {
 		io.Copy(io.MultiWriter(toServer{c, in}, out), in)
 		out.Close()
 	}()
-	io.Copy(in, out)
+	io.Copy(io.MultiWriter(in, fromReal{c}), out)
+}
+
+// fromReal gets what comes back.
+type fromReal struct{ c *cable }
+
+func (s fromReal) Write(got []byte) (int, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	if s.c.came != nil {
+		s.c.came(len(got))
+	}
+	return len(got), nil
 }
 
 func (c *cable) setCut(cut bool) {
