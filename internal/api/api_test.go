@@ -83,6 +83,9 @@ func (f *fake) Copy(_ context.Context, id string, n wire.NewCopy) (wire.Connecti
 	f.copied = n
 	return wire.ConnectionCopy{Connection: wire.Connection{ID: "copy of " + id, Label: n.Label}, Notes: []wire.ImportNote{}}, f.err
 }
+func (f *fake) Export(n wire.NewExport) (wire.Export, error) {
+	return wire.Export{File: fmt.Sprint(n.Connections, n.Users, n.Notes), Names: []string{}, Added: []string{}, LeftOut: []wire.ExportNote{}, StillNamed: []string{}}, f.err
+}
 func (f *fake) Address(typed wire.TypedAddress) (wire.Address, error) {
 	return wire.Address{Label: fmt.Sprint(typed.Address, typed.Highest)}, f.err
 }

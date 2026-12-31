@@ -143,3 +143,12 @@ func TellsApart(name string) bool {
 	return slices.Contains([]string{"user", "username", "email", "apple_id", "account", "account_id", "cloud_name", "project_number",
 		"impersonate", "team_drive", "drive_id", "root_folder_id", "root_folder_slug"}, name)
 }
+
+// NamesUser reports whether an option is the name of a person or an account, with which somebody signs in.
+func NamesUser(name string) bool {
+	return slices.Contains([]string{"user", "username", "email", "apple_id", "account", "account_id", "impersonate", "impersonate_admin", "user_id",
+		"owned_by", "application_credential_name", "application_credential_id"}, name)
+}
+
+// CanHaveSecret reports whether an option that is no secret can still have one in it: the variables for the commands at a server are any text.
+func CanHaveSecret(name string) bool { return name == "set_env" }

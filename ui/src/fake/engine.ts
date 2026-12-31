@@ -32,6 +32,7 @@ import type {
   NewCopy,
   NewDraft,
   NewDrop,
+  NewExport,
   NewFile,
   NewFolder,
   NewImport,
@@ -59,6 +60,7 @@ import { cleanLabel, tidy } from './details'
 import { FakeDrafts } from './drafts'
 import { FakeDrops } from './drops'
 import { Failure, payload } from './fail'
+import { exportOf } from './exports'
 import { FakeImports } from './imports'
 import { forms, providers } from './providers'
 import { FakeLenses } from './lenses'
@@ -301,6 +303,8 @@ export class FakeEngine {
         return { status: 200, body: this.change(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
       case 'POST /connections/*/copies':
         return { status: 201, body: this.copy(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
+      case 'POST /exports':
+        return { status: 200, body: exportOf(fields(body, 'connections', 'users', 'notes') as unknown as NewExport, this.connections) }
       case 'POST /addresses':
         return { status: 200, body: readAddress(String(fields(body, 'address').address), this.connections) }
       case 'DELETE /connections/*':

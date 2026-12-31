@@ -21,6 +21,7 @@ import type {
   EntryKind,
   EraseTrash,
   ErrorBody,
+  Export,
   FileVersions,
   ForgetTrash,
   ForgottenTrash,
@@ -39,6 +40,7 @@ import type {
   NewCopy,
   NewDraft,
   NewDrop,
+  NewExport,
   NewFile,
   NewFolder,
   NewImport,
@@ -146,6 +148,11 @@ export class EngineClient {
   /** Makes a second one with the same sign-in. A repeated request makes a third one. */
   copyConnection(id: string, body: NewCopy): Promise<ConnectionCopy> {
     return this.json('POST', path`/v1/connections/${id}/copies`, { body })
+  }
+
+  /** A file with connections, without passwords. The page saves it. */
+  exportConnections(body: NewExport): Promise<Export> {
+    return this.json('POST', '/v1/exports', { body })
   }
 
   /** What somebody means with an address. No server is asked. */

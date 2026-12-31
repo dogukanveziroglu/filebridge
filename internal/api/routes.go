@@ -25,6 +25,7 @@ func (s *server) routes() []route {
 		{pattern: "PATCH /v1/connections/{id}", status: ok, handle: s.update, body: true},
 		{pattern: "POST /v1/connections/{id}/copies", status: http.StatusCreated, handle: s.copyConnection, body: true},
 		{pattern: "POST /v1/addresses", status: ok, handle: s.address, body: true},
+		{pattern: "POST /v1/exports", status: ok, handle: s.export, body: true},
 		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete, query: []string{"force"}},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "POST /v1/connections/{id}/recovery", status: ok, handle: s.recovery},
@@ -151,6 +152,14 @@ func (s *server) address(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return s.Backend.Address(typed)
+}
+
+func (s *server) export(r *http.Request) (any, error) {
+	var n wire.NewExport
+	if err := decode(r, &n); err != nil {
+		return nil, err
+	}
+	return s.Backend.Export(n)
 }
 
 func (s *server) delete(r *http.Request) (any, error) {
