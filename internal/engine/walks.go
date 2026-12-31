@@ -168,6 +168,9 @@ func (w walks) Start(ctx context.Context, n wire.NewWalk) (wire.Walk, error) {
 		// A disk that does not answer now is asked again before each list.
 		for i, at := range n.At {
 			if one, ok := found[at.Path]; ok && at.Connection == connection {
+				if one.at, err = w.core.exact(ctx, one); err != nil {
+					return wire.Walk{}, wire.AboutField(err, "at")
+				}
 				n.At[i], asked[one.at] = one.at, at
 			}
 		}

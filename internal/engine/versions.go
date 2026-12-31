@@ -94,7 +94,8 @@ func (s services) withVersions(ctx context.Context, at wire.Location) (p lens.Pl
 		var found map[string]turned
 		found, err = s.core.findSoon(ctx, at.Connection, at.Path)
 		if one, ok := found[at.Path]; ok {
-			at = one.at
+			at, err = s.core.exact(ctx, one)
+			err = wire.AboutField(err, "path")
 		}
 	}
 	if err == nil && at.Path == "" {
