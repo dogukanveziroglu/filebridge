@@ -30,11 +30,14 @@ type Client struct {
 	By *nfs3.Caller
 	// ListSize is how many bytes a list may have, 32 KiB as with macOS if it is 0. NamesSize is the same for names alone, with READDIRPLUS.
 	ListSize, NamesSize uint32
+	// Again makes the next connection when one has ended. Then everything that has no answer is sent once more over that, with the same number, as the client
+	// of a system does it. If it is nil, or says an error, the calls end with one.
+	Again func() (net.Conn, error)
 
-	conn   net.Conn
 	writes sync.Mutex
 
 	mu      sync.Mutex
+	conn    net.Conn
 	xid     uint32
 	waiting map[uint32]chan []byte
 	last    []byte
@@ -63,17 +66,48 @@ func Dial(t testing.TB, addr string) *Client {
 // New is a client over a connection, which belongs to it afterwards.
 func New(conn net.Conn) *Client {
 	c := &Client{conn: conn, xid: rand.Uint32(), waiting: map[uint32]chan []byte{}, gone: make(chan struct{})}
-	go c.read()
+	go c.read(conn, c.gone)
 	return c
 }
 
-func (c *Client) Close() { _ = c.conn.Close() }
+// Close ends the connection.
+func (c *Client) Close() { _ = c.now().Close() }
+
+func (c *Client) now() net.Conn {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn
+}
 
 // Gone is closed when the connection has ended, whoever has done that.
-func (c *Client) Gone() <-chan struct{} { return c.gone }
+func (c *Client) Gone() <-chan struct{} {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gone
+}
 
-func (c *Client) read() {
-	r := bufio.NewReader(c.conn)
+// connects goes on over the next connection when this one has ended, and says whether there is one.
+func (c *Client) connects(ended <-chan struct{}) bool {
+	if c.Again == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gone != ended { // another call was faster
+		return true
+	}
+	conn, err := c.Again()
+	if err != nil {
+		c.why = err
+		return false
+	}
+	c.conn, c.gone = conn, make(chan struct{})
+	go c.read(conn, c.gone)
+	return true
+}
+
+func (c *Client) read(conn net.Conn, gone chan struct{}) {
+	r := bufio.NewReader(conn)
 	for {
 		record, err := readRecord(r)
 		if err == nil && len(record) < 4 {
@@ -83,8 +117,8 @@ func (c *Client) read() {
 			c.mu.Lock()
 			c.why = err
 			c.mu.Unlock()
-			close(c.gone)
-			_ = c.conn.Close()
+			close(gone)
+			_ = conn.Close()
 			return
 		}
 		xid := binary.BigEndian.Uint32(record)
@@ -126,26 +160,32 @@ func (c *Client) Last() []byte {
 func (c *Client) Send(ctx context.Context, record []byte) ([]byte, error) {
 	answer := make(chan []byte, 1)
 	xid := binary.BigEndian.Uint32(record)
-	c.mu.Lock()
-	c.waiting[xid], c.last = answer, record
-	c.mu.Unlock()
-	if err := c.WriteRaw(append(binary.BigEndian.AppendUint32(nil, 1<<31|uint32(len(record))), record...)); err != nil {
-		return nil, err
-	}
-	select {
-	case record := <-answer:
-		return record, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.gone:
-		select { // it has come before the end
+	for {
+		gone := c.Gone()
+		c.mu.Lock()
+		c.waiting[xid], c.last = answer, record
+		c.mu.Unlock()
+		if err := c.WriteRaw(append(binary.BigEndian.AppendUint32(nil, 1<<31|uint32(len(record))), record...)); err != nil && c.Again == nil {
+			return nil, err
+		}
+		select {
 		case record := <-answer:
 			return record, nil
-		default:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-gone:
+			select { // it has come before the end
+			case record := <-answer:
+				return record, nil
+			default:
+			}
+			if c.connects(gone) {
+				continue
+			}
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return nil, fmt.Errorf("the connection has ended: %w", c.why)
 		}
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		return nil, fmt.Errorf("the connection has ended: %w", c.why)
 	}
 }
 
@@ -153,7 +193,7 @@ func (c *Client) Send(ctx context.Context, record []byte) ([]byte, error) {
 func (c *Client) WriteRaw(b []byte) error {
 	c.writes.Lock()
 	defer c.writes.Unlock()
-	_, err := c.conn.Write(b)
+	_, err := c.now().Write(b)
 	return err
 }
 

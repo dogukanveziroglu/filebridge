@@ -35,11 +35,12 @@ const (
 
 var errGone = errors.New("the client has not come back for it")
 
-// span is a part of a file.
+// span is a part of a version of a file.
 type span struct {
-	handle nfs3.Handle
-	off    int64
-	size   int
+	handle  nfs3.Handle
+	version string
+	off     int64
+	size    int
 }
 
 func (s span) end() int64 { return s.off + int64(s.size) }
@@ -98,6 +99,23 @@ func (h *handler) Read(ctx context.Context, handle nfs3.Handle, offset uint64, c
 	if err != nil {
 		return nfs3.Read{}, err
 	}
+	for h.writes != nil {
+		if r, isHere, err := h.readsHere(ctx, t, int64(offset), int(min(count, mostPiece))); isHere {
+			return r, forHandle(err)
+		}
+		// A program can have saved the file while this was on its way. The client would keep the old content for the new time.
+		version := h.nodeOf(t).Version
+		r, err := h.reads(ctx, t, handle, offset, count)
+		h.refreshes(t)
+		if ctx.Err() != nil || h.nodeOf(t).Version == version {
+			return r, err
+		}
+	}
+	return h.reads(ctx, t, handle, offset, count)
+}
+
+// reads is Read for a file whose content comes through a reader.
+func (h *handler) reads(ctx context.Context, t *thing, handle nfs3.Handle, offset uint64, count uint32) (_ nfs3.Read, err error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if t.node.Kind != wire.File {
@@ -107,13 +125,16 @@ func (h *handler) Read(ctx context.Context, handle nfs3.Handle, offset uint64, c
 		return nfs3.Read{}, nfs3.ErrIO
 	}
 	size := uint64(max(t.node.Size, 0))
+	if offset >= size && h.writes != nil { // another program has made it shorter
+		return nfs3.Read{IsEnd: true, Attr: h.attr(t)}, nil
+	}
 	if offset >= size {
 		return nfs3.Read{}, nfs3.ErrStale // the client never asks for what is behind the size that it knows, so it knows another one
 	}
 	if count == 0 {
 		return nfs3.Read{Attr: h.attr(t)}, nil
 	}
-	want := span{handle, int64(offset), int(min(uint64(count), mostPiece, size-offset))}
+	want := span{handle, t.node.Version, int64(offset), int(min(uint64(count), mostPiece, size-offset))}
 	p := h.files.pieces[want]
 	if p == nil {
 		p = &piece{span: want, since: time.Now(), done: make(chan struct{})}
@@ -143,6 +164,32 @@ func (h *handler) Read(ctx context.Context, handle nfs3.Handle, offset uint64, c
 	}
 	t.read = time.Now()
 	return nfs3.Read{Data: data, IsEnd: uint64(p.end()) >= size, Attr: h.attr(t)}, nil
+}
+
+// readsHere reads a file that programs are writing, or that has lost its name. isHere is false if it has no open file for that.
+func (h *handler) readsHere(ctx context.Context, t *thing, off int64, size int) (r nfs3.Read, isHere bool, err error) {
+	h.mu.Lock()
+	file := t.source()
+	h.mu.Unlock()
+	if file == nil {
+		h.refreshes(t)
+		return r, false, nil
+	}
+	data := make([]byte, size)
+	n, err := file.ReadAt(ctx, data, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		if ctx.Err() != nil {
+			err = nfs3.ErrJukebox
+		}
+		return r, true, err
+	}
+	r = nfs3.Read{Data: data[:n], Attr: h.attrOf(t)}
+	// Somebody can have cut it or written more in this moment. It is the end only if it is that of the size that the client hears.
+	r.IsEnd = uint64(off)+uint64(n) >= r.Attr.Size
+	if n == 0 && !r.IsEnd {
+		return nfs3.Read{}, true, nfs3.ErrJukebox
+	}
+	return r, true, nil
 }
 
 // forgets is for a piece that somebody has got, or that nobody wants. The caller holds the lock.
@@ -179,10 +226,15 @@ func (h *handler) isOpen(t *thing) (is, isRead bool) {
 func (h *handler) opens(t *thing) *file {
 	h.leavesWeak(t)
 	if f := h.files.by[t.handle]; f != nil {
-		if f.node.File == t.node.File {
+		isSame := f.node.File == t.node.File
+		if isSame && (h.writes == nil || f.node.Version == t.node.Version) {
 			return f
 		}
-		f.close(nfs3.ErrStale)
+		if isSame { // a program has saved it since, or was killed while it did
+			f.close(errGone)
+		} else {
+			f.close(nfs3.ErrStale)
+		}
 	}
 	for len(h.files.by) >= mostFiles {
 		var oldest *file
@@ -200,7 +252,16 @@ func (h *handler) opens(t *thing) *file {
 	f.idle = time.AfterFunc(idleFor, f.rests)
 	h.files.by[t.handle] = f
 	go func() {
-		r, err := h.view.Open(h.ctx, f.node)
+		var r volume.Reader
+		var err error
+		if h.writes != nil {
+			r, err = h.writes.OpenFor(h.ctx, f.node, volume.Access{}, h.mac)
+		} else {
+			r, err = h.view.Open(h.ctx, f.node)
+			if err == nil && h.notes != nil {
+				h.notes.Opened(h.ctx, f.node, r, h.mac)
+			}
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		switch {

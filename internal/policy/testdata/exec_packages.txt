@@ -27,7 +27,7 @@ github.com/googleapis/enterprise-certificate-proxy/client   called by the two pa
 github.com/dogukanveziroglu/filebridge/cmd/filebridge   the command "ui" opens a file of its own in the browser, with xdg-open, open or rundll32; the engine never does
 github.com/dogukanveziroglu/filebridge/internal/autostart   this program itself, to run an engine in the background, and launchctl of macOS by its full path; the folder of --home is one of the arguments. systemd, launchd and Windows start the same line at the sign-in
 github.com/dogukanveziroglu/filebridge/internal/volume/fusefront   fusermount3 of the system, which mounts and unmounts the folders of volumes; the name of a volume is one of its arguments
-github.com/dogukanveziroglu/filebridge/internal/volume/nfsfront    mount_nfs of macOS, by its full path; the place of a volume is one of its arguments, and always begins with a slash
+github.com/dogukanveziroglu/filebridge/internal/volume/nfsfront    mount_nfs of macOS, by its full path; the place of a volume is one of its arguments, and always begins with a slash. And this program itself, with the two words "engine guard"
 github.com/mitchellh/go-homedir                    getent, dscl or sh, only if HOME is not set
 github.com/skratchdot/open-golang/open             opens the browser for an OAuth sign-in, which the engine does not start yet
 github.com/pkg/browser                             opens the browser for a Microsoft sign-in that rclone does not use

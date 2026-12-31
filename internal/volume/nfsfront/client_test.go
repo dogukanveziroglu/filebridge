@@ -29,7 +29,9 @@ type client struct {
 	// count, however old they are, and also with the option mutejukebox (nfs_use_cache).
 	slow int
 
-	perName time.Duration // how long a program needs for a name in a list
+	perName  time.Duration  // how long a program needs for a name in a list
+	programs *theirPrograms // or nil
+	number   int            // of the names that it has made up
 
 	late    int     // so many calls had no answer in time, and after some of these the whole mount is dead
 	odd     int     // so many answers were ones that make this client show less than there is
@@ -68,6 +70,8 @@ type vnode struct {
 	list   []nfs3.Entry // from the start on, as far as somebody has read it
 	listed time.Time    // when it has begun
 	isAll  bool
+
+	writes // see client_write_test.go
 }
 
 type block struct {
@@ -188,7 +192,8 @@ func (c *client) getAttr(v *vnode) error {
 		if err != nil {
 			return err
 		}
-		v.takes(a)
+		v.takesNow(a)
+		v.resize()
 	}
 	if !v.attr.MTime.Equal(v.mtime) {
 		v.mtime = v.attr.MTime
@@ -196,6 +201,9 @@ func (c *client) getAttr(v *vnode) error {
 			clear(v.names)
 			v.list, v.isAll = nil, false
 		} else {
+			if v.isModified {
+				_ = c.flush(v)
+			}
 			v.empty()
 		}
 	}
@@ -235,7 +243,7 @@ func (c *client) node(dir *vnode, name string, fh nfs3.Handle, a *nfs3.Attr) *vn
 		c.all[fh] = v
 	}
 	v.parent, v.name = dir, name
-	v.takes(a)
+	v.takesNow(a)
 	return v
 }
 

@@ -56,6 +56,9 @@ func textOf(n int64) string { return ours + decimal(n) }
 // ours is in front of the versions that programs have written on this computer. Those of a server begin with a size or a word.
 const ours = "here "
 
+// half is behind the version of a file whose program was killed.
+const half = "-"
+
 // notes writes down what is at a place at the server. The caller holds the lock.
 func (w *writes) notes(at wire.Location, is own) {
 	folder, name := folderAndName(at)

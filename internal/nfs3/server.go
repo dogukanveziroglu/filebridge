@@ -23,6 +23,7 @@ type limits struct {
 	unread      time.Duration
 	answers     int
 	remembered  time.Duration
+	isForOne    bool // nobody is a stranger
 }
 
 var usual = limits{
@@ -60,6 +61,14 @@ type Server struct {
 // Every program of this computer can come, and be any user that it likes. What it needs is a handle, so nobody else may be able to guess one,
 // nor a path for which the handler gives one. The server tells nobody which paths there are.
 func Serve(l net.Listener, h Handler, logger *slog.Logger) *Server { return serve(l, h, logger, usual) }
+
+// ServeOne is Serve for a handler that knows no handle, such as one that stands in for a server that has gone. So whoever comes counts as the client, and it is for
+// the listener that nobody else can.
+func ServeOne(l net.Listener, h Handler, logger *slog.Logger) *Server {
+	limits := usual
+	limits.isForOne = true
+	return serve(l, h, logger, limits)
+}
 
 func serve(l net.Listener, h Handler, logger *slog.Logger, limits limits) *Server {
 	s := &Server{
@@ -112,6 +121,7 @@ func (s *Server) accept() {
 		pause = 0
 		c := &conn{Conn: raw, s: s, slots: make(chan struct{}, s.strange)}
 		c.ctx, c.end = context.WithCancel(s.ctx)
+		c.isKnown.Store(s.isForOne)
 		if !s.add(c) {
 			_ = raw.Close()
 			c.end()

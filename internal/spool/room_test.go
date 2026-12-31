@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"syscall"
 	"testing"
@@ -102,7 +103,8 @@ func TestDiskWithoutALimit(t *testing.T) {
 		}
 		s.wantRoom(t, "after the file has gone", 300)
 	})
-	if room, err := free(t.TempDir()); err != nil || room <= 0 || room > mostFree {
+	isKnown := runtime.GOOS == "linux" || runtime.GOOS == "darwin"
+	if room, err := free(t.TempDir()); err != nil || room <= 0 || room > mostFree || isKnown && room == mostFree {
 		t.Errorf("this disk has %d, %v", room, err)
 	}
 }

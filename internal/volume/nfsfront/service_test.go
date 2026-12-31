@@ -2,12 +2,15 @@ package nfsfront
 
 import (
 	"errors"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/nfs3"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/teststate"
@@ -24,6 +27,11 @@ func TestServiceOverTheFront(t *testing.T) {
 	to := overSFTP(t, testssh.Config{Dir: root})
 	b := newMacBench(t)
 	b.Parts = usual
+	var last *socket
+	b.Serve = func(l net.Listener, h nfs3.Handler, log *slog.Logger) Server {
+		last = l.(*socket)
+		return usual.Serve(l, h, log)
+	}
 	var c *mountedClient
 	b.mountsLikeMacOS(func(now *mountedClient) { c = now })
 	ctx, home := t.Context(), filepath.Join(b.home, "filebridge")
@@ -117,6 +125,8 @@ func TestServiceOverTheFront(t *testing.T) {
 	crash()
 	old := c
 	b.mac.pids[os.Getpid()] = false // as if this process were another one that has gone
+	last.Listener.(*net.UnixListener).SetUnlinkOnClose(false)
+	_ = last.Listener.Close() // the system does that for it
 	s, _ = start()
 	b.mac.pids[os.Getpid()] = true
 	is(s, v.ID, wire.VolumeOn)

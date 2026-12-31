@@ -32,6 +32,18 @@ func statusOf(err error) error {
 		return tooManyLinks
 	case errors.Is(err, volume.ErrTooLarge):
 		return nfs3.ErrFBig
+	case errors.Is(err, volume.ErrMissing):
+		return nfs3.ErrIO
+	case errors.Is(err, volume.ErrFull):
+		return nfs3.ErrNoSpc
+	case errors.Is(err, volume.ErrName), errors.Is(err, volume.ErrLink):
+		return nfs3.ErrPerm
+	case errors.Is(err, volume.ErrNotEmpty):
+		return nfs3.ErrNotEmpty
+	case errors.Is(err, volume.ErrElsewhere):
+		return nfs3.ErrXDev
+	case errors.Is(err, errors.ErrUnsupported):
+		return notSupported
 	case errors.Is(err, context.Canceled): // only after Close
 		return notConnected
 	case errors.Is(err, syscall.ENAMETOOLONG): // as in fusefront: in an encrypted folder nothing can have this name
@@ -49,6 +61,12 @@ func statusOf(err error) error {
 		return hostDown
 	case wire.CodeChanged:
 		return nfs3.ErrStale
+	case wire.CodeInUse:
+		return busy
+	case wire.CodeExists:
+		return nfs3.ErrExist
+	case wire.CodeCannotWrite:
+		return nfs3.ErrROFS
 	case wire.CodeEngineStopping:
 		return notConnected
 	}

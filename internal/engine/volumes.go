@@ -18,7 +18,6 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/spool"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
-	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -49,7 +48,7 @@ func (c *realCore) openVolumes(logger *slog.Logger, mounts string, unsent spool.
 		MayUse:  c.files.own.mayShow,
 		Shows:   c.shows,
 		Locked:  c.locked,
-		Writing: &volume.Writing{Spool: unsent, Steps: steps{c.queue.Steps(), c}, MayWrite: c.files.MayWrite, KnowsModes: c.files.KnowsModes, IsKept: fusefront.IsKept},
+		Writing: &volume.Writing{Spool: unsent, Steps: steps{c.queue.Steps(), c}, MayWrite: c.files.MayWrite, KnowsModes: c.files.KnowsModes, IsKept: isKept},
 	})
 }
 

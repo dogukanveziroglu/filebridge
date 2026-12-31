@@ -30,6 +30,7 @@ type macMount struct {
 	below *volume.Own
 
 	leave       sync.Once
+	isTaken     bool // the guard has taken it away. This is known when gone is closed
 	gone, ended chan struct{}
 }
 
@@ -107,7 +108,16 @@ func (m *macMount) Places() []string {
 
 // Unmount implements volume.Mounted.
 func (m *macMount) Unmount(force bool) (err error) {
-	for range 3 { // somebody can give a folder above it another name in between
+	w, isWriting := m.handler.(writing)
+	isWriting = isWriting && (!force || w.halts())
+	if isWriting && force {
+		defer func() {
+			if err != nil { // otherwise nobody hears any more what they would do
+				w.goesOn()
+			}
+		}()
+	}
+	for i := range 3 { // somebody can give a folder above it another name in between
 		l, all, unknown := m.settled()
 		if unknown != nil {
 			return unknown
@@ -120,9 +130,19 @@ func (m *macMount) Unmount(force bool) (err error) {
 		if on := coveredAt(all, indexOf(all, m.from), at); on != "" {
 			return errCovered(on)
 		}
-		if err = m.front.unmount(at, force); err == nil {
+		isGone := isWriting && force && i == 0 && m.finishes(w, at)
+		if !isGone {
+			if isWriting && !force {
+				w.closes(true)
+			}
+			err = m.front.unmount(at, force)
+		}
+		if err == nil {
 			m.leaves()
 			return nil
+		}
+		if isWriting {
+			w.closes(false)
 		}
 		if wire.CodeOf(err) == wire.CodeInUse {
 			return err
@@ -130,6 +150,46 @@ func (m *macMount) Unmount(force bool) (err error) {
 		err = wire.Errorf(wire.CodeInternal, "%s cannot be unmounted: %w", at, err)
 	}
 	return err
+}
+
+// finishes lets programs end what they are saving, before an unmount with force. That throws away what the client has not sent yet, and a program that closes its
+// file a moment later hears that all is well (read: dounmount, vclean, nfs_vnop_close). Twice a file was lost when an engine ended while programs saved all the
+// time (tried). So whoever begins something new waits until the end, and the others have some time. It is true if nobody was in the way.
+func (m *macMount) finishes(w writing, at string) (isGone bool) {
+	f := m.front
+	isWritten := func() bool {
+		is, ok := inTime(f.finishes, func() bool { return f.os.isWritten(at) }, nil)
+		return is || !ok || w.isWritten()
+	}
+	for end := time.Now().Add(f.finishes); ; {
+		for isWritten() && time.Now().Before(end) {
+			time.Sleep(f.busyPause)
+		}
+		// Without force, the system first makes the client send all that it has, and then looks whether somebody is in the way.
+		tried := make(chan error, 1)
+		w.closes(true)
+		go func() { tried <- f.os.unmount(at, false) }()
+		select {
+		case err := <-tried:
+			if err == nil {
+				return true
+			}
+		case <-time.After(f.finishes): // a server does not say what is in a file, and as long as this waits, nobody else can unmount it
+			w.refuses()
+			select {
+			case err := <-tried:
+				if err == nil {
+					return true
+				}
+			case <-time.After(f.finishes):
+			}
+		}
+		w.closes(false)
+		w.settles()
+		if !time.Now().Before(end) || !isWritten() { // a program that had just asked to open its file can have begun meanwhile (tried)
+			return false
+		}
+	}
 }
 
 // unmount unmounts one place. The error is in_use if something uses it. That can be over before somebody looks what it was: the system looks into each new
@@ -169,8 +229,15 @@ func (m *macMount) wait(next func(time.Duration), end func()) {
 // touches it would wait.
 func (m *macMount) leaves() {
 	m.leave.Do(func() {
+		m.isTaken = m.front.isTaken(m.from)
+		if w, isWriting := m.handler.(writing); isWriting && m.isTaken {
+			w.closes(false) // an unmount of this engine was on its way, and what the client has sent for that was refused by the guard
+		}
 		close(m.gone)
 		m.server.Close()
+		if m.front.keeper != nil {
+			m.front.keeper.leaves(m.from)
+		}
 		m.below.Close()
 		go func() {
 			<-m.server.Ended()
@@ -182,6 +249,15 @@ func (m *macMount) leaves() {
 
 // Gone implements volume.Mounted.
 func (m *macMount) Gone() <-chan struct{} { return m.gone }
+
+// WhyGone implements volume.Explained.
+func (m *macMount) WhyGone() string {
+	if !m.isTaken {
+		return ""
+	}
+	return "filebridge stood still while programs were saving in this folder, for example because somebody had stopped it. The programs have heard an error, and the folder has gone. " +
+		"Turn it on again, and save once more what was open"
+}
 
 // Number implements volume.Mounted.
 func (m *macMount) Number() uint32 { return m.number }

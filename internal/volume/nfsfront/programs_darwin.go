@@ -3,9 +3,11 @@ package nfsfront
 import (
 	"cmp"
 	"encoding/binary"
+	"maps"
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -25,6 +27,7 @@ const (
 	itsFiles                                = 1       // PROC_PIDLISTFDS
 	whichFile                               = 1       // PROC_PIDFDVNODEINFO
 	isFile                                  = 1       // PROX_FDTYPE_VNODE
+	forWriting                              = 2       // FWRITE
 
 	itsMemory  = 8 // PROC_PIDREGIONPATHINFO
 	itsFolders = 9 // PROC_PIDVNODEPATHINFO
@@ -32,10 +35,15 @@ const (
 
 	fileSize = 176      // struct vnode_fdinfo
 	mountAt  = 24 + 144 // pvi.vi_fsid
+	flagsAt  = 0        // pfi.fi_openflags
+	numberAt = 24 + 8   // pvi.vi_stat.vst_ino
 
 	partSize     = 1272     // struct proc_regionwithpathinfo
+	rightsAt     = 0        // prp_prinfo.pri_protection
 	addressAt    = 80       // prp_prinfo.pri_address, and its size after that
 	partsMountAt = 96 + 144 // prp_vip.vip_vi.vi_fsid
+	mappedAt     = 96 + 8   // prp_vip.vip_vi.vi_stat.vst_ino
+	mayWriteTo   = 2        // VM_PROT_WRITE
 	mostParts    = 100_000  // of the memory of a program
 
 	foldersSize = 2 * 1176 // struct proc_vnodepathinfo: where the program stands, and what it takes for the root
@@ -54,6 +62,26 @@ func procInfo(call, pid, flavor int, arg uint64, b []byte) (int, error) {
 	}
 	return int(n), nil
 }
+
+// booted is when this computer was started.
+func booted() time.Time {
+	at, err := unix.SysctlTimeval("kern.boottime")
+	if err != nil {
+		return time.Time{}
+	}
+	return time.Unix(at.Unix())
+}
+
+// macPrograms asks the kernel.
+type macPrograms struct {
+	mu    sync.Mutex
+	queue int // of the kernel, or 0
+	met   map[int]bool
+	told  map[*func(int, bool)]bool
+}
+
+// thesePrograms are the same ones for all mounts, because the queue stays for as long as the engine.
+var thesePrograms = sync.OnceValue(func() programs { return &macPrograms{met: map[int]bool{}, told: map[*func(int, bool)]bool{}} })
 
 // ofThisUser returns the numbers of all programs of this user but this one.
 func ofThisUser() (pids []int) {
@@ -92,6 +120,14 @@ func filesOf(pid int) ([]int, error) {
 	}
 }
 
+// about returns the number of a file that a program has open, and whether it is open for writing.
+func about(pid, fd int, info []byte) (number uint64, isWritten bool) {
+	if n, err := procInfo(aboutFile, pid, whichFile, uint64(fd), info); err != nil || n < fileSize {
+		return 0, false
+	}
+	return binary.NativeEndian.Uint64(info[numberAt:]), binary.NativeEndian.Uint32(info[flagsAt:])&forWriting != 0
+}
+
 // eachProgram looks at all programs of this user, several side by side. It is false if that takes longer than limit: then it goes on with nobody waiting.
 func eachProgram(limit time.Duration, look func(pid int)) bool {
 	all := ofThisUser()
@@ -120,6 +156,26 @@ func eachProgram(limit time.Duration, look func(pid int)) bool {
 	}
 }
 
+// writers implements programs.
+func (m *macPrograms) writers(numbers map[uint64]bool, limit time.Duration) (map[uint64][]writer, bool) {
+	var mu sync.Mutex
+	by := map[uint64][]writer{}
+	isAll := eachProgram(limit, func(pid int) {
+		files, _ := filesOf(pid)
+		info := make([]byte, fileSize)
+		for _, fd := range files {
+			if number, isWritten := about(pid, fd, info); isWritten && numbers[number] {
+				mu.Lock()
+				by[number] = append(by[number], writer{pid, fd})
+				mu.Unlock()
+			}
+		}
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	return maps.Clone(by), !isAll
+}
+
 // usersOf returns the programs that have something of a mount open, stand in it, or have it in their memory.
 func usersOf(mount uint32, limit time.Duration) (all []wire.Program) {
 	var mu sync.Mutex
@@ -137,6 +193,23 @@ func usersOf(mount uint32, limit time.Duration) (all []wire.Program) {
 	all = slices.Clone(all)
 	slices.SortFunc(all, func(a, b wire.Program) int { return a.PID - b.PID })
 	return all
+}
+
+// isWrittenAt reports whether a program has a file of a mount open for writing, or whether nobody can say it in time.
+func isWrittenAt(mount uint32) bool {
+	var is atomic.Bool
+	isAll := eachProgram(looksLimit, func(pid int) {
+		files, _ := filesOf(pid)
+		info := make([]byte, fileSize)
+		for _, fd := range files {
+			if n, err := procInfo(aboutFile, pid, whichFile, uint64(fd), info); err == nil && n == fileSize &&
+				binary.NativeEndian.Uint32(info[mountAt:]) == mount && binary.NativeEndian.Uint32(info[flagsAt:])&forWriting != 0 {
+				is.Store(true)
+				return
+			}
+		}
+	})
+	return is.Load() || !isAll
 }
 
 func uses(pid int, isOf func(b []byte, at int) bool) bool {
@@ -179,5 +252,126 @@ func eachPart(pid int, look func(part []byte) (goesOn bool)) {
 			return
 		}
 		at = next
+	}
+}
+
+// maps implements programs.
+func (m *macPrograms) maps(pid int, number uint64) (isThere bool) {
+	eachPart(pid, func(part []byte) bool {
+		isThere = binary.NativeEndian.Uint32(part[rightsAt:])&mayWriteTo != 0 && binary.NativeEndian.Uint64(part[mappedAt:]) == number
+		return !isThere
+	})
+	return isThere
+}
+
+// hidden implements programs. A program of somebody else that comes from one of this user, such as sudo and what it starts. The login of a terminal is one too, and
+// has no file of it.
+func (m *macPrograms) hidden() (last time.Time) {
+	all, err := unix.SysctlKinfoProcSlice("kern.proc.all")
+	if err != nil {
+		return time.Time{}
+	}
+	user := uint32(os.Geteuid())
+	by := make(map[int32]*unix.KinfoProc, len(all))
+	for i := range all {
+		by[all[i].Proc.P_pid] = &all[i]
+	}
+	for _, p := range by {
+		at := time.Unix(p.Proc.P_starttime.Unix())
+		if p.Eproc.Ucred.Uid == user || !at.After(last) || unix.ByteSliceToString(p.Proc.P_comm[:]) == "login" {
+			continue
+		}
+		for above, steps := by[p.Eproc.Ppid], 0; above != nil && above.Proc.P_pid > 1 && steps < len(all); above, steps = by[above.Eproc.Ppid], steps+1 {
+			if above.Eproc.Ucred.Uid == user {
+				last = at
+				break
+			}
+		}
+	}
+	return last
+}
+
+// writes implements programs.
+func (m *macPrograms) writes(w writer, number uint64) bool {
+	if w.fd == isMapped {
+		return m.maps(w.pid, number)
+	}
+	is, isWritten := about(w.pid, w.fd, make([]byte, fileSize))
+	return isWritten && is == number
+}
+
+// isThere implements programs. The kernel does not know the files of a program any more as soon as that begins to end. One that has become a program of somebody else,
+// such as "sudo" in the place of a shell, is still there, although nobody may look into it.
+func (m *macPrograms) isThere(pid int) bool {
+	_, err := filesOf(pid)
+	return err == nil || err == unix.EPERM
+}
+
+// isEnding implements programs. The kernel still knows the program then, also if nobody has asked yet how it has ended.
+func (m *macPrograms) isEnding(pid int) bool {
+	return !m.isThere(pid) && unix.Kill(pid, 0) != unix.ESRCH
+}
+
+// meets implements programs. The kernel says how a program ends to everybody who could end it himself.
+func (m *macPrograms) meets() {
+	all := ofThisUser()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.queue == 0 {
+		queue, err := unix.Kqueue()
+		if err != nil {
+			return
+		}
+		unix.CloseOnExec(queue)
+		m.queue = queue
+		go m.listens(queue)
+	}
+	for _, pid := range all {
+		if m.met[pid] {
+			continue
+		}
+		what := []unix.Kevent_t{{Ident: uint64(pid), Filter: unix.EVFILT_PROC, Flags: unix.EV_ADD | unix.EV_ONESHOT, Fflags: unix.NOTE_EXIT | unix.NOTE_EXITSTATUS}}
+		if _, err := unix.Kevent(m.queue, what, nil, nil); err == nil { // or it has just ended
+			m.met[pid] = true
+		}
+	}
+}
+
+// isMet implements programs.
+func (m *macPrograms) isMet(pid int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.met[pid]
+}
+
+// hears implements programs.
+func (m *macPrograms) hears(told func(pid int, isKilled bool)) (forget func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.told[&told] = true
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		delete(m.told, &told)
+	}
+}
+
+// listens waits for programs that end.
+func (m *macPrograms) listens(queue int) {
+	events := make([]unix.Kevent_t, 16)
+	for {
+		n, err := unix.Kevent(queue, nil, events, nil)
+		if err != nil && err != unix.EINTR {
+			return
+		}
+		for _, e := range events[:max(n, 0)] {
+			m.mu.Lock()
+			delete(m.met, int(e.Ident))
+			all := slices.Collect(maps.Keys(m.told))
+			m.mu.Unlock()
+			for _, told := range all {
+				(*told)(int(e.Ident), unix.WaitStatus(e.Data).Signaled())
+			}
+		}
 	}
 }

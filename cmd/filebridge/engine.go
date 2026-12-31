@@ -4,7 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -22,7 +27,26 @@ const stopWait = 70 * time.Second
 
 func (a *app) engineCommand() *cobra.Command {
 	return a.group(&cobra.Command{Use: "engine", Short: "Start or stop the engine, now or whenever you sign in"},
-		a.engineStartCommand(), a.engineRunCommand(), a.engineStopCommand(), a.engineAtSignInCommand())
+		a.engineStartCommand(), a.engineRunCommand(), a.engineStopCommand(), a.engineAtSignInCommand(), a.engineGuardCommand())
+}
+
+// engineGuardCommand is the second process of the engine on a Mac. Nobody starts it by hand, and it is a command so that the list of processes says what it is.
+func (a *app) engineGuardCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:    "guard",
+		Short:  "Answer programs in the folders of an engine that has crashed (the engine starts this itself)",
+		Hidden: true,
+		Args:   usage(cobra.NoArgs),
+		RunE: func(*cobra.Command, []string) error {
+			// It ends with the engine. Whoever ends both by their name means the engine, and that needs this one until its folders have gone.
+			signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			line := os.NewFile(3, "the line to the engine")
+			if info, err := line.Stat(); err != nil || info.Mode().Type() != fs.ModeSocket {
+				return errors.New("only the engine can start this")
+			}
+			return engine.Guard(line, slog.New(slog.NewTextHandler(a.errOut, nil)))
+		},
+	}
 }
 
 func (a *app) engineRunCommand() *cobra.Command {

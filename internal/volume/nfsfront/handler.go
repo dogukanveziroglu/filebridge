@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,10 +43,12 @@ const (
 	longestName = 1023 // the client cuts what is longer
 )
 
-// handler answers the client of the system for one mount. Nobody can write.
+// handler answers the client of the system for one mount.
 type handler struct {
-	nfs3.ReadOnly
 	view   volume.View
+	writes volume.Writable // the same one, or nil if programs can only read
+	notes  volume.Noter    // hears what programs open where they can only read, or nil
+	mac    volume.Program  // whoever reads or writes, see volume.Everybody
 	volume string
 	uid    uint32
 	gid    uint32
@@ -67,6 +70,36 @@ type handler struct {
 	things
 	lists lists
 	files files
+
+	// For a volume in which programs can write, see pen.go and write.go.
+	programs  programs
+	pens      map[*pen]bool
+	coming    map[nfs3.Handle]int     // the writes that run
+	missed    map[nfs3.Handle]*missed // see hasCome
+	begun     time.Time               // when a program has last begun with a file
+	seen      map[int]bool            // the programs that one of the looks has found with a file here, until they end
+	ended     map[int]bool            // during a look at all programs, those that have ended since it began, and whether they were killed. Otherwise nil
+	deafens   func()                  // ends what the programs tell
+	silly     map[silly]*thing
+	warned    map[nfs3.Handle]warning // renames that were refused, by both folders and names
+	poked     chan struct{}
+	isTending bool
+	awake     time.Time                // when this process has gone on last after it had stood still
+	watcher   watcher                  // or nil
+	isThere   func() bool              // reports whether the system has the mount, or nil
+	said      map[nfs3.Handle][]writer // what that has heard last of those who write
+	halted    chan struct{}            // closed when those go on who begin something new, or nil, see halts
+	refusing  context.Context          // of all calls, see refuses
+	refuse    context.CancelFunc
+	isClosed  bool // if the mount goes now, the system has unmounted it without force, so every program has closed its files
+	// asked counts the looks at names, and askedOther was the last one at the attributes of something ("._name"), see setsAside.
+	asked, askedOther uint64
+
+	looking   sync.Mutex // held during a look at the programs, and guards the next one
+	lookAgain time.Time
+	finishing sync.WaitGroup
+	hasLeft   bool // the mount has gone, and all that was open has ended, see abandons
+	finishers chan struct{}
 }
 
 var _ nfs3.Handler = (*handler)(nil)
@@ -82,11 +115,19 @@ func newHandler(v volume.View, m volume.Mount) *handler {
 		view: v, volume: m.Volume, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), key: make([]byte, 32), seed: maphash.MakeSeed(),
 		path: "/" + rand.Text(), works: map[task]*work{}, told: map[question][]time.Time{},
 		things: newThings(), lists: newLists(), files: newFiles(),
+		programs: thesePrograms(), pens: map[*pen]bool{}, coming: map[nfs3.Handle]int{}, missed: map[nfs3.Handle]*missed{}, seen: map[int]bool{}, silly: map[silly]*thing{}, warned: map[nfs3.Handle]warning{},
+		poked: make(chan struct{}, 1), finishers: make(chan struct{}, mostFinish),
+	}
+	h.mac = volume.Everybody(booted())
+	h.notes, _ = v.(volume.Noter)
+	if h.writes, _ = v.(volume.Writable); h.writes != nil {
+		h.deafens = h.programs.hears(h.hasEnded)
 	}
 	rand.Read(h.key)
 	rand.Read(h.list[:])
 	h.system = h.numberOf("the file system")
 	h.ctx, h.stop = context.WithCancel(context.Background())
+	h.refusing, h.refuse = context.WithCancel(h.ctx)
 	h.root = h.knows(nil, "", v.Root())
 	return h
 }
@@ -95,10 +136,17 @@ func newHandler(v volume.View, m volume.Mount) *handler {
 func (h *handler) Close() error {
 	h.stop()
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	for _, f := range h.files.by {
 		f.close(notConnected)
 	}
+	for _, t := range h.silly {
+		if t.held != nil {
+			go t.held.Close()
+			t.held = nil
+		}
+	}
+	h.mu.Unlock()
+	h.abandons()
 	return nil
 }
 
@@ -135,7 +183,14 @@ type question struct {
 func (h *handler) begins(ctx context.Context, q question) (limited context.Context, end func(err *error)) {
 	began := time.Now()
 	limited, cancel := context.WithTimeout(ctx, patience)
+	h.mu.Lock()
+	refusing := h.refusing
+	h.mu.Unlock()
+	stop := context.AfterFunc(refusing, cancel)
 	return limited, func(err *error) {
+		if !stop() && *err == nfs3.ErrJukebox {
+			*err = nfs3.ErrIO
+		}
 		cancel()
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -160,13 +215,17 @@ func (h *handler) begins(ctx context.Context, q question) (limited context.Conte
 	}
 }
 
-const lookingUp, readingList, measuring = "look", "list", "measure"
+const (
+	lookingUp, readingList, measuring = "look", "list", "measure"
+	opening, syncing, changing        = "open", "sync", "change"
+)
 
 // task says what is being asked.
 type task struct {
 	what   string
 	handle nfs3.Handle
 	name   string
+	at     string // for a step, the name in the folder with which it begins, or what of a file it sets. See outdates
 }
 
 // work is a question to the core that can take longer than the client waits.
@@ -174,6 +233,7 @@ type work struct {
 	done   chan struct{}
 	result any
 	err    error
+	isOver bool // the lock of the handler guards this one and the next one
 	isOwed bool // somebody was told to ask again
 }
 
@@ -181,8 +241,9 @@ type work struct {
 var errMoment = errors.New("it was not there at once")
 
 // patiently asks the core. The work goes on when the client was told to ask again, and whoever asks the same gets what comes of it. An error is kept for that
-// too, and so is the size of a file: otherwise everybody would begin anew, and no program would ever hear it. The core itself remembers lists for longer than
-// the client waits.
+// too, and so is the size of a file: otherwise everybody would begin anew, and no program would ever hear it. So is what a step has done: the same one would
+// find nothing any more. The core itself remembers lists for longer than the client waits.
+// But that counts only until something else has happened there, see outdates.
 func patiently[T any](ctx context.Context, h *handler, what task, ask func(ctx context.Context) (T, error)) (result T, err error) {
 	h.mu.Lock()
 	w := h.works[what]
@@ -190,12 +251,16 @@ func patiently[T any](ctx context.Context, h *handler, what task, ask func(ctx c
 		w = &work{done: make(chan struct{})}
 		h.works[what] = w
 		go func() {
-			result, err := ask(h.ctx)
+			var result T
+			err := error(nfs3.ErrIO)
+			if what.what != changing && what.what != opening || !h.isTaken() {
+				result, err = ask(context.WithValue(h.ctx, thisWork{}, w))
+			}
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			w.result, w.err = result, err
+			w.result, w.err, w.isOver = result, err, true
 			close(w.done)
-			if w.isOwed && (err != nil || what.what == measuring) {
+			if w.isOwed && (err != nil || what.what == measuring || what.what == changing) {
 				time.AfterFunc(owedFor, func() {
 					h.mu.Lock()
 					defer h.mu.Unlock()
@@ -221,6 +286,22 @@ func patiently[T any](ctx context.Context, h *handler, what task, ask func(ctx c
 	return w.result.(T), w.err
 }
 
+// thisWork is the key for the work to which a context belongs.
+type thisWork struct{}
+
+// outdates forgets what steps with a name have done, because something else has happened there since. If a program is ended while it waits, or the client gives up,
+// nobody comes for the answer, and the next one who asks for the same means what is there by now: an editor that saved once more heard that its rename had worked,
+// and nothing had happened. That is also so for a step that the server has done, and whose answer is just on its way. The caller holds the lock, and ctx is that of
+// the step that does something now.
+func (h *handler) outdates(ctx context.Context, handle nfs3.Handle, at string) {
+	mine, _ := ctx.Value(thisWork{}).(*work)
+	for what, w := range h.works {
+		if w != mine && what.what == changing && what.handle == handle && what.at == at {
+			delete(h.works, what)
+		}
+	}
+}
+
 // forgets ends a work whose result somebody has got. The caller holds the lock.
 func (h *handler) forgets(what task, w *work) {
 	if h.works[what] == w {
@@ -230,7 +311,7 @@ func (h *handler) forgets(what task, w *work) {
 
 // look asks the core for a name in a folder.
 func (h *handler) look(ctx context.Context, folder *thing, name string) (volume.Node, error) {
-	return patiently(ctx, h, task{lookingUp, folder.id, name}, func(ctx context.Context) (volume.Node, error) {
+	return patiently(ctx, h, task{what: lookingUp, handle: folder.id, name: name}, func(ctx context.Context) (volume.Node, error) {
 		return h.view.Look(ctx, h.nodeOf(folder), name)
 	})
 }
@@ -239,7 +320,7 @@ func (h *handler) look(ctx context.Context, folder *thing, name string) (volume.
 // for the content, and a program would make an empty copy without an error. A document of which nobody knows the size is read for that. An empty file can
 // have got a content since the list.
 func (h *handler) measure(ctx context.Context, folder *thing, name string, n volume.Node) (volume.Node, error) {
-	return patiently(ctx, h, task{measuring, folder.id, name + "\x00" + n.File}, func(ctx context.Context) (volume.Node, error) {
+	return patiently(ctx, h, task{what: measuring, handle: folder.id, name: name + "\x00" + n.File}, func(ctx context.Context) (volume.Node, error) {
 		for try := 0; ; try++ {
 			r, err := h.view.Open(ctx, n)
 			if err == nil {
@@ -268,17 +349,22 @@ func (h *handler) Lookup(ctx context.Context, dir nfs3.Handle, name string) (_ n
 	switch name {
 	case ".":
 	case "..":
-		if folder.folder != nil {
-			is = folder.folder
+		if above, _ := h.place(folder); above != nil {
+			is = above
 		}
 	default:
 		var isOld bool
-		if is, isOld, err = h.find(ctx, folder, dir, name); err != nil {
+		is, isOld, err = h.find(ctx, folder, dir, name)
+		h.hasAsked(name, is, err)
+		if err != nil {
 			return nfs3.Lookup{}, statusOf(err)
 		}
 		h.mu.Lock()
 		is.isOver = false // the client gets its handle again: the version can be back
 		h.mu.Unlock()
+		if h.writes != nil && h.isSource(is) {
+			return nfs3.Lookup{Handle: is.id, Attr: h.attrOf(is)}, nil
+		}
 		if isOld && h.nodeOf(is).Kind == wire.File {
 			return nfs3.Lookup{Handle: is.id, Attr: h.attrOfOld(is)}, nil
 		}
@@ -295,7 +381,22 @@ func (h *handler) Lookup(ctx context.Context, dir nfs3.Handle, name string) (_ n
 // hear of an error, see offers.
 func (h *handler) find(ctx context.Context, folder *thing, dir nfs3.Handle, name string) (is *thing, isOld bool, err error) {
 	name = Shown(name)
+	if h.writes != nil && isSilly(name) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if is = h.silly[silly{folder.id, name}]; is == nil {
+			return nil, false, nfs3.ErrNoEnt
+		}
+		return is, false, nil
+	}
 	if isOfSystem(name) {
+		if h.writes != nil {
+			if n, isHere := h.writes.Here(h.nodeOf(folder), name); isHere {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return h.knows(folder, name, n), false, nil
+			}
+		}
 		h.mu.Lock()
 		isListed, isSaid := folder.shown.ofSystem[name]
 		if l := h.lists.by[folder.id]; l != nil && !isSaid { // the last whole one, with which a program can be at work, while a later one has a gap where the name was
@@ -308,6 +409,11 @@ func (h *handler) find(ctx context.Context, folder *thing, dir nfs3.Handle, name
 	}
 	n, err := h.lookOrOld(ctx, folder, dir, name)
 	if isOld = err == errOld; isOld {
+		if h.writes != nil && n.Kind == wire.File { // what a program has saved since is known. With the size from before, whoever reads it would get a part of it
+			path := n.Path
+			n = h.writes.Now(n)
+			n.Path = path
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		return h.knows(folder, name, n), true, nil
@@ -332,6 +438,18 @@ func (h *handler) find(ctx context.Context, folder *thing, dir nfs3.Handle, name
 	return is, false, nil
 }
 
+// hasAsked notes in which order the client looks for names.
+func (h *handler) hasAsked(name string, is *thing, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.asked++
+	if strings.HasPrefix(name, "._") {
+		h.askedOther = h.asked
+	} else if err == nil {
+		is.asked = h.asked
+	}
+}
+
 // errOld says that something is from the last list of its folder.
 var errOld = errors.New("nobody can say more than the last list")
 
@@ -341,7 +459,7 @@ func (h *handler) lookOrOld(ctx context.Context, folder *thing, dir nfs3.Handle,
 	var old *entry
 	h.walks(dir)
 	if l := h.last(folder, dir); l != nil {
-		old = h.named(l, name)
+		old = h.lineOf(l, name)
 	}
 	// Whoever goes through a large folder does not wait for each name.
 	isTried := (!folder.shown.silent.IsZero() || !folder.shown.failed.IsZero()) && time.Since(folder.shown.tried) < freshFor
@@ -359,12 +477,16 @@ func (h *handler) lookOrOld(ctx context.Context, folder *thing, dir nfs3.Handle,
 		return n, nil
 	}
 	if wire.CodeOf(err) == wire.CodePathNotFound {
-		_, isGone := h.whole(limited, folder)
+		now, isGone := h.whole(limited, folder)
 		h.mu.Lock()
 		isLost := folder.shown.isLost
 		h.mu.Unlock()
-		if isGone == nil || isLost { // and not the whole folder
+		switch {
+		case isGone != nil && !isLost: // the whole folder
+		case isGone != nil, h.lineOf(now, name) == nil:
 			return n, err
+		default: // the list is from a moment ago, and the folder can have gone since. "ls" would leave out this name, and say nothing (tried)
+			return old.Node, errOld
 		}
 	}
 	h.mu.Lock()
@@ -388,6 +510,9 @@ func (h *handler) GetAttr(ctx context.Context, handle nfs3.Handle) (_ *nfs3.Attr
 	h.mu.Lock()
 	h.walks(append([]nfs3.Handle{t.folder.id}, t.folder.others...)...) // whoever goes through the folder asks for this about each name that the client knows
 	h.mu.Unlock()
+	if h.writes != nil && h.isSource(t) {
+		return h.attrOf(t), nil
+	}
 	isOpen, isRead := h.isOpen(t)
 	if isRead {
 		return h.attrOf(t), nil
@@ -403,6 +528,7 @@ func (h *handler) GetAttr(ctx context.Context, handle nfs3.Handle) (_ *nfs3.Attr
 		return h.attrOf(t), nil
 	}
 	if h.isOnlyListed(limited, t) && !h.isOver(t) {
+		h.refreshes(t)
 		return h.attrOfOld(t), nil
 	}
 	return nil, err
@@ -412,10 +538,10 @@ func (h *handler) GetAttr(ctx context.Context, handle nfs3.Handle) (_ *nfs3.Attr
 // attributes of each name that it knows already, without a look for it, and the program would not see a name for which that is an error, see lookOrOld.
 func (h *handler) isOnlyListed(ctx context.Context, t *thing) bool {
 	h.mu.Lock()
-	dir, isListed := nfs3.Handle(""), false
-	for _, dir = range append([]nfs3.Handle{t.folder.id}, t.folder.others...) {
-		if l := h.last(t.folder, dir); l != nil {
-			is := h.named(l, t.name)
+	folder, name, dir, isListed := t.folder, t.name, nfs3.Handle(""), false
+	for _, dir = range append([]nfs3.Handle{folder.id}, folder.others...) {
+		if l := h.last(folder, dir); l != nil {
+			is := h.lineOf(l, name)
 			isListed = is != nil && is.File == t.node.File
 			break
 		}
@@ -424,20 +550,27 @@ func (h *handler) isOnlyListed(ctx context.Context, t *thing) bool {
 	if !isListed {
 		return false
 	}
-	_, err := h.lookOrOld(ctx, t.folder, dir, t.name)
+	_, err := h.lookOrOld(ctx, folder, dir, name)
 	return err == errOld
 }
 
 // isSame looks for a name again, and is ErrStale if it is something else by now.
 func (h *handler) isSame(ctx context.Context, t *thing) error {
-	n, err := h.look(ctx, t.folder, t.name)
+	folder, name := h.place(t)
+	n, err := h.look(ctx, folder, name)
 	if err != nil {
+		if gone(err) == nfs3.ErrStale && h.follows(ctx, t) {
+			return nil
+		}
 		return gone(err)
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	if !t.takes(n) {
+	isSame := t.takes(n)
+	h.mu.Unlock()
+	if !isSame && !h.follows(ctx, t) {
+		h.mu.Lock()
 		t.isOver = true
+		h.mu.Unlock()
 		return nfs3.ErrStale
 	}
 	return nil
@@ -449,6 +582,27 @@ func (h *handler) isOver(t *thing) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return t.isOver
+}
+
+// follows looks for a file in its folder under another name: a program can have given it that through another volume, where this front hears nothing of it.
+func (h *handler) follows(ctx context.Context, t *thing) bool {
+	folder, _ := h.place(t)
+	if h.writes == nil || folder == nil || h.nodeOf(t).Kind != wire.File {
+		return false
+	}
+	l, err := h.listed(ctx, folder)
+	if err != nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := slices.IndexFunc(l.entries, func(e entry) bool { return e.File == t.node.File })
+	if i < 0 {
+		return false
+	}
+	h.puts(t, folder, l.entries[i].Name)
+	t.node = l.entries[i].Node
+	return true
 }
 
 // Access implements nfs3.Handler. The client asks before the first open of a file, and then again after a minute. It wants all rights at once.
@@ -472,18 +626,26 @@ func (h *handler) Access(ctx context.Context, by *nfs3.Caller, handle nfs3.Handl
 		return wants & may, attr, err
 	}
 	may := wants & nfs3.AccessRead
-	if may == 0 || n.Size > 0 {
+	if h.writes != nil { // who may write there is for the server to say, and it does that when somebody opens the file for it
+		may = wants & (nfs3.AccessRead | nfs3.AccessModify | nfs3.AccessExtend)
+	}
+	if wants&nfs3.AccessRead == 0 || n.Size > 0 || h.writes != nil && h.isSource(t) {
 		return may, nil, nil
 	}
-	now, err := h.measure(ctx, t.folder, t.name, n)
+	folder, name := h.place(t)
+	now, err := h.measure(ctx, folder, name, n)
 	if err == nil && now.Kind != wire.File {
 		err = nfs3.ErrStale
 	}
-	if err != nil {
+	if err != nil && (h.writes == nil || gone(err) == nfs3.ErrStale || gone(err) == nfs3.ErrJukebox) {
 		return 0, nil, gone(err)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if err != nil { // nobody can read it, but a program can write all of it anew. Each read is an error, see isUnreadable
+		t.isUnreadable = true
+		return may, h.attr(t), nil
+	}
 	return may, h.attr(h.becomes(t, now)), nil
 }
 
@@ -517,7 +679,11 @@ func (h *handler) FSStat(ctx context.Context, handle nfs3.Handle) (_ nfs3.FSStat
 		total = max(total, free)
 	}
 	free = min(free, total)
-	return nfs3.FSStat{TotalBytes: uint64(total), FreeBytes: uint64(free), AvailableBytes: uint64(free)}, nil
+	available := free
+	if h.writes != nil { // programs that ask before they copy believe it
+		available = min(free, max(h.writes.Room(), 0))
+	}
+	return nfs3.FSStat{TotalBytes: uint64(total), FreeBytes: uint64(free), AvailableBytes: uint64(available)}, nil
 }
 
 // FSInfo implements nfs3.Handler.
@@ -529,6 +695,7 @@ func (h *handler) FSInfo(ctx context.Context, handle nfs3.Handle) (_ nfs3.FSInfo
 	}
 	return nfs3.FSInfo{
 		MostRead: mostRead, BestRead: mostRead, MostWrite: mostRead, BestWrite: mostRead, BestList: mostListed, MostSize: math.MaxInt64, TimeStep: time.Nanosecond,
+		CanSetTime: h.writes != nil,
 	}, nil
 }
 
@@ -540,6 +707,14 @@ func (h *handler) PathConf(ctx context.Context, handle nfs3.Handle) (_ nfs3.Path
 		return nfs3.PathConf{}, err
 	}
 	return nfs3.PathConf{MostLinks: 1, LongestName: longestName, KeepsCase: true, RefusesLongName: true}, nil
+}
+
+// isSource reports whether a file has an open file of its own here, with what programs write to it, or because it has lost its name. Then nobody has to look for
+// it by that.
+func (h *handler) isSource(t *thing) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return t.source() != nil || t.isGone
 }
 
 // gone is the error for a handle: what is not there any more has no name for whoever has only that.

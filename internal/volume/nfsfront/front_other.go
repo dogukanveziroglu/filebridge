@@ -37,4 +37,8 @@ func (other) isCovered(*volume.Own) bool { return false }
 
 func (other) users(string) []wire.Program { return nil }
 
+func (other) isWritten(string) bool { return false }
+
+func (other) hasOpen(writer) bool { return false }
+
 func (other) watch() (wait func(time.Duration), end func()) { return time.Sleep, func() {} }
