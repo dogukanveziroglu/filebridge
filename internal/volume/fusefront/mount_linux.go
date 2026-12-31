@@ -39,8 +39,8 @@ type mounted struct {
 	forgets     sync.Mutex // see forget
 	leave       sync.Once  // for gone
 	gone, ended chan struct{}
-	// isUnmounted says that the table does not have it any more, so somebody has unmounted it. A mount whose connection was cut stays there
-	// until somebody takes it away. That can be us, and afterwards nobody could tell the two apart, so the first answer counts.
+	// isUnmounted says that the table does not have it any more, so somebody has unmounted it, see isAway. A mount whose connection was cut stays
+	// there until somebody takes it away. That can be us, and afterwards nobody could tell the two apart, so the first answer counts.
 	isUnmounted func() bool
 }
 
@@ -103,10 +103,7 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *mounted, err error) {
 	}
 	now := &mounted{front: f, tree: tree, gone: make(chan struct{}), ended: make(chan struct{})}
 	now.root = now.tree.inode(v.Root())
-	now.isUnmounted = sync.OnceValue(func() bool {
-		all, err := now.lines()
-		return err == nil && len(all) == 0
-	})
+	now.isUnmounted = sync.OnceValue(now.isAway)
 	all, err := find(func(e entry) bool { return e.at == m.Place })
 	if len(all) > 0 {
 		now.number = all[len(all)-1].number
@@ -353,6 +350,33 @@ func (m *mounted) isGone() {
 // lines returns those of the table with the number of the mount.
 func (m *mounted) lines() ([]entry, error) {
 	return find(func(e entry) bool { return e.number == m.number })
+}
+
+// isAway reports whether the table does not have the mount any more, when its connection is cut. As soon as it has gone, the system gives its
+// number to the next one, and that can be a volume too, also of another engine. But that one is not dead. If nobody can say it, the mount
+// counts as one that is still there: then a file that is perhaps not whole stays on this computer.
+func (m *mounted) isAway() bool {
+	for range 3 { // the next one can go too, or somebody gives a folder above it another name in between
+		all, err := m.lines()
+		isKnown := err == nil
+		for _, e := range all {
+			isThere, err := uncovered(e)
+			if err != nil {
+				return false
+			} else if !isThere {
+				continue
+			}
+			if says := asks(e); says == errGone {
+				isKnown = false
+			} else if says != nil {
+				return false
+			}
+		}
+		if isKnown {
+			return true
+		}
+	}
+	return false
 }
 
 // entries returns where the table has the mount.

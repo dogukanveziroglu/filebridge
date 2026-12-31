@@ -464,6 +464,13 @@ func TestCleanUpBelowAnotherMount(t *testing.T) {
 	e := startEngine(t, place)
 	e.c.Process.Kill()
 	soon(t, "the engine is gone", func() bool { return isClosed(e.gone) })
+	isThere := func(how string) {
+		t.Helper()
+		if (&mounted{number: e.number}).isAway() {
+			t.Errorf("%s: the dead mount counts as one that somebody has unmounted, and what programs have written in it as whole", how)
+		}
+	}
+	isThere("with nothing on top")
 	t.Cleanup(func() { f.helped("-uz", "--", theirs); f.CleanUp(place, 0) }) // whatever happens on the way
 	mountTheirs(t, f, theirs)
 	if err := unix.Mount(theirs, place, "", unix.MS_MOVE, ""); err != nil {
@@ -474,6 +481,7 @@ func TestCleanUpBelowAnotherMount(t *testing.T) {
 			t.Errorf("%s: %v", what, e)
 		}
 	}
+	isThere("below another mount")
 	all, err := table()
 	if err != nil {
 		t.Fatal(err)
@@ -498,6 +506,7 @@ func TestCleanUpBelowAnotherMount(t *testing.T) {
 				t.Errorf("%s, below %s: %v", what, on, e)
 			}
 		}
+		isThere("below " + on)
 		if err := unix.Unmount(on, 0); err != nil {
 			t.Fatal(err)
 		}

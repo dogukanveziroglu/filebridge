@@ -469,7 +469,8 @@ func TestNumberGoesToTheNextMount(t *testing.T) {
 	hasMet := false
 	for range 50 {
 		old := mountAt(t, f, newMemory("a"), volume.Mount{Volume: "v_1", Name: "old", Place: newPlace(t)})
-		old.sh("fusermount3 -u $M")
+		// It can be busy for a moment, as in unmount.
+		soon(t, "somebody has unmounted it", func() bool { return old.sh("fusermount3 -u $M") == "" })
 		// The front of the old one may not know yet.
 		next := mountAt(t, f, newMemory("b"), volume.Mount{Volume: "v_2", Name: "next", Place: newPlace(t)})
 		if got := old.Places(); len(got) != 0 {
@@ -478,7 +479,12 @@ func TestNumberGoesToTheNextMount(t *testing.T) {
 		if err := old.Unmount(true); err != nil {
 			t.Error(err)
 		}
-		hasMet = hasMet || next.Number() == old.Number()
+		if next.Number() == old.Number() {
+			hasMet = true
+			if !old.Mounted.(*mounted).isAway() {
+				t.Error("the old one counts as one that is still there, and what programs have saved in it as half")
+			}
+		}
 		soon(t, "the old one has ended", func() bool { return isClosed(old.Gone()) })
 		next.want("cat $M/b", "content of b")
 		if err := next.Unmount(false); err != nil {

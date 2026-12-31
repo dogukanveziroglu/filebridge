@@ -117,6 +117,23 @@ func apart(run func()) {
 
 var errGone = errors.New("nothing is mounted there any more")
 
+// asks asks one of our mounts whether somebody is at work there. That is so if it answers, or lets the question wait. A dead one says ENOTCONN
+// at once, and errGone is for a path that leads to something else by now. The caller has looked that nothing is on top of it.
+func asks(e entry) error {
+	says, ok := within(statLimit, func() (err error) {
+		var is unix.Statfs_t
+		apart(func() { err = unix.Statfs(e.at, &is) })
+		if err == nil && is.Type != unix.FUSE_SUPER_MAGIC || err == unix.ENOENT {
+			return errGone
+		}
+		return err
+	}, nil)
+	if !ok {
+		return nil
+	}
+	return says
+}
+
 // CleanUp implements volume.Front.
 func (f *front) CleanUp(place string, number uint32) error {
 	all, err := find(func(e entry) bool { return e.at == place || number != 0 && e.number == number })
@@ -130,22 +147,14 @@ func (f *front) CleanUp(place string, number uint32) error {
 		} else if !isThere { // somebody else was faster
 			continue
 		}
-		says, ok := within(statLimit, func() (err error) {
-			var is unix.Statfs_t
-			apart(func() { err = unix.Statfs(e.at, &is) })
-			if err == nil && is.Type != unix.FUSE_SUPER_MAGIC || err == unix.ENOENT {
-				return errGone
-			}
-			return err
-		}, nil)
-		if says == errGone { // here too
+		switch says := asks(e); says {
+		case errGone: // here too
 			continue
-		}
-		if !ok || says == nil {
+		case nil:
 			isUsed = wire.Errorf(wire.CodeInUse, "Another engine of filebridge shows a server at %s", e.at)
 			continue // the dead one can be elsewhere
-		}
-		if says != unix.ENOTCONN {
+		case unix.ENOTCONN:
+		default:
 			return wire.Errorf(wire.CodeInternal, "Nobody can say whether %s is still in use: %w", e.at, says)
 		}
 		// With -u alone it is busy if a program stands in it.
