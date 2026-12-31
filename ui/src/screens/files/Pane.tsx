@@ -62,6 +62,11 @@ const columns: readonly Column<Row>[] = [
           className={styles[entry.kind === 'folder' ? 'folder' : 'file']}
         />
         <Name>{entry.name}</Name>
+        {entry.volume && (
+          <span className={styles['time']}>
+            <Name>{`shows ${entry.volume}`}</Name>
+          </span>
+        )}
         {kinds[entry.kind] && <span className="visually-hidden">, {kinds[entry.kind]}</span>}
         {leaving && (
           <span className={styles['note']} data-tip={`This is ${leaving}`}>

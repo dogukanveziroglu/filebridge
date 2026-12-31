@@ -749,6 +749,81 @@ test('where programs can only read so far, as on a Mac, the screens say so befor
   expect(box.textContent).not.toContain('An empty folder')
 })
 
+/** A computer with Windows, where a volume is a drive. */
+const onWindows = () => {
+  const why = 'On Windows, programs can only read in such a drive so far, and not save there'
+  Object.assign(fake.info.volumes, { folder: '', only_read: why, closes_files: true, drives: ['Z:', 'Y:', 'S:'] })
+}
+
+test('on Windows a connection becomes a drive with a letter', async () => {
+  onWindows()
+  await show()
+  await user.click(button('Use as a drive: Backup server', await row('Backup server')))
+  const box = await dialog()
+  expect(within(box).getByRole('heading', { name: 'Use “Backup server” as a drive' })).toBeDefined()
+  expect(within(box).queryByRole('textbox', { name: 'Place' })).toBeNull()
+  const letter = within(box).getByRole<HTMLSelectElement>('combobox', { name: 'Letter' })
+  expect([...letter.options].map(({ value }) => value)).toEqual(['Z:', 'Y:', 'S:'])
+  expect(letter.value).toBe('Z:')
+  expect(within(box).getByRole<HTMLInputElement>('checkbox', { name: saves }).disabled).toBe(true)
+  expect(box.textContent).toContain('A backup or a search that goes through all drives downloads everything on this one')
+  expect(box.textContent).toContain('A program that was started as an administrator does not see the drive.')
+  // Its licence asks for that.
+  expect(box.textContent).toContain('WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos')
+  expect(within(box).getByRole('link', { name: 'github.com/winfsp/winfsp' }).getAttribute('href')).toBe('https://github.com/winfsp/winfsp')
+  expect(box.textContent).not.toContain('this folder')
+
+  await user.selectOptions(letter, 'S:')
+  await user.click(button('Use as a drive', box))
+  const there = await line('S:')
+  await said('“Backup server” is the drive S:. Programs can only read there.')
+  expect(requests('POST /v1/volumes')[0]).toMatchObject({ name: 'Backup server', place: 'S:', read_only: true })
+  expect(there.textContent).toContain('Also at \\\\filebridge\\Backup server, for programs that were started as an administrator')
+
+  fake.volumes.users.set('Backup server', [{ pid: 4711, name: 'explorer.exe' }])
+  await user.click(button('Unmount', there))
+  const question = await dialog()
+  await within(question).findByText('explorer.exe uses this drive. Close it and try again.')
+  expect(question.textContent).toContain('A terminal counts too, as long as it is on this drive, and so does a window of the Explorer.')
+  await user.click(button('Unmount all the same', question))
+  await within(there).findByText('Off')
+  expect(there.textContent).not.toContain('Also at')
+  await user.click(button('Remove', there))
+  expect(within(await dialog()).getByRole('heading', { name: 'Remove the drive “Backup server”?' })).toBeDefined()
+})
+
+test('a letter that somebody else has by now is said at its field, and the first one is chosen by the engine', async () => {
+  onWindows()
+  await mounted('Team documents', { name: 'docs', place: 'Z:' })
+  fake.volumes.taken.set('S:', 'a disk of this computer')
+  await show()
+  await user.click(button('Use as a drive: Backup server', await row('Backup server')))
+  const letter = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Letter' })
+  expect([...letter.options].map(({ value }) => value)).toEqual(['Y:', 'S:'])
+  await user.selectOptions(letter, 'S:')
+  await user.click(button('Use as a drive', await dialog()))
+  await said('S: is a disk of this computer. Choose another letter.')
+  expect(document.activeElement).toBe(letter)
+  await user.selectOptions(letter, 'Y:')
+  await user.click(button('Use as a drive', await dialog()))
+  await line('Y:')
+  expect(requests('POST /v1/volumes').filter(Boolean).at(-1)).toMatchObject({ place: '' })
+})
+
+test('without WinFsp the dialog says what it is and where it comes from', async () => {
+  onWindows()
+  const text = 'To show a server as a drive, Windows needs WinFsp. Get it from https://winfsp.dev, and let an administrator install it once.'
+  fake.info.volumes.problem = payload('mount_unavailable', text, { missing: ['winfsp'] })
+  await show()
+  await user.click(button('Use as a drive: Backup server', await row('Backup server')))
+  const box = await dialog()
+  expect(within(box).getByText(text)).toBeDefined()
+  expect(within(box).getByRole('link', { name: 'Open the page of WinFsp' }).getAttribute('href')).toBe('https://winfsp.dev')
+  fake.info.volumes.problem = null
+  await user.click(button('Try again', box))
+  await screen.findByRole('combobox', { name: 'Letter' })
+})
+
 test('what goes missing while the form is open takes its place', async () => {
   await show()
   await use('Backup server')
