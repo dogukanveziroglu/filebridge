@@ -476,6 +476,117 @@ func TestVolumesSendBesideWhatIsBack(t *testing.T) {
 	}
 }
 
+// A program makes a file that the server does not have yet, because it is still open or there is no connection. Another one looks at it, and then it gets
+// another name. Somebody else puts a file of the first name there, and the new file gets that name again. What the programs have seen under it is the new file
+// itself, and not theirs. So it is a conflict, and the new file does not wait for itself. The same with two files that swap their names.
+func TestVolumesSendWhatHasItsNameBack(t *testing.T) {
+	for _, isOpen := range []bool{true, false} {
+		for name, gives := range map[string]func(p *placesBench, one, other volume.Program){
+			"the one that has seen it gives it back": func(p *placesBench, _, other volume.Program) { p.renames(0, "x", "a", other) },
+			"over what that one has saved since": func(p *placesBench, one, other volume.Program) {
+				f := p.opens(0, "a", volume.Access{Write: true, Empty: true}, other)
+				p.writes(f, "between", 0)
+				f.Close()
+				p.renames(0, "x", "a", one)
+			},
+			"they swap their names": func(p *placesBench, one, other volume.Program) {
+				p.renames(0, "x", "b", other)
+				p.renames(0, "y", "a", other)
+			},
+		} {
+			t.Run(fmt.Sprintf("%s, open: %v", name, isOpen), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					p := newPlaces(t, "itself")
+					one, other := volume.Program{PID: 7, Start: time.Now()}, volume.Program{PID: 8, Start: time.Now()}
+					var open []volume.File
+					for _, name := range []string{"a", "b"} {
+						f := p.opens(0, name, volume.Access{Write: true}, one)
+						if p.writes(f, "our "+name, 0); isOpen {
+							open = append(open, f)
+						} else {
+							f.Close()
+						}
+						p.opens(0, name, volume.Access{}, other).Close()
+					}
+					p.renames(0, "a", "x", one)
+					p.renames(0, "b", "y", one)
+					p.puts("a", "their a")
+					p.puts("b", "their b")
+					time.Sleep(time.Second)
+					gives(p, one, other)
+					for _, f := range open {
+						f.Close()
+					}
+					time.Sleep(time.Hour)
+					all := p.now("")
+					if all["a"] != "their a" || all["b"] != "their b" {
+						t.Errorf("their files are %q", all)
+					}
+					for _, ours := range []string{"our a", "our b"} {
+						if !slices.Contains(slices.Collect(maps.Values(all)), ours) {
+							t.Errorf("%q was never sent: %q", ours, all)
+						}
+					}
+					if shown := p.shown(p.views[0]); !maps.Equal(shown, all) {
+						t.Errorf("programs see %q, and the server has %q", shown, all)
+					}
+				})
+			})
+		}
+	}
+}
+
+// An engine before this one has written down changes that wait for themselves, or for each other. The next one sends them. If somebody else has a file there,
+// they are conflicts, because nobody knows what their programs have seen.
+func TestProgramHasSavedWhatWaitsForItself(t *testing.T) {
+	for name, before := range map[string][]int{"itself": {0}, "two": {1, 0}, "three": {1, 2, 0}, "one behind two": {1, 0, 0}, "a version that is gone": {9}, "nobody else": {1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				isAlone := name == "nobody else"
+				p := withPrograms(t)
+				p.put(there, "docs/z", "z")
+				p.files.set(func() { p.files.servers[there].down = errUnreachable })
+				var numbers []int64
+				for i := range before {
+					numbers = append(numbers, p.save(fmt.Sprint("docs/", i), fmt.Sprint("ours ", i), nil, "z"))
+				}
+				for i, n := range before {
+					version := 1000
+					if n < len(numbers) {
+						version = p.count("SELECT whole FROM changes WHERE n = ?", numbers[n])
+					}
+					p.exec("UPDATE changes SET base = ? WHERE n = ?", fmt.Sprintf(`{"size":0,"version":%d}`, version), numbers[i])
+				}
+				time.Sleep(10 * time.Minute)
+				p.crashes()
+				p.files.set(func() { p.files.servers[there].down = nil })
+				for i := range before {
+					if !isAlone {
+						p.put(there, fmt.Sprint("docs/", i), fmt.Sprint("theirs ", i))
+					}
+				}
+				time.Sleep(10 * time.Minute)
+				p.settled()
+				if left := p.list(); len(left) > 0 {
+					t.Errorf("not sent: %q", left)
+				}
+				p.files.set(func() {
+					texts := map[string]string{}
+					for path, d := range p.files.servers[there].files {
+						texts[d.text] = path
+					}
+					for i := range before {
+						is, path := texts[fmt.Sprint("ours ", i)], fmt.Sprint("docs/", i)
+						if isAlone && is != path || !isAlone && (!strings.HasPrefix(is, path+" (conflict ") || texts[fmt.Sprint("theirs ", i)] != path) {
+							t.Errorf("the server has %q", texts)
+						}
+					}
+				})
+			})
+		})
+	}
+}
+
 // People take the only file of a folder away while a program has it open, or a program does it through another connection. What the first one saves is sent
 // all the same. But if somebody at another computer has taken it away, also later or after people have put it back, another disk can be in its place, and
 // the file waits.

@@ -629,7 +629,8 @@ func Left(tx *sql.Tx, change int64) (gone []int64, err error) {
 }
 
 // Rename gives a change another place that the server has never seen, also while it is being written. If another change has the new
-// place, its base goes over, and it is deleted or gone. Otherwise the base is that of to. What waits goes on with the time of the one before:
+// place, its base goes over, and it is deleted or gone. Otherwise the base is that of to. If that is a version of the change itself, a program has seen
+// only this file there before, and what the server has by now is of somebody else. What waits goes on with the time of the one before:
 // some programs save every second in this way, and that would never be sent. ErrSeen: the server has the file by now.
 // ErrSending: a step works with one of the two.
 func Rename(tx *sql.Tx, change int64, to New, now time.Time) (gone []int64, err error) {
@@ -677,6 +678,9 @@ func Rename(tx *sql.Tx, change int64, to New, now time.Time) (gone []int64, err 
 	}
 	if err := forgetItem(tx, c.N); err != nil {
 		return nil, err
+	}
+	if base != nil && base.Version != 0 && slices.Contains([]int64{c.Fetched, c.Whole, c.Next}, base.Version) { // or it would wait for itself for ever
+		base = &Base{Size: NoSize, Unknown: true, WasTaken: base.WasTaken}
 	}
 	if c.State = wire.ChangeOpen; to.IsKept {
 		c.State = wire.ChangeKept

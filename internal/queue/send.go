@@ -239,17 +239,19 @@ func (s *Service) baseOf(ctx context.Context, r *run, it *item, u *upload, c cha
 		return base, nil
 	}
 	var ours changes.SentFile
-	isKnown, isOnItsWay := false, false
+	isKnown, isOnItsWay, isCircle := false, false, false
 	err := s.read(r, func(tx *sql.Tx) (err error) {
 		ours, isKnown, err = changes.SentAs(tx, base.Version)
 		if isOnItsWay = errors.Is(err, changes.ErrSending); isOnItsWay {
-			return nil
+			isCircle, err = changes.IsCircle(tx, c)
 		}
 		return err
 	})
 	switch {
 	case err != nil:
 		return nil, err
+	case isCircle: // so the server does not have that version, and what it has at this place is another one
+		return &changes.Base{Unknown: true}, nil
 	case isOnItsWay:
 		return nil, goesAway{wire.Errorf(wire.CodeInUse, "the version of %q before this one is still to be sent", shown(c.At))}
 	case !isKnown && base.SHA256 == "": // only its number is known

@@ -1589,3 +1589,11 @@
 - **Done:** corrected, each with a test. A path with the sign ‛ from the file of rclone leads to the folder that rclone opens. The design says that a bucket whose server does not know `If-Match` is asked without it.
 - **Result:** the packages changes, volume, fusefront, queue, connection, imports, rcl, transfer and policy pass, and so do 700 random scenarios of the two volume models and 300 of several volumes.
 - **Files:** `internal/queue/{over,move,order}.go`, `internal/volume/{times,writable}.go`, `internal/changes/times.go`, `internal/connection/encrypted.go`, `internal/rcl/begins.go`, `docs/design/engine.md`
+
+## 2026-12-31 15:49 — A new file that waited for itself
+- **Found** by a random scenario (seed 820054 of `TestVolumesAtRandom`), and it is in main: a saved version was never sent, and the list said for ever that the version before it was still to be sent. A program makes a file, another one opens it, and it gets another name before the server has it. Somebody else puts a file of the first name there, and ours gets that name back. What the program had seen under the name was our file itself, so that became its own base. Two files that swap their names in this way waited for each other. Nothing was lost: the content stayed on this computer.
+- **Done:** a rename takes no version of the change itself as its base (`changes.Rename`). Before the queue waits for an earlier version, it looks whether that waits for this one in the end (`changes.IsCircle`). Both are a conflict then: the file of somebody else stays, and ours is sent beside it. What an older engine has written down gets free at the next start.
+- **Also:** the random test of the queue took a refused rename for done if the file had got the name of a conflict meanwhile (seed 810012).
+- **Result:** the new tests fail without the correction, also on main. The packages changes (43), volume (393), queue (942) and policy (15) pass, and so do 1,600 random scenarios of several volumes and 3,150 others.
+- **Open:** in scenario 830280 of `TestVolumeModel`, which failed before too, the model is wrong about a crash between the two renames of a rename over a file. Nothing is lost.
+- **Files:** `internal/changes/{changes,queue}.go`, `internal/queue/send.go`, `internal/queue/volume_{places,model}_test.go`, `internal/changes/changes_test.go`, `docs/design/volumes.md`

@@ -444,12 +444,32 @@ func SentAs(tx *sql.Tx, version int64) (f SentFile, ok bool, err error) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return SentFile{}, false, err
 	}
-	isWaiting, err := has(tx, "SELECT 1 FROM changes WHERE whole = ? AND state IN ('settling', 'queued')", version)
+	isWaiting, err := has(tx, "SELECT 1 FROM changes WHERE whole = ? AND "+willBeSent, version)
 	if err == nil && isWaiting {
 		err = ErrSending
 	}
 	return SentFile{}, false, err
 }
+
+// IsCircle reports whether a change that waits for the version before it, see SentAs, is itself what that waits for in the end, so none of them would ever be
+// sent. That can be the change itself, or several whose files have swapped their names before the server had them.
+func IsCircle(tx *sql.Tx, change Change) (bool, error) {
+	was := map[int64]bool{}
+	for c := change; c.Base != nil && c.Base.Version != 0 && !was[c.N]; {
+		was[c.N] = true
+		before, err := find(tx, "whole = ? AND "+willBeSent, c.Base.Version)
+		if err != nil || len(before) == 0 {
+			return false, err
+		}
+		if c = before[0]; c.N == change.N {
+			return true, nil
+		}
+	}
+	return false, nil // or there is one behind it, and that ends without this change
+}
+
+// willBeSent is true for the changes with a version that the queue will send.
+const willBeSent = "state IN ('settling', 'queued')"
 
 // conflictNote is what ConflictName adds.
 var conflictNote = regexp.MustCompile(` \(conflict \d{4}-\d\d-\d\d \d\d\.\d\d( \d+)?\)$`)
