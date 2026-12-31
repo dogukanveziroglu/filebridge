@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { EngineClient } from './client'
 import { type EngineError, toEngineError } from './errors'
 import { useEngine } from './hooks'
@@ -51,6 +51,12 @@ export interface FolderView {
   error: EngineError | null
 }
 
+/** How the folder was read the last time, also by a `look`: when that has ended, and how long it took, in milliseconds. */
+export interface Reading {
+  ended: number
+  took: number
+}
+
 interface Held extends Omit<FolderView, 'partial'> {
   place: string | null
   /** False while `folder` has only the first pages. */
@@ -61,17 +67,21 @@ interface Held extends Omit<FolderView, 'partial'> {
 export const hasGone = ({ code }: EngineError) => code === 'path_not_found' || code === 'not_a_folder'
 
 /**
- * Reads a folder, and again after `reload`. Another folder starts with nothing, and a late
+ * Reads a folder, and again after `reload`. A `look` reads it too, but nobody sees that: if it fails, the list stays as it is. `reading` is
+ * null while one of them is on its way. Another folder starts with nothing, and a late
  * answer for the one before is dropped. With `connection` null it reads nothing. Another number for `moves` says
  * that the same connection and path are another folder by now.
  */
-export function useFolder(connection: string | null, path: string, moves = 0): FolderView & { reload: () => void } {
+export function useFolder(connection: string | null, path: string, moves = 0): FolderView & { reload: () => void; look: () => void; reading: Reading | null } {
   const { client } = useEngine()
   const place = connection === null ? null : `${moves}:${connection}:${path}`
   const notRead: Held = { place, whole: false, folder: null, loading: place !== null, error: null }
   const [held, setHeld] = useState(notRead)
-  const [round, setRound] = useState(0)
-  const reload = useCallback(() => setRound((n) => n + 1), [])
+  const quiet = useRef<string | null>(null)
+  const [round, setRound] = useState({ isQuiet: false })
+  const reload = useCallback(() => setRound({ isQuiet: false }), [])
+  const look = useCallback(() => setRound({ isQuiet: true }), [])
+  const [read, setRead] = useState<{ place: string | null; round: object; reading: Reading } | null>(null)
 
   useEffect(() => {
     if (connection === null) return
@@ -84,7 +94,11 @@ export function useFolder(connection: string | null, path: string, moves = 0): F
         return { ...now, ...change(now) }
       })
     }
-    update(() => ({ loading: true }))
+    const begun = performance.now()
+    // Another folder begins with a round of the one before, and is read for the first time.
+    const isQuiet = round.isQuiet && quiet.current === place
+    quiet.current = place
+    if (!isQuiet) update(() => ({ loading: true }))
     readFolder(client, connection, path, {
       signal: request.signal,
       // A folder that is read again stays whole on the screen until all of it is there.
@@ -93,14 +107,17 @@ export function useFolder(connection: string | null, path: string, moves = 0): F
       (folder) => update(() => ({ folder, whole: true, loading: false, error: null })),
       (err: unknown) => {
         const error = toEngineError(err)
+        if (isQuiet && !hasGone(error)) return
         update(() => ({ loading: false, error, ...(hasGone(error) && { folder: null, whole: false }) }))
       },
-    )
+    ).finally(() => {
+      const ended = performance.now()
+      if (!request.signal.aborted) setRead({ place, round, reading: { ended, took: ended - begun } })
+    })
     return () => request.abort()
-    // "round" only serves to run this again.
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies
   }, [client, connection, path, place, round])
 
   const { folder, loading, whole, error } = held.place === place ? held : notRead
-  return { folder, loading, partial: loading && folder !== null && !whole, error, reload }
+  const reading = read !== null && read.place === place && read.round === round ? read.reading : null
+  return { folder, loading, partial: loading && folder !== null && !whole, error, reload, look, reading }
 }

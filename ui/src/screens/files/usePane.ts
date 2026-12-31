@@ -1,5 +1,5 @@
-import { useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import { navigate, useQuery } from '../../app/router'
+import { useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { navigate, useQuery, useScreen } from '../../app/router'
 import type { Sort } from '../../components/VirtualList'
 import { type Folder, type FolderView, hasGone, useFolder } from '../../engine/folder'
 import { useConnections, useEngineState, useTransfers } from '../../engine/hooks'
@@ -24,6 +24,8 @@ export interface PaneState {
   server: string
   /** The folder itself, also while the list shows what a search has found below it. */
   view: FolderView & { reload: () => void }
+  /** Things come into the folder while somebody looks at it, or have done so, and no row may move under the pointer. */
+  fills: boolean
   /** The folder that the connection should show first, if it does not exist. Then the pane has the one where the connection begins. */
   lostStart: string | null
   /** What the list shows in place of the folder, or null. */
@@ -141,7 +143,14 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   const wanted = useDeferredValue(search ? '' : text)
   const leaving = useLeaving(place, view.folder, view.error !== null)
   const isSearch = search !== null
-  const visible = useMemo(() => visibleRows(sorted, wanted, showHidden), [sorted, wanted, showHidden])
+  const connection = connections?.find((each) => each.id === place?.connection)
+  const fills = useFilling(place, connection?.counts ?? false, view, connections, isSearch)
+  const isArriving = useEngineState((state) => arriving(place, connection?.counts ?? false, state.transfers.data, connections).length > 0)
+  // The last list from before the end still has what was being copied, until the next one is there.
+  const [halfway, setHalfway] = useState<typeof view.folder>(null)
+  if (isArriving && halfway !== view.folder) setHalfway(view.folder)
+  const isFilling = isArriving || (halfway !== null && halfway === view.folder)
+  const visible = useMemo(() => visibleRows(sorted, wanted, showHidden, isFilling), [sorted, wanted, showHidden, isFilling])
   const takenAway = searching.taken
   const marked = useMemo(
     () => (isSearch ? markTaken(visible.rows, takenAway) : markLeaving(visible.rows, leaving)),
@@ -165,7 +174,6 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     setSelection({ place: expected.place, keys: new Set([expected.key]), all: false })
   }
 
-  const connection = connections?.find((each) => each.id === place?.connection)
   // The hits stay as long as somebody looks at them. The folder itself is only the way back then.
   const isLost = !isSearch && place !== null && place.path !== '' && place.path === connection?.start && view.error !== null && hasGone(view.error)
   if (isLost && !samePlace(lost, place)) setLost(place)
@@ -232,6 +240,7 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     connection,
     server,
     view,
+    fills,
     // The user can have chosen another one meanwhile.
     lostStart: isAtBeginning && connection?.start === lost.path ? lost.path : null,
     search,
@@ -341,6 +350,68 @@ function useReloads(here: string | null, place: Location | null, isInStore: bool
   useEffect(() => {
     if (online) readAgain()
   }, [online])
+}
+
+/** How long the list of a folder is left alone while things come into it, in milliseconds. In an object store, each look costs requests. */
+const pauses = { usual: 3000, inStore: 30_000 }
+/** And at least so many times as long as the last look has taken, for slow servers and very large folders. */
+const pauseFor = 5
+
+/**
+ * Looks into the folder now and then while a transfer brings something there, as long as somebody looks at the page. The end of the transfer
+ * reads it once more, see `useReloads`. Returns whether that is so, or was so since the folder was opened.
+ */
+function useFilling(
+  place: Location | null,
+  isInStore: boolean,
+  { loading, reading, look }: ReturnType<typeof useFolder>,
+  connections: readonly Connection[] | null,
+  isSearch: boolean,
+): boolean {
+  const arrived = useEngineState((state) => arrivedIn(place, isInStore, state.transfers.data, connections))
+  const isSeen = useIsSeen() && !isSearch
+  const known = useRef(arrived) // what had come by the last look
+  const [filled, setFilled] = useState<Location | null>(null)
+  if (arrived !== '' && filled !== place) setFilled(place)
+  useEffect(() => {
+    if (!isSeen || loading || reading === null || arrived === '' || arrived === known.current) return
+    const pause = Math.max(isInStore ? pauses.inStore : pauses.usual, pauseFor * reading.took)
+    const timer = setTimeout(() => {
+      known.current = arrived
+      look()
+    }, reading.ended + pause - performance.now())
+    return () => clearTimeout(timer)
+  }, [arrived, isInStore, isSeen, loading, look, reading])
+  return place !== null && filled === place
+}
+
+/** How many files each transfer has brought into a place or a folder below which it is, as one text. Without any, it is empty. */
+function arrivedIn(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null, connections: readonly Connection[] | null): string {
+  return arriving(place, isInStore, transfers, connections)
+    .filter(({ state, files }) => state === 'active' && files.done > 0)
+    .map(({ id, files }) => `${id} ${files.done}`)
+    .join()
+}
+
+/** The transfers that are bringing files into a place, or into a folder below which it is. */
+function arriving(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null, connections: readonly Connection[] | null): readonly Transfer[] {
+  if (!place) return []
+  const all = connections?.some(isBuilt) ? connections : []
+  return changing(place, isInStore, transfers, connections).filter(
+    (transfer) => (transfer.state === 'active' || transfer.state === 'waiting') && transfer.target !== null && copiesFiles(transfer) && canChange(transfer.target, place, all),
+  )
+}
+
+/** Whether somebody can see the files: neither another screen nor another tab is in front of them. */
+function useIsSeen(): boolean {
+  const isHidden = useSyncExternalStore(
+    (listener) => {
+      document.addEventListener('visibilitychange', listener)
+      return () => document.removeEventListener('visibilitychange', listener)
+    },
+    () => document.visibilityState === 'hidden',
+  )
+  return useScreen() === 'files' && !isHidden
 }
 
 /**

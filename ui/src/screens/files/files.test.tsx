@@ -190,6 +190,67 @@ test('a folder into which files are just copied is not called empty', async () =
   })
 })
 
+test('the list fills while a copy runs, and nothing that somebody has done there is lost', async () => {
+  const names5 = ['a.bin', 'b.bin', 'c.bin', 'd.bin', 'e.bin']
+  node('local', 'srv').children.set('many', folder(Object.fromEntries(names5.map((name) => [name, file(500_000_000)]))))
+  node(backup, '').children.set('new', folder({ 'z.txt': file(3), 'zz.txt': file(3) }))
+  show('local:srv/many', `${backup}:new`)
+  await user.click(await row('Left', 'a.bin'))
+  await user.keyboard('{Control>}a{Enter}{/Control}')
+  await waitFor(() => expect(fake.transfers.list()).not.toHaveLength(0))
+  await user.click(await row('Right', 'z.txt'))
+  const looks = vi.spyOn(store.client, 'files')
+  const done = () => fake.transfers.list()[0]?.files.done ?? 0
+  const copyUntil = (count: number) =>
+    act(() => {
+      for (let n = 0; n < 1000 && done() < count; n++) fake.transfers.step(0.5)
+    })
+  vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 50 })
+  node(backup, 'new').children.set('fb-of-a-crash.partial', file(1)) // it looks like the files that are just being copied
+  try {
+    copyUntil(1)
+    await waitFor(() => expect(names('Right')).toEqual(['a.bin', 'z.txt', 'zz.txt']))
+    expect(looks).toHaveBeenCalledTimes(1)
+    // The next one comes at once, but the next look waits.
+    copyUntil(2)
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(looks).toHaveBeenCalledTimes(1)
+    await act(() => vi.advanceTimersByTimeAsync(1_500))
+    await waitFor(() => expect(names('Right')).toEqual(['a.bin', 'b.bin', 'z.txt', 'zz.txt']))
+    expect((await row('Right', 'z.txt')).getAttribute('aria-selected')).toBe('true')
+    expect(currentRow('Right')).toContain('z.txt')
+    // A look that fails says nothing: the list is as good as before.
+    looks.mockRejectedValueOnce(new Error('cut off'))
+    copyUntil(3)
+    await act(() => vi.advanceTimersByTimeAsync(3_500))
+    expect(looks).toHaveBeenCalledTimes(3)
+    expect(names('Right')).toEqual(['a.bin', 'b.bin', 'z.txt', 'zz.txt'])
+    expect(pane('Right').queryByRole('alert')).toBeNull()
+    // Nobody looks at the page, so nobody asks the server.
+    const isHidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    copyUntil(4)
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(looks).toHaveBeenCalledTimes(3)
+    isHidden.mockRestore()
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    await waitFor(() => expect(names('Right')).toEqual(['a.bin', 'b.bin', 'c.bin', 'd.bin', 'z.txt', 'zz.txt']))
+    // After the end, it is read once more, and then nothing asks any more.
+    copyUntil(5)
+    act(() => {
+      for (let n = 0; n < 10 && fake.transfers.list()[0]?.state === 'active'; n++) fake.transfers.step(1)
+    })
+    expect(fake.transfers.list()[0]?.state).toBe('finished')
+    await waitFor(() => expect(names('Right')).toEqual(['a.bin', 'b.bin', 'c.bin', 'd.bin', 'e.bin', 'fb-of-a-crash.partial', 'z.txt', 'zz.txt']))
+    const all = looks.mock.calls.filter(([connection]) => connection === backup).length
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(looks.mock.calls.filter(([connection]) => connection === backup)).toHaveLength(all)
+  } finally {
+    vi.useRealTimers()
+    looks.mockRestore()
+  }
+})
+
 test('the path field stays while the user is in another window, and goes at a click elsewhere', async () => {
   show('local:home', `${backup}:`)
   await user.click(pane('Left').getByRole('button', { name: /^Type a path/ }))

@@ -1,6 +1,6 @@
 import type { Sort } from '../../components/VirtualList'
 import { pathsIn } from '../../engine/lens'
-import { isTrash } from '../../engine/trash'
+import { isTemporary, isTrash } from '../../engine/trash'
 import type { Connection, Entry, Location, Transfer } from '../../engine/types'
 import type { Followed } from '../../engine/walks'
 import { fitting } from '../../lib/match'
@@ -101,17 +101,19 @@ export interface Visible {
 
 /**
  * The rows to show. Hidden files are those whose name begins with a dot, and a trash of filebridge
- * under each of its names. The user has not made it, so it does not count as something of his.
+ * under each of its names. The user has not made it, so it does not count as something of his. Neither do files that are
+ * just being copied into this folder (`isFilling`). Without that, a file with such a name was left behind, and somebody has to see it.
  */
-export function visibleRows(rows: readonly Row[], filter: string, showHidden: boolean): Visible {
-  const own = showHidden ? rows : rows.filter(({ entry }) => !isTrashFolder(entry))
+export function visibleRows(rows: readonly Row[], filter: string, showHidden: boolean, isFilling = false): Visible {
+  const others = showHidden || !isFilling ? rows : rows.filter(({ entry }) => entry.kind === 'folder' || !isTemporary(entry.name))
+  const own = showHidden ? rows : others.filter(({ entry }) => !isTrashFolder(entry))
   const all = showHidden ? rows : own.filter(({ entry }) => !entry.name.startsWith('.'))
   const fits = fitting(filter)
   const matching = filter === '' ? all : all.filter(({ entry }) => fits(entry.name))
   return {
     rows: matching,
     hidden: own.length - all.length,
-    trash: own.length < rows.length,
+    trash: own.length < others.length,
     filtered: all.length - matching.length,
   }
 }
