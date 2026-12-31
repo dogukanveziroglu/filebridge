@@ -151,7 +151,7 @@ func (s realServer) startBehind(e *engine, through *cable) (*place, *realProcess
 	root := e.t.TempDir()
 	mark := "mark-" + strconv.FormatUint(rand.Uint64(), 36)
 	put(e.t, root, map[string]string{mark: ""})
-	for range 5 {
+	for range 20 {
 		own, port := e.t.TempDir(), 20000+rand.IntN(10000) // none of them can choose a free one itself
 		host := "127.0.0.1"
 		if through != nil {
