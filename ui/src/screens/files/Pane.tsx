@@ -570,7 +570,7 @@ export function Pane({
         onSort={pane.setSort}
         {...(pane.initialKey !== undefined && { initialKey: pane.initialKey })}
         goTo={pane.arrived}
-        {...(search && { onHold: keepRows })}
+        {...((search || pane.fills) && { onHold: keepRows })}
         rowProps={(row) => ({
           draggable: row.leaving === undefined && row.problem !== 'foreign',
           className: cx(over === row.key && styles['overRow'], (row.leaving !== undefined || row.isCut) && styles['leaving'], row.problem === 'foreign' && styles['foreign']),

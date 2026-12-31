@@ -76,11 +76,11 @@ export function NoRows({ pane, onGo, onSearch, onStop }: { pane: PaneState; onGo
       </div>
     )
   }
-  // The list is read again when the transfer has ended, and until then "empty" would not be true.
+  // The next look comes in a moment, and until then "empty" would not be true.
   if (isComing) {
     return (
       <EmptyState icon="folder" title="Something is on its way into this folder" action={<Button onClick={view.reload}>Show what is here already</Button>}>
-        The list shows it by itself at the end.
+        The list shows it in a moment.
       </EmptyState>
     )
   }
