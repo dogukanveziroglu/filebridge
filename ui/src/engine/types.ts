@@ -906,7 +906,7 @@ export interface VolumeSupport {
   problem: ErrorPayload | null
   /** In which a volume is if nobody names another place. */
   folder: string
-  /** Why programs can save in no folder of this computer, such as on a Mac so far, or empty. */
+  /** Why programs can save in no folder of this computer, or empty. */
   only_read: string
   /** An unmount with force ends what programs have open there. Otherwise they keep it until they close it. */
   closes_files: boolean

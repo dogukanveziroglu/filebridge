@@ -38,8 +38,8 @@ connection, and so does what programs delete. If somebody else has changed the f
 and yours gets another name. A program that is killed while it saves leaves its file in that list, and not at
 the server. At most 10 GiB can wait, and 1 GiB of the disk of this computer stays free: after that, programs
 hear that no space is left on the device. Where filebridge cannot keep the old version of a file, such as in
-object stores, programs can only read. --write=false ends that programs can save. On a Mac, programs can only
-read so far, and --write is refused.
+object stores, programs can only read. --write=false ends that programs can save. On a Mac, tags and other
+attributes of a file stay on this computer, and are gone when you remove the folder from the list.
 
 Programs see a symbolic link at the server as what it leads to, but they cannot delete what is behind a link to
 a folder. WebDAV and a few other servers do not say what is a link. Look for links there before you let a
@@ -48,6 +48,9 @@ program delete a large folder.
 While nothing is mounted, your programs cannot look into a folder that filebridge has made, so one that mirrors
 it does not delete its copies. A folder that was there before is only empty then. Before a program mirrors
 such a one, let it check: mountpoint -q FOLDER
+On a Mac, programs do not always say it when filebridge was killed or stopped while they had a file open in the
+folder. Save such a file once more after that. The version before is still at the server.
+
 A Mac shows the folder below the server again when the engine was killed. So filebridge takes no folder there
 that was there before. To check all the same: mount | grep -qF " on FOLDER (" with the full path
 

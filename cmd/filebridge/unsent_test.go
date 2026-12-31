@@ -212,6 +212,16 @@ func TestFilesThatGoWithAMount(t *testing.T) {
 	if r.code != exitOK || r.errOut != both {
 		t.Errorf("with the connection: %+v", r)
 	}
+	// On a Mac, there can be one beside each file of a folder.
+	all := f.changes.all
+	for i := range mostNames {
+		f.changes.all = append(f.changes.all, kept("c_1", fmt.Sprintf("._%d", i), 4096))
+	}
+	if r := f.run(t, "", "mounts", "rm", "NAS"); r.code != exitOK || !strings.HasSuffix(r.errOut, ", ._8 and 1 more\n") {
+		t.Errorf("with many: %+v", r)
+	}
+	f.changes.all = all
+
 	// The engine can refuse it, and nobody may read then that the files have gone.
 	f.noDelete = wire.Errorf(wire.CodeInUse, "3 things are in its trash")
 	if r := f.run(t, "", "connections", "rm", "c_1"); r.code != exitError || !strings.HasPrefix(r.errOut, both+"filebridge: in_use: 3 things") {

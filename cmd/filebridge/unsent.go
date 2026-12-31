@@ -324,7 +324,11 @@ func (a *app) sayKept(ctx context.Context, v wire.Volume, with string) error {
 		}
 	}
 	if len(names) > 0 {
-		say(a.errOut, "Only this computer has these files, because of their names, and they are deleted as soon as the %s is removed: %s\n", with, strings.Join(names, ", "))
+		text := strings.Join(names[:min(len(names), mostNames)], ", ")
+		if more := len(names) - mostNames; more > 0 { // a Mac can have one beside each file of a folder
+			text += fmt.Sprintf(" and %d more", more)
+		}
+		say(a.errOut, "Only this computer has these files, because of their names, and they are deleted as soon as the %s is removed: %s\n", with, text)
 	}
 	return nil
 }
