@@ -32,6 +32,9 @@ type Backend interface {
 	// Recovery returns the passwords of an encrypted folder. A web session must never get them, and the API sees to that.
 	Recovery(id string) (wire.Recovery, error)
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
+	// Unlock opens a vault of Cryptomator, and what waits for it goes on. Lock is the opposite, and forgets its keys.
+	Unlock(ctx context.Context, id string, with wire.Unlock) (wire.Connection, error)
+	Lock(ctx context.Context, id string, anyway bool) (wire.Connection, error)
 	// Copy makes a second connection like this one, with its secrets.
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
 	// Address says what somebody means with an address, and asks no server.

@@ -67,6 +67,9 @@ func (s *Service) checkBases(c store.Connection, together ...store.Connection) e
 		case HasFiles(base.Label, base.Type) != nil:
 			return refused("Nothing can be built on “%s”, because it has no files.", base.Label)
 		}
+		if err := s.checkOnVault(c, r, together); err != nil {
+			return err
+		}
 		if c.Type != encrypted {
 			continue
 		}
@@ -86,6 +89,40 @@ func (s *Service) checkBases(c store.Connection, together ...store.Connection) e
 		return refused("more than %d connections would be built on each other, or they lead to each other in a circle", lens.Most)
 	}
 	return nil
+}
+
+// checkOnVault refuses what cannot be built on a folder in a vault of Cryptomator, also if other connections are in between.
+func (s *Service) checkOnVault(c store.Connection, r wire.Reference, together []store.Connection) error {
+	for range lens.Most + 1 {
+		base, err := s.onTheWay(r.Connection, together)
+		if err != nil {
+			return nil // whoever asks for this one says it
+		}
+		if !policy.CanBeBelow(base.Type, c.Type) {
+			return wire.Errorf(wire.CodeOptionInvalid, "This cannot be built on “%s”, because that is a vault of Cryptomator, and only filebridge itself can read in it.", base.Label).WithField("builds_on")
+		}
+		if !policy.IsLens(base.Type) || len(base.BuildsOn) == 0 {
+			return nil
+		}
+		next := base.BuildsOn[0]
+		if base.Type == "combine" {
+			name, _, _ := strings.Cut(r.Path, "/")
+			i := slices.IndexFunc(base.BuildsOn, func(r wire.Reference) bool { return r.Name == name })
+			if i < 0 {
+				i = slices.IndexFunc(base.BuildsOn, func(r wire.Reference) bool { return s.isVault(r.Connection, together) })
+			}
+			if i >= 0 {
+				next = base.BuildsOn[i]
+			}
+		}
+		r = next
+	}
+	return nil // deep says that there are too many
+}
+
+func (s *Service) isVault(id string, together []store.Connection) bool {
+	c, err := s.onTheWay(id, together)
+	return err == nil && c.Type == policy.Vault
 }
 
 // mostFolders is how many folders can be in a connection, through all on which it is built. Whoever wants to know where all of it is goes
@@ -141,7 +178,7 @@ func (s *Service) deep(c store.Connection, together []store.Connection, above in
 // serversOf returns the connections that have the files in a folder of one, each once: itself, or those below. For a part of a combine, it is
 // only that of the part.
 func (s *Service) serversOf(c store.Connection, folder string, depth int) (all []store.Connection) {
-	if !policy.IsLens(c.Type) || len(c.BuildsOn) == 0 || depth > lens.Most {
+	if !policy.IsLens(c.Type) && c.Type != policy.Vault || len(c.BuildsOn) == 0 || depth > lens.Most {
 		return []store.Connection{c}
 	}
 	part, isPart := "", c.Type == "combine" && folder != ""
@@ -152,6 +189,9 @@ func (s *Service) serversOf(c store.Connection, folder string, depth int) (all [
 		base, err := s.onTheWay(r.Connection, nil)
 		if err != nil || isPart && r.Name != part {
 			continue
+		}
+		if c.Type == policy.Vault {
+			folder = "" // only the server knows where that is
 		}
 		for _, server := range s.serversOf(base, strings.Trim(r.Path+"/"+folder, "/"), depth+1) {
 			if !slices.ContainsFunc(all, func(c store.Connection) bool { return c.ID == server.ID }) {

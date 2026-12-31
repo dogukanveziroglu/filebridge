@@ -371,6 +371,21 @@ func (s *Service) Stop(id string) {
 	}
 }
 
+// Forget ends all walks that go to one of some places, and forgets what they have found: nobody may read there any more.
+func (s *Service) Forget(goes func(at wire.Location) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, w := range slices.Clone(s.walks) {
+		for _, all := range w.named {
+			if slices.ContainsFunc(all, goes) {
+				s.remove(w)
+				break
+			}
+		}
+	}
+	s.pass()
+}
+
 // Close ends all walks. It does not wait for the servers.
 func (s *Service) Close() {
 	s.mu.Lock()
@@ -786,7 +801,7 @@ func (s *Service) triesAgain(c *call) bool {
 		// that, so it gets only one more chance.
 		f.tries++
 		return isShut && f.tries < mostTries || f.tries == 1 && c.place.wasShut.After(c.began)
-	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreUninitialised,
+	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeLocked, wire.CodeWrongVault, wire.CodeStoreUninitialised,
 		wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed: // the user has to do something
 		return isShut
 	}

@@ -45,7 +45,7 @@ func headOf(p lens.Place) ([]byte, error) {
 type failure struct{ is atomic.Pointer[error] }
 
 func (f *failure) notes(err error) error {
-	if errors.Is(err, lens.ErrDamaged) {
+	if errors.Is(err, lens.ErrDamaged) || err != nil && wire.CodeOf(err) == wire.CodeLocked { // somebody can lock a vault meanwhile
 		f.is.Store(&err)
 	}
 	return err
@@ -170,6 +170,8 @@ func (t *through) firstPart(ctx context.Context, at wire.Location) int64 {
 		for size > step && p.Upto(size) > volume.FirstPart {
 			size -= step
 		}
+	} else if first, isVault := t.vaults.firstPart(p.Location); err == nil && isVault {
+		size = first
 	}
 	return size
 }

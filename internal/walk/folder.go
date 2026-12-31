@@ -93,7 +93,7 @@ func (f *finder) read(ctx context.Context, files Files, dir *folder, isStore boo
 	if err != nil {
 		return nil, err
 	}
-	if n := names.LeadsBack(listing.Entries, listing.FollowsLinks, dir.way()); n > 0 {
+	if n := names.LeadsBack(listing.Entries, listing.FollowsLinks, dir.way()); n > 0 && !listing.NoLoops {
 		isSame, isKnown, err := files.IsSame(ctx, dir.up(n).at, dir.at)
 		dir.alike = dir.above.alike + 1
 		switch {

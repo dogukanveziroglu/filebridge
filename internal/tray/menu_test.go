@@ -240,6 +240,21 @@ func TestNumbers(t *testing.T) {
 	}
 }
 
+// Everything that waits for a locked vault is one line, which says so and leads to it.
+func TestLockedVault(t *testing.T) {
+	waits := func(id string, code wire.Code) wire.Transfer {
+		return wire.Transfer{ID: id, State: wire.TransferWaiting, Reason: reason(code), Sources: []wire.Location{{Connection: "c_1"}}, Target: &wire.Location{Connection: wire.LocalID}}
+	}
+	for code, want := range map[wire.Code]string{wire.CodeLocked: "“Letters” is locked", wire.CodeWrongVault: "The vault of “Letters” is not in its place"} {
+		s := running(answers{connections: []wire.Connection{{ID: "c_1", Label: "Letters", Type: "cryptomator"}},
+			volumes:   []wire.Volume{{ID: "v_1", Connection: "c_1", Name: "Folder", State: wire.VolumeWaiting, Reason: reason(code)}},
+			transfers: []wire.Transfer{waits("t_1", code), waits("t_2", code)}})
+		if all := s.needs(s.work()); len(all) != 1 || all[0].text != want || all[0].leadsTo != "connections?at=c_1" {
+			t.Errorf("%s: %+v", code, all)
+		}
+	}
+}
+
 // Names of others are shown as they are, with everything that is hidden in them, and in one line that is not too long.
 func TestForeignNames(t *testing.T) {
 	long := strings.Repeat("é", 4000)

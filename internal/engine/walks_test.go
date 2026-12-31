@@ -39,7 +39,9 @@ func TestWalksStayOut(t *testing.T) {
 			t.Errorf("%s: %v", path, err)
 		}
 	}
-	if _, err := (walked{through: d.through()}).List(t.Context(), wire.Location{Connection: "c_server", Path: "proc"}); err != nil {
+	l := d.through()
+	d.files.files = d.passed // nobody is behind that server
+	if _, err := (walked{through: l}).List(t.Context(), wire.Location{Connection: "c_server", Path: "proc"}); err != nil {
 		t.Errorf("a server: %v", err)
 	}
 }

@@ -239,7 +239,7 @@ func changeNeedsPerson(c wire.Change) bool {
 
 // NeedsPerson reports whether an error of a server or of the store stays until somebody does something on the screens.
 func NeedsPerson(code wire.Code) bool {
-	return slices.Contains([]wire.Code{wire.CodeRemoteAuthFailed, wire.CodeCodeRequired, wire.CodeWrongPassword, wire.CodeTrustRequired,
+	return slices.Contains([]wire.Code{wire.CodeRemoteAuthFailed, wire.CodeCodeRequired, wire.CodeWrongPassword, wire.CodeLocked, wire.CodeWrongVault, wire.CodeTrustRequired,
 		wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreUninitialised, wire.CodeStoreDamaged}, code)
 }
 

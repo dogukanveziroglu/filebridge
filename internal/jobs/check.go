@@ -201,6 +201,14 @@ func (s *Service) Check(ctx context.Context, n wire.NewJob) (wire.JobCheck, erro
 	return wire.JobCheck{A: a.SideFacts, B: b.SideFacts, Warnings: warnings(n, a.SideFacts, b.SideFacts, nameA, nameB, others)}, nil
 }
 
+// notWritten is the error for a side in which nothing can be written.
+func notWritten(facts queue.Facts, where string) *wire.Error {
+	if said, ok := errors.AsType[*wire.Error](facts.ReadOnly); ok {
+		return wire.Errorf(wire.CodeCannotWrite, "%s", said.Message)
+	}
+	return wire.Errorf(wire.CodeCannotWrite, "nothing can be written %s", where)
+}
+
 // warnings are sentences for people, in the order of their weight. The texts are those of section 9 of the design.
 func warnings(n wire.NewJob, a, b wire.SideFacts, nameA, nameB string, others []string) (all []string) {
 	isMirror := n.Mode == wire.ModeMirror

@@ -62,6 +62,7 @@ func (s *Service) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.Con
 		}
 	}
 	c.ID, c.CreatedAt, c.Certificates = newID(), time.Now().UTC(), nil // an accepted certificate is for one connection
+	c.Vault.Unmounted = nil                                            // they show the first one
 	if err := s.checkWay(c); err != nil {
 		return none, err
 	}

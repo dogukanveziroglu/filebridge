@@ -335,6 +335,9 @@ func (f *Folder) unusable(l *Listed, here []thing) string {
 	case wire.Special:
 		return "it is neither a file nor a folder"
 	case wire.Foreign:
+		if t.entry.Why != "" {
+			return "it " + t.entry.Why
+		}
 		return "it is not encrypted with the password of this folder"
 	}
 	if t.isOut {

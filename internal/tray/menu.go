@@ -416,6 +416,8 @@ func (s *State) about(reason *wire.ErrorPayload, connection string) (n need, isN
 		wire.CodeRemoteAuthFailed: who + " has refused the sign-in",
 		wire.CodeCodeRequired:     who + " wants you to sign in",
 		wire.CodeWrongPassword:    "The password of " + who + " is not the right one",
+		wire.CodeLocked:           who + " is locked",
+		wire.CodeWrongVault:       "The vault of " + who + " is not in its place",
 		wire.CodeTrustRequired:    who + " shows a key that you have not accepted yet",
 	}[reason.Code]
 	return need{string(reason.Code) + " " + connection, text, "connections?at=" + connection}, true

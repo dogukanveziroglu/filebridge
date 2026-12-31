@@ -871,6 +871,9 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 				child.skip("the name %q looks like that of a trash of filebridge, so this folder was left out with everything in it; give it another name to copy it", e.Name)
 			} else {
 				names.place(&child, it.targetPath, e.Name, t)
+				if e.Kind == wire.Foreign && e.Why != "" {
+					child.skip("%q %s, so it was left out", e.Name, e.Why)
+				}
 			}
 			if err := skipUnfinished(tx, &child); err != nil {
 				return err
@@ -898,6 +901,9 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 
 // leadsBack returns the folder above it that it seems to be, or nil, see names.LeadsBack.
 func (s *Service) leadsBack(ctx context.Context, r *run, it item, listing wire.Listing) (found *item, err error) {
+	if listing.NoLoops {
+		return nil, nil
+	}
 	err = s.read(r, func(tx *sql.Tx) error {
 		above, failed := []item{it}, error(nil)
 		steps := func(yield func(names.Step) bool) {

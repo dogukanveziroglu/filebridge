@@ -201,7 +201,7 @@ const (
 )
 
 // asksSomebody are the errors that no time heals: the password, a code, the key or the certificate of a server, and the store.
-var asksSomebody = []wire.Code{wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeSetupRequired,
+var asksSomebody = []wire.Code{wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeLocked, wire.CodeWrongVault, wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeSetupRequired,
 	wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreUninitialised, wire.CodeStoreDamaged}
 
 // needs says why a job needs somebody, see section 7 of the design. result is that of the last run that nobody has cancelled, and isEmpty
@@ -316,7 +316,7 @@ func (s *Service) add(ctx context.Context, n wire.NewJob, unseen bool) (wire.Job
 	// If the server is away, the look says so. Only a certain no is one.
 	if facts, err := s.factsOf(ctx, n.B); err == nil && !facts.Writes {
 		_, b := s.named(n.A, n.B)
-		return wire.Job{}, wire.Errorf(wire.CodeCannotWrite, "nothing can be written in “%s”", b).WithField("b")
+		return wire.Job{}, notWritten(facts, "in “"+b+"”").WithField("b")
 	}
 	j := job{name: n.Name, a: n.A, b: n.B, asked: askedIn(n), createdAt: s.Now()}
 	err := s.change(ctx, func(tx *sql.Tx) error {

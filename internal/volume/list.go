@@ -617,7 +617,7 @@ func (v *view) read(of *folder, dir Node, listing wire.Listing, before *lines, b
 	})
 	l.hasOthers = l.hasOthers || len(dead) > 0
 	if of.key.name == "" {
-		l.leadsBack = v.leadsBack(dir, entries, of.epoch, listing.FollowsLinks)
+		l.leadsBack = !listing.NoLoops && v.leadsBack(dir, entries, of.epoch, listing.FollowsLinks)
 	}
 	loses := func(format, name string) {
 		if l.lost == "" {
