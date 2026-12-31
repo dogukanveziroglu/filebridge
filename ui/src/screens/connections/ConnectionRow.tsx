@@ -20,7 +20,7 @@ import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
 import { firstLine, ignoresConditions, keepsText, labelOf, serverOf, shownValue, usersOf } from './texts'
 import { Volumes } from './Volumes'
-import { blockedOf, canBeFolder, useThing } from './volumeWords'
+import { blockedOf, canBeFolder, isSilent, useThing } from './volumeWords'
 
 /** One connection: what it is, whether it works, and what can be done with it. */
 export function ConnectionRow({
@@ -161,7 +161,7 @@ export function ConnectionRow({
         )}
       </div>
       <div className={styles['state']} aria-live="polite">
-        <LastCheck checked={checked} stillAWay={stillAWay} lookedAt={lookedAt} />
+        <LastCheck checked={checked} stillAWay={stillAWay} lookedAt={lookedAt} isSilent={isSilent(volumes)} />
       </div>
       <div className={styles['actions']}>
         {!onlyAWay && (
@@ -316,7 +316,18 @@ function placeOf({ builds_on: bases, servers }: Connection, below: readonly Conn
   return isBelow && first.connection === servers[0] && first.path !== '' ? first.path : baseText(first, below)
 }
 
-function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefined; stillAWay: boolean; lookedAt: ReturnType<typeof checkText> }) {
+function LastCheck({
+  checked,
+  stillAWay,
+  lookedAt,
+  isSilent: isSilentNow,
+}: {
+  checked: Checked | undefined
+  stillAWay: boolean
+  lookedAt: ReturnType<typeof checkText>
+  /** One of its folders waits for the server at this moment, so a check that has worked says nothing any more. */
+  isSilent: boolean
+}) {
   if (!checked) return <span className={styles['muted']}>Not checked yet</span>
   if (checked.state === 'checking') return <Badge tone="accent">Checking…</Badge>
   const challenge = challengeIn(checked)
@@ -327,7 +338,11 @@ function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefi
           {lookedAt.short}
         </Badge>
       ) : checked.state === 'works' ? (
-        checked.complete ? (
+        isSilentNow ? (
+          <Badge tone="warn" icon="warning">
+            Does not answer now
+          </Badge>
+        ) : checked.complete ? (
           <Badge tone="ok" icon="ok">
             Works
           </Badge>

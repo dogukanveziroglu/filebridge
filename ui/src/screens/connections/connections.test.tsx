@@ -892,7 +892,7 @@ test('the dialog for a new password does not take the focus from whoever has gon
   const password = await within(dialog).findByLabelText<HTMLInputElement>('Password')
   expect(document.activeElement).toBe(button('Cancel', dialog))
   // What rclone says about an empty password is not true for one that is saved.
-  expect(document.getElementById(password.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Saved, not shown. SSH password.')
+  expect(document.getElementById(password.getAttribute('aria-describedby') ?? '')?.textContent).toBe('Saved, not shown. Your password on the server.')
 })
 
 test('a key that needs no passphrase any more: the dialog says how the old one goes', async () => {

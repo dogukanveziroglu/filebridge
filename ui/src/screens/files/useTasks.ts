@@ -257,7 +257,6 @@ export function useTasks(onOpen: (encrypted: Connection, target: Location) => vo
     addLine({ started: [transfer], leftOut, note })
     // The line goes with the next one, and what is missing has to be read before that.
     if (leftOut !== '') toast({ text: leftOut, tone: 'danger' })
-    else if (note !== '') toast({ text: note })
     if (isReplacing(transfer)) remember('copy', [transfer], Promise.resolve(null))
   }
 

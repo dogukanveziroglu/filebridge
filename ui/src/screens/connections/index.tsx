@@ -24,7 +24,7 @@ import { placeText, startOf } from '../files/place'
 import { PasswordDialog } from '../encrypted/PasswordDialog'
 import { RemoveText } from '../encrypted/RemoveText'
 import { isUnsent } from '../unsent/words'
-import { isAddress, useAddress, useDroppedLink } from './address'
+import { isAddress, isServerAddress, useAddress, useDroppedLink, useHandedAddress } from './address'
 import { BuiltForm } from './BuiltForm'
 import type { Filled, Given } from './change'
 import { challengeIn, type Checked, inTurn, reachedOf, signInFor, useChecks } from './checks'
@@ -654,10 +654,12 @@ function ConnectionList({
     else if (only || found.other_root.length > 0) setUnclear(found)
     else begin(found)
   })
-  const isOver = useDroppedLink((link) => {
+  const enter = (link: string) => {
     search(link)
     void address.read(link)
-  })
+  }
+  const isOver = useDroppedLink(enter)
+  useHandedAddress(enter)
   /** Goes on with the address for which there is a second connection now. */
   const openCopy = async (made: ConnectionCopy, typed: string, isHere: () => boolean) => {
     // Only the engine knows where the place is in it.
@@ -722,7 +724,7 @@ function ConnectionList({
       {data && data.length > 0 && list.found === 0 && (
         <EmptyState
           icon="search"
-          title="No connection fits"
+          title={isServerAddress(list.filter.text) ? 'This is an address' : 'No connection fits'}
           action={
             <Button
               onClick={() => {
@@ -734,7 +736,9 @@ function ConnectionList({
             </Button>
           }
         >
-          {isAddress(list.filter.text) && 'This is about the search. If you have entered an address, choose “Connect”.'}
+          {isServerAddress(list.filter.text)
+            ? 'Press Enter, or choose “Connect”, to open it.'
+            : isAddress(list.filter.text) && 'This is about the search. If you have entered an address, choose “Connect”.'}
         </EmptyState>
       )}
       {data && list.rows.length > 0 && (

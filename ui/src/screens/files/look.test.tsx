@@ -69,6 +69,21 @@ async function look(name: string, key = '{F3}') {
   await user.keyboard(key)
 }
 
+test('a double click on a file and Enter show it, but not while several are selected', async () => {
+  show({ 'a.txt': { ...file(5), content: 'first' }, 'b.txt': { ...file(6), content: 'second' } })
+  await user.dblClick(await row('a.txt'))
+  await says('first')
+  await leave()
+  await user.click(await row('b.txt'))
+  await user.keyboard('{Enter}')
+  await says('second')
+  await leave()
+  await user.click(await row('b.txt'))
+  await user.keyboard('{Control>}a{/Control}{Enter}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  for (const name of ['a.txt', 'b.txt']) expect((await row(name)).getAttribute('aria-selected')).toBe('true')
+})
+
 test('a page, a drawing and a script are text, and nothing of them is a part of the page', async () => {
   const evil = '<img src=x onerror="document.title=1"><svg onload="document.title=2"></svg><script>document.title=3</script>'
   show({ 'evil.html': { ...file(evil.length), content: evil } })

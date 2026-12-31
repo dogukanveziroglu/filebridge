@@ -2,6 +2,7 @@ import { type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Breadcrumb } from '../../components/Breadcrumb'
 import { IconButton } from '../../components/Button'
 import type { Location } from '../../engine/types'
+import { isServerAddress, openAddress } from '../connections/address'
 import styles from './Files.module.css'
 import { fieldText, nameOf, outsideText, readField, stepsTo } from './place'
 
@@ -68,6 +69,12 @@ function PathField({
       className={styles['path']}
       onSubmit={(event) => {
         event.preventDefault()
+        // Somebody has sent it, and this is where the place stands in every browser and every file manager.
+        if (isServerAddress(text)) {
+          onClose()
+          openAddress(text)
+          return
+        }
         const next = readField(text, root, isHere)
         if (next === null) setOutside(true)
         else onGo(next)

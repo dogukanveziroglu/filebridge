@@ -29,7 +29,7 @@ test('a folder is dropped, a file replaces the one at the server, and two of the
     const held = await takeFiles(page, [`${files}/index.html`, `${files}/new.css`])
     await held.over(row(right(page), 'index.html'))
     await held.drop()
-    const question = page.getByRole('dialog', { name: '1 of 2 names is in use here' })
+    const question = page.getByRole('dialog', { name: '1 of 2 names is there already' })
     await expect(question).toContainText(/"index\.html" is in ".*: web" already\./)
     await question.getByRole('button', { name: 'Replace' }).press('Enter')
     await expect(lastCopy(page)).toContainText('2 files copied, 1 replaced', { timeout: 30_000 })

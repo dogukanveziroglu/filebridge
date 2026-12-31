@@ -10,6 +10,7 @@ import type { Connection, NewTransfer, Transfer } from '../../engine/types'
 import type { FakeEngine } from '../../fake/engine'
 import { type FakeFolder, file, find, folder } from '../../fake/tree'
 import { signedIn } from '../../test/engine'
+import { openAddress, useHandedAddress } from '../connections/address'
 import { counts } from '../transfers/samples'
 import styles from './Files.module.css'
 import { describeTransfer, together } from './Lines'
@@ -136,6 +137,57 @@ test('a typed path opens, and one outside of the connection says so', async () =
   await user.type(field, '/srv/backup/photos/{Enter}')
   await row('Right', '2023 Garden')
   expect(document.activeElement).toBe(pane('Right').getByRole('grid'))
+})
+
+test('the address of a server in the path field goes to the connections, and never into the address of the page', async () => {
+  show('local:home', `${backup}:`)
+  await user.click(pane('Left').getByRole('button', { name: /^Type a path/ }))
+  await user.clear(pane('Left').getByRole('textbox', { name: 'Path' }))
+  await user.type(pane('Left').getByRole('textbox', { name: 'Path' }), 'sftp://ada:geheim@nas.example.com/photos{Enter}')
+  await waitFor(() => expect(window.location.pathname).toBe('/connections'))
+  expect(window.location.search).toBe('')
+  const taken: string[] = []
+  const List = () => {
+    useHandedAddress((text) => taken.push(text))
+    return null
+  }
+  render(<List />)
+  expect(taken).toEqual(['sftp://ada:geheim@nas.example.com/photos'])
+  openAddress('smb://nas.example.com/media')
+  expect(taken).toHaveLength(2)
+  render(<List />) // and each is taken once
+  expect(taken).toHaveLength(2)
+})
+
+test('a name that the filter does not find can be looked for in the folders below', async () => {
+  show('local:home', `${backup}:`)
+  await row('Right', 'daily')
+  await user.type(pane('Right').getByPlaceholderText('Filter'), 'garden')
+  await user.click(await pane('Right').findByRole('button', { name: 'Search the folders below too' }))
+  expect((await row('Right', '2023 Garden')).textContent).toContain('photos')
+})
+
+test('as long as there is no server, the files say how one is added', async () => {
+  show('local:home', `${backup}:`)
+  await row('Right', 'daily')
+  expect(screen.queryByRole('button', { name: 'Add a server or a cloud service' })).toBeNull()
+  fake.connections.splice(0, fake.connections.length, ...fake.connections.filter(({ built_in: isBuiltIn }) => isBuiltIn))
+  store.refresh()
+  await user.click(await screen.findByRole('button', { name: 'Add a server or a cloud service' }))
+  expect(window.location.pathname + window.location.search).toBe('/connections?add=')
+})
+
+test('a folder into which files are just copied is not called empty', async () => {
+  node(backup, '').children.set('new', folder({}))
+  show(`${backup}:photos/2023 Garden`, `${backup}:new`)
+  await pane('Right').findByText('This folder is empty')
+  await user.click(await row('Left', 'IMG_0412.jpg').catch(() => pane('Left').getAllByRole('row')[1] as HTMLElement))
+  await user.keyboard('{Control>}a{Enter}{/Control}')
+  await waitFor(() => expect(fake.transfers.list()).not.toHaveLength(0))
+  await waitFor(() => {
+    act(() => fake.transfers.step(0.1))
+    expect(pane('Right').getByText('Something is on its way into this folder')).toBeTruthy()
+  })
 })
 
 test('the path field stays while the user is in another window, and goes at a click elsewhere', async () => {

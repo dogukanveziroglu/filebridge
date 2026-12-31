@@ -1,7 +1,7 @@
 import type { EngineError } from '../../engine/errors'
 import { asks, canSignInAgain, hasKey, isGiven, isOn, takesClient, usesBrowser } from '../../engine/signin'
 import type { Address, Choice, Connection, Field, Provider } from '../../engine/types'
-import { helpOf, labelOf, refusedBecause } from './texts'
+import { helpOf, isRare, labelOf, refusedBecause } from './texts'
 
 /**
  * What the user has entered. A value that is missing or empty means "not set", and then the
@@ -69,7 +69,8 @@ export function sectionsOf(form: Provider, values: Draft['values']): Sections {
   const useless = (field: Field) => usesBrowser(form.type) && !takesClient(form.type) && isClient(field)
   const fitting = form.fields.filter((field) => matches(field.provider, variant) && !useless(field))
   const open = fitting.filter((field) => refusedBecause(field) === null && !isOwnClient(form, field))
-  const main = open.filter((field) => isRequired(form, field) || !(field.advanced || (usesBrowser(form.type) && isClient(field))))
+  const isAdvanced = (field: Field) => field.advanced || isRare(form.type, field.name) || (usesBrowser(form.type) && isClient(field))
+  const main = open.filter((field) => isRequired(form, field) || !isAdvanced(field))
   const ordered = main.filter((field) => !isWay(field)).toSorted((a, b) => rank(a) - rank(b))
   ordered.splice(ordered.findIndex(({ name }) => name === 'port') + 1 || ordered.length, 0, ...main.filter(isWay))
   return {

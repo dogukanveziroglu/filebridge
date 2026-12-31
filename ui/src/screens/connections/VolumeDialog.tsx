@@ -17,8 +17,16 @@ import { sentence, visibleText } from '../../lib/text'
 import { useMoves } from '../files/moved'
 import { outsideText } from '../files/place'
 import { FolderChoice } from './FolderChoice'
+import { useRead } from './read'
 import { atStartLabel, madeText, newName, useThing, writeLabel } from './volumeWords'
 import styles from './Volumes.module.css'
+
+/** After a restart of the computer, nothing starts filebridge unless somebody has switched that on, and nobody expects that here. */
+function StartsItself() {
+  const [{ data }] = useRead((client, signal) => client.atSignIn(signal))
+  if (data?.on !== false) return null
+  return <p>filebridge does not start with your computer yet. Switch that on too, with “Start at the sign-in…” in the menu at the top right.</p>
+}
 
 /** Makes a folder of this computer from a connection or from a part of it, or says what is missing for that. */
 export function VolumeDialog({
@@ -322,6 +330,7 @@ function VolumeForm({
         }}
       />
       <Checkbox label={atStartLabel} checked={atStart} onChange={setAtStart} />
+      {atStart && <StartsItself />}
       {canWrite ? (
         <p>
           Programs can use these files as if they were on this computer. What they save is sent a moment after they have closed the

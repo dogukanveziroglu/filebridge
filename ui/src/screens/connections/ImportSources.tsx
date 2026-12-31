@@ -50,6 +50,7 @@ export function ImportSources({
         ))}
       </ul>
       {error && <ErrorPanel error={error} />}
+      <p className={styles['muted']}>To take your connections to another computer, choose “Export…” in the menu of one of them, and then “All”.</p>
       <section>
         <h2>Is the file somewhere else?</h2>
         <p className={styles['muted']}>

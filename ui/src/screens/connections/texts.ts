@@ -122,6 +122,27 @@ const formats: Partial<Record<Field['kind'], string>> = {
   time: 'A date such as 2026-12-31, or an age such as 2h.',
 }
 
+// What rclone says about the fields of a server that nearly everybody fills in, and what a person who has never heard of PEM or of an agent needs
+// to know there. Another text of rclone is shown as it is.
+const own: Record<string, string> = {
+  'SSH host to connect to.': 'The name or the number of the server, such as nas.local or 192.0.2.10.',
+  'SMB server hostname to connect to.': 'The name or the number of the server, such as nas.local or 192.0.2.10.',
+  'FTP host to connect to.': 'The name of the server, such as ftp.example.com.',
+  'SSH username.': 'Your name on the server.',
+  'SMB username.': 'Your name on the server.',
+  'FTP username.': 'Your name on the server.',
+  'SSH port number.': 'Nearly always 22.',
+  'SMB port number.': 'Nearly always 445.',
+  'FTP port number.': 'Mostly 21.',
+  'SSH password.': 'Your password on the server.',
+  'SSH password, leave blank to use ssh-agent.': 'Your password on the server. Leave it empty if you sign in with a key.',
+  'SMB password.': 'Your password on the server.',
+  'FTP password.': 'Your password on the server.',
+  'Raw PEM-encoded private key.': 'The key itself, if you would rather paste it than name its file.',
+  'Path to PEM-encoded private key file.': 'If you sign in with a key: its file, such as ~/.ssh/id_ed25519.',
+  'The passphrase to decrypt the PEM-encoded private key file.': 'Only if the key has one.',
+}
+
 // "SSH password, leave blank to use ssh-agent." or a sentence of its own.
 const aboutBlank = /, leave blank\b[^.\n]*|(?<=^|[.\n] ?)(?:If you )?leave (?:it )?blank\b[^.\n]*\.?/gim
 
@@ -135,10 +156,23 @@ export function helpOf(field: Field, keeps = false): { short: string; more: stri
   // goes on in lower case only belongs to a text that was wrapped.
   const end = /\n(?=\s*(?:\n|[A-Z*-]))/.exec(text)?.index ?? text.length
   const extra = [formats[field.kind], field.class === 'file' && 'filebridge reads this file on the computer it runs on.']
+  const said = text.slice(0, end).replaceAll(/\s*\n\s*/g, ' ')
+  const more = text.slice(end).trim()
   return {
-    short: [text.slice(0, end).replaceAll(/\s*\n\s*/g, ' '), ...extra].filter(Boolean).join(' '),
-    more: text.slice(end).trim(),
+    short: [own[said] ?? said, ...extra].filter(Boolean).join(' '),
+    more: own[said] !== undefined && /^E\.g\. "\S+"\.$/.test(more) ? '' : more, // ours has an example
   }
+}
+
+// Few people need these, and with them the button to save is far below what everybody has to fill in.
+const rare: Record<string, readonly string[]> = {
+  sftp: ['pubkey', 'pubkey_file', 'key_use_agent', 'disable_hashcheck'],
+  smb: ['domain', 'spn', 'use_kerberos'],
+}
+
+/** Whether a setting that rclone counts among the usual ones stands with the advanced ones here. */
+export function isRare(type: string, name: string): boolean {
+  return rare[type]?.includes(name) ?? false
 }
 
 /** Why an option cannot be set, for the classes that the engine refuses; null for the others. */
