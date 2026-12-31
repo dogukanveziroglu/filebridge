@@ -416,6 +416,7 @@ func TestProgramRenamesOverAFileThatIsBeingSent(t *testing.T) {
 					t.Errorf("the program has heard %v", err)
 				}
 				if err != nil {
+					time.Sleep(10 * time.Millisecond) // as a volume does, because the queue tells of a new version a moment later
 					if err = p.renamesOver("docs/new", "docs/a"); err != nil {
 						t.Errorf("the second try: %v", err)
 					}

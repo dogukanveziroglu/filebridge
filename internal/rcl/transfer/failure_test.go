@@ -1,9 +1,11 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -850,6 +852,11 @@ func TestDiscardLeavesWhatSomebodyHasJustSaved(t *testing.T) {
 	server.Fail(func(r s3test.Request) s3test.Fault {
 		switch r.Operation {
 		case "PutObject":
+			sent, err := io.ReadAll(r.HTTP.Body) // or the change could come while the file is still being read, and then nothing gets there
+			if err != nil {
+				t.Error(err)
+			}
+			r.HTTP.Body = io.NopCloser(bytes.NewReader(sent))
 			source.write("a", text(2000)) // so the copy is outdated before it is there
 		case "DeleteObject", "DeleteObjects":
 			deletions++

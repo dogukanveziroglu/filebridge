@@ -1069,6 +1069,9 @@ func (m *volumeModel) findsOut(s *modelStep) bool {
 			})
 			isThere = isThere || isAtServer && !isLater
 		})
+		if was := m.disk[s.paths[0]]; !isThere && was != nil && was.kind == wire.File { // or it was sent since, and somebody else has its name
+			isThere = m.isDiverted(s.paths[0], was) != ""
+		}
 		m.say("“%s” has left something at its place: %v", s.what, isThere)
 		hasHappened := isThere == (s.after(m.disk)[s.paths[0]] != nil)
 		if len(s.paths) == 2 && m.disk[s.paths[0]] == nil { // a crash has cut off what had the old name, so only what it was to replace can say it

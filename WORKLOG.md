@@ -1607,3 +1607,8 @@
 - **Also:** `TestNumberGoesToTheNextMount` failed once too, for another reason: its unmount can be busy for a moment, and it did not look. `TestVolumeOfAnEngineKilledWhileItMounts` failed in the same job. That did not happen again in 12 runs here beside others that mount, and the reason is not known.
 - **Looked at, and right:** everything else that goes by the number of a mount (`entries`, `CleanUp`, `Abort`, the deletion of folders in `internal/rcl`), and the front for a Mac, which knows its mounts by a random name.
 - **Files:** `internal/volume/fusefront/{mount,front}_linux.go`, `docs/design/volumes.md` (section 11)
+
+## 2026-12-31 16:55 — Three more tests that failed now and then
+- **Found** in the CI: `TestProgramRenamesOverAFileThatIsBeingSent` tried again at once, and a volume waits a moment before that, because the queue tells of a new version a moment later. `TestDiscardLeavesWhatSomebodyHasJustSaved` changed the source while it was still being read, so sometimes nothing got to the store. Two tests in a browser took the moving part of a bar without an end for something that is wider than the window.
+- **Result:** the first failed within some hundred runs beside load, and passes 3,000 now. The second passes 20 of 20.
+- **Files:** `internal/queue/over_test.go`, `internal/rcl/transfer/failure_test.go`, `internal/queue/volume_model_test.go`, `ui/e2e/fake.details.spec.ts`
