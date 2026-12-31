@@ -4,8 +4,8 @@ import { dependentsOf, isAnother, isOnlyAWay, wayTo } from '../engine/jump'
 import { isBuilt } from '../engine/lens'
 import { askingTypes, canSignInAgain, refusesClient, usesBrowser } from '../engine/signin'
 import type {
-  AtSignIn,
   AllTrash,
+  AtSignIn,
   Challenge,
   Check,
   Code,
@@ -48,6 +48,8 @@ import type {
   SendDrop,
   Session,
   Size,
+  Speed,
+  SpeedLimits,
   Transfer,
   TrashFilter,
   VolumeChange,
@@ -166,6 +168,7 @@ export class FakeEngine {
     add: (entry, label, trusted, buildsOn) => this.addImported(entry, label, trusted, buildsOn),
   })
   atSignIn: AtSignIn = { on: false, file: '', notes: [] }
+  speed: Speed = { up: 0, down: 0, times: [], off: false, until: null, now: { up: 0, down: 0 }, changes: null }
   readonly volumes = new FakeVolumes({
     connections: this.connections,
     support: this.info.volumes,
@@ -254,7 +257,7 @@ export class FakeEngine {
 
   private async answer(headers: Headers, request: Request): Promise<{ status: number; body?: unknown }> {
     const { method, path, query, body, length, signal } = request
-    const route = `${method} /${path.map((part, n) => (n === 1 && path[0] !== 'ui' ? '*' : part)).join('/')}`
+    const route = `${method} /${path.map((part, n) => (n === 1 && path[0] !== 'ui' && path[0] !== 'speed' ? '*' : part)).join('/')}`
     const id = path[1] ?? ''
     if (route === 'POST /ui/session') return { status: 201, body: this.signIn(fields(body, 'ticket').ticket) }
     if (route === 'GET /hello') return { status: 200, body: await this.hello(query.get('client'), query.get('nonce')) }
@@ -282,6 +285,16 @@ export class FakeEngine {
         this.atSignIn = { on, file: on ? '/home/ada/.config/systemd/user/filebridge.service' : '', notes: this.atSignIn.notes }
         return { status: 200, body: this.atSignIn }
       }
+      case 'GET /speed':
+        return { status: 200, body: this.speed }
+      case 'PUT /speed':
+        return { status: 200, body: this.limit({ ...(fields(body, 'up', 'down', 'times') as unknown as SpeedLimits), off: false, until: null }) }
+      case 'POST /speed/off': {
+        const seconds = Number(fields(body, 'seconds')['seconds'])
+        return { status: 200, body: this.limit({ off: true, until: seconds === 0 ? null : new Date(Date.now() + seconds * 1000).toISOString() }) }
+      }
+      case 'POST /speed/on':
+        return { status: 200, body: this.limit({ off: false, until: null }) }
       case 'GET /events':
         return { status: 200, body: this.stream(signal) }
       case 'GET /providers':
@@ -407,6 +420,8 @@ export class FakeEngine {
         return { status: 204 }
       case 'GET /transfers/*/items':
         return { status: 200, body: this.transfers.items(id, query.get('state'), query.get('cursor')) }
+      case 'PUT /transfers/*/speed':
+        return { status: 200, body: this.transfers.limit(id, Number(fields(body, 'limit')['limit'])) }
       case 'POST /transfers/*/pause':
       case 'POST /transfers/*/resume':
       case 'POST /transfers/*/cancel':
@@ -993,6 +1008,14 @@ export class FakeEngine {
       if (this.streams.delete(controller)) controller.error(new DOMException('aborted', 'AbortError'))
     })
     return stream
+  }
+
+  /** The hours of the day change nothing here. */
+  private limit(change: Partial<Speed>): Speed {
+    const next = { ...this.speed, ...change }
+    this.speed = { ...next, now: next.off ? { up: 0, down: 0 } : { up: next.up, down: next.down } }
+    this.emit('speed', this.speed)
+    return this.speed
   }
 
   private emit(event: string, data: object): void {

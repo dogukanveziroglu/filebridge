@@ -1,3 +1,4 @@
+import { limitText } from '../../app/limits'
 import type { Tone } from '../../components/Badge'
 import { errorTitle } from '../../engine/errors'
 import { needsPage, refusesClient } from '../../engine/signin'
@@ -515,7 +516,7 @@ export function problemsOf(transfer: Transfer): { tone: Tone; text: string }[] {
 
 /** The numbers of a transfer: files, bytes and, while it runs, percent, speed and time left. */
 export function numbersOf(transfer: Transfer): string[] {
-  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash, originals, objects, volume } = transfer
+  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash, originals, objects, volume, speed_limit: limit } = transfer
   if (volume) {
     const { sent, deleted, moved } = volume
     return ([[sent, 'sent'], [deleted, 'deleted'], [moved, 'renamed or moved']] as const).filter(([n]) => n > 0).map(([n, what]) => `${formatCount(n)} ${what}`)
@@ -542,6 +543,7 @@ export function numbersOf(transfer: Transfer): string[] {
     originals !== null && certainOf(transfer) > 0 && `${plural(certainOf(transfer), 'original')} in the trash`,
     originals !== null && originals.unclear > 0 && `${plural(originals.unclear, 'original')} may be in the trash`,
     active && speed > 0 && formatSpeed(speed),
+    limit > 0 && !hasEnded(transfer) && `limit ${limitText(limit)}`,
     // While folders are still being read, the rest is not known yet.
     active && scanned && eta !== null && timeLeft(eta),
   ].filter((part) => part !== false)

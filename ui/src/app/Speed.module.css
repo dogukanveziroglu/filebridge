@@ -1,0 +1,47 @@
+.note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  align-items: center;
+  padding: 0 var(--s2) var(--s2);
+}
+
+.note p {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--s3);
+  align-items: start;
+}
+
+.limit {
+  display: grid;
+  gap: var(--s2);
+}
+
+.times {
+  display: grid;
+  gap: var(--s3);
+}
+
+.times h3 {
+  font-size: inherit;
+}
+
+.times fieldset {
+  display: grid;
+  gap: var(--s3);
+  min-width: 0;
+  margin: 0;
+  padding: var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.times legend {
+  padding: 0 var(--s1);
+}

@@ -66,6 +66,8 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `internal/testssh`, `internal/testcloud`, `internal/s3test`, `internal/teststate`, `internal/testaccess`, `internal/rcl/testvault`, `internal/acceptance`, `internal/licences` | tests only: SSH server, a fake of the online services, S3 server, databases, closed folders, rclone's own cipher for encrypted folders, acceptance criteria with the real program and a real browser, licence list | 0 |
 | `internal/state` | the database `state.db`: tables, versions, damage | 1 |
 | `internal/queue` | what was asked, what is done and what comes next; plans, schedules and retries; does not import rclone | 1 |
+| `internal/pace` | the limiter for the speed: who may send or read how much, and in which order; standard library only | 1 |
+| `internal/speed` | the limits that the user has set, with their hours of the day; does not import rclone | 1 |
 | `internal/rcl/transfer` | copies, proves, renames and discards one file, and in an object store gives a thing with all of its objects another place | 1 |
 | `internal/rcl/safety` | our own layer around a backend: read-only, append-only, recorded listing errors | 1 |
 | `internal/changes`, `internal/spool` | what programs have written in such folders and what is not at the server yet: the tables with their rules, and the files; see [volumes.md](volumes.md) | 2 |
@@ -394,6 +396,8 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 | `GET /v1/engine` | versions, start time, `store` (`uninitialised`, `ready`, `locked`, `wrong_key`, `damaged`), `warnings` |
 | `POST /v1/engine/stop` | 202 |
 | `GET`, `PUT /v1/at-sign-in` `{on}` | 200 `{on, file, program, problem, can_repair, notes}`: whether the system starts this engine when the user signs in, and where that is written. `program` is there if another program would be started, and `problem` if none would be, or if somebody else has made or changed the file. 409 `changed` for that |
+| `GET`, `PUT /v1/speed` `{up, down, times}` | 200 with the limits for the speed, whether they are `off` and `until` when, those of `now`, and when they change the next time; see "A limit for the speed" in section 8 |
+| `POST /v1/speed/off` `{seconds}`, `POST /v1/speed/on` | 200 with the same; 0 seconds are "until somebody turns them on" |
 | `GET /v1/providers` | type and title of every visible backend |
 | `GET /v1/providers/{type}` | the form schema |
 | `GET /v1/connections` | list, never with secrets; `used_at` is when somebody has used each one for the last time |
@@ -518,6 +522,7 @@ The JSON types are in `internal/wire/transfer.go`. The command line and the web 
 | `GET /v1/transfers`, `GET /v1/transfers/{id}` | newest first; one transfer; `originals` is null for all but a move to another connection, and `origin` empty for all but the files that a page has handed over ([browser.md](browser.md)) |
 | `GET /v1/transfers/{id}/items?state=&cursor=` | one page of files; after a move to another connection also the originals that have failed, with `target: null`. With `chosen=true` and without a state, one page of what the user has chosen, also folders, with the names that it has got |
 | `POST /v1/transfers/{id}/pause`, `/resume`, `/cancel` | 200 with the transfer; asking twice is no error; `resume` also ends the wait of a waiting transfer |
+| `PUT /v1/transfers/{id}/speed` `{limit}` | 200 with the transfer; its own limit for each of the two ways, in bytes per second, 0 for none. `speed_limit` in `POST /v1/transfers` is the same from the start. 400 for what copies nothing, 409 `changed` for one that has ended |
 | `POST /v1/transfers/{id}/retry` | failed items go back into the queue; a folder is read again, and what is new in it is added; 409 `changed` if nothing else has failed than what somebody has to look at first: in the trash, before he chooses again what is to be deleted for good, or at the target, if a copy was damaged there under its name |
 | `DELETE /v1/transfers/{id}` | removes a finished or cancelled transfer from the list. No file goes with it but what a page has handed over and could not be copied (`browser.md`) |
 | `POST /v1/transfers/clear` | 200 `{removed}`; removes all transfers that have finished without a failed file, without a failed original and without a warning |
@@ -528,7 +533,7 @@ The JSON types are in `internal/wire/transfer.go`. The command line and the web 
 | `POST /v1/trash/forget` `{ids}` or `{missing, connection}` | 200 `{removed, entries}`; takes entries off the list and touches no file. This answer is the last that says where the things are; 400 for one that has no `problem`, 409 `in_use` for one that is on its way |
 | `POST /v1/connections/{id}/folders` `{path, parents}` | 201 with the new folder as an entry; 409 `exists`; in an object store too, but a bucket itself is made at the service |
 | `POST /v1/connections/{id}/files` `{path}` | 201 with the new file as an entry; it is empty and replaces nothing: 409 `exists`; for the moment in which some servers cannot promise that, see section 3 of [browser.md](browser.md) |
-| `GET /v1/events` | server-sent events `transfer`, `transfer_removed`, `resync`; at most four per second for one transfer |
+| `GET /v1/events` | server-sent events `transfer`, `transfer_removed`, `speed`, `resync`; at most four per second for one transfer |
 
 A target is a folder that exists. Whether a path exists, and whether it may have empty names such as in `a//b`, turns out later, because the server has to be asked: then the item fails. A source is a file, a folder or, with an empty path, everything in a connection, whose content then goes right into the target. `cp` in the command line does the same (section 13).
 
@@ -575,6 +580,47 @@ Pause and cancel take effect at once. An upload that is complete still gets its 
 - `size_only`, as a choice for a connection that shows as "copied, not verified", comes later (section 15, question 4).
 
 **Discard** deletes the temporary file of an upload. A file under its final name it deletes only if the same process has uploaded it, if it still looks as it did then, and if it is known to be bad or its source is still there. An S3 server is asked to delete it only if it still has that object (`If-Match`), because a program can save a file under this name right before the request. If the server does not know that condition, the engine asks without it, right after a look, so there a file that is saved in the time of that one request can still go. The id of the upload in its metadata (`filebridgeitem`, on S3, Azure and others that keep such entries) is not enough, because many programs keep that entry when they change a file. So after a restart a complete file may stay; the next attempt compares it with the source and takes it for the copy if it is the same. If a copy stays that is known to be bad, the transfer has a warning. To recognise its own files, the engine needs what the server says about them, so the options with which rclone does not ask (`no_head`, `no_head_object`) are managed.
+
+### A limit for the speed
+
+On a line at home, one large upload makes everything else slow. So there is a limit for all that goes out, and one for all that comes in, other ones for some hours of the day, and one for a single transfer. People set a limit once and forget it. It has to hold everywhere, and nothing may fail, stand still or look like a broken server because of it.
+
+**What counts** is content that goes over a network, with what TLS or SSH add to it left out. A list, a look, a sign-in, a marker of a line and every other question never wait. A copy on this computer has no limit, and what a server does by itself is none of ours. A disk that the system has mounted from a network is a disk of this computer to us. From one server to another, a byte counts once in each way. These are all ways of content, and `TestEveryWayOfContentIsKnown` (`internal/rcl/ways_test.go`) compares the list with the calls in the code, so that nobody can add one without a word about it:
+
+| Way | Where it counts |
+|---|---|
+| A copy reads its source; a check of what is there before a copy; the end of a file that is compared | `source.Open`, `beginOf`: `rcl.Paced` |
+| A copy sends: WebDAV, S3 also in parts, and services over HTTP where it gets a temporary name first | the body of each request, `pacedRequests` in `internal/rcl/pace.go` |
+| A copy sends: SFTP, FTP, SMB, and object stores other than S3 | what the backend reads, `Backend.Sending` |
+| A copy is read back, also after a pause, and an old file before it goes to the trash | `rcl.OpenBack` |
+| A program in a volume reads; a page or a search looks into a file; the beginning of an encrypted one | `rcl.OpenAlone`, `SFTPFile`, `FTPFile` |
+| A program saves in a volume | the same as a copy |
+| A comparison reads whole files, `Files.Read` and `Files.SHA256` | `rcl.OpenAlone` |
+| An old version in S3, in a Nextcloud or in the trash | `bucket.openVersion`, `OpenDAVVersion`, `rcl.OpenAlone` |
+| Two objects of a store are compared byte by byte | `bucket.readBoth` |
+
+What a page hands over, and what it shows, stays on this computer: the API listens nowhere else.
+
+**What comes counts below every lens,** because a lens does not give what it reads: `compress` unpacks it. **What goes out counts where it leaves.** Many backends collect a part of a file first, 5 MiB for S3 and 48 MiB for Dropbox. If it counted while they collect, each part would go out as fast as the line can, with a pause before it, and the line would be full half of the time. *Object stores other than S3 are an exception.* They know no condition for a name, so they are asked for it right before the end of the file is read ("Nothing is overwritten"), and that end has to go at once: if it waited for its turn, somebody else could get the name meanwhile, and lose the file. There the limit holds over time, and a part of the store goes out at once. For the same reason a request waits for its turn before it reads, and not after. The clients for HTTP are in fields of the backend, and `uploadClients` names these fields for each one. Nothing else in a backend is read, because much of it belongs to other goroutines too, such as the options, which lead to the store of all connections. A test goes through all backends of rclone, and another one reads its source for who changes or uses these clients during an opening. If a backend is not in that list, as Azure and Swift, or an upload shows afterwards that its content was not in them, what it reads counts from then on, and the first file waits afterwards for what it has had too much.
+
+**Why not the limiter of rclone** (`fs/accounting`). Everybody waits in one line there, so a small file comes after all that four copies have asked for. Nobody can leave that line before it is their turn, so a pause has to wait too. It lets four megabytes through at once, which are more than a minute with 50 kB/s. Its limit for one file counts each file for itself. And it is one for the whole process with its own settings, which variables such as `RCLONE_BWLIMIT` change; they still change nothing here.
+
+**The shares** (`internal/pace`). Whoever reads or sends has a flow, one for each call of `Runtime.Do` and `Use`: a file of a copy, or a stream of a volume. All connections of a flow share what it gets. A piece is what the line brings in a thirtieth of a second, from 1 to 32 KiB. The next piece goes to the flow that has had the least since it is there (start-time fair queueing). So ten connections have a tenth each, whoever comes new is next, and a flow that was away has no claim to what it did not use. Above that are two classes: what somebody waits for, which are the streams of volumes, what programs have saved, and looks into files, and the copies. As long as both want something, the first gets four fifths. The copies go on, or a film of three hours would stop them. A line saves up a quarter of a second at most: after a stop of the computer, nothing makes up for it all at once.
+
+**What must not look like a broken connection.** A wait in the line that ends with the call, as after a pause, is an error that nobody tries again (`takeTurn`). Otherwise rclone would open the file at the server once more. Over FTP it would not even close that connection, so each pause would take one of the few that a server allows.
+
+**What must not look like a silent server.**
+- Time in the line does not count for the time limits of a call (`Pause`), nor for the ten seconds after which a proof counts as old (`watched`). It is over with each piece, so a server that says nothing in between is still found.
+- A target hears something all the time. rclone fills a buffer of up to 1 MiB before it hands it on, and what it puts between a backend and a file fills the buffer of the backend, which can have several MiB over SMB. At 12 kB/s that is a minute and a half of silence for the server, and a copy that stands still for whoever looks. So the engine reads ahead itself (`ahead`), and the backends ask for small pieces (`rcl.InPieces`). That is better on every slow line, also without a limit.
+- How far a copy is counts what has been sent, and not what a backend has collected. So speed and time left are right for uploads in parts too.
+- The first part of a stream has 256 KiB. With a limit it is what comes in about a second with the share that is there now. After eight seconds in the line, an open goes on without waiting: an open that takes 30 seconds is an error for the program, and then the server counts as silent for everybody. What it reads still counts, up to what the line brings in a second.
+- The end of a call ends its wait at once, so a pause and a cancellation do not wait for the next piece.
+
+The lowest limit is 10 kB/s for what goes out and 50 kB/s for what comes in. macOS gives a read of 128 KiB 44 seconds, and asks for eight of them ahead.
+
+**The hours of the day** (`internal/speed`) are a list. The first entry that fits counts, and otherwise the two limits for all other times. Only what the clock on the wall shows counts: an hour that comes twice in autumn has its limits twice, and one that is missing in spring begins right after it. An entry whose end is not later than its begin goes on into the next day, and its days say when it begins. The engine looks at the clock once a minute instead of waiting for the next change: the clock can be set, the computer can sleep or come into another time zone. "Off for an hour" has an end in time. If the clock was set back by more than five minutes since, the hour is over, or it could last for a day. All of that is in the table `speed`, and the limit of a transfer in its row.
+
+*Not solved:* over FTP, what is on its way when a connection for content is closed in the middle does not count, because nobody hears of it. Through a `compress`, what goes to an SFTP, FTP or SMB server counts before it is packed, so the limit is lower than it says. A program that cuts a file that it has not open to a new size gets 30 seconds for what has to be fetched, with or without a limit.
 
 ### When something fails
 
