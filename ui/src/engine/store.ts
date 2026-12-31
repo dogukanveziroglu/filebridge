@@ -419,6 +419,8 @@ export class EngineStore {
   controlRun = (run: string, action: 'pause' | 'resume' | 'cancel'): Promise<Run> =>
     this.replaying(() => this.client.controlRun(run, action), this.putRun)
 
+  giveUpRun = (run: string): Promise<Run> => this.replaying(() => this.client.giveUpRun(run), this.putRun)
+
   private connect(): void {
     this.running?.abort()
     this.running = new AbortController()

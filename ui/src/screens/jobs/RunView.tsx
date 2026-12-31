@@ -19,27 +19,30 @@ import { statusOf } from '../transfers/words'
 import { Entries } from './Entries'
 import { patiently } from './rows'
 import styles from './Jobs.module.css'
-import { brakeTexts, endText, type Found, lastName, linesOf, lookTexts, type Names, progressText, reportText, workOf } from './words'
+import { brakeTexts, endText, type Found, giveUpText, lastName, linesOf, lookTexts, type Names, progressText, reportText, workOf } from './words'
 
 /** What a run waits for, and what helps. */
 export function Waits({ job, run }: { job: Job; run: Run }) {
   const { data: connections } = useConnections()
   const { reason } = run
   if (!reason || run.state === 'ended') return null
-  const isSignIn = ['remote_auth_failed', 'wrong_password'].includes(reason.code)
+  const isEnding = run.unanswered !== null
+  const isSignIn = !isEnding && ['remote_auth_failed', 'wrong_password'].includes(reason.code)
   const between = reason.details?.connection
   const used = connections?.filter(({ id, built_in: isHere }) => !isHere && (between === undefined ? id === job.a.connection || id === job.b.connection : id === between)) ?? []
   return (
     <div className={styles['waits']}>
       {/* Something else is at work in the same folder, or a server has not answered yet what it was asked before a pause. */}
-      <ErrorPanel title={reason.code === 'in_use' ? 'It has to wait for a moment' : errorTitle(reason, connections)} error={fromPayload(reason)} />
+      <ErrorPanel title={isEnding ? 'It waits for the last answer of a server' : reason.code === 'in_use' ? 'It has to wait for a moment' : errorTitle(reason, connections)} error={fromPayload(reason)} />
       <p>
         {run.waits_since !== null && `It waits since ${formatMoment(run.waits_since)}. `}
-        {isSignIn || reason.code === 'code_required'
-          ? 'It goes on by itself as soon as the sign-in works again. Nothing is lost while it waits.'
-          : reason.retryable || reason.code === 'in_use'
-            ? 'It goes on by itself when this is over.'
-            : 'It goes on by itself as soon as this is solved.'}
+        {isEnding
+          ? 'It ends by itself as soon as there is an answer.'
+          : isSignIn || reason.code === 'code_required'
+            ? 'It goes on by itself as soon as the sign-in works again. Nothing is lost while it waits.'
+            : reason.retryable || reason.code === 'in_use'
+              ? 'It goes on by itself when this is over.'
+              : 'It goes on by itself as soon as this is solved.'}
       </p>
       {isSignIn && (
         <p className={styles['links']}>
@@ -371,6 +374,17 @@ function useMissing(run: Run): readonly RunEntry[] {
 const missingText = (missing: readonly RunEntry[], { b }: Names): string => {
   const isOne = missing.length === 1
   return `${someOf(missing.map(({ path }) => lastName(path)))} ${isOne ? 'is' : 'are'} missing in ${b} at the moment: the old ${isOne ? 'one is' : 'ones are'} in its trash, and the new ${isOne ? 'one was' : 'ones were'} not copied.`
+}
+
+/** Asks before a run that has ended does not wait any more for a server that never comes back. */
+export function GiveUpQuestion({ run, onClose }: { run: Run; onClose: () => void }) {
+  const engine = useEngine()
+  return (
+    <ConfirmDialog title="End it without waiting?" confirm="End it without waiting" dismiss="Go on waiting" onConfirm={() => engine.giveUpRun(run.id)} onClose={onClose}>
+      <p>{giveUpText(run)}</p>
+      <p>All of that counts as failed then, and the report says where to look for it. The next comparison shows what is there.</p>
+    </ConfirmDialog>
+  )
 }
 
 /** Asks before a run ends in the middle. */

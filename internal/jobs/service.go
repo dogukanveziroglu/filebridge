@@ -49,6 +49,8 @@ type Queue interface {
 	Reach(ctx context.Context, at wire.Location, waits func(*wire.ErrorPayload), call func(ctx context.Context) error) error
 	AddPart(tx *sql.Tx, p queue.Part) (id string, err error)
 	TakePart(tx *sql.Tx, id string) ([]queue.Result, error)
+	GiveUp(tx *sql.Tx, id string) error
+	Unanswered(tx *sql.Tx, run string) (*wire.Unanswered, error)
 	Told(ids ...string)
 	Parts(ctx context.Context, run string) ([]wire.Transfer, error)
 	Cancel(ctx context.Context, id string) (wire.Transfer, error)
@@ -191,9 +193,13 @@ func (s *Service) begin(ctx context.Context) error {
 	s.Queue.Subscribe(s.partChanged, func(string) {})
 	s.ended.Go(s.keep)
 	for _, r := range open {
-		if r.reason != nil && r.waitsSince != nil && r.result == "" {
+		if r.waitsSince != nil && (r.reason != nil || r.result != "") {
+			reason := r.reason
+			if r.result != "" {
+				reason = nil // that one is why it ends, and not for what it waits until then
+			}
 			s.mu.Lock()
-			s.earlier[r.n] = waiting{since: *r.waitsSince, until: s.Now(), calls: []reasonOf{{reason: r.reason}}}
+			s.earlier[r.n] = waiting{since: *r.waitsSince, until: s.Now(), calls: []reasonOf{{reason: reason}}}
 			s.mu.Unlock()
 		}
 		if r.stage != stageReady {
@@ -486,7 +492,8 @@ func (s *Service) stopRun(n int64, reason *wire.ErrorPayload) error {
 	return err
 }
 
-// breakOff ends a run before it is done. After its first step, that takes time, and until then the result says that it is on its way there.
+// breakOff ends a run before it is done. After its first step, that takes time, and until then the result says that it is on its way there. If it has waited for
+// a server, it has waited since then.
 func (s *Service) breakOff(tx *sql.Tx, r run, result wire.RunResult, reason *wire.ErrorPayload) error {
 	switch r.stage {
 	case stageEnded:
@@ -496,7 +503,7 @@ func (s *Service) breakOff(tx *sql.Tx, r run, result wire.RunResult, reason *wir
 			result, reason = r.result, r.reason
 		}
 	case stageWorking:
-		_, err := tx.Exec("UPDATE runs SET stage = 'closing', starts = 0, paused = 0, waits_since = NULL, result = ?, reason = ? WHERE n = ?", result, packNull(reason), r.n)
+		_, err := tx.Exec("UPDATE runs SET stage = 'closing', starts = 0, waits_since = iif(paused, NULL, waits_since), paused = 0, result = ?, reason = ? WHERE n = ?", result, packNull(reason), r.n)
 		return err
 	}
 	return s.endRun(tx, r, result, reason)
@@ -707,8 +714,10 @@ func (s *Service) waitsFor(run int64, call any, reason *wire.ErrorPayload) {
 	}
 	if reason != nil && w.since.IsZero() {
 		w.since = s.Now()
-		if e, isKnown := s.earlier[run]; isKnown && e.calls[0].reason.Code == reason.Code && e.calls[0].reason.Message == reason.Message {
-			w.since = e.since
+		if e, isKnown := s.earlier[run]; isKnown {
+			if before := e.calls[0].reason; before == nil || before.Code == reason.Code && before.Message == reason.Message {
+				w.since = e.since
+			}
 		}
 		delete(s.earlier, run)
 		s.waiting[run] = w
@@ -789,10 +798,10 @@ func (s *Service) saveWaits() {
 				w, isKnown = *now, true
 			}
 			if isKnown {
-				reason, since = pack(w.calls[0].reason), w.since.UnixMilli()
+				reason, since = packNull(w.calls[0].reason), w.since.UnixMilli()
 			}
 			s.mu.Unlock()
-			_, err := tx.Exec("UPDATE runs SET reason = ?, waits_since = ? WHERE n = ? AND stage <> 'ended' AND result = '' AND paused = 0", reason, since, n)
+			_, err := tx.Exec("UPDATE runs SET reason = iif(result = '', ?, reason), waits_since = ? WHERE n = ? AND stage <> 'ended' AND paused = 0", reason, since, n)
 			return err
 		})
 		s.logs("cannot write down what a run waits for", err)

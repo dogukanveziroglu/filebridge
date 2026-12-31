@@ -28,6 +28,7 @@ type fakeJobs struct {
 	starts  func()            // called by Start, if set
 	asks    func()            // called by Run, if set
 	groups  []wire.GroupCount // what a run that was paused has of its plan
+	waits   *wire.Run         // a cancelled run that waits for a server, if set
 }
 
 func (j *fakeJobs) call(name string, args ...any) error {
@@ -171,7 +172,13 @@ func (j *fakeJobs) Resume(_ context.Context, run string) (wire.Run, error) {
 	return j.goesOn(), j.call("resume", run)
 }
 func (j *fakeJobs) Cancel(_ context.Context, run string) (wire.Run, error) {
+	if j.waits != nil {
+		return *j.waits, j.call("cancel", run)
+	}
 	return wire.Run{ID: run, State: wire.RunEnded, Result: wire.ResultCancelled}, j.call("cancel", run)
+}
+func (j *fakeJobs) GiveUp(_ context.Context, run string) (wire.Run, error) {
+	return ended(wire.ResultCancelled, 3, 5), j.call("give up", run)
 }
 func (j *fakeJobs) Subscribe(func(wire.Job), func(id string), func(wire.Run)) {}
 

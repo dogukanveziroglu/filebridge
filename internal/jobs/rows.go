@@ -173,6 +173,8 @@ type run struct {
 	touchedAt  time.Time // when somebody has last looked at the plan
 	startedAt  time.Time
 	endedAt    *time.Time
+	givesUp    bool             // a person has said that nobody waits for an answer any more
+	unanswered *wire.Unanswered // not in the row; see withParts
 }
 
 // clocks are those of one disk of a side against the other side, and of each side against its memory.
@@ -213,7 +215,7 @@ const (
 // isUnseen reports whether a run is without a person: it decides nothing that somebody has to decide.
 func (r run) isUnseen() bool { return r.by != wire.ByPerson && r.by != wire.ByUndo }
 
-const runColumns = `n, id, job, started_by, stage, starts, paused, result, reason, job_as, waits_since, a_is, b_is, clocks, numbers, brakes, notes, choices, touched_at, started_at, ended_at`
+const runColumns = `n, id, job, started_by, stage, starts, paused, result, reason, job_as, waits_since, a_is, b_is, clocks, numbers, brakes, notes, choices, touched_at, started_at, ended_at, gives_up`
 
 func scanRun(row scanner) (run, error) {
 	var r run
@@ -221,7 +223,7 @@ func scanRun(row scanner) (run, error) {
 	var reason, aIs, bIs sql.NullString
 	var waitsSince, endedAt sql.NullInt64
 	var touchedAt, startedAt int64
-	err := row.Scan(&r.n, &r.id, &r.job, &r.by, &r.stage, &r.starts, &r.paused, &r.result, &reason, &jobAs, &waitsSince, &aIs, &bIs, &clocks, &numbers, &brakes, &notes, &r.choices, &touchedAt, &startedAt, &endedAt)
+	err := row.Scan(&r.n, &r.id, &r.job, &r.by, &r.stage, &r.starts, &r.paused, &r.result, &reason, &jobAs, &waitsSince, &aIs, &bIs, &clocks, &numbers, &brakes, &notes, &r.choices, &touchedAt, &startedAt, &endedAt, &r.givesUp)
 	if err != nil {
 		return run{}, err
 	}

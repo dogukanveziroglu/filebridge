@@ -33,31 +33,13 @@ days after its last run. Give it a name to keep it: filebridge jobs change ID --
 		RunE: list,
 	}
 	c.AddCommand(&cobra.Command{Use: "list", Short: "List them all", Args: usage(cobra.NoArgs), RunE: list},
-		a.jobsAddCommand(), a.jobsChangeCommand(),
+		a.jobsAddCommand(), a.jobsChangeCommand(), a.jobsRemoveCommand(),
 		&cobra.Command{
 			Use:   "show NAME",
 			Short: "Show what a job does, and how its last run has ended",
 			Args:  usage(cobra.ExactArgs(1)),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				return a.showJob(cmd.Context(), args[0])
-			},
-		},
-		&cobra.Command{
-			Use:   "rm NAME",
-			Short: "Remove a job; the files at both sides stay",
-			Long: `Remove a job, with what it remembers and the reports of its runs. The files at both sides stay as they are,
-and so does what its runs have put into the trash. If a run is at work, or was paused in the middle of its work, end that
-first with "filebridge runs cancel ID".`,
-			Args: usage(cobra.ExactArgs(1)),
-			RunE: func(cmd *cobra.Command, args []string) error {
-				j, err := a.job(cmd.Context(), args[0])
-				if err == nil {
-					err = a.show(cmd.Context(), http.MethodDelete, jobPath(j.ID, ""), nil, nil)
-				}
-				if err == nil {
-					a.done("Removed. The files at both sides stay as they are.")
-				}
-				return err
 			},
 		})
 	for _, one := range []struct{ name, short, said string }{
@@ -82,6 +64,52 @@ first with "filebridge runs cancel ID".`,
 			},
 		})
 	}
+	return c
+}
+
+func (a *app) jobsRemoveCommand() *cobra.Command {
+	var givesUp, yes bool
+	c := &cobra.Command{
+		Use:   "rm NAME",
+		Short: "Remove a job; the files at both sides stay",
+		Long: `Remove a job, with what it remembers and the reports of its runs. The files at both sides stay as they are,
+and so does what its runs have put into the trash. If a run is at work, or was paused in the middle of its work, end that
+first with "filebridge runs cancel ID".
+
+A run that was cancelled can still wait for a server. If you know that this never comes back, do not wait for it:
+--give-up. The command says what can still happen there, and asks. Without a terminal or with --json, add --yes.`,
+		Args: usage(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if yes && !givesUp {
+				return usageError{errors.New("--yes is only for --give-up")}
+			}
+			if givesUp {
+				if err := a.canAsk("jobs rm --give-up", "ends a run without waiting", yes); err != nil {
+					return err
+				}
+			}
+			j, err := a.job(cmd.Context(), args[0])
+			if err != nil {
+				return err
+			}
+			path := jobPath(j.ID, "")
+			if givesUp {
+				path += "?give_up=true"
+				if j.LastRun != nil && j.LastRun.Unanswered != nil && !yes {
+					if err := a.asksToGiveUp(cmd.Context(), *j.LastRun); err != nil {
+						return err
+					}
+				}
+			}
+			if err := a.show(cmd.Context(), http.MethodDelete, path, nil, nil); err != nil {
+				return err
+			}
+			a.done("Removed. The files at both sides stay as they are.")
+			return nil
+		},
+	}
+	giveUpFlag(c, &givesUp)
+	yesFlag(c, &yes)
 	return c
 }
 

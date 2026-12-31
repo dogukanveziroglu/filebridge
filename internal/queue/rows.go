@@ -507,12 +507,22 @@ var errStale = errors.New("nothing to do")
 // write changes the database for a step. It is not cut short when the step is interrupted:
 // what has happened must be written down.
 func (s *Service) write(r *run, f func(*sql.Tx) error) error {
-	return s.written(r, s.db.WriteTogether(f))
+	return s.written(r, s.db.WriteTogether(r.unlessGivenUp(f)))
+}
+
+// unlessGivenUp is asked in the transaction: GiveUp says it in its own, so what comes after that finds it.
+func (r *run) unlessGivenUp(f func(*sql.Tx) error) func(*sql.Tx) error {
+	return func(tx *sql.Tx) error {
+		if r.isGivenUp.Load() {
+			return errStale
+		}
+		return f(tx)
+	}
 }
 
 // writeUntil is write for a large change that can be made again later.
 func (s *Service) writeUntil(ctx context.Context, r *run, f func(*sql.Tx) error) error {
-	err := s.db.Write(ctx, f)
+	err := s.db.Write(ctx, r.unlessGivenUp(f))
 	if err != nil && ctx.Err() != nil {
 		return errInterrupted
 	}

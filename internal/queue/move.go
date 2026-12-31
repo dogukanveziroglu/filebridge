@@ -1466,18 +1466,9 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 	if isAway, gone := s.isAway(r, t, it); isAway && s.postpone(r, u, gone) {
 		return
 	}
-	code := wire.CodeOf(err)
-	if !isOutage(err) {
-		code = wire.CodeRemoteError // clients take the others for a proof that nothing has happened
-	}
-	reason := s.payload(wire.Errorf(code, "nobody knows whether %q was moved; look for it %s: %s", shown(u.Source), u.whereToLook(), message(err)))
-	it.seen.Tried, it.seen.Left = u.Item, errors.Is(err, errBothPlaces)
 	rules, rulesErr := s.rules(s.ctx, r, u.Source)
 	s.log.Warn("the end of a move is not known", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
 	written := s.writeOutcome(r, u, func(tx *sql.Tx) error {
-		if err := tx.QueryRow("SELECT coalesce(max(n), -1) FROM trash").Scan(&it.seen.Last); err != nil {
-			return err
-		}
 		if isUnseen, err := nobodyLooks(tx, u.transfer); err != nil {
 			return err
 		} else if isUnseen {
@@ -1485,23 +1476,37 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 				return err
 			}
 		}
-		if u.step == toTrash {
-			if err := arrived(tx, u); err != nil {
-				return err
-			}
-		}
-		if err := leaveDoubt(tx, u, it.kind, rulesErr != nil || rules.IgnoreCase); err != nil {
-			return err
-		}
-		return exec(tx, append(append([]statement{
-			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
-			sqlf("UPDATE items SET state = 'failed', error = ?, attempts = ?, not_before = 0, starts = 0, seen = ? WHERE n = ?",
-				packReason(reason), u.tries+1, packSeen(it.seen), u.item),
-		}, it.tellTrash()...), more...)...)
+		return s.leaveMove(tx, it, u, err, rulesErr != nil || rules.IgnoreCase, more...)
 	})
 	if written == nil && u.isOver() {
 		s.tellsStayed(u)
 	}
+}
+
+// leaveMove writes down that nobody knows how a move has ended.
+func (s *Service) leaveMove(tx *sql.Tx, it item, u upload, err error, ignoreCase bool, more ...statement) error {
+	code := wire.CodeOf(err)
+	if !isOutage(err) {
+		code = wire.CodeRemoteError // clients take the others for a proof that nothing has happened
+	}
+	reason := s.payload(wire.Errorf(code, "nobody knows whether %q was moved; look for it %s: %s", shown(u.Source), u.whereToLook(), message(err)))
+	it.seen.Tried, it.seen.Left = u.Item, errors.Is(err, errBothPlaces)
+	if err := tx.QueryRow("SELECT coalesce(max(n), -1) FROM trash").Scan(&it.seen.Last); err != nil {
+		return err
+	}
+	if u.step == toTrash {
+		if err := arrived(tx, u); err != nil {
+			return err
+		}
+	}
+	if err := leaveDoubt(tx, u, it.kind, ignoreCase); err != nil {
+		return err
+	}
+	return exec(tx, append(append([]statement{
+		sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+		sqlf("UPDATE items SET state = 'failed', error = ?, attempts = ?, not_before = 0, starts = 0, seen = ? WHERE n = ?",
+			packReason(reason), u.tries+1, packSeen(it.seen), u.item),
+	}, it.tellTrash()...), more...)...)
 }
 
 // whereToLook names the places at which a thing can be if nobody knows how its move has ended.

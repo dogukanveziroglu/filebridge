@@ -1,6 +1,6 @@
 import { deletes, replaces } from '../../engine/jobs'
 import type { Brake, BrakeKind, EntrySide, Job, LookProgress, Mode, Run, RunChoice, RunEntry, RunGroup, Side } from '../../engine/types'
-import { formatBytes, formatCount, formatDay, formatDuration, formatTime, plural } from '../../lib/format'
+import { formatBytes, formatCount, formatDay, formatDuration, formatMoment, formatTime, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 
 // Every text about jobs and their runs. They are those of docs/design/sync.md, section 9, with the names of the two sides from `sideNames`, which are
@@ -406,6 +406,24 @@ const needsText = (n: number) => `${plural(n, 'file')} ${isOne(n) ? 'needs' : 'n
 
 const since = (at: string | null | undefined) => (at ? ` since ${formatDay(at).replace(/ \d+$/, '')}` : '')
 
+const fileOrFolder = (n: number) => plural(n, 'file or folder', 'files or folders')
+
+/** What can still happen at a server if nobody waits for its answer any more. The commands say the same. */
+export function giveUpText({ unanswered, waits_since: at }: Run): string {
+  const { servers, renames, deletions, replacements, copies } = unanswered ?? { servers: [], renames: 0, deletions: 0, replacements: 0, copies: 0 }
+  const who = servers.length === 0 ? 'The server' : servers.map((name) => `“${visibleText(name)}”`).join(' and ')
+  const start = `${who} ${servers.length > 1 ? 'have' : 'has'} not answered${at === null ? '' : ` since ${formatMoment(at)}`}.`
+  const does = [
+    ...(renames > 0 ? [`rename ${fileOrFolder(renames)}`] : []),
+    ...(deletions > 0 ? [`delete ${renames > 0 ? formatCount(deletions) : fileOrFolder(deletions)}`] : []),
+    ...(replacements > 0 ? [`replace ${plural(replacements, 'file')}`] : []),
+    ...(copies > 0 ? [`make ${plural(copies, 'copy', 'copies')}`] : []),
+  ]
+  if (does.length === 0) return `${start} No file there can change any more, but an unfinished copy can stay.`
+  const last = does.pop() ?? ''
+  return `${start} ${servers.length > 1 ? 'They' : 'It'} may still ${does.length > 0 ? `${does.join(', ')} and ` : ''}${last}. filebridge will not notice.`
+}
+
 /** What a job needs, for its line in the list and the navigation. Null if nothing. */
 export function needsOf(job: Job, names: Names, label: string | null): string | null {
   const { needs, needs_you: n, last_run: run, last_complete: complete } = job
@@ -483,6 +501,7 @@ export function stageText(run: Run | null, needsYou: number): string {
   if (run === null) return ''
   if (run.state === 'looking') return run.groups.length > 0 ? 'The content of files is being compared' : 'The two folders are being compared'
   if (run.state === 'ready') return run.brakes.length > 0 ? 'The plan is ready, and it has a question for you' : 'The plan is ready'
+  if (run.unanswered !== null) return 'It ends as soon as a server has answered'
   if (run.state === 'working') return run.reason ? 'The work waits' : 'The work has begun'
   return run.state === 'paused' ? 'Paused' : endText(run, needsYou)
 }

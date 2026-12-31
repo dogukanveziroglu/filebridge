@@ -192,8 +192,8 @@ func seenInPlan(e wire.Entry, kind wire.EntryKind) seen {
 // restStays is for how long a cancelled part waits until what its unfinished copies have left at the target is deleted.
 const restStays = 10 * time.Minute
 
-// Rests is a condition for the uploads of a transfer, whose number is its argument: those of which only an unfinished copy can be left.
-const Rests = "transfer = ? AND item <> 0 AND step = '" + byCopy + "' AND receipt IS NULL"
+// Rests is a condition for uploads: those of which only an unfinished copy can be left.
+const Rests = "item <> 0 AND step = '" + byCopy + "' AND receipt IS NULL"
 
 // TakePart returns the results of a part that has ended, in the order of its things, and removes its transfer and its items in the same
 // transaction. in_use: something of it can still be at work at the server. As long as that does not answer, nobody can say more, also after a
@@ -210,7 +210,7 @@ func (s *Service) TakePart(tx *sql.Tx, id string) ([]Result, error) {
 		return nil, inUse(id, "this part of the run has not ended")
 	}
 	isOld := t.state == cancelled && t.finishedAt != nil && time.Since(*t.finishedAt).Abs() >= restStays // or somebody has set the clock back
-	rests, err := list(tx, scanUpload, "SELECT "+uploadColumns+" FROM uploads WHERE transfer = ? AND NOT (? AND "+Rests+") ORDER BY n LIMIT 1", t.n, isOld, t.n)
+	rests, err := list(tx, scanUpload, "SELECT "+uploadColumns+" FROM uploads WHERE transfer = ? AND NOT (? AND "+Rests+") ORDER BY n LIMIT 1", t.n, isOld)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func (s *Service) TakePart(tx *sql.Tx, id string) ([]Result, error) {
 	s.mu.Lock()
 	isBusy := false // a step can have made a folder, for example, of which no row says so
 	for r := range s.runs {
-		isBusy = isBusy || r.transfer == t.n && t.state == cancelled
+		isBusy = isBusy || r.transfer == t.n && t.state == cancelled && !r.isGivenUp.Load()
 	}
 	s.mu.Unlock()
 	if isBusy {

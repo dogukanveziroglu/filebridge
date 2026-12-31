@@ -168,11 +168,14 @@ type Run struct {
 	// Reason says what the run waits for, since WaitsSince, or why it was stopped.
 	Reason     *ErrorPayload `json:"reason"`
 	WaitsSince *time.Time    `json:"waits_since"`
-	Look       LookProgress  `json:"look"`
-	Groups     []GroupCount  `json:"groups"` // only those that are not empty
-	Brakes     []Brake       `json:"brakes"`
-	Bytes      ByteCounts    `json:"bytes"` // to copy
-	Steps      StepCounts    `json:"steps"`
+	// Unanswered is not null if somebody has ended the run, or it was stopped, and the server of the target has not answered yet what it was asked for
+	// before. The run waits for that, for as long as it takes. If the server never comes back, a person can say so, see CancelRun.
+	Unanswered *Unanswered  `json:"unanswered"`
+	Look       LookProgress `json:"look"`
+	Groups     []GroupCount `json:"groups"` // only those that are not empty
+	Brakes     []Brake      `json:"brakes"`
+	Bytes      ByteCounts   `json:"bytes"` // to copy
+	Steps      StepCounts   `json:"steps"`
 	// RoomA and RoomB are how much is free at each side, null if nobody says it.
 	RoomA *int64 `json:"room_a"`
 	RoomB *int64 `json:"room_b"`
@@ -210,6 +213,23 @@ type LookProgress struct {
 type LeftOut struct {
 	Pattern string `json:"pattern"`
 	Names   int64  `json:"names"`
+}
+
+// Unanswered is what a server can still do for a run that has ended, or has done without an answer: how many files and folders it renames, deletes or
+// replaces, and how many copies it makes. All of them are 0 if no file there can change any more. Then an unfinished copy can be left, for which nobody waits
+// long.
+type Unanswered struct {
+	Servers      []string `json:"servers"` // the names of the connections that have not answered
+	Renames      int64    `json:"renames"`
+	Deletions    int64    `json:"deletions"`
+	Replacements int64    `json:"replacements"`
+	Copies       int64    `json:"copies"`
+}
+
+// CancelRun is the body of a request that ends a run. With GiveUp, a run that was cancelled already does not wait any more for the server that has not
+// answered: see Run.Unanswered.
+type CancelRun struct {
+	GiveUp bool `json:"give_up"`
 }
 
 // GroupCount is how many entries of a plan have one group and change one side.

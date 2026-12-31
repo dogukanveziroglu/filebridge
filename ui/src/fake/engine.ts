@@ -542,7 +542,7 @@ export class FakeEngine {
         return { status: 204 }
       }
       default: {
-        const answer = this.jobs.answer(route, id, path[2] ?? '', query, (...known) => fields(body, ...known))
+        const answer = this.jobs.answer(route, id, path[2] ?? '', query, (...known) => fields(route === 'POST /runs/*/cancel' ? (body ?? {}) : body, ...known))
         if (answer) return answer
       }
     }

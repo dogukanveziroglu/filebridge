@@ -1649,6 +1649,11 @@ export interface Run {
   /** What it waits for, since `waits_since`, or why it was stopped. */
   reason: ErrorPayload | null
   waits_since: string | null
+  /**
+   * Not null if somebody has ended the run, or it was stopped, and the server has not answered yet what it was asked for before. The run waits for that, for
+   * as long as it takes. Only a person can say that the server never comes back.
+   */
+  unanswered: Unanswered | null
   look: LookProgress
   /** Only those that are not empty. */
   groups: GroupCount[]
@@ -1665,6 +1670,21 @@ export interface Run {
   notes: string[]
   started_at: string
   ended_at: string | null
+}
+
+/** What a server can still do for a run that has ended, or has done without an answer. All of them are 0 if no file there can change any more. */
+export interface Unanswered {
+  /** The names of the connections that have not answered. */
+  servers: string[]
+  renames: number
+  deletions: number
+  replacements: number
+  copies: number
+}
+
+/** With `give_up`, a run that was cancelled already does not wait any more for a server that has not answered. */
+export interface CancelRun {
+  give_up: boolean
 }
 
 /** A folder that goes as a whole counts as one. */

@@ -1,8 +1,8 @@
 import { expect, test } from 'vitest'
-import type { Brake, Details, GroupCount, Job, Run, RunEntry, RunGroup } from '../../engine/types'
+import type { Brake, Details, GroupCount, Job, Run, RunEntry, RunGroup, Unanswered } from '../../engine/types'
 import { sideNames } from '../../engine/jobs'
 import { newJob, newRun } from '../../fake/jobs'
-import { acceptText, beginText, brakeTexts, brakeTitle, choiceText, endText, kindText, lastText, linesOf, lineText, lookTexts, modeText, needsOf, reportText, stepText, tickText, withoutHeld, workOf } from './words'
+import { acceptText, beginText, brakeTexts, brakeTitle, choiceText, endText, giveUpText, kindText, lastText, linesOf, lineText, lookTexts, modeText, needsOf, reportText, stepText, tickText, withoutHeld, workOf } from './words'
 
 // The texts of docs/design/sync.md, section 9.
 
@@ -230,4 +230,12 @@ test('sides are called by their folder and connection, and by the whole paths if
   expect(named(['local', 'gpj\u202eexe'], ['c_1', 'y']).a).toBe('gpj\\u202eexe')
   expect(modeText('copy', names)).toBe('NAS gets what is new and changed. Nothing is deleted there.')
   expect(modeText('mirror', names)).toBe('NAS becomes like Documents. What is only in NAS goes to the trash there.')
+})
+
+test('the question before nobody waits for a server any more says what is known', () => {
+  const text = (servers: string[], numbers: Partial<Unanswered>, waits_since: string | null = null) => giveUpText(run({ waits_since, unanswered: { servers, renames: 0, deletions: 0, replacements: 0, copies: 0, ...numbers } }))
+  expect(text(['NAS'], { renames: 3, deletions: 2 }, '2026-03-03T12:00:00Z')).toMatch(/^“NAS” has not answered since .+, \d\d:\d\d\. It may still rename 3 files or folders and delete 2\. filebridge will not notice\.$/)
+  expect(text(['NAS', 'Cloud'], { deletions: 1_200, replacements: 1, copies: 2 })).toBe('“NAS” and “Cloud” have not answered. They may still delete 1,200 files or folders, replace 1 file and make 2 copies. filebridge will not notice.')
+  expect(text(['NAS'], { deletions: 1 })).toBe('“NAS” has not answered. It may still delete 1 file or folder. filebridge will not notice.')
+  expect(text([], {})).toBe('The server has not answered. No file there can change any more, but an unfinished copy can stay.')
 })

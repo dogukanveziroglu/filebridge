@@ -29,7 +29,8 @@ type workQueue struct {
 	waits   bool
 	ends    func(thing string) *queue.Result
 	refuses func(p queue.Part) error
-	untaken error // what TakePart says
+	untaken error    // what TakePart says
+	given   []string // the parts that were given up
 }
 
 type workPart struct {
@@ -99,6 +100,23 @@ func (q *workQueue) Cancel(_ context.Context, id string) (wire.Transfer, error) 
 		}
 	}
 	return wire.Transfer{}, wire.Errorf(wire.CodeNotFound, "no transfer has the id %q", id)
+}
+
+// GiveUp lets TakePart have the part, and Unanswered says that there is one deletion as long as it does not.
+func (q *workQueue) GiveUp(_ *sql.Tx, id string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.untaken, q.given = nil, append(q.given, id)
+	return nil
+}
+
+func (q *workQueue) Unanswered(_ *sql.Tx, run string) (*wire.Unanswered, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !slices.ContainsFunc(q.parts, func(p *workPart) bool { return p.Run == run }) {
+		return nil, nil
+	}
+	return &wire.Unanswered{Deletions: 1}, nil
 }
 
 func (q *workQueue) TakePart(_ *sql.Tx, id string) (results []queue.Result, err error) {

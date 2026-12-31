@@ -38,8 +38,6 @@ A run is one look at the two folders, one plan, and the work. The commands below
 		{"pause", "Pause a run; what is done stays done", `Pause a run. What is done stays done, and what is being copied begins anew later. "filebridge runs resume" goes
 on with the same plan, and looks at each file once more before it changes anything.`},
 		{"resume", "Go on with a paused run", ""},
-		{"cancel", "End a run; what is done stays done", `End a run, also one whose plan waits for an answer. What is done stays done. What it has replaced or deleted is
-in the trash, see "filebridge trash --run RUN".`},
 	} {
 		c.AddCommand(&cobra.Command{
 			Use:   one.name + " RUN",
@@ -51,19 +49,135 @@ in the trash, see "filebridge trash --run RUN".`},
 				if err := a.show(cmd.Context(), http.MethodPost, runPath(args[0], "/"+one.name), nil, &r); err != nil || a.json {
 					return err
 				}
-				say(a.out, "%s: %s\n", r.ID, describeRun(r, time.Now()))
-				if !hasPlan(r) {
-					return nil
-				}
-				var j wire.Job
-				if _, err := a.call(cmd.Context(), http.MethodGet, jobPath(r.Job, ""), nil, &j); err != nil {
-					return err
-				}
-				return a.sayWhatIsMissing(cmd.Context(), a.out, j, r)
+				return a.sayRun(cmd.Context(), r)
 			},
 		})
 	}
+	c.AddCommand(a.runsCancelCommand())
 	return c
+}
+
+// sayRun is the answer to a command that has changed the state of a run.
+func (a *app) sayRun(ctx context.Context, r wire.Run) error {
+	say(a.out, "%s: %s\n", r.ID, describeRun(r, time.Now()))
+	if !hasPlan(r) {
+		return nil
+	}
+	var j wire.Job
+	if _, err := a.call(ctx, http.MethodGet, jobPath(r.Job, ""), nil, &j); err != nil {
+		return err
+	}
+	return a.sayWhatIsMissing(ctx, a.out, j, r)
+}
+
+func (a *app) runsCancelCommand() *cobra.Command {
+	var givesUp, yes bool
+	c := &cobra.Command{
+		Use:   "cancel RUN",
+		Short: "End a run; what is done stays done",
+		Long: `End a run, also one whose plan waits for an answer. What is done stays done. What it has replaced or deleted is
+in the trash, see "filebridge trash --run RUN".
+
+If a server has not answered what it was asked for last, the run waits for that before it ends, for as long as it
+takes. If you know that the server never comes back, end the run without waiting: --give-up. The command says what can
+still happen there, and asks. Without a terminal or with --json, add --yes. Everything of which nobody knows whether it
+has happened counts as failed then, and "filebridge runs show RUN" says where to look.`,
+		Args: usage(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if yes && !givesUp {
+				return usageError{errors.New("--yes is only for --give-up")}
+			}
+			if givesUp {
+				if err := a.canAsk("runs cancel --give-up", "ends a run without waiting", yes); err != nil {
+					return err
+				}
+			}
+			var r wire.Run
+			var body any
+			if givesUp { // which is only for a run that was cancelled
+				if _, err := a.call(cmd.Context(), http.MethodGet, runPath(args[0], ""), nil, &r); err != nil {
+					return err
+				}
+				if r.Unanswered == nil {
+					r = wire.Run{}
+					if _, err := a.call(cmd.Context(), http.MethodPost, runPath(args[0], "/cancel"), nil, &r); err != nil {
+						return err
+					}
+				}
+				if r.Unanswered != nil && !yes {
+					if err := a.asksToGiveUp(cmd.Context(), r); err != nil {
+						return err
+					}
+				}
+				r, body = wire.Run{}, wire.CancelRun{GiveUp: true}
+			}
+			if err := a.show(cmd.Context(), http.MethodPost, runPath(args[0], "/cancel"), body, &r); err != nil || a.json {
+				return err
+			}
+			if err := a.sayRun(cmd.Context(), r); err != nil {
+				return err
+			}
+			switch {
+			case r.Unanswered != nil:
+				say(a.errOut, "It ends when that has answered. If it never comes back, end the run without waiting: %s\n", a.command("runs", "cancel", r.ID, "--give-up"))
+			case givesUp && r.Steps.Failed > 0:
+				say(a.errOut, "See what has failed, and where to look for it: %s\n", a.command("runs", "show", r.ID))
+			}
+			return nil
+		},
+	}
+	giveUpFlag(c, &givesUp)
+	yesFlag(c, &yes)
+	return c
+}
+
+func giveUpFlag(c *cobra.Command, givesUp *bool) {
+	c.Flags().BoolVar(givesUp, "give-up", false, "do not wait for a server that never comes back")
+}
+
+// asksToGiveUp says what a server can still do for a run that was cancelled, and asks whether that shall end without its answer.
+func (a *app) asksToGiveUp(ctx context.Context, r wire.Run) error {
+	say(a.errOut, "%s\nEnd the run without waiting? [y/N] ", whatCanStillHappen(r, time.Now()))
+	return a.agrees(ctx, "the run still waits")
+}
+
+// whatCanStillHappen is the question before a run is given up. The page says the same.
+func whatCanStillHappen(r wire.Run, now time.Time) string {
+	u := r.Unanswered
+	servers := make([]string, 0, len(u.Servers))
+	for _, name := range u.Servers {
+		servers = append(servers, "“"+name+"”")
+	}
+	who, it := cmp.Or(strings.Join(servers, " and "), "The server"), "It"
+	has := " has"
+	if len(servers) > 1 {
+		has, it = " have", "They"
+	}
+	text := who + has + " not answered"
+	if r.WaitsSince != nil {
+		text += " since " + dayOf(*r.WaitsSince, now)
+	}
+	var does []string
+	says := func(verb string, n int64, one, many string) {
+		switch {
+		case n == 0:
+		case len(does) > 0 && one == "file or folder":
+			does = append(does, verb+" "+grouped(n))
+		default:
+			does = append(does, verb+" "+countLarge(n, one, many))
+		}
+	}
+	says("rename", u.Renames, "file or folder", "files or folders")
+	says("delete", u.Deletions, "file or folder", "files or folders")
+	says("replace", u.Replacements, "file", "files")
+	says("make", u.Copies, "copy", "copies")
+	switch last := len(does) - 1; {
+	case last < 0:
+		return text + ". No file there can change any more, but an unfinished copy can stay."
+	case last > 0:
+		does = []string{strings.Join(does[:last], ", ") + " and " + does[last]}
+	}
+	return fmt.Sprintf("%s. %s may still %s. filebridge will not notice.", text, it, does[0])
 }
 
 func (a *app) listRuns(ctx context.Context, name string) error {
