@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -383,6 +384,28 @@ func TestErrorsInPlainWords(t *testing.T) {
 	} {
 		if got := mapError(err); !strings.HasSuffix(got.Error(), err.Error()) {
 			t.Errorf("%v became %v", err, got)
+		}
+	}
+}
+
+// A Mac that keeps filebridge from the network at home says the same as if the server were off, and only the settings of the system help.
+func TestNetworkThatAMacKeepsFromUs(t *testing.T) {
+	defer func(before bool) { asksForNetwork = before }(asksForNetwork)
+	text := func(address string, why syscall.Errno) string {
+		return plainDial(&net.OpError{Op: "dial", Net: "tcp", Addr: net.TCPAddrFromAddrPort(netip.MustParseAddrPort(address)), Err: os.NewSyscallError("connect", why)})
+	}
+	const where = "System Settings, Privacy & Security, Local Network"
+	for _, isMac := range []bool{true, false} {
+		asksForNetwork = isMac
+		for _, near := range []string{"10.1.2.3:22", "[fe80::1]:22"} {
+			if got := text(near, syscall.EHOSTUNREACH); strings.Contains(got, where) != isMac {
+				t.Errorf("on a Mac %v: %s", isMac, got)
+			}
+		}
+		for _, got := range []string{text("203.0.113.7:22", syscall.EHOSTUNREACH), text("10.1.2.3:22", syscall.EHOSTDOWN)} {
+			if strings.Contains(got, where) || !strings.Contains(got, "cannot be reached") {
+				t.Errorf("on a Mac %v: %s", isMac, got)
+			}
 		}
 	}
 }

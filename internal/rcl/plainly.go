@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 )
@@ -47,6 +49,9 @@ func plainly(err error) error {
 	return err
 }
 
+// asksForNetwork is a variable for the tests.
+var asksForNetwork = runtime.GOOS == "darwin"
+
 // plainDial returns why there was no connection to a server, or "".
 func plainDial(err error) string {
 	if name := (*net.DNSError)(nil); errors.As(err, &name) {
@@ -68,7 +73,12 @@ func plainDial(err error) string {
 		return fmt.Sprintf("%s refuses connections at port %s; check the port, and whether the server runs", host, port)
 	// In the network of this computer, nobody says where a server is that is off.
 	case errors.Is(op, syscall.EHOSTUNREACH), errors.Is(op, syscall.EHOSTDOWN), errors.Is(op, windowsHostUnreachable), errors.Is(op, windowsHostDown):
-		return fmt.Sprintf("%s cannot be reached; check the address, whether the server is on, and whether this computer is connected to the network", host)
+		text := fmt.Sprintf("%s cannot be reached; check the address, whether the server is on, and whether this computer is connected to the network", host)
+		// Since version 15, macOS asks for this once for each program that no terminal has started, and answers for the server if nobody has said yes.
+		if ip, err := netip.ParseAddr(host); asksForNetwork && errors.Is(op, syscall.EHOSTUNREACH) && err == nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+			text += ". If other programs reach it, let filebridge do that too: System Settings, Privacy & Security, Local Network"
+		}
+		return text
 	case errors.Is(op, syscall.ENETUNREACH), errors.Is(op, windowsNetUnreachable):
 		return fmt.Sprintf("no way leads to %s from here; check the address, and whether this computer is connected to the network", host)
 	case op.Timeout(), errors.Is(op, windowsConnTimedOut):
