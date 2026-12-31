@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -53,6 +54,161 @@ func TestVolumeDeletesWhileASendingEnds(t *testing.T) {
 			t.Errorf("the deletion: %v, and it has asked for its folder %d times", err, b.files.count("trash "+there+":e"))
 		}
 	})
+}
+
+// Whoever saves a file as we do puts the old one away and then gives the new one the name, and in between the server has nothing there. A program meets that
+// moment: the file is gone, its folder is there, and then so is the file. That is no error, whoever has saved it and whatever the program does with it. But
+// what somebody else has saved, and a program that knows the version before has not seen, stays.
+func TestVolumeMeetsAFileBetweenItsTwoNames(t *testing.T) {
+	for _, who := range []string{"the queue", "somebody", "somebody, and it has read the one before"} {
+		for _, step := range []string{"replaces it", "saves it", "deletes it", "renames it", "sets its time", "reads it"} {
+			t.Run(fmt.Sprintf("saved by %s, a program %s", who, step), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) { volumeMeets(t, who == "the queue", strings.HasSuffix(who, "before"), step) })
+			})
+		}
+	}
+}
+
+func volumeMeets(t *testing.T, isOurs, hasRead bool, step string) {
+	b, v := coreBench(t)
+	b.put(there, "e/a", "old")
+	b.put(there, "e/beside", "beside")
+	folder, err := v.Look(t.Context(), v.Root(), "e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := volume.Program{PID: 7, Start: time.Now()}
+	// open does what the system does: if the file is another one by now, it looks once more.
+	open := func(name string, how volume.Access) (f volume.File, err error) {
+		for range 2 {
+			var n volume.Node
+			if n, err = v.Look(t.Context(), folder, name); err == nil {
+				f, err = v.OpenFor(t.Context(), n, how, p)
+			} else if how.Write && wire.CodeOf(err) == wire.CodePathNotFound {
+				f, err = v.Create(t.Context(), folder, name, how, p)
+			}
+			if err == nil || wire.CodeOf(err) != wire.CodeChanged {
+				break
+			}
+		}
+		return f, err
+	}
+	reads := func(name string) error {
+		f, err := open(name, volume.Access{})
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = contentOf(t.Context(), f)
+		return err
+	}
+	saves := func(name, text string) error {
+		f, err := open(name, volume.Access{Write: true, Empty: true, Mode: 0o644})
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, _, err = f.Write(t.Context(), []byte(text), 0)
+		return errors.Join(err, f.Flush())
+	}
+	var isBetween, hasMet atomic.Bool
+	hasName := make(chan struct{})
+	b.files.set(func() {
+		b.files.hook = func(_ context.Context, call string) error {
+			switch {
+			case call == "after first "+there+":e/a": // the queue has put the old one away
+				isBetween.Store(true)
+				<-hasName
+			case call == "look "+there+":e/a" && isBetween.Load() && !hasMet.Load():
+				hasMet.Store(true)
+				if !isOurs {
+					b.files.set(func() { delete(b.files.servers[there].files, "e/a") })
+				}
+			case call == "look "+there+":e" && hasMet.Load() && isBetween.CompareAndSwap(true, false):
+				if !isOurs {
+					b.put(there, "e/a", "of somebody")
+				}
+				close(hasName)
+				time.Sleep(time.Second) // until it has that
+			}
+			return nil
+		}
+	})
+	if hasRead {
+		err = reads("a")
+	} else if isOurs { // as an editor that saves twice within some seconds
+		err = errors.Join(saves("new", "one"), v.Rename(t.Context(), folder, "new", folder, "a", false, p))
+	}
+	if err = errors.Join(err, saves("new", "two")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(changes.Settle + changes.Settle/4)
+	if isOurs != isBetween.Load() {
+		t.Fatal("the queue is not at it")
+	}
+	isBetween.Store(true)
+	time.AfterFunc(20*time.Second, func() {
+		if isOurs && !hasMet.Load() && isBetween.CompareAndSwap(true, false) { // the program has asked nobody
+			close(hasName)
+		}
+	})
+	want := map[string]string{"e/a": "of somebody", "e/new": "two"}
+	if isOurs {
+		want["e/a"] = "one"
+	}
+	switch step {
+	case "replaces it":
+		if err = v.Rename(t.Context(), folder, "new", folder, "a", false, p); !hasRead {
+			want = map[string]string{"e/a": "two"}
+		}
+	case "saves it":
+		if err = saves("a", "three"); hasRead {
+			want["e/"+changes.ConflictName("a", time.Now().Add(changes.Settle), 1)] = "three"
+		} else {
+			want["e/a"] = "three"
+		}
+	case "deletes it":
+		if err = v.Remove(t.Context(), folder, "a", p); !hasRead {
+			delete(want, "e/a")
+		}
+	case "renames it":
+		if err = v.Rename(t.Context(), folder, "a", folder, "b", false, p); !hasRead {
+			want["e/b"] = want["e/a"]
+			delete(want, "e/a")
+		}
+	case "sets its time":
+		var n volume.Node
+		if n, err = v.Look(t.Context(), folder, "a"); err == nil {
+			err = v.SetTime(t.Context(), n, time.Unix(1_500_000_000, 0), p)
+		}
+	case "reads it":
+		err = reads("a")
+	}
+	if !isOurs && !hasMet.Load() { // nobody has asked the server for it, so nobody else was there
+		want["e/a"], hasRead = "old", false
+	}
+	if hasRead && step != "saves it" {
+		if wire.CodeOf(err) != wire.CodeChanged {
+			t.Errorf("the program hears %v", err)
+		}
+	} else if err != nil {
+		t.Errorf("the program hears %v", err)
+	}
+	time.Sleep(time.Minute)
+	is := map[string]string{}
+	b.files.set(func() {
+		for path, d := range b.files.servers[there].files {
+			if !isInTrash(path) && path != "e/beside" {
+				is[path] = d.text
+			}
+		}
+	})
+	if !maps.Equal(is, want) {
+		t.Errorf("the server has %q, want %q", is, want)
+	}
+	if step == "replaces it" && !hasMet.Load() {
+		t.Error("the program has not met that moment")
+	}
 }
 
 // A folder gets another name, and the program that wants that hears nothing of it in time. Meanwhile another program saves a file in it that somebody

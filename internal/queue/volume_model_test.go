@@ -252,7 +252,7 @@ func newVolumeModel(t *testing.T, seed uint64, met *modelMoments, through string
 
 // begins starts the core of an engine.
 func (m *volumeModel) begins() {
-	m.common = volume.NewCommon(modelFiles{m.shown(), m}, m.Service)
+	m.common = volume.NewCommon(volume.Sure(modelFiles{m.shown(), m}, m.topOf(0), m.topOf(1)), m.Service)
 	with := &volume.Writing{DB: m.db, Spool: sharedSpool{m.spool, m.files, m.files.era}, Steps: m.stepsOf(m.Service), MayWrite: m.mayWrite,
 		KnowsModes: func(wire.Location) bool { return m.hasModes }, IsKept: func(string) bool { return false }}
 	m.views, m.nodes, m.users, m.numbers = nil, nil, nil, map[string]*modelThing{}

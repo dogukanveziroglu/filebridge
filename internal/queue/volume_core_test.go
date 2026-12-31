@@ -189,7 +189,7 @@ func coreBenchWith(t *testing.T, through string, knowsModes bool, over func(volu
 	b.files.set(func() { b.files.hashes, b.files.servers[there].timeStep = true, time.Nanosecond })
 	b.puts(through, "d/", "")
 	b.puts(through, "e/", "")
-	common := volume.NewCommon(over(files), b.Service)
+	common := volume.NewCommon(volume.Sure(over(files), top), b.Service)
 	t.Cleanup(func() {
 		common.Close()
 		time.Sleep(2 * time.Second)

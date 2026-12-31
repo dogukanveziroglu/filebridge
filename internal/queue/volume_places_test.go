@@ -46,7 +46,7 @@ func newPlaces(t *testing.T, name string) *placesBench {
 	of := onePlace[name]
 	b, _ := withLenses(t, []string{here, there, otherServer, wire.SpoolID}, of.lenses...)
 	b.files.set(func() { b.files.hashes, b.files.servers[there].timeStep = true, time.Nanosecond })
-	common := volume.NewCommon(lensedFiles{b.layer, shownFiles{b.files}}, b.Service)
+	common := volume.NewCommon(volume.Sure(lensedFiles{b.layer, shownFiles{b.files}}, of.tops...), b.Service)
 	t.Cleanup(func() {
 		common.Close()
 		time.Sleep(2 * time.Second)
