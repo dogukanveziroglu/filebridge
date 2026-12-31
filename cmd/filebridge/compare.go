@@ -1006,6 +1006,9 @@ func (a *app) printReport(ctx context.Context, j wire.Job, r wire.Run, wasShown 
 	if len(bin.Entries) > 0 {
 		say(a.out, "What it has replaced or deleted is in the trash. See: %s\n", a.command("trash", "--run", r.ID))
 	}
+	if slices.ContainsFunc(bin.Entries, func(e wire.TrashEntry) bool { return !e.Replaced }) {
+		say(a.out, "Put back what it has deleted with: %s\n", a.command("trash", "restore", "--run", r.ID))
+	}
 	return nil
 }
 
