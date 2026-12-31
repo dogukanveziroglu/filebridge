@@ -9,11 +9,11 @@ import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import styles from './Import.module.css'
 import { againOf, canChoose, canUseAgent, choose, type Choices, hasCertificate, lockedKeyOf, ownNeedsOf, serverKeyOf, withEntry, withMember, worthSeeing } from './imports'
-import { fileName, foldersOf, hintOf, notesOf, plain, sameText } from './importWords'
+import { fileName, foldersOf, hintOf, notesOf, plain, sameText, wordsOf } from './importWords'
 import { firstLine, labelOf, serverOf, shownValue } from './texts'
 
 // What an entry can lack and may be read by others. Everything else is typed like a password.
-const open = new Set(['host', 'user', 'username', 'email', 'account', 'url', 'endpoint', 'region', 'provider', 'port'])
+const open = new Set(['host', 'share_name', 'user', 'username', 'email', 'account', 'url', 'endpoint', 'region', 'provider', 'port'])
 
 /** One connection of the other program. A long list has a thousand of them, so it is only drawn again when it changes. */
 export const ImportRow = memo(function ImportRow({
@@ -173,6 +173,7 @@ export const ImportRow = memo(function ImportRow({
             ))}
           </details>
         )}
+        {wordsOf(entry) !== '' && <p className={styles['muted']}>{wordsOf(entry)}</p>}
         {entry.note !== '' && <p className={styles['muted']}>Note: {visibleText(firstLine(entry.note))}</p>}
         {worthSeeing(entry).map(([option, value]) => (
           <p key={option} className={styles['muted']}>

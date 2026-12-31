@@ -30,6 +30,9 @@ function entry(key: string, rest: Partial<ImportEntry> = {}): ImportEntry {
     root: '',
     options: { host: { value: `${key}.example.com` } },
     note: '',
+    groups: [],
+    start: '',
+    download_to: '',
     state: 'ready',
     suggested: (rest.state ?? 'ready') === 'ready',
     needs: [],
@@ -92,6 +95,7 @@ test('what the engine does not suggest only comes if the user says so', () => {
     locked('code', '/k/all', { notes: note('git_server') }),
     locked('forge', '/k/forge', { notes: note('git_server') }),
     locked('shop', '/k/all', { notes: note('other_settings') }),
+    locked('archive', '/k/all', { notes: note('read_only') }),
   ])
   const typed = choices({ passphrases: new Map([['/k/all', 'phrase']]) })
   expect(keysOf(chosenOf(all, typed))).toEqual(['nas', 'nas as root', 'web'])
@@ -384,10 +388,19 @@ test('files, proxies and addresses for the sign-in are always in sight', () => {
 
 test('the bytes of a file are sent as they are', async () => {
   const bytes = Uint8Array.from({ length: 20_000 }, (_, n) => (n * 7) % 256) // most of it is not UTF-8
-  const { data, ...rest } = await requestFor('rclone', new Blob([bytes]), '')
+  const { data, ...rest } = await requestFor('rclone', [new File([bytes], 'my.conf')], '')
   expect(rest).toEqual({ source: 'rclone' })
   expect(Uint8Array.from(atob(data ?? ''), (char) => char.charCodeAt(0))).toEqual(bytes)
-  expect(await requestFor('ssh', null, 'open')).toEqual({ source: 'ssh', password: 'open' })
+  expect(await requestFor('ssh', [], 'open')).toEqual({ source: 'ssh', password: 'open' })
+  expect(await requestFor('filezilla', [], '', true)).toEqual({ source: 'filezilla', without_password: true })
+  // Several files keep their names, for the messages about them.
+  expect(await requestFor('', [new File(['a'], 'a.duck'), new File(['b'], 'b.duck')], '')).toEqual({
+    source: '',
+    files: [
+      { name: 'a.duck', data: btoa('a') },
+      { name: 'b.duck', data: btoa('b') },
+    ],
+  })
 })
 
 test('maps and sets change into new ones', () => {

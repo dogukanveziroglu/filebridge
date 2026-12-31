@@ -83,6 +83,9 @@ func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 	return found, nil
 }
 
+// FromServer returns a path as the engine writes it, for one as the server has its names.
+func (s *Service) FromServer(typ, path string) string { return s.Names.FromServer(typ, path) }
+
 // here adds a place on this computer to what was found.
 func (s *Service) here(found wire.Address, place address.Place) (wire.Address, error) {
 	path := place.Path

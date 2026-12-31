@@ -185,7 +185,7 @@ export function serverOf({ options }: Pick<Connection, 'options'>): string {
   // An address of a page is shown as it is: a name in front of "https://" would not be one.
   if (place.includes('://')) return place
   const port = options['host']?.value === place ? options['port']?.value : undefined
-  const host = place.includes(':') && port ? `[${place}]` : place
+  const host = place.includes(':') && !place.startsWith('[') && port ? `[${place}]` : place
   return [person, host && host + (port ? `:${port}` : '')].filter(Boolean).join('@')
 }
 

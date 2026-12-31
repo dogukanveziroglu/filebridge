@@ -751,6 +751,8 @@ export interface Details {
   entry?: string
   /** The number of the line that nobody can read. */
   line?: number
+  /** For `password_required`: only the passwords in the file of this source are locked, so an import also goes on `without_password`. */
+  source?: string
   /** What this computer needs to show volumes, for `mount_unavailable`: `fuse3` or `/dev/fuse`, on a Mac `/sbin/mount_nfs`, and on Windows `winfsp`. */
   missing?: string[]
   /** The programs that use a folder, for `in_use`. */
@@ -1124,16 +1126,29 @@ export interface ImportSource {
   /** Where it is, or where it usually would be. */
   path: string
   found: boolean
-  /** It needs a password to be read. */
+  /** It needs a password to be read, or the passwords in it do. */
   encrypted: boolean
 }
 
 /** The engine reads the file at its usual place, or takes the content of another one. */
 export interface NewImport {
+  /** "" for a file that is sent: the engine sees from which program it is. */
   source: string
   /** In base64: the text of a file would change bytes that are not UTF-8. */
   data?: string
+  /** In place of `data`, for several bookmarks of Cyberduck. */
+  files?: ImportFile[]
   password?: string
+  /** Goes on without the master password with which FileZilla has locked the passwords in its file. */
+  without_password?: boolean
+}
+
+/** One of several files. */
+export interface ImportFile {
+  /** For messages. */
+  name: string
+  /** In base64. */
+  data: string
 }
 
 /** Which connections go into a file for another person or another computer. No password goes along. */
@@ -1192,6 +1207,11 @@ export interface ImportEntry {
   options: Record<string, OptionValue>
   /** What the user has written about it in the other program. */
   note: string
+  groups: string[]
+  /** The folder that is shown first. */
+  start: string
+  /** Only from a file at its usual place. */
+  download_to: string
   state: ImportState
   /** Chosen until the user says something else. */
   suggested: boolean

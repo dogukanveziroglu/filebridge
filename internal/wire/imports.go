@@ -4,8 +4,12 @@ import "time"
 
 // The settings of other programs from which connections can be taken over.
 const (
-	ImportRclone = "rclone" // rclone.conf
-	ImportSSH    = "ssh"    // ~/.ssh/config
+	ImportRclone     = "rclone"     // rclone.conf
+	ImportSSH        = "ssh"        // ~/.ssh/config
+	ImportFileZilla  = "filezilla"  // sitemanager.xml
+	ImportCyberduck  = "cyberduck"  // the bookmarks of Cyberduck and Mountain Duck, each in a file of its own
+	ImportWinSCP     = "winscp"     // WinSCP.ini
+	ImportFilebridge = "filebridge" // what POST /v1/exports gives
 )
 
 // ImportSource is one entry of GET /v1/imports/sources.
@@ -13,18 +17,29 @@ type ImportSource struct {
 	Source string `json:"source"`
 	Path   string `json:"path"` // where it is, or where it usually would be
 	Found  bool   `json:"found"`
-	// Encrypted is true if it needs a password to be read.
+	// Encrypted is true if it needs a password to be read, or if the passwords in it do.
 	Encrypted bool `json:"encrypted"`
 }
 
 // NewImport is the body of POST /v1/imports. No route takes a path: a client that may use the API could look into every file
 // with it.
 type NewImport struct {
+	// Source can be empty for a file that a client sends: the engine sees from which program it is.
 	Source string `json:"source"`
 	// Data is the content of a file in base64, for one that is somewhere else. Without it, the engine reads the file at its
 	// usual place. "" is a file without anything in it, or the user would take their own settings for those of the other file.
-	Data     *string `json:"data,omitzero"`
-	Password string  `json:"password,omitzero"`
+	Data *string `json:"data,omitzero"`
+	// Files take the place of Data for several bookmarks of Cyberduck.
+	Files    []ImportFile `json:"files,omitzero"`
+	Password string       `json:"password,omitzero"`
+	// WithoutPassword goes on without the master password with which FileZilla has locked the passwords in its file. They are missing then.
+	WithoutPassword bool `json:"without_password,omitzero"`
+}
+
+// ImportFile is one of several files.
+type ImportFile struct {
+	Name string `json:"name"` // for messages
+	Data string `json:"data"` // in base64
 }
 
 // Import shows what can be taken over. Nothing is saved before the user has chosen. It lives in memory for some minutes,
@@ -58,7 +73,11 @@ type ImportEntry struct {
 	Root    string                 `json:"root"`
 	Options map[string]OptionValue `json:"options"`
 	Note    string                 `json:"note"` // what the user has written about it in the other program
-	State   ImportState            `json:"state"`
+	Groups  []string               `json:"groups"`
+	Start   string                 `json:"start"` // the folder that is shown first, see Connection
+	// DownloadTo is as in Connection. Only a file at its usual place can bring one.
+	DownloadTo string      `json:"download_to"`
+	State      ImportState `json:"state"`
 	// Suggested is true if a client chooses the entry until the user says something else.
 	Suggested bool     `json:"suggested"`
 	Needs     []string `json:"needs"` // names of options

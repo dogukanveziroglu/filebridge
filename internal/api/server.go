@@ -33,15 +33,17 @@ const (
 	maxBody = 1 << 20
 	// MaxImport is the size of the largest file that a client can send for an import, in bytes. The engine reads no larger
 	// one by itself either.
-	MaxImport  = 1 << 20
-	importRest = 64 << 10 // for the password, and what is around it
+	MaxImport = 1 << 20
+	// MaxImports is the size of all files of one import together. Only the bookmarks of Cyberduck are several.
+	MaxImports = 4 << 20
+	importRest = 256 << 10 // for the password, the names of 1,000 files, and what is around them
 )
 
 // MaxBody returns the size of the largest body that a request with this path can have, in bytes.
 func MaxBody(path string) int {
 	switch {
 	case path == importsPath:
-		return base64.StdEncoding.EncodedLen(MaxImport) + importRest
+		return base64.StdEncoding.EncodedLen(MaxImports) + importRest
 	case isPiece(path):
 		return MaxPiece
 	}

@@ -2,6 +2,7 @@ package connection
 
 import (
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -52,7 +53,7 @@ func (s *Service) tidy(typ string, change *wire.ConnectionChange) error {
 		}
 	}
 	if to := change.DownloadTo; to != nil && *to != "" {
-		folder, ok := names.InBuiltIn(*to, s.HasDrives)
+		folder, ok := s.DownloadFolder(*to)
 		if !ok {
 			begin := "/"
 			if s.HasDrives {
@@ -60,9 +61,15 @@ func (s *Service) tidy(typ string, change *wire.ConnectionChange) error {
 			}
 			return wire.Errorf(wire.CodeBadRequest, "the download folder must be a whole path on this computer, which begins with %s", begin).WithField("download_to")
 		}
-		change.DownloadTo = new(path.Clean("/" + folder))
+		change.DownloadTo = &folder
 	}
 	return nil
+}
+
+// DownloadFolder returns a folder of this computer as Details has it. ok is false if a path does not say where it begins.
+func (s *Service) DownloadFolder(folder string) (_ string, ok bool) {
+	folder, ok = names.InBuiltIn(folder, s.HasDrives)
+	return path.Clean("/" + folder), ok
 }
 
 // CleanNote removes empty space at the end of a note and checks the rest. No text about it repeats the note, because people write
@@ -101,6 +108,30 @@ func cleanGroups(all []string) ([]string, error) {
 		return nil, wire.Errorf(wire.CodeBadRequest, "a connection can be in %d groups, and these are %d", maxGroups, len(groups)).WithField("groups")
 	}
 	return groups, nil
+}
+
+// GroupsOf makes groups of any names, and returns how many there was no room for.
+func GroupsOf(names []string) (groups []string, more int) {
+	for _, name := range names {
+		name = name[:min(len(name), 8*maxGroup)] // enough for so many letters. A name can be as long as a file, and a thousand connections can have it
+		name = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) || r == utf8.RuneError {
+				return -1
+			}
+			return r
+		}, name))
+		if r := []rune(name); len(r) > maxGroup {
+			name = strings.TrimSpace(string(r[:maxGroup]))
+		}
+		switch isThere := slices.ContainsFunc(groups, func(other string) bool { return groupKey(other) == groupKey(name) }); {
+		case name == "" || isThere:
+		case len(groups) == maxGroups:
+			more++
+		default:
+			groups = append(groups, name)
+		}
+	}
+	return groups, more
 }
 
 // oneI is for Turkish, where I is the capital letter of ı and İ the one of i.

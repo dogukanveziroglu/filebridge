@@ -45,8 +45,8 @@ func TestImportRoutes(t *testing.T) {
 		Entries: []wire.ImportEntry{{Key: "nas", Notes: []wire.ImportNote{{Code: "x", Message: "it said " + password}}}, {Key: "b"}},
 	}
 	const preview = `{"id":"i_1","source":"ssh","path":"","expires_at":"0001-01-01T00:00:00Z","agent":false,"warnings":["line 3 has [redacted]"],"entries":[` +
-		`{"key":"nas","label":"","type":"","root":"","options":{},"note":"","state":"","suggested":false,"needs":[],"same_as":"","leads_to":[],"way":"","server_key":null,"builds_on":[],"notes":[{"code":"x","field":"","message":"it said [redacted]"}]},` +
-		`{"key":"b","label":"","type":"","root":"","options":{},"note":"","state":"","suggested":false,"needs":[],"same_as":"","leads_to":[],"way":"","server_key":null,"builds_on":[],"notes":[]}]}`
+		`{"key":"nas","label":"","type":"","root":"","options":{},"note":"","groups":[],"start":"","download_to":"","state":"","suggested":false,"needs":[],"same_as":"","leads_to":[],"way":"","server_key":null,"builds_on":[],"notes":[{"code":"x","field":"","message":"it said [redacted]"}]},` +
+		`{"key":"b","label":"","type":"","root":"","options":{},"note":"","groups":[],"start":"","download_to":"","state":"","suggested":false,"needs":[],"same_as":"","leads_to":[],"way":"","server_key":null,"builds_on":[],"notes":[]}]}`
 	for _, test := range []struct {
 		method, path, body string
 		status             int
@@ -129,6 +129,17 @@ func TestLargeImport(t *testing.T) {
 	f := newFixture()
 	if w := f.do(http.MethodPost, "/v1/imports", string(body), nil); w.Code != http.StatusCreated || f.imports.sent.Password != "p" {
 		t.Errorf("got %d %.200s", w.Code, w.Body)
+	}
+	// Of the bookmarks of Cyberduck, there can be many.
+	several := wire.NewImport{}
+	for range 4 {
+		several.Files = append(several.Files, wire.ImportFile{Name: strings.Repeat("a", 200), Data: base64.StdEncoding.EncodeToString(make([]byte, MaxImport))})
+	}
+	if body, err = json.Marshal(several); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.do(http.MethodPost, "/v1/imports", string(body), nil); w.Code != http.StatusCreated || len(f.imports.sent.Files) != 4 {
+		t.Errorf("several files: got %d %.200s", w.Code, w.Body)
 	}
 	wantError(t, f.do(http.MethodPost, "/v1/imports", `{"data":"`+strings.Repeat("a", MaxBody("/v1/imports"))+`"}`, nil), wire.CodeBadRequest)
 	// Only this route needs so much.

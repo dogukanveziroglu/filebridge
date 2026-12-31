@@ -126,6 +126,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	c.sleeper = c.newSleeper(cfg.Logger)
 	c.imports = imported.New(imported.Config{
 		Store: cfg.Store, Connections: c.Service, Runtime: c.runtime, Catalog: catalog.Catalog{}, Redactor: cfg.Redactor, MayOpen: shown.mayOpen, MayBuildOn: c.mayBuildOnFolder,
+		CheckStart: func(path string) error { return checkFolder("start", path) },
 	})
 	return c, nil
 }
