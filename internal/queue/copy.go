@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -360,6 +361,7 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 		return
 	}
 	var taken []string // the names with which a commit has failed
+	isSure := false    // whether the disk to which the file was copied has said that, see below
 	for {
 		err := s.ask(s.ctx, r, func() error { return s.files.Commit(s.ctx, u.Upload, *u.receipt) }, u.Target)
 		if err == nil {
@@ -374,10 +376,14 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 		}
 		isChanged := func() bool { return wire.CodeOf(err) == wire.CodeChanged && !errors.As(err, new(held)) }
 		if errors.Is(err, ErrExists) || errors.Is(err, ErrDamaged) || isChanged() {
-			// All of them can also mean that this is not the disk to which the file was copied.
-			if gone := s.sameDisk(s.ctx, r, t); gone != nil {
-				err = gone
+			// All of them can also mean that this is not the disk to which the file was copied. That one can be back already, and then it is asked
+			// too: if the copy has its name there, everything that follows would leave it, and nobody would know of it.
+			gone := s.sameDisk(s.ctx, r, t)
+			if gone == nil && !isSure {
+				isSure = true
+				continue
 			}
+			err = cmp.Or(gone, err)
 		}
 		if errors.Is(err, ErrDamaged) {
 			s.copyAgain(r, t, it, u, err)
@@ -407,6 +413,7 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 			_, name := split(u.Target.Path)
 			taken = append(taken, name)
 			if err = s.renameUpload(r, it, &u, taken); err == nil {
+				isSure = false
 				continue
 			}
 		}

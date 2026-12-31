@@ -600,6 +600,48 @@ func TestOtherFileOnTheDiskBelow(t *testing.T) {
 	})
 }
 
+// The answer to a rename is lost, and just while the next try looks, the disk is away. It is back before anybody asks for the disk. The copy has its name there,
+// so it is neither given up nor made a second time, whatever the disk below has.
+func TestDiskIsAwayForOneLookAtACopy(t *testing.T) {
+	t.Parallel()
+	for name, below := range map[string]string{"nothing below": "", "another file below": "usb/a", "a folder below": "usb/a/b"} {
+		for _, rule := range []string{wire.KeepBoth, wire.Skip} {
+			t.Run(name+", "+rule, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					b := newBench(t)
+					b.files.servers[here].put("a", "content")
+					disk := b.mountDisk()
+					if below != "" {
+						disk.below.put(below, "of somebody else")
+					}
+					looks := 0
+					b.files.before("commit c_1:usb/a", func() error {
+						if looks++; looks == 2 {
+							b.files.set(disk.swapDisk)
+						}
+						return nil
+					})
+					b.files.before("after commit c_1:usb/a", func() error {
+						switch looks {
+						case 1:
+							return errBadLuck
+						case 2:
+							b.files.set(disk.swapDisk)
+						}
+						return nil
+					})
+					tr := b.finish(b.create(rule, at(there, "usb"), at(here, "a")).ID)
+					if it := b.items(tr.ID, "")[0]; it.State != wire.ItemDone || it.Target.Path != "usb/a" || looks != 3 {
+						t.Errorf("after %d looks: %s at %q, %+v", looks, it.State, it.Target.Path, it.Error)
+					}
+					b.wantTree(there, map[string]string{"usb/": "", "usb/a": "content"})
+				})
+			})
+		}
+	}
+}
+
 // Between two tries nothing happens in a transfer, and the user has to see why.
 func TestReasonBetweenTwoTries(t *testing.T) {
 	t.Parallel()
