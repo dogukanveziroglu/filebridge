@@ -646,8 +646,8 @@ func TestMacProgramsHearOfIt(t *testing.T) {
 	}
 }
 
-// While the server of one volume says nothing, others still hear at once what is mounted there and which program uses their folder: lsof looks at everything
-// that is mounted on this Mac.
+// While the server of one volume says nothing, others still hear at once what is mounted there and which program uses their folder. lsof looks at everything
+// that is mounted on this Mac, and did not end then.
 func TestMacOtherVolumeIsSilent(t *testing.T) {
 	t.Parallel()
 	f := macFront(t)
@@ -665,7 +665,7 @@ func TestMacOtherVolumeIsSilent(t *testing.T) {
 	}
 	defer stands.Process.Kill()
 	time.Sleep(3 * time.Second)
-	// It is silent all the time, so one good answer says that lsof does not wait for it. On a slow Mac, lsof alone can need the five seconds that it has.
+	// It is silent all the time, so one good answer says that nobody waits for it, also if the Mac stands still in some of the tries.
 	isHeld := true
 	for try := 0; try < 6 && isHeld; try++ {
 		began := time.Now()

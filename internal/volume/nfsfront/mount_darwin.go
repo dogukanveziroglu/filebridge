@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -20,8 +21,7 @@ type macOS struct{}
 
 const (
 	mountProgram = "/sbin/mount_nfs"
-	usersProgram = "/usr/sbin/lsof"
-	// usersLimit is how long that one may look. It asks the mount too, and a server can be silent.
+	// usersLimit is how long somebody may look who uses a mount. The system asks each file that is open, and its server can be silent.
 	usersLimit = 5 * time.Second
 )
 
@@ -54,13 +54,17 @@ func (macOS) isMine(info fs.FileInfo) bool {
 	return ok && stat.Uid == uint32(os.Geteuid())
 }
 
-func (macOS) users(at string) []wire.Program {
-	ctx, cancel := context.WithTimeout(context.Background(), usersLimit)
-	defer cancel()
-	// "+f" takes the path for that of a file system, "+c0" gives the whole names, and "-Fpc" is made for programs. If a program has something open at another
-	// server that does not answer, this does not end either, nor does fuser (tried). Then nobody can say who it is.
-	said, _ := run(ctx, usersProgram, "-w", "-n", "-P", "+c0", "-Fpc", "+f", "--", at) // the code is 1 if one thing of all was not found
-	return programsIn(said)
+func (m macOS) users(at string) []wire.Program {
+	all, err := m.table()
+	if err != nil {
+		return nil
+	}
+	for i := len(all) - 1; i >= 0; i-- { // the one on top
+		if volume.SamePlace(all[i].at, at) {
+			return usersOf(all[i].number, usersLimit)
+		}
+	}
+	return nil
 }
 
 // run runs a program of the system to its end, or to that of ctx, and returns what it writes.
