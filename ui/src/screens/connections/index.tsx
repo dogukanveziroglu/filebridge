@@ -13,7 +13,7 @@ import { TrustDialog } from '../../components/TrustDialog'
 import { isUnsure, toEngineError } from '../../engine/errors'
 import { useChanges, useConnections, useEngine, useEngineState, useJobs, useTransfers, useVolumes } from '../../engine/hooks'
 import { asksTheSame, dependentsOf, type Ways, waysOf } from '../../engine/jump'
-import { isBuilt, isEncrypted, serverTypes } from '../../engine/lens'
+import { isBuilt, isEncrypted, isVault, serverTypes } from '../../engine/lens'
 import { untilText } from '../../engine/links'
 import { lacksSignIn, repairAt } from '../../engine/signin'
 import { canErase } from '../../engine/trash'
@@ -22,6 +22,8 @@ import { formatCount, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { placeText, startOf } from '../files/place'
 import { PasswordDialog } from '../encrypted/PasswordDialog'
+import { UnlockDialog } from '../encrypted/UnlockDialog'
+import { useLock } from '../encrypted/useLock'
 import { RemoveText } from '../encrypted/RemoveText'
 import { isUnsent } from '../unsent/words'
 import { isAddress, isServerAddress, useAddress, useDroppedLink, useHandedAddress } from './address'
@@ -620,6 +622,7 @@ function ConnectionList({
   const [unclear, setUnclear] = useState<Address | null>(null)
   const [mounting, setMounting] = useState<Connection | null>(null)
   const [chosen, setChanging] = useState<Connection | null>(null)
+  const { lock, question } = useLock()
   const changing = chosen ?? data?.find((each) => each.id === entering && !each.built_in)
   const endChange = () => {
     setChanging(null)
@@ -777,6 +780,7 @@ function ConnectionList({
                 onDelete={() => setDeleting(connection)}
                 onSignIn={(client) => onLeave({ sign_in: id, ...(client && { client: 'new' }) })}
                 onPassword={() => setChanging(connection)}
+                onLock={() => void lock(connection)}
                 onRepair={(between, refusal) => {
                   const to = repairAt(between, refusal)
                   if ('sign_in' in to) onLeave(to)
@@ -834,7 +838,19 @@ function ConnectionList({
           }}
         />
       )}
-      {changing && !isEncrypted(changing) && (
+      {question}
+      {changing && isVault(changing) && (
+        <UnlockDialog
+          key={changing.id}
+          connection={changing}
+          onClose={endChange}
+          onUnlocked={() => {
+            endChange()
+            onChanged(changing.id)
+          }}
+        />
+      )}
+      {changing && !isEncrypted(changing) && !isVault(changing) && (
         <SignInDialog
           key={changing.id}
           connection={changing}

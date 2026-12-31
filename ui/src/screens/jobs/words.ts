@@ -455,6 +455,7 @@ export function needsOf(job: Job, names: Names, label: string | null): string | 
     case 'waits': {
       const code = run?.reason?.code
       if (code === 'remote_auth_failed' || code === 'wrong_password') return `Waits for the password of ${label ?? names.b}${since(run?.waits_since)}`
+      if (code === 'locked') return `Waits until ${label ?? names.a} is unlocked${since(run?.waits_since)}`
       if (code === 'trust_required') return `Waits until you have looked at the ${run?.reason?.details?.challenge?.certificate ? 'certificate' : 'key'} of ${label ?? names.b}${since(run?.waits_since)}`
       if (code === 'code_required') return `Waits until you have signed in to ${label ?? names.b}${since(run?.waits_since)}`
       if (code?.startsWith('store_')) return `Waits until the connections are unlocked${since(run?.waits_since)}`

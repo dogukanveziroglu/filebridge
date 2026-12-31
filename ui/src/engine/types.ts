@@ -332,6 +332,8 @@ export interface Entry {
   mtime: string | null
   /** The name of the volume that a drive of this computer shows, only in the list of the drives. */
   volume?: string
+  /** What is the matter with something foreign in a vault, as in "is damaged: its folder is missing". Without it, it is not encrypted with the password. */
+  why?: string
 }
 
 /** One folder. Without `complete`, entries can be missing, and `warnings` says why. */

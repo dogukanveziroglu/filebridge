@@ -1,6 +1,7 @@
 import { type Glance, textOf } from '../../engine/preview'
 import type { Entry, EntryKind, Info } from '../../engine/types'
 import { formatBytes, formatCount, formatSecond, plural, unknown } from '../../lib/format'
+import { visibleText } from '../../lib/text'
 import type { Row } from './rows'
 
 // What the preview and the details say.
@@ -26,6 +27,7 @@ export function whyNoPreview(rows: readonly Row[]): string | null {
   const [row] = rows
   if (!row) return 'Choose a file in the list to see what is in it.'
   if (rows.length > 1) return 'Several things are selected. Choose one file to see what is in it.'
+  if (row.problem === 'foreign' && row.entry.why) return `This ${visibleText(row.entry.why)}.`
   if (row.problem === 'foreign') return 'This is not encrypted with the password of this folder, so nobody can open it here.'
   return cannotAsk(row) ?? noFile[row.entry.kind] ?? null
 }
@@ -43,8 +45,11 @@ function cannotAsk({ problem }: Row): string | null {
 }
 
 /** Why nobody can ask the server about a row. */
-export const whyNoDetails = (row: Row): string | null =>
-  row.problem === 'foreign' ? 'This is not encrypted with the password of this folder. The list shows all that is known of it.' : cannotAsk(row)
+export function whyNoDetails(row: Row): string | null {
+  if (row.problem !== 'foreign') return cannotAsk(row)
+  const what = row.entry.why ? visibleText(row.entry.why) : 'is not encrypted with the password of this folder'
+  return `This ${what}. The list shows all that is known of it.`
+}
 
 export type Line = readonly [name: string, value: string]
 

@@ -160,6 +160,8 @@ describe('why a transfer waits', () => {
     ['remote_unreachable', true, 'The server cannot be reached', 'It goes on by itself when this is over.'],
     ['remote_auth_failed', false, 'The server refused the sign-in', 'If the password was changed at the server, enter the new one under Connections. If a service has ended the sign-in, sign in again there. Then the transfer goes on by itself.'],
     ['wrong_password', false, 'The encrypted folder cannot be used with this password', 'The reason says what to do. The transfer goes on by itself as soon as a check of the connection finds nothing against it. To remove the connection, cancel the transfer first.'],
+    ['locked', false, 'The vault is locked', 'Unlock it with its passphrase. Then the transfer goes on by itself, and so does everything else that waits for this vault.'],
+    ['wrong_vault', false, 'This is another vault now, or none', 'Put the right vault back into its folder, and unlock it once more. Then the transfer goes on by itself. To remove the connection, cancel the transfer first.'],
     ['trust_required', false, 'The server key needs your approval', 'Look at the server key and decide whether you trust it.'],
     ['store_locked', false, 'The connections are locked', 'Unlock the connections, then try again.'],
     ['remote_denied', false, 'Access was refused', 'It does not go on by itself. Solve the problem, then try again.'],

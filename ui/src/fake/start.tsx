@@ -1,6 +1,6 @@
 import { navigate } from '../app/router'
 import { FakeEngine } from './engine'
-import { addEncrypted, addJobs, addLinks, addTransfers, addUnsent, addVolumes } from './scenario'
+import { addEncrypted, addJobs, addLinks, addTransfers, addUnsent, addVault, addVolumes } from './scenario'
 import { onService, ServicePage } from './ServicePage'
 
 const servicePath = '/fake-sign-in'
@@ -14,6 +14,7 @@ export async function start() {
   addTransfers(fake)
   addLinks(fake)
   addEncrypted(fake)
+  addVault(fake)
   await addVolumes(fake)
   addUnsent(fake)
   fake.volumes.pause = 600

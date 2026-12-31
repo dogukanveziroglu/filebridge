@@ -8,7 +8,8 @@ import { Tabs } from '../../components/Tabs'
 import { toast, toastError } from '../../components/Toast'
 import { errorTitle, fromPayload, isAbort, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine, useEngineState } from '../../engine/hooks'
-import { canSignInAgain } from '../../engine/signin'
+import { isVault } from '../../engine/lens'
+import { canSignInAgain, repairOf } from '../../engine/signin'
 import type { EngineStore } from '../../engine/store'
 import type { Job, Run, RunEntries, RunEntry, Transfer, Trash, TrashEntry } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
@@ -29,8 +30,10 @@ export function Waits({ job, run }: { job: Job; run: Run }) {
   if (!reason || run.state === 'ended') return null
   const isEnding = run.unanswered !== null
   const isSignIn = !isEnding && ['remote_auth_failed', 'wrong_password'].includes(reason.code)
+  const isOfVault = !isEnding && ['locked', 'wrong_vault'].includes(reason.code)
   const between = reason.details?.connection
   const used = connections?.filter(({ id, built_in: isHere }) => !isHere && (between === undefined ? id === job.a.connection || id === job.b.connection : id === between)) ?? []
+  const vaults = used.filter(isVault)
   return (
     <div className={styles['waits']}>
       {/* Something else is at work in the same folder, or a server has not answered yet what it was asked before a pause. */}
@@ -45,6 +48,15 @@ export function Waits({ job, run }: { job: Job; run: Run }) {
               ? 'It goes on by itself when this is over.'
               : 'It goes on by itself as soon as this is solved.'}
       </p>
+      {isOfVault && vaults.length > 0 && (
+        <p className={styles['links']}>
+          {vaults.map((vault) => (
+            <a key={vault.id} {...linkTo('connections', { password: vault.id })}>
+              {repairOf(vault)}
+            </a>
+          ))}
+        </p>
+      )}
       {isSignIn && (
         <p className={styles['links']}>
           {used.map((connection) => (

@@ -8,7 +8,7 @@ import { toast } from '../../components/Toast'
 import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import { askedServer, isAnother, isOnlyAWay, type Ways } from '../../engine/jump'
-import { baseText, encrypts, isBuilt, isEncrypted, leavesFiles } from '../../engine/lens'
+import { baseText, encrypts, isBuilt, isEncrypted, isVault as isOfCryptomator, leavesFiles } from '../../engine/lens'
 import { canSignInAgain, hasKey, hasOnlyPassword, hasPassword, lacksSignIn, needsOtherClient, repairOf } from '../../engine/signin'
 import type { Challenge, Connection, Volume } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
@@ -48,6 +48,7 @@ export function ConnectionRow({
   onDelete,
   onSignIn,
   onPassword,
+  onLock,
   onRepair,
   onChange,
 }: {
@@ -89,8 +90,10 @@ export function ConnectionRow({
   onDelete: () => void
   /** Signs in again, for a service that has asked for that before. With `client`, it needs another client id for that. */
   onSignIn: (client: boolean) => void
-  /** Enters a new password. */
+  /** Enters a new password, or unlocks a vault. */
   onPassword: () => void
+  /** Locks a vault of Cryptomator. */
+  onLock: () => void
   /** Repairs a connection on the way to this one, which has refused the sign-in. */
   onRepair: (between: Connection, refusal: EngineError) => void
   /** Enters the settings again. Only for a connection that has never worked. */
@@ -111,6 +114,8 @@ export function ConnectionRow({
   const isOnOthers = isBuilt(connection)
   const isVault = isEncrypted(connection)
   const isSealed = encrypts(connection)
+  const ofCryptomator = isOfCryptomator(connection)
+  const isLocked = connection.vault?.locked === true
   const again = canSignInAgain(connection)
   const password = !isOnOthers && (!again || hasPassword(connection))
   const lacking = lacksSignIn(connection)
@@ -130,7 +135,7 @@ export function ConnectionRow({
   const refusing = refusal ? (refusal.details?.connection ?? connection.id) : null
   const refused = !builtIn && refusing === connection.id && !isOnOthers
   const between = [...way, ...ways.below].find(({ id }) => id === refusing)
-  const isWrong = isVault && (refusing === connection.id || (checked?.state === 'works' && checked.encryption === 'wrong_password'))
+  const isWrong = (isVault || ofCryptomator) && (refusing === connection.id || (checked?.state === 'works' && checked.encryption === 'wrong_password'))
   const stillAWay = isStillAWay(checked, ways)
   const client = refused && refusal !== null && needsOtherClient(refusal, connection)
   // Not twice: the check has the same question.
@@ -140,15 +145,16 @@ export function ConnectionRow({
   const isStuck = blocked !== null && !blocked.details?.challenge && !isRefusal(fromPayload(blocked)) && failure === null
   return (
     <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']} data-short={short || undefined} data-below={isBelow || undefined}>
-      <Icon name={builtIn ? 'computer' : isSealed ? 'lock' : isOnOthers ? 'folder' : 'server'} />
+      <Icon name={builtIn ? 'computer' : isSealed ? (ofCryptomator && !isLocked ? 'unlock' : 'lock') : isOnOthers ? 'folder' : 'server'} />
       <div className={styles['what']}>
         <h2>
           <Name>{label}</Name>
           {fresh && <Badge tone="accent">New</Badge>}
           {onlyAWay && <Badge>Only a way</Badge>}
+          {ofCryptomator && isLocked && <Badge tone="warn">Locked</Badge>}
         </h2>
         <div className={styles['where']}>
-          {!builtIn && <span>{isSealed ? (leavesFiles(connection) ? 'only the names are encrypted' : 'encrypted') : isVault ? 'not encrypted' : provider}</span>}
+          {!builtIn && <span>{ofCryptomator ? 'vault of Cryptomator, only to read' : isSealed ? (leavesFiles(connection) ? 'only the names are encrypted' : 'encrypted') : isVault ? 'not encrypted' : provider}</span>}
           {isOnOthers && <Name>{placeOf(connection, ways.below, isBelow)}</Name>}
           {server && <Name>{server}</Name>}
           {root && <Name>{root}</Name>}
@@ -189,6 +195,9 @@ export function ConnectionRow({
             label={`More for ${name}`}
             items={[
               { label: 'Change…', icon: 'edit', onSelect: onDetails },
+              ...(ofCryptomator
+                ? [isLocked ? { label: 'Unlock…', icon: 'unlock' as const, onSelect: onPassword } : { label: 'Lock', icon: 'lock' as const, onSelect: onLock }]
+                : []),
               ...(isVault ? [{ label: 'Enter another password…', icon: 'key' as const, onSelect: onPassword }] : []),
               { label: 'Duplicate…', icon: 'copy', onSelect: onDuplicate },
               ...(connection.address === '' ? [] : [{ label: 'Copy address', icon: 'link', onSelect: () => void copyAddress(connection.address) } as const]),
@@ -223,16 +232,16 @@ export function ConnectionRow({
             </Button>
           </div>
         )}
-        {(unsigned || refused || isWrong || between || onChange) && (
+        {(unsigned || refused || isWrong || isLocked || between || onChange) && (
           <div className={styles['again']}>
             {(unsigned || (refused && again)) && (
               <Button icon="key" onClick={() => onSignIn(client)}>
                 {client ? 'Sign in with another client id' : lacking ? 'Sign in' : 'Sign in again'}
               </Button>
             )}
-            {isWrong && (
+            {(isWrong || isLocked) && (
               <Button icon="key" onClick={onPassword}>
-                Enter another password
+                {ofCryptomator ? 'Unlock…' : 'Enter another password'}
               </Button>
             )}
             {refused && password && (
@@ -253,7 +262,7 @@ export function ConnectionRow({
             <span>
               {client
                 ? 'The connection stays the same, and transfers that wait for it go on afterwards.'
-                : isWrong
+                : isWrong || isLocked
                   ? 'Transfers that wait for it go on afterwards.'
                   : unsigned
                     ? 'Nobody has signed in to this connection yet.'
@@ -312,7 +321,7 @@ async function copyAddress(address: string): Promise<void> {
 }
 
 /** Nobody can answer a question of the server that filebridge does not know, so a new password does not help then. */
-const isRefusal = (error: EngineError | null) => error?.code === 'wrong_password' || (error?.code === 'remote_auth_failed' && error.details?.asked === undefined)
+const isRefusal = (error: EngineError | null) => (error !== null && ['wrong_password', 'locked', 'wrong_vault'].includes(error.code)) || (error?.code === 'remote_auth_failed' && error.details?.asked === undefined)
 
 /** Where the folders are on which a connection is built. Right below its server, the path is enough. */
 function placeOf({ builds_on: bases, servers }: Connection, below: readonly Connection[], isBelow: boolean): string {

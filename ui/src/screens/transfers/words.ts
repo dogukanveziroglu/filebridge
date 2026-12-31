@@ -720,6 +720,10 @@ function nextStep(reason: ErrorPayload, connections: Connections, isOfPrograms =
         'The reason says what to do. The transfer goes on by itself as soon as a check of the connection finds nothing against it.' +
         (isOfPrograms ? ' Under “Not sent” you can see what waits.' : ' To remove the connection, cancel the transfer first.')
       )
+    case 'locked':
+      return 'Unlock it with its passphrase. Then the transfer goes on by itself, and so does everything else that waits for this vault.'
+    case 'wrong_vault':
+      return 'Put the right vault back into its folder, and unlock it once more. Then the transfer goes on by itself. To remove the connection, cancel the transfer first.'
     case 'store_locked':
     case 'store_wrong_key':
       return 'Unlock the connections, then try again.'

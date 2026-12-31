@@ -177,6 +177,7 @@ test('a job says what it needs', () => {
   expect(needsOf(job({ needs: 'entries', needs_you: 4 }), names, null)).toBe('4 files or folders need you')
   expect(needsOf(job({ needs: 'waits', last_run: run({ reason, waits_since: '2026-03-03T12:00:00Z' }) }), names, 'NAS')).toBe('Waits for the password of NAS since 3 March')
   expect(needsOf(job({ needs: 'waits', last_run: run({ reason: { ...reason, code: 'code_required' } }) }), names, 'NAS')).toBe('Waits until you have signed in to NAS')
+  expect(needsOf(job({ needs: 'waits', last_run: run({ reason: { ...reason, code: 'locked' } }) }), names, 'Letters')).toBe('Waits until Letters is unlocked')
   const certificate = { challenge: { certificate: {} } } as unknown as Details
   expect(needsOf(job({ needs: 'waits', last_run: run({ reason: { ...reason, code: 'trust_required', details: certificate } }) }), names, 'NAS')).toBe('Waits until you have looked at the certificate of NAS')
   expect(needsOf(job({ needs: 'stopped', last_run: run({ reason: { ...reason, code: 'path_not_found', message: 'Documents is not there' } }) }), names, null)).toBe('Stopped: Documents is not there.')

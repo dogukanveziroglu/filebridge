@@ -5,7 +5,7 @@ import { type Folder, type FolderView, hasGone, useFolder } from '../../engine/f
 import { useConnections, useEngineState, useTransfers } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
 import { workedText } from '../../engine/jobs'
-import { canChange, isBuilt } from '../../engine/lens'
+import { canChange, isBuilt, stepsBelow } from '../../engine/lens'
 import type { Connection, Job, Location, Transfer } from '../../engine/types'
 import { cancelledInStore, copiesFiles, isLeaving, unsettledOf } from '../transfers/words'
 import { useFolderSizes } from './folderSizes'
@@ -141,7 +141,9 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     setArrived(undefined)
   })
 
-  const view = useFolder(place?.connection ?? null, place?.path ?? '', moves)
+  // A vault that somebody locks or unlocks shows nothing of what was there before.
+  const isLocked = place !== null && stepsBelow(place, connections ?? []).some(({ connection: id }) => connections?.find((each) => each.id === id)?.vault?.locked)
+  const view = useFolder(place?.connection ?? null, place?.path ?? '', isLocked ? -1 - moves : moves)
   const searching = useSearch(place)
   const { search } = searching
   const listKey = search?.key ?? here

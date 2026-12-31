@@ -28,6 +28,7 @@ export function OpenEncrypted({
   at,
   onOpened,
   onNew,
+  onVault,
   onClose,
 }: {
   at: Location
@@ -35,6 +36,8 @@ export function OpenEncrypted({
   onOpened: (connection: Connection, isHere: () => boolean) => void
   /** Makes a new one in place of this: in the folder itself, if it is empty, or else beside it. */
   onNew: (isItself: boolean) => void
+  /** The folder is a vault of Cryptomator, which has a dialog of its own. */
+  onVault: () => void
   onClose: () => void
 }) {
   const engine = useEngine()
@@ -62,6 +65,11 @@ export function OpenEncrypted({
     return () => request.abort()
   }, [])
 
+  const isVault = first?.state === 'vault'
+  useEffect(() => {
+    if (isVault) onVault()
+  }, [isVault, onVault])
+
   const name = nameOf(at.path) || label
   const secrets = { password, ...(second !== '' && { password2: second }) }
   const canAdd = found !== null && isOne(found)
@@ -69,7 +77,7 @@ export function OpenEncrypted({
   const open = questions.filter((each) => !answers[each])
   const isTwice = found?.state !== 'unknown' || (again === password && (second === '' || secondAgain === second))
   const state = found?.state ?? first?.state
-  const isForm = state !== undefined && !['missing', 'empty', 'plain'].includes(state)
+  const isForm = state !== undefined && !['missing', 'empty', 'plain', 'vault'].includes(state)
 
   const attempt = async (action: () => Promise<void>) => {
     if (busy) return

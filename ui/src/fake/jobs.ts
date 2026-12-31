@@ -44,7 +44,7 @@ const brakes: readonly BrakeKind[] = ['other_side', 'empty', 'no_room', 'many_de
 /** How many things of a run a server is asked for at the same time. */
 const atOnce = 5
 /** The errors that no time heals. */
-const asksSomebody: readonly Code[] = ['remote_auth_failed', 'wrong_password', 'trust_required', 'code_required', 'setup_required', 'store_locked', 'store_wrong_key', 'store_uninitialised', 'store_damaged']
+const asksSomebody: readonly Code[] = ['remote_auth_failed', 'wrong_password', 'locked', 'wrong_vault', 'trust_required', 'code_required', 'setup_required', 'store_locked', 'store_wrong_key', 'store_uninitialised', 'store_damaged']
 
 /** The rows of a plan. Those of a very large one are made only when somebody reads them. */
 interface Rows {
