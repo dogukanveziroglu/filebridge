@@ -29,10 +29,21 @@ func (l line) understood() line {
 	return l
 }
 
+// exportOf returns what no other mount has of a source: everything up to the random word. The name behind it is only for Finder, and the system may write
+// its letters in another way.
+func exportOf(from string) string {
+	server, path, isWhole := strings.Cut(from, ">:/")
+	if !isWhole {
+		server, path = "", strings.TrimPrefix(from, "/")
+	}
+	word, _, _ := strings.Cut(path, "/")
+	return server + ">:/" + word
+}
+
 // indexOf returns where the table has one of our mounts, or -1. No two have the same source.
 func indexOf(all []line, from string) int {
 	for i, l := range all {
-		if l.isOurs && l.from == from {
+		if l.isOurs && exportOf(l.from) == exportOf(from) {
 			return i
 		}
 	}

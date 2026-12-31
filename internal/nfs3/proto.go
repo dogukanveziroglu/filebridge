@@ -233,6 +233,12 @@ type Handler interface {
 	Link(ctx context.Context, h Handle, dir Handle, name string) (attr *Attr, directory Change, err error)
 }
 
+// A Gate is a Handler that says who may ask for what. The server asks it before each call of NFS besides NULL, and answers ErrAcces if it says no. So no method
+// of the Handler can forget to look who asks, and most of them do not hear it. Procedure is one of Procedures.
+type Gate interface {
+	May(by *Caller, procedure string) bool
+}
+
 // ReadOnly answers every call that would change something. A Handler for a volume in which programs can only read has it inside.
 type ReadOnly struct{}
 

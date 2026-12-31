@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -113,7 +115,7 @@ func NewHandler(v volume.View, m volume.Mount) (nfs3.Handler, string) {
 func newHandler(v volume.View, m volume.Mount) *handler {
 	h := &handler{
 		view: v, volume: m.Volume, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), key: make([]byte, 32), seed: maphash.MakeSeed(),
-		path: "/" + rand.Text(), works: map[task]*work{}, told: map[question][]time.Time{},
+		path: exportPath(rand.Text(), m.Name), works: map[task]*work{}, told: map[question][]time.Time{},
 		things: newThings(), lists: newLists(), files: newFiles(),
 		programs: thesePrograms(), pens: map[*pen]bool{}, coming: map[nfs3.Handle]int{}, missed: map[nfs3.Handle]*missed{}, seen: map[int]bool{}, silly: map[silly]*thing{}, warned: map[nfs3.Handle]warning{},
 		poked: make(chan struct{}, 1), finishers: make(chan struct{}, mostFinish),
@@ -150,6 +152,28 @@ func (h *handler) Close() error {
 	return nil
 }
 
+// longestShown is how many bytes a name in a path can have for the client.
+const longestShown = 255
+
+// exportPath is what mount_nfs asks for. Finder shows the last part of it as the name of the disk, so that is the name of the volume behind the random word.
+// mount_nfs takes some signs for the end of a server or of a path, so others stand there.
+func exportPath(word, name string) string {
+	name = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if strings.ContainsRune(`/:,;\<>[]%@"`, r) || !unicode.IsGraphic(r) && !unicode.Is(unicode.Join_Control, r) { // the last ones hold an emoji together
+			return '-'
+		}
+		return r
+	}, name))
+	for len(name) > longestShown {
+		_, last := utf8.DecodeLastRuneInString(name)
+		name = name[:len(name)-last]
+	}
+	if strings.Trim(name, ".") == "" {
+		return "/" + word
+	}
+	return "/" + word + "/" + name
+}
+
 // Shown is a name in the form that the core has for this front (volume.Config.Shown). Programs of macOS ask for a letter with an accent in either form of
 // Unicode, whatever a list has shown: those that use Cocoa take the two apart. Terminals and scripts write them as one.
 func Shown(name string) string { return norm.NFC.String(name) }
@@ -162,7 +186,7 @@ func (h *handler) isOurs(by *nfs3.Caller) bool { return by != nil && by.UID == h
 // come to the server, see socket.go.
 func (h *handler) Mount(_ context.Context, by *nfs3.Caller, path string) (nfs3.Handle, error) {
 	isSystem := by != nil && by.UID == 0
-	if path != h.path || !isSystem && !h.isOurs(by) || h.ctx.Err() != nil {
+	if norm.NFC.String(path) != norm.NFC.String(h.path) || !isSystem && !h.isOurs(by) || h.ctx.Err() != nil {
 		return "", nfs3.ErrAcces
 	}
 	return h.root.handle, nil
@@ -617,10 +641,15 @@ func (h *handler) Access(ctx context.Context, by *nfs3.Caller, handle nfs3.Handl
 	if err != nil {
 		return 0, nil, err
 	}
+	n := h.nodeOf(t)
 	if !h.isOurs(by) {
+		// Before Finder copies or deletes a folder, filecoordinationd looks at its path, and that runs as root. It needs the way there, and nothing of what is in
+		// a folder or a file. So nothing is asked of the server for that, besides the names on the way.
+		if isSystem := by != nil && by.UID == 0; isSystem && n.Kind == wire.Folder {
+			return wants & nfs3.AccessLookup, nil, nil
+		}
 		return 0, nil, nil
 	}
-	n := h.nodeOf(t)
 	if n.Kind == wire.Folder {
 		may, attr, err := h.mayEnter(ctx, t, handle)
 		return wants & may, attr, err

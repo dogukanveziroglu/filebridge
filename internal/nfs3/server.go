@@ -252,6 +252,12 @@ func (c *conn) nfs(ask *call, record []byte, isTooMuch bool) {
 		c.send(ask.end())
 		return
 	}
+	if gate, ok := c.s.handler.(Gate); ok && !gate.May(ask.by, ask.name) {
+		ask.begin()
+		ask.fail(ErrAcces)
+		c.send(ask.end())
+		return
+	}
 	defer func() { c.s.taken.Add(-ask.taken) }() // when the answer is out, see keeps
 	if ask.changes {
 		c.once(ask, record)

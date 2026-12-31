@@ -42,6 +42,14 @@ var procedures = [...]procedure{
 	21: {name: "COMMIT", run: (*call).commit, empty: 2, changes: true},
 }
 
+// Procedures are the names of all that the server knows, as in the RFC, without NULL.
+func Procedures() (names []string) {
+	for _, p := range procedures[1:] {
+		names = append(names, p.name)
+	}
+	return names
+}
+
 // isRefused says that the call ends here, because its arguments cannot be read, or because of a name. dots is the answer for "." and "..".
 func (c *call) isRefused(dots Status, names ...string) bool {
 	if c.in.isBad {

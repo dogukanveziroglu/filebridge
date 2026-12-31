@@ -3,18 +3,23 @@ package nfsfront
 import (
 	"bufio"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"github.com/dogukanveziroglu/filebridge/internal/nfs3"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 )
@@ -313,10 +318,47 @@ func TestMacKilledProgramHasGoneBeforeItsFiles(t *testing.T) {
 	t.Logf("the server has %q, and in the list are %d", filesIn(t, root), len(left))
 }
 
+// askers counts who has asked for what, such as "WRITE by 0".
+type askers struct {
+	mu sync.Mutex
+	by map[string]int
+}
+
+func (a *askers) all() map[string]int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.by)
+}
+
+// askedBy is a handler that notes that.
+type askedBy struct {
+	*handler
+	askers *askers
+}
+
+func (h *askedBy) May(by *nfs3.Caller, procedure string) bool {
+	may := h.handler.May(by, procedure)
+	name := procedure + " by nobody"
+	if by != nil {
+		name = fmt.Sprintf("%s by %d", procedure, int32(by.UID))
+	}
+	if !may {
+		name += " (refused)"
+	}
+	h.askers.mu.Lock()
+	defer h.askers.mu.Unlock()
+	h.askers.by[name]++
+	return may
+}
+
 // Somebody else on this Mac, also root, changes nothing. And of many programs that want to make a file that must be new, one has it.
 func TestMacWhoChangesWhat(t *testing.T) {
 	t.Parallel()
 	f := macFront(t)
+	asked := &askers{by: map[string]int{}}
+	f.Serve = func(l net.Listener, h nfs3.Handler, log *slog.Logger) Server {
+		return usual.Serve(l, &askedBy{h.(*handler), asked}, log)
+	}
 	root := t.TempDir()
 	if err := errors.Join(os.WriteFile(filepath.Join(root, "a"), []byte("a\n"), 0o666), os.Mkdir(filepath.Join(root, "empty"), 0o777)); err != nil {
 		t.Fatal(err)
@@ -336,20 +378,49 @@ for i in range(8): os.wait()' && rm lock*`)
 	if n := strings.Count(got, "has "); n != 20 {
 		t.Errorf("20 files have %d programs that have made them: %s", n, got)
 	}
+	want := map[string]string{"a": "a\n", "empty/": ""}
 	t.Run("root", func(t *testing.T) {
 		if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
 			t.Skipf("nobody can be root here without a password: %s", out)
 		}
-		for _, line := range []string{`echo b >>a`, `echo b >a`, `echo b >b`, `rm -f a`, `mv a b`, `mv a empty/a`, `mkdir b`, `rmdir empty`, `chmod 600 a`, `touch -t 200001010000 a`} {
-			if got := says(t, at, `cd "$M"; sudo -n sh -c "$1"; echo "code $?"`, line); strings.Contains(got, "code 0\n") {
+		for _, line := range []string{
+			`echo b >>a`, `echo b >a`, `echo b >b`, `rm -f a`, `rm -rf empty`, `mv a b`, `mv -f a empty/a`, `mkdir b`, `rmdir empty`, `chmod 600 a`, `touch -t 200001010000 a`, `touch b`, `ln a b`, `ln -s a b`,
+			`cat a`, `ls`, `ls empty`, `cp a /dev/null`,
+		} {
+			// This user has just had the file and the folder, so the client knows both.
+			if got := says(t, at, `cd "$M"; cat a >/dev/null; ls . empty >/dev/null; sudo -n sh -c "$1"; echo "code $?"`, line); strings.Contains(got, "code 0\n") {
 				t.Errorf("root can say %s: %s", line, got)
 			}
+			if got := filesIn(t, root); !maps.Equal(got, want) {
+				t.Fatalf("after %s, the server has %q", line, got)
+			}
 		}
+	})
+	// What this user has opened himself is for the program to which he gives it, and what that writes arrives.
+	t.Run("a file for a program of somebody else", func(t *testing.T) {
+		if out, err := exec.Command("sudo", "-n", "true").CombinedOutput(); err != nil {
+			t.Skipf("nobody can be root here without a password: %s", out)
+		}
+		// Before anything else, a shell of somebody else says that it does not know where it is.
+		got := says(t, at, `cd "$M"; sudo -n sh -c "echo root" >r && sudo -n -u nobody sh -c "echo nobody" >n && sudo -n cat <a && cat r n`)
+		if !strings.HasSuffix(got, "a\nroot\nnobody\n") {
+			t.Errorf("programs of others with the files of this user: %q", got)
+		}
+		want["r"], want["n"] = "root\n", "nobody\n"
+		// As long as a program of somebody else runs that has come from this user, it can have the file open, and nobody sees that. So it can take a minute.
+		written := time.Now()
+		for !maps.Equal(filesIn(t, root), want) {
+			if time.Since(written) > 90*time.Second {
+				t.Fatalf("the server has %q", filesIn(t, root))
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Logf("both were at the server after %v, and this user is %d: %v", time.Since(written), os.Getuid(), asked.all())
 	})
 	if err := m.Unmount(true); err != nil {
 		t.Error(err)
 	}
-	if left, got := to.sent(t), filesIn(t, root); len(left) > 0 || !maps.Equal(got, map[string]string{"a": "a\n", "empty/": ""}) {
+	if left, got := to.sent(t), filesIn(t, root); len(left) > 0 || !maps.Equal(got, want) {
 		t.Errorf("the server has %q, and in the list are %+v", got, left)
 	}
 }
