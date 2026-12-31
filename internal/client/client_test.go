@@ -13,6 +13,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -94,6 +96,36 @@ func runtimeFile(t *testing.T, address string, change func(*wire.RuntimeFile)) h
 		t.Fatal(err)
 	}
 	return dirs
+}
+
+// The engine of the desktop runs, and a command from cron looks for it. If the two do not fit, "no engine is running" would send people the wrong way.
+func TestFindSaysWhatIsWrongElsewhere(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has two places")
+	}
+	for name, test := range map[string]struct {
+		change func(*wire.RuntimeFile)
+		want   string
+	}{
+		"it fits":             {func(*wire.RuntimeFile) {}, ""},
+		"another version":     {func(f *wire.RuntimeFile) { f.API = 99 }, "speaks version 99 of the API"},
+		"a crash has left it": {func(f *wire.RuntimeFile) { f.URL = "http://127.0.0.1:1" }, home.ErrNoEngine.Error()},
+	} {
+		dirs := runtimeFile(t, startEngine(t).URL, nil)
+		dirs.Root = ""
+		there := dirs
+		there.Runtime = filepath.Join(dirs.Config, "run")
+		f := wire.RuntimeFile{API: wire.APIVersion, URL: startEngine(t).URL, Client: "owner", Token: token, ProofKey: proofKey, PID: os.Getpid(), Config: dirs.Config}
+		test.change(&f)
+		if err := errors.Join(os.MkdirAll(there.Runtime, 0o700), dirs.RemoveRuntime(), there.WriteRuntime(f)); err != nil {
+			t.Fatal(err)
+		}
+		dirs.Runtime = filepath.Join(t.TempDir(), "session")
+		_, at, err := Find(t.Context(), dirs)
+		if test.want == "" && (err != nil || at != there) || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+			t.Errorf("%s: got %+v, %v", name, at, err)
+		}
+	}
 }
 
 func TestRequests(t *testing.T) {

@@ -283,6 +283,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 		PID:           os.Getpid(),
 		EngineVersion: Version,
 		StartedAt:     b.started,
+		Config:        opts.Dirs.Config,
 	}
 	if err := opts.Dirs.WriteRuntime(file); err != nil {
 		server.Close()

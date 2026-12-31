@@ -1013,9 +1013,10 @@ esac
 - **4 is no failure.** Symbolic links are left out, for example, and named. Look at the list once, and decide.
 - What the target has and you have deleted here stays there. The old versions of changed files are in the trash of the server, and
   `filebridge trash empty NAS --replaced --older-than 30d --yes` in the same script keeps those of a month.
-- **The engine has to run already,** so switch `engine at-sign-in` on. If it does not run, the script says that. Do not let cron
-  start it on a desktop: the key for your connections is in your keyring, which cron cannot reach, and that engine would have
-  no connections until you stop it and start it yourself. With a key file, as on a server, that is no problem.
+- **The engine has to run already,** so switch `engine at-sign-in` on. If it does not run, the script says that. Commands from cron
+  find it, although cron knows nothing of your session. On a desktop, the key for your connections is in your keyring, which is
+  open from your sign-in on. An engine that something has started before that says so, and has your connections as soon as you
+  have signed in. With a key file, as on a server, nobody has to sign in.
 
 ### Another server, user or folder
 

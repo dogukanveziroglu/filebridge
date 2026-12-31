@@ -111,7 +111,7 @@ func (a *app) engineStopCommand() *cobra.Command {
 		Short: "Stop the running engine and wait until it has ended",
 		Args:  usage(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			dirs, err := a.dirs()
+			dirs, err := a.engineDirs(cmd.Context())
 			if err != nil {
 				return err
 			}

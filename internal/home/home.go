@@ -13,12 +13,15 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/usersession"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 const (
 	appName     = "filebridge"
 	runtimeName = "engine.json"
+
+	runtimeInConfig = "run" // the runtime folder on Linux without XDG_RUNTIME_DIR
 )
 
 // Dirs are the engine's directories. See docs/design/engine.md, section 2.
@@ -99,7 +102,7 @@ func platformDirs(goos string, getenv func(string) string, userHome func() (stri
 		State:  xdg("XDG_STATE_HOME", ".local", "state", appName),
 		Cache:  xdg("XDG_CACHE_HOME", ".cache", appName),
 	}
-	dirs.Runtime = filepath.Join(dirs.Config, "run")
+	dirs.Runtime = filepath.Join(dirs.Config, runtimeInConfig)
 	if dir := getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(dir) {
 		dirs.Runtime = filepath.Join(dir, appName)
 	}
@@ -325,6 +328,29 @@ func (d Dirs) RemoveRuntime() error {
 			return err
 		}
 	}
+}
+
+// Elsewhere returns the same folders with the other runtime folders in which an engine with this Config has its file. XDG_RUNTIME_DIR is only set
+// in a session: an engine from the desktop is not where cron looks for it, and one that cron has started is not where the desktop does. The
+// file has to name the Config, because another user of the same account, such as a test, can have engines of its own.
+func (d Dirs) Elsewhere() (all []Dirs) {
+	if d.Root != "" || runtime.GOOS != "linux" {
+		return nil
+	}
+	places := []string{filepath.Join(d.Config, runtimeInConfig)}
+	if session := usersession.Folder(); session != "" {
+		places = append(places, filepath.Join(session, appName))
+	}
+	for _, place := range places {
+		other := d
+		if other.Runtime = place; place == d.Runtime {
+			continue
+		}
+		if f, err := other.ReadRuntime(); err == nil && f.Config == d.Config {
+			all = append(all, other)
+		}
+	}
+	return all
 }
 
 func (d Dirs) runtimeFile() string { return filepath.Join(d.Runtime, runtimeName) }

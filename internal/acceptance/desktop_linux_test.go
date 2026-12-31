@@ -3,11 +3,15 @@ package acceptance
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -23,7 +27,7 @@ import (
 // come up on it.
 const busConfig = `<busconfig>
   <type>session</type>
-  <listen>unix:dir=FOLDER</listen>
+  <listen>unix:LISTEN</listen>
   <policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy>
 </busconfig>`
 
@@ -34,17 +38,22 @@ type desktop struct {
 	keyring *os.Process
 }
 
-func startDesktop(t *testing.T) *desktop {
+func startDesktop(t *testing.T) *desktop { return startDesktopAt(t, t.TempDir(), "") }
+
+// startDesktopAt has its keyrings in a folder, and its bus at a path, as a system with systemd has it, or somewhere in that folder.
+func startDesktopAt(t *testing.T, folder, path string) *desktop {
 	t.Helper()
 	for _, name := range []string{"dbus-daemon", "gnome-keyring-daemon"} {
 		if _, err := exec.LookPath(name); err != nil {
 			t.Skipf("%s is not installed", name)
 		}
 	}
-	folder := t.TempDir()
 	d := &desktop{t: t, env: []string{"PATH=" + os.Getenv("PATH"), "HOME=" + folder, "XDG_RUNTIME_DIR=" + folder}}
-	config := filepath.Join(folder, "bus.conf")
-	write(t, config, []byte(strings.Replace(busConfig, "FOLDER", folder, 1)))
+	config, listen := filepath.Join(folder, "bus.conf"), "dir="+folder
+	if path != "" {
+		listen = "path=" + path
+	}
+	write(t, config, []byte(strings.Replace(busConfig, "LISTEN", listen, 1)))
 	bus := exec.Command("dbus-daemon", "--config-file="+config, "--print-address", "--nofork", "--nopidfile")
 	bus.Env = d.env
 	testssh.EndWithTests(bus)
@@ -284,6 +293,88 @@ func TestEngineStartsBeforeTheKeyring(t *testing.T) {
 	}
 	d.unlock()
 	becomes("unlocked for another program", store.Ready)
+}
+
+// cron and a service know nothing of the session: neither where its runtime folder is nor its bus. All the same, their commands find the engine of
+// the desktop and the other way round, and an engine that they have started has the key as soon as somebody has signed in.
+func TestEngineOutsideOfTheSession(t *testing.T) {
+	session := filepath.Join("/run/user", strconv.Itoa(os.Getuid()))
+	if left, err := os.ReadDir(session); err != nil || len(left) > 0 {
+		t.Skip("only with an empty folder for the session, as in scripts/alone.sh: this must never be the real one")
+	}
+	bus := filepath.Join(session, "bus")
+	t.Cleanup(func() { _ = errors.Join(os.Remove(bus), os.RemoveAll(filepath.Join(session, "filebridge"))) })
+	home, keyrings := t.TempDir(), t.TempDir()
+	outside := []string{"HOME=" + home, "TMPDIR=" + home, "PATH=" + os.Getenv("PATH"), "DBUS_SYSTEM_BUS_ADDRESS=disabled:"}
+	inside := append(slices.Clone(outside), "XDG_RUNTIME_DIR="+session, "DBUS_SESSION_BUS_ADDRESS=unix:path="+bus)
+	run := func(env []string, args ...string) (string, int) {
+		t.Helper()
+		c := exec.Command(program, args...)
+		c.Env, c.Dir = env, home
+		testssh.EndWithTests(c)
+		out, _ := c.CombinedOutput()
+		return string(out), c.ProcessState.ExitCode()
+	}
+	becomes := func(when, want string, env []string, args ...string) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			out, _ := run(env, args...)
+			if strings.Contains(out, want) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %q says %s", when, args, out)
+			}
+		}
+	}
+	launch := func(env []string) (end func()) {
+		t.Helper()
+		c := exec.Command(program, "engine", "run")
+		c.Env, c.Dir = env, home
+		testssh.InheritNothing(c)
+		testssh.EndWithTests(c)
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		end = sync.OnceFunc(func() { _ = c.Process.Kill(); _ = c.Wait() })
+		t.Cleanup(end)
+		return end
+	}
+	signIn := func() (signOut func()) {
+		t.Helper()
+		return startDesktopAt(t, keyrings, bus).logIn()
+	}
+
+	signOut := signIn()
+	end := launch(inside)
+	becomes("the first engine", "Store:   ready", inside, "status")
+	if out, code := run(inside, "connections", "add", "webdav", "--label", "NAS", "-o", "url=https://nas.example/dav"); code != 0 {
+		t.Fatal(out)
+	}
+	becomes("from cron", "Store:   ready", outside, "status")
+	if out, code := run(outside, "engine", "stop"); code != 0 {
+		t.Errorf("cron cannot stop it: %s", out)
+	}
+	end()
+	if out, code := run(outside, "status"); code != 1 || !strings.Contains(out, "no engine is running") {
+		t.Errorf("after the end: %d, %s", code, out)
+	}
+	signOut()
+
+	// Nobody has signed in when cron starts the next one.
+	if err := os.Remove(bus); err != nil {
+		t.Fatal(err)
+	}
+	end = launch(outside)
+	becomes("before the sign-in", "Store:   locked", outside, "status")
+	becomes("from a desktop that is not there yet", "Store:   locked", inside, "status")
+	if out, code := run(outside, "connections"); code != 1 || !strings.Contains(out, "filebridge asks again by itself") {
+		t.Errorf("without a session: %d, %s", code, out)
+	}
+	signIn()
+	becomes("whoever needs a connection does not wait for anything", "NAS", outside, "connections")
+	becomes("after the sign-in", "NAS", inside, "connections")
+	end()
 }
 
 // The user of a desktop never has to do anything for the store.

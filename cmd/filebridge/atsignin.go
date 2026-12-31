@@ -70,7 +70,7 @@ func (a *app) sayAtSignIn(ctx context.Context, s autostart.State, dirs home.Dirs
 	if a.json {
 		return json.NewEncoder(a.out).Encode(engine.AtSignIn(s))
 	}
-	_, err := client.Connect(ctx, dirs)
+	_, _, err := client.Find(ctx, dirs)
 	isRunning := !errors.Is(err, home.ErrNoEngine)
 	if !s.On {
 		say(a.out, "The engine does not start when you sign in.\n")

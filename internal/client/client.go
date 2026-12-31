@@ -78,6 +78,21 @@ func Connect(ctx context.Context, dirs home.Dirs) (*Client, error) {
 	return c, nil
 }
 
+// Find is Connect for an engine that can also have been started outside of this session, or in one while this program is outside, see
+// home.Dirs.Elsewhere. It also returns the folders with those of the engine that it has found.
+func Find(ctx context.Context, dirs home.Dirs) (*Client, home.Dirs, error) {
+	c, err := Connect(ctx, dirs)
+	if errors.Is(err, home.ErrNoEngine) {
+		for _, other := range dirs.Elsewhere() {
+			// One that does not answer in time or speaks another version is no reason to say that none is running.
+			if found, foundErr := Connect(ctx, other); !errors.Is(foundErr, home.ErrNoEngine) {
+				return found, other, foundErr
+			}
+		}
+	}
+	return c, dirs, err
+}
+
 // dial opens a connection and asks the program at the other end to prove, on this same
 // connection, that it is the engine.
 func (c *Client) dial(ctx context.Context) (net.Conn, error) {

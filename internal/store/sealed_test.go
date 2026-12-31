@@ -760,7 +760,7 @@ func TestWhereTheKeyIs(t *testing.T) {
 		want []string
 	}{
 		{"locked", desktop, vault.ErrLocked, []string{"the keyring of the desktop (Secret Service)", "Unlock it"}},
-		{"unavailable", desktop, vault.ErrUnavailable, []string{"the keyring of the desktop (Secret Service)", "Start it"}},
+		{"unavailable", desktop, vault.ErrUnavailable, []string{"the keyring of the desktop (Secret Service)", "or start it", "asks again by itself"}},
 		{"no entry", desktop, vault.ErrNotFound, []string{"the keyring of the desktop (Secret Service)", slices.Collect(maps.Keys(system.keys))[0], "Put it back", "If the key is lost"}},
 		{"something else", desktop, errors.New("no answer"), []string{"no answer"}},
 		// The folder was copied from another computer.

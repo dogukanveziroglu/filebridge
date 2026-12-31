@@ -158,15 +158,24 @@ func (a *app) dirs() (home.Dirs, error) {
 	return home.Resolve(os.Getenv("FILEBRIDGE_HOME"))
 }
 
+// engineDirs connects to the engine and returns its folders. They differ from those of dirs if only one of the two was started in a session.
+func (a *app) engineDirs(ctx context.Context) (home.Dirs, error) {
+	dirs, err := a.dirs()
+	if err != nil {
+		return dirs, err
+	}
+	c, dirs, err := client.Find(ctx, dirs)
+	if err == nil {
+		a.client = c
+	}
+	return dirs, err
+}
+
 // call sends a request to the engine and decodes the answer, if one is wanted. It
 // returns the answer as it came, or with --json in a form that a terminal can show.
 func (a *app) call(ctx context.Context, method, path string, body, answer any) ([]byte, error) {
 	if a.client == nil {
-		dirs, err := a.dirs()
-		if err != nil {
-			return nil, err
-		}
-		if a.client, err = client.Connect(ctx, dirs); err != nil {
+		if _, err := a.engineDirs(ctx); err != nil {
 			return nil, err
 		}
 	}

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/dogukanveziroglu/filebridge/internal/usersession"
 )
 
 // The Secret Service is the D-Bus interface of GNOME Keyring, KWallet, KeePassXC and others:
@@ -75,7 +77,7 @@ func (secretService) Get(ctx context.Context, name string) ([]byte, error) {
 func (secretService) IsOpen(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, answerLimit)
 	defer cancel()
-	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(ctx))
+	conn, err := dialBus(ctx)
 	if err != nil {
 		return false
 	}
@@ -193,10 +195,18 @@ func connect(ctx context.Context) (*client, error) {
 	return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 }
 
+// dialBus connects to the bus on which the vault of the user is. It never starts one of its own: that would be a stray process, and the vault is
+// not there. The bus is looked for at each use, so an engine that cron has started finds it as soon as the user has signed in.
+func dialBus(ctx context.Context) (*dbus.Conn, error) {
+	address, err := usersession.Bus()
+	if err != nil {
+		return nil, err
+	}
+	return dbus.Dial(address, dbus.WithContext(ctx))
+}
+
 func (c *client) start(ctx, life context.Context) (err error) {
-	// Never the variant that starts a bus of its own: it would be a stray process, and the
-	// user's vault is not there.
-	c.conn, err = dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(life))
+	c.conn, err = dialBus(life)
 	if err != nil {
 		return err
 	}

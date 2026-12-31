@@ -610,7 +610,7 @@ func (s *setup) signIn(ctx context.Context) error {
 	}
 	var failed <-chan error
 	if opens {
-		page, err := s.openPage(in.URL, "Open the sign-in page")
+		page, err := s.openPage(ctx, in.URL, "Open the sign-in page")
 		if err != nil {
 			// The address is on the screen.
 			say(s.errOut, "Cannot open the browser: %s\n", err)
