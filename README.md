@@ -263,8 +263,9 @@ beside the disks. Most of the above holds there too. This is different:
   mounted, it counts as yours too. A disk that cannot close a folder, such as one with exFAT, is refused as well, and so
   is a place where an access list lets programs look into every new folder.
 - **If a folder has no complete list,** because the server does not answer or something is missing in it, programs
-  get an error when they open it, and see nothing of it. They can still open a file in it by its name. For up to
-  about a minute after an outage has begun, they can see the last list that was complete, but read nothing new.
+  get an error when they open it, and see nothing of it. They can still open a file in it by its name. For a minute
+  or two after an outage has begun, they can see the last list that was complete, but read nothing new. Then the error
+  can be "Permission denied" at first, although it has nothing to do with rights.
 - **`ls -la` in the folder itself** says "..: Permission denied". That does no harm.
 - **An error says less.** NFS knows only a few of them, so a program can say "Input/output error" where it would name
   the reason on Linux. *Connections* and `./filebridge mounts` say what is wrong.

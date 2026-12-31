@@ -276,6 +276,9 @@ func (h *handler) Lookup(ctx context.Context, dir nfs3.Handle, name string) (_ n
 		if is, isOld, err = h.find(ctx, folder, dir, name); err != nil {
 			return nfs3.Lookup{}, statusOf(err)
 		}
+		h.mu.Lock()
+		is.isOver = false // the client gets its handle again: the version can be back
+		h.mu.Unlock()
 		if isOld && h.nodeOf(is).Kind == wire.File {
 			return nfs3.Lookup{Handle: is.id, Attr: h.attrOfOld(is)}, nil
 		}
@@ -336,7 +339,8 @@ var errOld = errors.New("nobody can say more than the last list")
 func (h *handler) lookOrOld(ctx context.Context, folder *thing, dir nfs3.Handle, name string) (volume.Node, error) {
 	h.mu.Lock()
 	var old *entry
-	if l, _ := h.last(folder, dir); l != nil {
+	h.walks(dir)
+	if l := h.last(folder, dir); l != nil {
 		old = h.named(l, name)
 	}
 	// Whoever goes through a large folder does not wait for each name.
@@ -355,7 +359,11 @@ func (h *handler) lookOrOld(ctx context.Context, folder *thing, dir nfs3.Handle,
 		return n, nil
 	}
 	if wire.CodeOf(err) == wire.CodePathNotFound {
-		if _, isGone := h.whole(limited, folder); isGone == nil { // and not the whole folder
+		_, isGone := h.whole(limited, folder)
+		h.mu.Lock()
+		isLost := folder.shown.isLost
+		h.mu.Unlock()
+		if isGone == nil || isLost { // and not the whole folder
 			return n, err
 		}
 	}
@@ -377,6 +385,9 @@ func (h *handler) GetAttr(ctx context.Context, handle nfs3.Handle) (_ *nfs3.Attr
 	if h.nodeOf(t).Kind == wire.Folder {
 		return h.openable(ctx, t, handle)
 	}
+	h.mu.Lock()
+	h.walks(append([]nfs3.Handle{t.folder.id}, t.folder.others...)...) // whoever goes through the folder asks for this about each name that the client knows
+	h.mu.Unlock()
 	isOpen, isRead := h.isOpen(t)
 	if isRead {
 		return h.attrOf(t), nil
@@ -387,13 +398,34 @@ func (h *handler) GetAttr(ctx context.Context, handle nfs3.Handle) (_ *nfs3.Attr
 		limited, cancel = context.WithTimeoutCause(ctx, moment, errMoment)
 		defer cancel()
 	}
-	switch err := h.isSame(limited, t); {
-	case err == nfs3.ErrStale:
-		return nil, err
-	case err != nil && !isOpen: // a film must not end because the list of its folder takes too long, and what is read is checked by itself
-		return nil, err
+	err = h.isSame(limited, t)
+	if err == nil || err != nfs3.ErrStale && isOpen { // a film must not end because the list of its folder takes too long, and what is read is checked by itself
+		return h.attrOf(t), nil
 	}
-	return h.attrOf(t), nil
+	if h.isOnlyListed(limited, t) && !h.isOver(t) {
+		return h.attrOfOld(t), nil
+	}
+	return nil, err
+}
+
+// isOnlyListed reports whether nobody can say more about something than the last list of its folder, and a program can be going through that. The client asks for the
+// attributes of each name that it knows already, without a look for it, and the program would not see a name for which that is an error, see lookOrOld.
+func (h *handler) isOnlyListed(ctx context.Context, t *thing) bool {
+	h.mu.Lock()
+	dir, isListed := nfs3.Handle(""), false
+	for _, dir = range append([]nfs3.Handle{t.folder.id}, t.folder.others...) {
+		if l := h.last(t.folder, dir); l != nil {
+			is := h.named(l, t.name)
+			isListed = is != nil && is.File == t.node.File
+			break
+		}
+	}
+	h.mu.Unlock()
+	if !isListed {
+		return false
+	}
+	_, err := h.lookOrOld(ctx, t.folder, dir, t.name)
+	return err == errOld
 }
 
 // isSame looks for a name again, and is ErrStale if it is something else by now.
@@ -405,9 +437,18 @@ func (h *handler) isSame(ctx context.Context, t *thing) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if !t.takes(n) {
+		t.isOver = true
 		return nfs3.ErrStale
 	}
 	return nil
+}
+
+// isOver reports whether the client has heard that a version of a file is over. Then it gives the file another handle, and goes by that no program can open it with
+// the old one meanwhile (read: nfs_refresh_fh). If the last list spoke for that one after all, a program could, and would read on in the next version.
+func (h *handler) isOver(t *thing) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return t.isOver
 }
 
 // Access implements nfs3.Handler. The client asks before the first open of a file, and then again after a minute. It wants all rights at once.

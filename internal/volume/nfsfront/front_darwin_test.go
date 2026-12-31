@@ -215,7 +215,8 @@ func TestMacReads(t *testing.T) {
 		t.Errorf("the lists have %s", got)
 	}
 	// The right to write is there, because a copy of the folder gets the same rights, and somebody has to be able to delete that.
-	if info, err := os.Stat(filepath.Join(at, "hello.txt")); err != nil || !info.ModTime().Equal(shelfTime) || info.Mode() != 0o600 {
+	// If a look has taken longer than a moment, as on a Mac that stands still, the last list speaks, and then only the second is right, see attrOfOld.
+	if info, err := os.Stat(filepath.Join(at, "hello.txt")); err != nil || !info.ModTime().Truncate(time.Second).Equal(shelfTime) || info.Mode() != 0o600 {
 		t.Errorf("hello.txt: %v, %v", info, err)
 	}
 	for what, err := range map[string]error{
@@ -764,7 +765,7 @@ go(".")' 2>/dev/null`,
 	}{
 		{"everything", []string{everything}, false, 15 * time.Second},
 		{"one folder", ofOne, false, 15 * time.Second},
-		{"everything for longer than the client remembers a yes", []string{everything}, false, 70 * time.Second},
+		{"everything for longer than the client remembers a yes", []string{everything}, false, 100 * time.Second},
 		{"one folder says nothing", ofOne, true, 15 * time.Second},
 		{"one folder, once more", ofOne, false, 15 * time.Second},
 		{"one folder has a gap", nil, false, 15 * time.Second},
