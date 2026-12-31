@@ -4,6 +4,7 @@ package client
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -32,6 +33,13 @@ const helloLimit = 5 * time.Second
 // only the answer is missing.
 var ErrTooLarge = wire.Errorf(wire.CodeBadRequest, "the request is larger than the engine allows")
 
+// OtherVersionError is the version of the API that the running engine has, if this program has another one.
+type OtherVersionError int
+
+func (e OtherVersionError) Error() string {
+	return fmt.Sprintf("the running engine speaks version %d of the API, this program speaks version %d; use the program that belongs to the engine", int(e), wire.APIVersion)
+}
+
 // Client is a verified connection to an engine. Its methods return the wire.Error
 // the engine sent.
 type Client struct {
@@ -51,7 +59,7 @@ func Connect(ctx context.Context, dirs home.Dirs) (*Client, error) {
 		return nil, err
 	}
 	if f.API != wire.APIVersion {
-		return nil, fmt.Errorf("the running engine speaks version %d of the API, this program speaks version %d; use the program that belongs to the engine", f.API, wire.APIVersion)
+		return nil, OtherVersionError(f.API)
 	}
 	c := &Client{client: f.Client, token: f.Token, address: strings.TrimPrefix(f.URL, "http://")}
 	if ap, err := netip.ParseAddrPort(c.address); err != nil || !ap.Addr().IsLoopback() {
@@ -203,6 +211,65 @@ func (c *Client) do(req *http.Request) (*http.Response, error) {
 	}
 	return resp, err
 }
+
+// Event is one of the stream of GET /v1/events. Its Data is JSON, and empty for wire.EventResync.
+type Event struct {
+	Name string
+	Data []byte
+}
+
+// maxEvent is more than any event has.
+const maxEvent = 16 << 20
+
+// Events calls each for every event from now on, one after the other, and before all of them began once, when the stream is there: who asks for
+// anything after that misses nothing. It returns when the stream has ended, which always is an error, or with the error of began or each.
+func (c *Client) Events(ctx context.Context, began func() error, each func(Event) error) error {
+	ctx, cancel := context.WithCancel(ctx) // whoever returns before the end leaves nothing open
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+c.address+"/v1/events", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	// The engine says something every 15 seconds. If it does not, it stands still, and that can be so before it has said anything.
+	silent := time.AfterFunc(silentFor, cancel)
+	defer silent.Stop()
+	resp, err := c.do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected answer from the engine: %s", resp.Status)
+	}
+	if err := began(); err != nil {
+		return err
+	}
+	lines := bufio.NewScanner(resp.Body)
+	lines.Buffer(nil, maxEvent)
+	var e Event
+	for lines.Scan() {
+		silent.Reset(silentFor)
+		field, value, _ := strings.Cut(lines.Text(), ": ")
+		switch field {
+		case "event":
+			e.Name = value
+		case "data":
+			e.Data = []byte(value) // the engine writes no line break into it
+		case "": // the end of an event, or a comment
+			if e.Name != "" {
+				if err := each(e); err != nil {
+					return err
+				}
+			}
+			e = Event{}
+		}
+	}
+	return cmp.Or(lines.Err(), io.ErrUnexpectedEOF)
+}
+
+// silentFor is how long the stream of events may say nothing.
+var silentFor = 50 * time.Second
 
 // Screens returns the address of the web screens, which holds no secret. It fails if the
 // engine has none. That depends on how the engine was built, not on this program.
