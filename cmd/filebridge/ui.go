@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -27,32 +29,98 @@ import (
 const signInPort = "53682"
 
 func (a *app) uiCommand() *cobra.Command {
-	return &cobra.Command{
+	var start bool
+	c := &cobra.Command{
 		Use:   "ui [PATH]",
 		Short: "Open the web screens of the running engine in the browser",
 		Long: `Open the web screens of the running engine in the browser, and sign it in. With a folder, written as
 for "filebridge cp", the left side shows that one.
 
 Where no browser can be opened, for example over SSH, the command prints an address and a
-code to type in there. It ends when the browser is signed in.`,
+code to type in there. It ends when the browser is signed in.
+
+With --start, it starts the engine first if none runs, as the entry in the menu of your
+desktop does.`,
 		Example: `  filebridge ui
+  filebridge ui --start
   filebridge ui c_abcdefghijkl:photos/2026`,
 		Args: usage(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) == 0 {
-				return a.openScreens(cmd.Context(), nil)
+			hasReader := a.atTerminal() && !ownsWindow() // of what is written here
+			fromMenu := start && !a.atTerminal() && hasBrowser(os.Getenv)
+			open := func() error {
+				if start {
+					if err := a.startQuietly(cmd.Context()); err != nil {
+						return err
+					}
+				}
+				if len(args) == 0 {
+					return a.openScreens(cmd.Context(), nil, fromMenu)
+				}
+				at, err := a.parseTarget(cmd.Context(), args[0])
+				if err != nil {
+					return err
+				}
+				return a.openScreens(cmd.Context(), &at, fromMenu)
 			}
-			at, err := a.parseTarget(cmd.Context(), args[0])
-			if err != nil {
-				return err
+			err := open()
+			if err != nil && start && !hasReader && hasBrowser(os.Getenv) && cmd.Context().Err() == nil {
+				a.showError(cmd.Context(), err)
 			}
-			return a.openScreens(cmd.Context(), &at)
+			return err
 		},
+	}
+	c.Flags().BoolVar(&start, "start", false, "start the engine first, if none runs")
+	return c
+}
+
+// startQuietly starts the engine if none runs. What it says goes to where notices go, because the screens are what was asked for.
+func (a *app) startQuietly(ctx context.Context) error {
+	if _, err := a.engineDirs(ctx); !errors.Is(err, home.ErrNoEngine) {
+		return err
+	}
+	e, dirs, err := a.thisEngine()
+	if err != nil {
+		return err
+	}
+	out := a.out
+	a.out = a.errOut
+	defer func() { a.out = out }()
+	return a.startEngine(ctx, e, dirs)
+}
+
+// showError opens a page with an error in the browser: whoever has started this from the menu of a desktop has no terminal to read it in. What goes
+// wrong with that is only said where the error itself is said too.
+func (a *app) showError(ctx context.Context, problem error) {
+	var text strings.Builder
+	(&app{in: a.in, home: a.home, client: a.client, out: &text, errOut: &text}).report(ctx, problem)
+	folder := os.TempDir()
+	if dirs, err := a.dirs(); err == nil {
+		if info, err := os.Stat(dirs.Runtime); err == nil && info.IsDir() {
+			folder = dirs.Runtime
+		}
+	}
+	// The next command that opens the screens deletes it, see removeOldRedirects, and the system what is in its folder for temporary files.
+	file, err := writePage(folder, `<meta name="viewport" content="width=device-width">`, `<h1>filebridge could not open its screens</h1><pre style="white-space: pre-wrap">`+html.EscapeString(text.String())+`</pre>`)
+	if err == nil {
+		opener, ended := openInBrowser(file), make(chan error, 1)
+		if err = opener.Start(); err == nil {
+			go func() { ended <- opener.Wait() }()
+			select {
+			case err = <-ended:
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second): // it can also be the browser itself, which goes on for hours
+			}
+		}
+	}
+	if err != nil {
+		say(a.errOut, "Cannot show this in the browser: %s\n", err)
 	}
 }
 
-// openScreens reports success only after the engine has seen the browser. at is the folder to begin with, or nil.
-func (a *app) openScreens(ctx context.Context, at *wire.Location) error {
+// openScreens reports success only after the engine has seen the browser. at is the folder to begin with, or nil. fromMenu is for a start without
+// a terminal: nobody would see a code there.
+func (a *app) openScreens(ctx context.Context, at *wire.Location, fromMenu bool) error {
 	// Also finds out whether an engine runs.
 	if _, err := a.call(ctx, http.MethodGet, "/v1/engine", nil, nil); err != nil {
 		return err
@@ -75,6 +143,9 @@ func (a *app) openScreens(ctx context.Context, at *wire.Location) error {
 		}
 	} else {
 		say(a.errOut, "No browser can be opened from here.\n")
+	}
+	if !signedIn && fromMenu {
+		return errors.New("the browser has not opened the screens. Start filebridge once more")
 	}
 	if !signedIn {
 		if err := a.signInByCode(ctx, address, enter); err != nil {
@@ -129,8 +200,7 @@ func (a *app) openPage(ctx context.Context, target, text string) (*page, error) 
 	if err != nil {
 		return nil, fmt.Errorf("cannot write the file for the browser: %w", err)
 	}
-	opener := openCommand(file)
-	opener.Env = forOthers()
+	opener := openInBrowser(file)
 	failed := make(chan error, 1)
 	if err := opener.Start(); err != nil {
 		failed <- err
@@ -148,6 +218,12 @@ func (a *app) openPage(ctx context.Context, target, text string) (*page, error) 
 // forOthers is the environment for a program of the user. internal/rcenv has set a variable for this program only.
 func forOthers() []string {
 	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "RCLONE_CONFIG=") })
+}
+
+func openInBrowser(file string) *exec.Cmd {
+	c := openCommand(file)
+	c.Env = forOthers()
+	return c
 }
 
 // isWebPage reports whether an address can be opened without danger. A browser would also open a file of this computer or
@@ -192,24 +268,29 @@ func removeOldRedirects(folder string) error {
 	return err
 }
 
-// writeRedirect makes a file that only the user can read, in the folder of the runtime file.
+// writeRedirect makes a file that leads the browser to a page.
 func writeRedirect(folder, target, text string) (name string, err error) {
+	target = html.EscapeString(target)
+	return writePage(folder, `<meta http-equiv="refresh" content="0;url=`+target+`">`, `<a href="`+target+`">`+html.EscapeString(text)+`</a>`)
+}
+
+// writePage makes a page that only the user can read, in the folder of the runtime file.
+func writePage(folder, head, body string) (name string, err error) {
 	f, err := os.CreateTemp(folder, "ui-*.html") // mode 0600
 	if err != nil {
 		return "", err
 	}
-	target = html.EscapeString(target)
 	_, err = fmt.Fprintf(f, `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="refresh" content="0;url=%s">
+%s
 <title>filebridge</title>
 </head>
-<body><a href="%s">%s</a></body>
+<body>%s</body>
 </html>
-`, target, target, html.EscapeString(text))
+`, head, body)
 	if err = errors.Join(err, f.Close()); err != nil {
 		os.Remove(f.Name())
 		return "", err

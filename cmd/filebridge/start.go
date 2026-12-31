@@ -107,7 +107,8 @@ func (a *app) startEngine(ctx context.Context, e autostart.Engine, dirs home.Dir
 	}
 	begin, isSlow := time.Now(), false
 	for {
-		hasEnded := begun.Ended(ctx) // first, or it could have come up and ended in between
+		hasEnded := begun.Ended(ctx)                      // first, or it could have come up and ended in between
+		why := autostart.ReadAttempts(dirs.State).Problem // and this second, because an engine that is ready takes it back
 		c, _, err := client.Find(ctx, dirs)
 		if err == nil {
 			a.client = c
@@ -123,7 +124,9 @@ func (a *app) startEngine(ctx context.Context, e autostart.Engine, dirs home.Dir
 		if !errors.Is(err, home.ErrNoEngine) {
 			return err
 		}
-		if why := autostart.ReadAttempts(dirs.State).Problem; why != "" || hasEnded {
+		// With this problem and no more words, another command has started an engine that is not ready yet, as two clicks on the entry in a menu do.
+		// That one is as good.
+		if isOther := why == engine.ErrAlreadyRunning.Error(); !isOther && (why != "" || hasEnded) {
 			return a.notStarted(why, begun.Log)
 		}
 		switch waited := time.Since(begin); {

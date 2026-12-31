@@ -51,3 +51,6 @@ func folderCommand(place string) *exec.Cmd {
 
 // trayHere is where an icon is on this computer.
 var trayHere = map[bool]string{true: "menu bar", false: "tray"}[runtime.GOOS == "darwin"]
+
+// ownsWindow is for Windows, where a program can have a terminal that nobody else uses.
+func ownsWindow() bool { return false }

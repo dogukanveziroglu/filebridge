@@ -108,7 +108,8 @@ func (a *app) rootCommand() *cobra.Command {
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(), a.touchCommand(),
 		a.compareCommand(), a.runCommand(), a.jobsCommand(), a.runsCommand(),
 		a.trashCommand(), a.transfersCommand(), a.shareCommand(), a.linksCommand(), a.versionsCommand(), a.limitCommand(),
-		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand())
+		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand(),
+		a.versionCommand(), a.licencesCommand(), a.completionCommand(), a.manualCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "print the engine's answer as JSON")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
