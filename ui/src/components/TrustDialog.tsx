@@ -2,9 +2,10 @@ import { type ReactNode, useState } from 'react'
 import { type EngineError, errorTitle, toEngineError } from '../engine/errors'
 import { useEngine } from '../engine/hooks'
 import { askedServer } from '../engine/jump'
-import type { Challenge } from '../engine/types'
+import type { Certificate, Challenge } from '../engine/types'
 import { Icon } from '../icons/Icon'
-import { fingerprintGroups, keyTypeName } from '../lib/fingerprint'
+import { certificateGroups, fingerprintGroups, keyTypeName } from '../lib/fingerprint'
+import { formatTime } from '../lib/format'
 import { sentence, visibleText } from '../lib/text'
 import { Button } from './Button'
 import { Dialog } from './Dialog'
@@ -31,9 +32,12 @@ const wayOf = ({ via = [] }: Challenge) =>
 
 /**
  * Asks about the key of an SSH server. A key that has changed gets another dialog than a new
- * one, so that nobody answers it out of habit. Give it the id of the challenge as `key`.
+ * one, so that nobody answers it out of habit. Give it the id of the challenge as `key`. A question about a certificate has the
+ * words of the engine, which are those of the command line tool too.
  */
 export function TrustDialog(props: TrustDialogProps) {
+  const { certificate } = props.challenge
+  if (certificate) return <AboutCertificate {...props} certificate={certificate} />
   return props.challenge.old_fingerprint === undefined ? <NewKey {...props} /> : <ChangedKey {...props} />
 }
 
@@ -80,7 +84,7 @@ function NewKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
           runs the server. No password has been sent yet.
         </p>
       )}
-      <Fingerprint title={`${keyTypeName(challenge.key_type)} key of the server`} value={challenge.fingerprint} />
+      <Fingerprint title={`${keyTypeName(challenge.key_type)} key of the server`} groups={fingerprintGroups(visibleText(challenge.fingerprint))} />
       <HowToCompare type={challenge.key_type} />
       <p>If you trust it, filebridge remembers the key and warns you when the server shows another one.</p>
       <Problem error={error} />
@@ -129,11 +133,11 @@ function ChangedKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
         </div>
       </div>
       <div className={styles['both']}>
-        <Fingerprint title="Key that you have trusted" value={challenge.old_fingerprint ?? ''} />
+        <Fingerprint title="Key that you have trusted" groups={fingerprintGroups(visibleText(challenge.old_fingerprint ?? ''))} />
         <Fingerprint
           alarming
           title={`Key that the server shows now (${keyTypeName(challenge.key_type)})`}
-          value={challenge.fingerprint}
+          groups={fingerprintGroups(visibleText(challenge.fingerprint))}
         />
       </div>
       <p>
@@ -148,6 +152,96 @@ function ChangedKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
         onChange={setTyped}
       />
       <Problem error={error} />
+    </Dialog>
+  )
+}
+
+function AboutCertificate({ challenge, certificate, onAnswered, onClose }: TrustDialogProps & { certificate: Certificate }) {
+  const { refresh } = useEngine()
+  const old = challenge.old_fingerprint
+  const { busy, error, outdated, send } = useAnswer(challenge, old === undefined ? 'accept' : 'replace', () => {
+    refresh() // the connection has it now
+    onAnswered()
+  })
+  const isOwnClick = useOwnClick(!busy)
+  const [typed, setTyped] = useState('')
+  const confirmed = old === undefined || typed.trim().toLowerCase() === word
+  const { title = 'Is this your server?', text = [], advice = [], yes = 'Trust this certificate' } = certificate.question ?? {}
+  return (
+    <Dialog
+      wide
+      title={visibleText(title)}
+      onClose={onClose}
+      onSubmit={() => {
+        // Only the dialog with the word has a field, in which Enter means it.
+        if (old !== undefined && confirmed && !busy && !outdated) void send()
+      }}
+      footer={
+        <>
+          <Button onClick={onClose} data-autofocus>
+            Do not connect
+          </Button>
+          {outdated ? (
+            <Button icon="refresh" onClick={onAnswered}>
+              Ask the server again
+            </Button>
+          ) : (
+            <Button
+              variant={old === undefined ? 'primary' : 'danger'}
+              busy={busy}
+              disabled={!confirmed}
+              onClick={(event) => {
+                if (isOwnClick(event)) void send()
+              }}
+            >
+              {yes}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {text.map((each) => (
+        <p key={each}>{visibleText(each)}</p>
+      ))}
+      <div className={styles['why']}>
+        <h3>Why this computer does not trust it</h3>
+        <ul>
+          {(certificate.why ?? []).map((each) => (
+            <li key={each}>{visibleText(each)}</li>
+          ))}
+        </ul>
+      </div>
+      {old !== undefined && <Fingerprint title="SHA-256 of the one that you have accepted" groups={certificateGroups(visibleText(old))} />}
+      <Fingerprint
+        alarming={old !== undefined}
+        title={old === undefined ? 'SHA-256' : 'SHA-256 of the one that the server shows now'}
+        groups={certificateGroups(visibleText(challenge.fingerprint))}
+      />
+      {advice.map((each) => (
+        <p key={each}>{visibleText(each)}</p>
+      ))}
+      {/* Last, because whoever shows the certificate writes the names. They must not push the SHA-256 and the advice out of sight. */}
+      <dl className={styles['facts']}>
+        <dt>For</dt>
+        <dd>{certificate.names.length > 0 ? visibleText(certificate.names.join(', ')) : 'It does not say that'}</dd>
+        <dt>Signed by</dt>
+        <dd>
+          “{visibleText(certificate.signed_by)}”{certificate.self_signed && ', the server itself'}
+        </dd>
+        <dt>Valid</dt>
+        <dd>
+          from {formatTime(certificate.valid_from)} to {formatTime(certificate.valid_until)}
+        </dd>
+      </dl>
+      {old !== undefined && (
+        <TextField
+          label={`To trust the new certificate from now on, type "${word}"`}
+          hint="The old one is forgotten then."
+          value={typed}
+          onChange={setTyped}
+        />
+      )}
+      <Problem error={error} what="certificate" />
     </Dialog>
   )
 }
@@ -175,24 +269,24 @@ function useAnswer(challenge: Challenge, decision: 'accept' | 'replace', onAnswe
   return { busy, error, outdated, send }
 }
 
-function Problem({ error }: { error: EngineError | null }): ReactNode {
+function Problem({ error, what = 'key' }: { error: EngineError | null; what?: string }): ReactNode {
   if (!error) return null
   return (
     <p role="alert" className={styles['error']}>
       {error.code === 'not_found'
-        ? 'This question is too old or was answered elsewhere. The key has not been stored now.'
+        ? `This question is too old or was answered elsewhere. The ${what} has not been stored now.`
         : `${errorTitle(error)}. ${sentence(error.message)}`}
     </p>
   )
 }
 
-function Fingerprint({ title, value, alarming = false }: { title: string; value: string; alarming?: boolean }) {
+function Fingerprint({ title, groups, alarming = false }: { title: string; groups: string[]; alarming?: boolean }) {
   return (
     <figure className={styles['key']} data-alarming={alarming || undefined}>
       <figcaption>{title}</figcaption>
       {/* The gaps are only style, so a copy of the text is the real fingerprint. */}
       <code>
-        {fingerprintGroups(visibleText(value)).map((group, n) => (
+        {groups.map((group, n) => (
           <span key={n}>{group}</span>
         ))}
       </code>

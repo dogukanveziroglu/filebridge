@@ -7,6 +7,7 @@ import { Toasts } from '../../components/Toast'
 import { EngineError } from '../../engine/errors'
 import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
+import type { Certificate } from '../../engine/types'
 import { FakeEngine } from '../../fake/engine'
 import { daysAgo, file } from '../../fake/tree'
 import { formatMoment } from '../../lib/format'
@@ -463,6 +464,82 @@ test('a question that is too old leads to a new one and not to a trusted key', a
   await user.click(await screen.findByRole('button', { name: 'Trust this key' }))
   await within(server).findByText('Works')
   expect(trust).toHaveBeenCalledTimes(2)
+})
+
+/** The words are those of the engine, see internal/certificate. */
+const certificate = (fingerprint: string): Certificate => ({
+  address: 'cloud.example.com:443',
+  fingerprint,
+  names: ['nas.local', '192.0.2.7'],
+  signed_by: 'the NAS of somebody',
+  self_signed: true,
+  valid_from: daysAgo(100),
+  valid_until: daysAgo(-265),
+  why: ['It is for another address: for “nas.local” and “192.0.2.7”, and not for cloud.example.com.', 'The server has signed it itself.'],
+  question: { title: 'Is this your server cloud.example.com:443?', text: ['Nothing was sent to whoever shows it.'], advice: ['Compare it.'], yes: 'Trust this certificate' },
+})
+const [firstPrint, secondPrint] = ['AA', 'BB'].map((byte) => Array.from({ length: 32 }, () => byte).join(':')) as [string, string]
+
+/** Lets a connection show a certificate that nobody has accepted. */
+function showCertificate(label: string, fingerprint: string, old?: string) {
+  const connection = fake.connections.find((each) => each.label === label)
+  if (!connection) throw new Error(label)
+  connection.key = { address: 'cloud.example.com:443', key_type: '', fingerprint, certificate: certificate(fingerprint), ...(old && { old_fingerprint: old }) }
+}
+
+test('a certificate that this computer does not trust: the question of the engine, the yes, and taking it back', async () => {
+  showCertificate('Team documents', firstPrint)
+  await show()
+  const server = await row('Team documents')
+  await user.click(button('Check Team documents'))
+  await within(server).findByText('Certificate not approved')
+  within(server).getByText('This computer does not trust the certificate of cloud.example.com:443')
+  within(server).getByText(/usual for a server at home, but not if this connection has worked before/)
+  await user.click(button('Review the certificate', server))
+
+  const dialog = await screen.findByRole('dialog', { name: 'Is this your server cloud.example.com:443?' })
+  for (const text of ['Nothing was sent to whoever shows it.', 'The server has signed it itself.', 'nas.local, 192.0.2.7', 'Compare it.']) within(dialog).getByText(text)
+  expect(dialog.querySelector('figure code')?.textContent).toBe(firstPrint)
+  // Whoever shows the certificate writes the names in it. With many of them, everything below is out of sight.
+  const order = dialog.textContent
+  for (const text of [firstPrint, 'Compare it.']) expect(order.indexOf(text)).toBeLessThan(order.indexOf('nas.local, 192.0.2.7'))
+  // Nobody gives a yes by pressing Enter.
+  expect(document.activeElement?.textContent).toBe('Do not connect')
+  await user.keyboard('{Enter}')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(requests('POST /v1/trust/')).toEqual([])
+
+  await user.click(button('Review the certificate', server))
+  await user.click(button('Trust this certificate', await screen.findByRole('dialog')))
+  await within(server).findByText(/^Works/)
+  expect(requests('POST /v1/trust/')).toEqual([{ decision: 'accept' }])
+  await user.click(within(server).getByText('Settings'))
+  await within(server).findByText('Certificate that you have accepted')
+  within(server).getByText(firstPrint)
+  await user.click(button('Take it back', server))
+  await waitFor(() => expect(within(server).queryByText('Certificate that you have accepted')).toBeNull())
+  expect(requests('DELETE /v1/connections/')).toHaveLength(1)
+})
+
+test('another certificate than before is only accepted after the word is typed', async () => {
+  showCertificate('Team documents', secondPrint, firstPrint)
+  await show()
+  const server = await row('Team documents')
+  await user.click(button('Check Team documents'))
+  await within(server).findByText('Certificate has changed')
+  within(server).getByText('cloud.example.com:443 shows another certificate than before')
+  await user.click(button('Review the certificate', server))
+  const dialog = await screen.findByRole('dialog')
+  expect([...dialog.querySelectorAll('figure code')].map((code) => code.textContent)).toEqual([firstPrint, secondPrint])
+  const yes = button('Trust this certificate', dialog)
+  expect(yes.disabled).toBe(true)
+  await user.type(within(dialog).getByRole('textbox'), 'yes{Enter}')
+  expect(requests('POST /v1/trust/')).toEqual([])
+  await user.clear(within(dialog).getByRole('textbox'))
+  await user.type(within(dialog).getByRole('textbox'), 'replace')
+  await user.click(yes)
+  await within(server).findByText(/^Works/)
+  expect(requests('POST /v1/trust/')).toEqual([{ decision: 'replace' }])
 })
 
 test('an error at a folded setting opens the settings and marks the field', async () => {

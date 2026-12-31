@@ -127,7 +127,7 @@ export function Actions({
     <>
       {needsUser(transfer) &&
         (reason?.code === 'trust_required'
-          ? button('solve', 'key', 'Review the server key', () => run('solve', review))
+          ? button('solve', 'key', reason.details?.challenge?.certificate ? 'Review the certificate' : 'Review the server key', () => run('solve', review))
           : !isOfPrograms && button('solve', 'refresh', 'Try again', () => run('solve', goOn)))}
       {failed > 0 &&
         !isOfPrograms &&

@@ -114,13 +114,14 @@ function isBase(id: string | undefined, connections: readonly Connection[] | nul
 export function errorTitle(error: { code: string; message?: string; details?: Details | undefined }, connections?: readonly Connection[] | null): string {
   // A server that is new to filebridge is normal. One with another key than before is not.
   const isChanged = error.details?.challenge?.old_fingerprint !== undefined
+  const thing = error.details?.challenge?.certificate === undefined ? 'key' : 'certificate'
   const between = error.details?.connection
   const label = connections?.find(({ id }) => id === between)?.label
   if (error.code === 'wrong_password' && label !== undefined) return `“${visibleText(label)}” cannot be used with its password`
   if (label !== undefined && isBase(between, connections)) {
     const name = `“${visibleText(label)}”`
-    if (isChanged) return `The key of ${name} has changed`
-    if (error.code === 'trust_required') return `The key of ${name} needs your approval`
+    if (isChanged) return `The ${thing} of ${name} has changed`
+    if (error.code === 'trust_required') return `The ${thing} of ${name} needs your approval`
     if (error.code === 'remote_auth_failed') return refusesClient(error) ? `${name} does not accept the client id` : `${name} refused the sign-in`
     if (error.code === 'remote_unreachable') return `${name} cannot be reached`
     if (error.code === 'remote_timeout') return `${name} did not answer in time`
@@ -133,7 +134,8 @@ export function errorTitle(error: { code: string; message?: string; details?: De
     // It can be away, forbid it, or not reach the next one. The message says which.
     if (error.code.startsWith('remote_')) return `The way through the ${server} does not work`
   }
-  if (isChanged) return 'The key of this server has changed'
+  if (isChanged) return `The ${thing} of this server has changed`
+  if (error.code === 'trust_required' && thing === 'certificate') return 'The certificate of the server needs your approval'
   // The server can have answered everything else, for example when the engine has begun anew.
   if (error.message?.startsWith(waitsText)) return 'Waiting for the last request'
   if (error.code === 'in_use' && error.message?.includes(roomText)) return 'Waiting for other large folders'

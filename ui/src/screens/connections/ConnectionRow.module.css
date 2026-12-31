@@ -220,3 +220,20 @@
     grid-column: 2;
   }
 }
+
+.certificate {
+  display: grid;
+  gap: var(--s2);
+  justify-items: start;
+  padding-top: var(--s2);
+}
+
+.certificate h4,
+.certificate p {
+  margin: 0;
+}
+
+.certificate code {
+  overflow-wrap: anywhere;
+  user-select: all;
+}

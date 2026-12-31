@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { fingerprintGroups, keyTypeName } from './fingerprint'
+import { certificateGroups, fingerprintGroups, keyTypeName } from './fingerprint'
 
 test('a fingerprint is only split up, never changed', () => {
   const print = 'SHA256:q8Zr1hT0sVwJmP4nXcD7eLkYbU2fGa9oRiN5tM3xWvE'
@@ -8,6 +8,12 @@ test('a fingerprint is only split up, never changed', () => {
   expect(groups.at(-1)).toBe('WvE')
   for (const text of [print, 'unknown', '', 'MD5:16:27:ac:a5', 'no prefix here'])
     expect(fingerprintGroups(text).join('')).toBe(text)
+})
+
+test('that of a certificate is split between two bytes', () => {
+  const print = Array.from({ length: 32 }, (_, n) => n.toString(16).padStart(2, '0').toUpperCase()).join(':')
+  expect(certificateGroups(print).slice(0, 2)).toEqual(['00:01:02:03:', '04:05:06:07:'])
+  for (const text of [print, '']) expect(certificateGroups(text).join('')).toBe(text)
 })
 
 test('key types have the names that ssh prints', () => {

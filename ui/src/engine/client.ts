@@ -220,6 +220,11 @@ export class EngineClient {
     return this.json('POST', path`/v1/connections/${id}/check`, { signal })
   }
 
+  /** Forgets the certificates that the user has accepted for a connection. */
+  async distrust(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/connections/${id}/certificates`)
+  }
+
   async trust(challenge: string, body: TrustDecision): Promise<void> {
     await this.send('POST', path`/v1/trust/${challenge}`, { body })
   }

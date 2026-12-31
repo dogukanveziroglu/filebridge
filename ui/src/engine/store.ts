@@ -267,6 +267,17 @@ export class EngineStore {
     return this.merging(() => this.client.changeConnection(id, change), (changed) => [changed])
   }
 
+  /** Takes back what the user has said about certificates. The next use of the connection asks again. */
+  async distrust(id: string): Promise<Connection> {
+    return this.merging(
+      async () => {
+        await this.client.distrust(id)
+        return this.client.connection(id)
+      },
+      (changed) => [changed],
+    )
+  }
+
   async copyConnection(id: string, copy: NewCopy): Promise<ConnectionCopy> {
     return this.merging(() => this.client.copyConnection(id, copy), (made) => [made.connection])
   }
