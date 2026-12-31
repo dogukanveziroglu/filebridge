@@ -11,6 +11,7 @@ import (
 
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
+	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
 )
 
@@ -24,7 +25,29 @@ func newFiles(to *rcl.Backend, old string, shuts iofs.FileMode, i *item) fs.Fs {
 	case *local.Fs, *sftp.Fs:
 		return newTarget{to.Fs, to, old, shuts, i}
 	}
-	return toFTP(to.Fs)
+	return evenly(to.Fs)
+}
+
+// evenly returns the target for an upload that sends what is there, see rcl.InPieces. It is another one only for the backends that read with a
+// large buffer, and no lens is one.
+func evenly(f fs.Fs) fs.Fs {
+	if server, ok := f.(*smb.Fs); ok {
+		return smbTarget{server}
+	}
+	return toFTP(f)
+}
+
+type smbTarget struct{ *smb.Fs }
+
+func (t smbTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
+	return t.Fs.Put(ctx, rcl.InPieces(ctx, in), src, options...)
+}
+
+// Features has PutStream, which rclone takes if nobody knows the size.
+func (t smbTarget) Features() *fs.Features {
+	features := *t.Fs.Features()
+	features.PutStream = t.Put
+	return &features
 }
 
 type newTarget struct {
@@ -37,7 +60,7 @@ type newTarget struct {
 
 func (t newTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ ...fs.OpenOption) (fs.Object, error) {
 	put := func() (os.FileInfo, iofs.FileMode, error) {
-		return t.to.PutNew(ctx, rcl.NewFile{Name: src.Remote(), Content: in, Size: src.Size(), Time: src.ModTime(ctx), Replaces: t.old, Shuts: t.shuts})
+		return t.to.PutNew(ctx, rcl.NewFile{Name: src.Remote(), Content: rcl.InPieces(ctx, in), Size: src.Size(), Time: src.ModTime(ctx), Replaces: t.old, Shuts: t.shuts})
 	}
 	made, mode, err := put()
 	if errors.Is(err, os.ErrExist) { // an earlier try with the same name has left it, and nothing was read yet

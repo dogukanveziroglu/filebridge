@@ -263,7 +263,7 @@ func (s *bucket) openVersion(ctx context.Context, key, id string) (*oldFile, err
 		_ = out.Body.Close()
 		return nil, wire.Errorf(wire.CodeRemoteError, "the service has not said that it sends this version, so nothing was saved")
 	}
-	return &oldFile{Reader: out.Body, size: out.ContentLength, time: out.LastModified, end: func(error) error { return out.Body.Close() }}, nil
+	return &oldFile{Reader: rcl.Comes(ctx, out.Body), size: out.ContentLength, time: out.LastModified, end: func(error) error { return out.Body.Close() }}, nil
 }
 
 func openOnDAV(ctx context.Context, b *rcl.Backend, path, id string, waits func(isWaiting bool)) (*oldFile, error) {

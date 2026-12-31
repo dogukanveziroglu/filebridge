@@ -13,6 +13,7 @@ import (
 	"time"
 
 	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
@@ -64,6 +65,9 @@ func (r *Runtime) UseSoon(ctx context.Context, id string, fn func(ctx context.Co
 			return r.limits.call + folderPatience // rclone lists a folder for every question about something in it
 		}
 		return r.limits.call
+	}
+	if _, isKnown := pace.WhoIn(ctx); !isKnown {
+		ctx = pace.With(ctx, pace.Who{IsAwaited: true}) // for its content, if it reads any
 	}
 	return r.useFor(Unhurried(ctx), []string{id}, r.limits.call, limit, func(ctx context.Context, b []*Backend) error { return fn(ctx, b[0]) })
 }

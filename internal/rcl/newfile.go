@@ -136,7 +136,7 @@ func OpenBack(ctx context.Context, o rclone.Object, options ...rclone.OpenOption
 	f, isOnDisk := o.Fs().(*local.Fs)
 	from, isRest := restOf(options)
 	if !isOnDisk || !isRest {
-		return o.Open(ctx, options...)
+		return Paced(o).Open(ctx, options...)
 	}
 	file, _, err := openToRead(ctx, pathOnDisk(f, o.Remote()), isOn(f, "FollowSymlinks"))
 	if err != nil {
@@ -181,6 +181,9 @@ func openNow(ctx context.Context, name string, mode int) (*os.File, error) {
 
 // OpenedBack describes the file that OpenBack has opened. It is nil for backends other than the local disk and SFTP.
 func (b *Backend) OpenedBack(ctx context.Context, name string, in io.Reader) (os.FileInfo, error) {
+	if from, isPaced := in.(*paced); isPaced {
+		in = from.ReadCloser
+	}
 	switch f := b.Fs.(type) {
 	case *local.Fs:
 		if file, ok := in.(*os.File); ok {

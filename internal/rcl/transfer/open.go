@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -205,17 +206,34 @@ func (t *Files) takesOver(at wire.Location, o opening) bool {
 	return isHeld
 }
 
+// opensWithin is how long an open, or a file that has to be read at once, waits for a limit. After that it goes on without: the program has an
+// error after 30 seconds, and the file and its server would count as silent for everybody. Tests change it.
+var opensWithin = 8 * time.Second
+
+// firstPart is volume.FirstPart, or less if that would take much longer than a second or two with the limits of this moment.
+func firstPart(ctx context.Context) int64 {
+	const least = 4 << 10
+	likely := pace.In(ctx).Likely(pace.Down)
+	if likely >= volume.FirstPart {
+		return volume.FirstPart
+	}
+	return max(likely/least*least, least)
+}
+
 // fillStream puts a file into a stream, from a position on.
 func fillStream(ctx context.Context, f file, from, size int64, s *stream) error {
 	if from < 0 || from > size {
 		return wire.Errorf(wire.CodeInternal, "a file with %d bytes has no byte %d", size, from)
 	}
-	end := min(from+volume.FirstPart, size)
+	end := min(from+firstPart(ctx), size)
+	calm := pace.In(ctx).Hurry(opensWithin)
+	defer calm()
 	first, err := f.part(ctx, from, end)
 	if err != nil {
 		return err
 	}
 	s.begin(first)
+	calm()
 	if end < size {
 		if err := s.isWanted(ctx); err != nil {
 			return err
@@ -286,6 +304,7 @@ func (t *Files) Whole(ctx context.Context, at wire.Location, most int64) ([]byte
 			return err
 		}
 		rcl.Patience(ctx, 2*time.Minute) // the service can have to make the file first
+		defer pace.In(ctx).Hurry(opensWithin)()
 		defer func() { f.close(err) }()
 		if f.in, err = f.whole(ctx); err != nil {
 			return err

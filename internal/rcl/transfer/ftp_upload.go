@@ -38,7 +38,7 @@ func (t ftpTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, opt
 // for its answer afterwards, which the user can change for a slow one, and at least a minute.
 func (t ftpTarget) untilClosed(ctx context.Context, in io.Reader) untilClosed {
 	limit := time.Duration(reflect.ValueOf(t.Fs).Elem().FieldByName("opt").FieldByName("ShutTimeout").Int())
-	return untilClosed{ctx, in, max(time.Minute, limit)}
+	return untilClosed{ctx, rcl.InPieces(ctx, in), max(time.Minute, limit)}
 }
 
 // Features has PutStream, which rclone takes if nobody knows the size.

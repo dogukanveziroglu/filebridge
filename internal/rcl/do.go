@@ -85,7 +85,7 @@ func (r *Runtime) run(ctx context.Context, calls []*call, fn func(ctx context.Co
 // do is Do for work that uses the backends of openings. With openings, which the caller
 // has acquired, it always calls fn.
 func (r *Runtime) do(ctx context.Context, openings []*opening, fn func(ctx context.Context) error) error {
-	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, startedKey{}, time.Now()))
+	ctx, cancel := context.WithCancelCause(context.WithValue(r.withFlow(ctx), startedKey{}, time.Now()))
 	defer cancel(nil)
 	unhook := context.AfterFunc(r.running, func() { cancel(context.Cause(r.running)) })
 	defer unhook()
