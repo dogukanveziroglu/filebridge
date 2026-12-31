@@ -1242,3 +1242,110 @@
 - **Result:** each correction has a test that fails without it, but for two rare forms in mounted folders (a rename that must replace nothing, and a time for a file that is just being made). The general tests let each request be late before each later one, at 56,000 moments in object stores. Random runs with up to five late requests found two more faults, which are corrected too.
 - **Open:** a new way back within two minutes after a start of the engine, on a server without conditions (`docs/design/objects.md`, "Accepted risks"). SMB says "in use" as long as the server keeps a dead connection.
 - **Files:** `internal/rcl/transfer/{relocate,hide,erase_sftp,erase_ftp,mark,files}.go`, `internal/volume/{writable,writer,overlay}.go`, `internal/volume/fusefront/write_linux.go`, `docs/design/{objects,erase,volumes}.md`
+## 2026-12-28 21:07 — Links to files, old versions and addresses
+- **Done:** links to files in S3 with a list of those that work; the old versions of a file in S3, in Nextcloud and of what filebridge itself has replaced, which can be saved to this computer; names and addresses such as `sftp://nas.example/photos` in place of ids, in every command and above the list of connections.
+- **Rules:** the address of a link is kept nowhere. Reading an address asks no server, never adds a connection and never repeats a password. If several connections could be meant, nothing happens.
+- **While joining:** `versions` and `versions save` take names and addresses too. The table of links comes last in the database, because whoever has used the state before it has the column for uploads already.
+- **Also:** a deletion that only an option of the connection keeps back can be tried again, because options can change now.
+- **Result:** 1,684 tests of the screens, 118 browser tests and all parts of `scripts/test.sh` pass. With the race detector on a busy computer, `TestSameSignInOnTheWay` needs more time than it has, as before this work.
+- **Open:** no real Nextcloud and no bucket at Amazon was asked. Putting an old version back in its place comes later. A web address with `%2F` in a name does not fit its own connection afterwards.
+- **Files:** `internal/{links,address}/`, `internal/rcl/share/`, `internal/rcl/transfer/versions.go`, `internal/engine/versions.go`, `cmd/filebridge/{share,versions,place}.go`, `ui/src/screens/{shared,files,connections}/`, `docs/design/{services,connections}.md`
+
+## 2026-12-29 03:41 — Old versions: a test that was in a hurry
+- **Found** at GitHub on macOS: `TestSavingAVersionIsBrokenOff` gave Ctrl+C 50 milliseconds to be heard. On a slow computer the file was saved by then, and nothing was broken off.
+- **Done:** the test waits until the engine does not want the file any more. With a command that is held for 400 milliseconds, the old one fails and the new one passes.
+- **Files:** `internal/acceptance/versions_test.go`
+
+## 2026-12-29 13:12 — Links, old versions and addresses, read line by line once more
+- **Found:**
+  - What another program had written into a file in the trash was saved as the old version, with the name and the time of that one. Now the time is compared too, also with FTP servers that refuse to say a size.
+  - "Replaced by filebridge" was said of files of which nobody knew that. They are left out until it is known.
+  - A page for signing in counted as "the link opens the file". What the address opens has to have the ETag of the file, or its size and time if the service names none.
+  - `versions` and `versions save` did not ask about a new server key, as the other commands do.
+  - A cancelled transfer of which nothing was left still kept its connection from being led elsewhere.
+- **Tests that failed now and then:** one that started a script which another program still had open for writing, one whose whole upload fitted into the buffers of the connection, and one that crashed the run if the engine was killed before its request had begun. The faults were in the tests.
+- **Put together** with the corrections of mounted folders: a cancelled transfer counts by one rule, and a program that names a place for an unsent file can use names and addresses there too.
+- **Result:** 1,825 tests of the screens, 121 browser tests with the fake engine and twelve with the real one, and all parts of `scripts/test.sh` pass, also with the real servers on this computer.
+- **Files:** `internal/links`, `internal/rcl/share/s3.go`, `internal/rcl/transfer/versions.go`, `internal/queue/uses.go`, `cmd/filebridge/{versions,unsent}.go`
+
+## 2026-12-29 22:25 — Checking the file and connection features together
+- **Done** Carried the file actions, links, versions and connection addresses onto the updated volume code. A delayed listing now checks the connection generation before comparing folders on a server that follows links.
+- **Result** All 16 selected Go packages passed, including queue, volume, engine and commands. The UI built and passed type checks, lint and 1,844 tests. Browser tests with the engine passed for browsing, uploading, changing the connection and mounting a folder.
+- **Earlier layers** The integrated writable volume passed the 2,000 model runs again, 107 FUSE tests, 29 program tests and a full-disk test. The SMB restart error from an earlier branch did not recur in the focused repeats. Its original cause is unconfirmed.
+- **Files** `internal/volume/list.go`, `internal/engine/changes_test.go`, `internal/queue/trash.go` and the feature commits above.
+
+## 2026-12-30 17:45 — The tests on slow computers
+- **Found:** one of the four computers at GitHub that share the tests of the queue needed 27 of the 30 minutes that it has. The division did not know the newest long tests, so they began last.
+- **Done:** the long tests were measured, and six computers share them. The log of each names its longest tests, so the list can be kept right. They need 11 to 17 minutes now.
+- **Also:** `TestTimes` counted on the kernel to tell of a closed file at once. It waits for that now. With a front that hears of it late, the old one fails and the new one passes.
+- **Also:** the watcher of `TestVolumeKeepsRights` took the mode of an empty file, which is gone a moment later, for that of the private one with the same name. It looks at one open file now, first at its content and then at its mode. A program that is wrong is still found.
+- **Files:** `scripts/test.sh`, `.github/workflows/ci.yml`, `internal/volume/fusefront/write_linux_test.go`, `internal/acceptance/volumerights_test.go`
+
+## 2026-12-30 18:13 — The permissions of a folder into which something is on its way
+- **Found** at GitHub on a slow computer: `tar` ended with "Cannot change mode: Device or resource busy" in a mounted folder. It sets the permissions of a folder last, and by then the files in it are just being sent. So everybody could see that who unpacks something large.
+- **Corrected:** what goes into a folder or out of it is not in the way of its permissions any more, only what happens to the folder itself. Until everything has arrived, the owner keeps the right to write there: a folder that was made read-only refused what was still to come.
+- **Also corrected:** the window with the old versions of a file showed those of the old place after its connection was led elsewhere. It says so now, and saves nothing.
+- **Result:** each correction has a test that fails without it. The tests of the volumes, of the front with the real kernel and of programs in the queue pass.
+- **Files:** `internal/queue/{volumes,order}.go`, `internal/volume/{writing,writable,patience}.go`, `ui/src/screens/files/VersionsDialog.tsx`
+
+## 2026-12-30 18:25 — An upload into an object store that arrives late
+- **Found:** the answer to an upload is lost, and the store does it while the next try sends the file. Its last look said "the name exists already" about our own copy, so a move kept both, as "b.txt" and "b (2).txt".
+- **Corrected:** a file that has got the name since an upload has begun is compared by its content, as one that was there before. Each try has an id of its own, so the marker of the file cannot say that it is ours. A first correction asked for that, and did nothing in the program; a hostile reader has found it.
+- **Result:** `TestUploadThatArrivesLate` goes through every moment, with and without conditions at the store and with a new start of the engine, and gives each try a new id as the queue does. Without the correction, eight of them fail.
+- **Files:** `internal/rcl/transfer/upload.go`, `internal/rcl/transfer/meanwhile_store_test.go`
+
+## 2026-12-30 19:39 — Saved right after another program was killed
+- **Found** at GitHub on a slow computer (`TestVolumeWithFilesThatStayOpen`): two programs have a file open, one is killed, and the other one goes on and closes it. The file then stood in the list of what was not sent as "interrupted", until somebody sent it by hand. Nothing was lost.
+- **Cause:** whether somebody goes on with what a killed program has left was decided before the wait for the disk. What was saved during that wait did not count.
+- **Corrected:** the core asks that when the wait is over and it is the turn of the killed one (`Abandon` in `internal/volume/writing.go`).
+- **Result:** `TestSavedAfterAnotherProgramWasKilled` has a slow disk too now, and three of its cases fail without the correction. So does `TestWriteOnDuringAnAbandonment`.
+- **Files:** `internal/volume/{writable,writing}.go`, `internal/volume/fusefront/write_linux.go`
+
+## 2026-12-30 20:09 — Files that take each other's places in a mounted folder
+- **Found** by a hostile reader of the encrypted folders, and older than these: two files with one size and one time, as from an archive, swap their names (`mv p1 t; mv p2 p1; mv t p2`). What a program added to one of them was saved in the other. The search for more of it found three other ways: a swap in the window or with `filebridge rename`, a swap while one of the two was still on its way, and a new start of the engine. That one needs nothing unusual: a program changes a report and gives it another name, the computer starts anew, and somebody puts the old report back. Then what a program added to the old one was saved in the new one.
+- **Cause:** for the system, two files with one number are one, and a number was made only of the path, the size and the time. What the core had begun to fetch was kept by these too.
+- **Corrected:** each step of ours counts at its place, so what comes next there gets a number that nothing had (`internal/volume/numbers.go`, in the place of three older mechanisms). What a program renames takes its number along, so whoever has it open sees what others add to it afterwards, as on a disk. The queue also says what people have moved, deleted or replaced, and the folder shows that at once instead of after up to two minutes. Numbers in the tables hold in the next engine too.
+- **Result:** `TestVolumeWhereFilesChangePlaces` compares random scripts with a real disk, with people, new starts and somebody else in between: 499 of 500 were the same, and in the last one the test itself had not waited long enough. On the main branch, 36 of 60 simpler ones differed. Each part has a test that fails without it (`internal/volume/numbers_test.go`). 2,400 random scenarios of saving pass, and so do all tests of the core and of the front with the real kernel.
+- **Files:** `internal/volume/{numbers,overlay,read,list,common,writable,writer}.go`, `internal/queue/{move,replace,volumes}.go`, `internal/changes/{changes,news,queue}.go`, `internal/acceptance/volumewriting_test.go`
+
+## 2026-12-30 20:47 — A dead disk behind the only connection, and a server that was just started again
+- **Found** at GitHub on macOS (`TestDeadFileOverTheOnlyConnection`): if a server allows only one SFTP connection and the disk of an open file is dead, the connection is cut when the server has answered nobody for 20 seconds. The answers were counted only every 20 seconds. One that was still on its way when the file was closed made it 40, and whoever wanted another file got "the server did not answer in time" after 30.
+- **Also:** right after a server was started again, a question could end with "connection error: EOF" although the server was there, because a dead connection came back between the look and the question.
+- **Corrected:** the answers are counted every 2 seconds, and the silence begins with the last one. A question whose connection has ended without a word is asked once more.
+- **Result:** each has a test that fails without it. All other tests that failed at GitHub in the last three days have their causes in the history already.
+- **Files:** `internal/rcl/{dead,sftp}.go`
+
+## 2026-12-30 21:46 — What the review of links, old versions and addresses has found
+- **Found:** 16 of 17 notes were right. The worst: `rm sftp://nas.example/x/%2e` moved the folder `x` to the trash, although `x/.` is refused.
+- **Corrected in the engine and the commands:** the end of an address counts as it is decoded. `https` never fits a connection without encryption. `file:///` works while the store is locked, and a password in it is refused. A link that shows nothing of a file that is not empty, or that has ended meanwhile, goes to nobody. A deleted connection takes its links along, also if its folders stay. An old version that the list has can be saved also if there are more than 1,000, and one of which a server only says that nobody may look at it is in the list.
+- **Corrected in the screens:** they say what they do not know yet, an ended link does not count as one that works, and after a lost answer the panes of this computer look again.
+- **Not changed:** an old version at a Nextcloud with the time and the size of the current file stays hidden, because its ETags cannot tell the two apart.
+- **Result:** each correction has a test that fails without it. All 1,857 tests of the screens and the tests of these parts of the engine pass.
+- **Files:** `cmd/filebridge/{mv,names,place,versions}.go`, `internal/{address,connection,links}`, `internal/engine/{versions,volumes}.go`, `internal/rcl/{dav_versions,share/s3,transfer/versions}.go`, `ui/src/screens/{connections,files}`
+
+## 2026-12-30 22:03 — Numbers of files in a mounted folder, read by hostile readers
+- **Found,** each with a run that shows it. The worst: if people put another file with the same size and time in the place of one that a program had open, had read or had saved, what the program saved next replaced it without a word, and only the trash had it. That also happened with a plain copy to a place that was free by then, right after a new start, and if the program wrote in the moment before the volume had heard of it. And if somebody put an old file back while a program had the changed one open, both had one number, and the open one heard the wrong size.
+- **Also:** the deletion of a folder made memory forget what had happened in another one that was once inside it. An open right after a swap could name the wrong file. After 20,000 steps a number was given out again. Late news, and a file that stayed open while 10,000 others were sent, made conflicts with nobody. A name in another spelling was not heard. Each step of people cost a new list of the whole folder.
+- **Corrected:** a number stands for what programs have here as soon as one writes, and is not given out again. After a step of people, the base of a change is in doubt, so the content decides. What comes back from the trash is not in doubt. Lists stay good for all names that nobody has touched. Every step costs the same, however many places memory knows, and it knows the last 20,000 places and 50,000 numbers.
+- **Result:** each correction has a test that fails without it (`internal/volume/numbers_test.go`, `TestVolumeReplacesNothingThatPeopleHaveBrought`, one case with the real kernel). A new random test, `TestNumbersAtRandom`, has only files with one size and one time.
+- **Open:** a connection that leads to another server, late news while the folder above gets another name, and servers that give a renamed file another time.
+- **Files:** `internal/volume/{numbers,list,overlay,pairs,read,writable,writer}.go`, `internal/changes/{changes,news,queue}.go`, `internal/queue/{copy,move,replace,send,volumes}.go`, `docs/design/volumes.md`
+
+## 2026-12-30 22:03 — Programs of one computer are in no conflict with each other any more
+- **Found** by the random scripts that are compared with a disk: `echo 01 >b; rm b; mv c b; echo 09 >b; mv b free` in one shell ended with "Device or resource busy" and a file "b (conflict …)". Quite usual things did the same: two shells that write to one file in turn, and `sed -i`, `make` or `git checkout` between two saves of a shell. Nothing was lost.
+- **Cause:** a program could replace only the version that it had seen itself, also if the newer one was from another program here.
+- **Corrected:** what a program of this computer has put at a place, by a save or a rename, counts as seen by all others here (`brings` in `internal/volume/pairs.go`). The last one wins, as on a disk, and what it replaces at the server is in the trash. That holds also if a program empties a file that it had open before, and if the next engine sends what the last one has left. What somebody else has changed at the server stays a conflict, also after a rename away and back.
+- **Result:** `TestWriteModel` refuses every conflict with a version that was saved here: 253 in 600 scenarios before, none in 2,000. `TestVolumeWithProgramsThatTakeTurns` lets a shell, `sed`, `make`, `git` and Python take turns, and all six cases fail without the correction.
+- **Open:** a folder that gets the name of a deleted one, a rename without an answer, and a change that somebody gives up after a new start can still lead to such a conflict.
+- **Files:** `internal/volume/{pairs,writer,writable}.go`, `internal/acceptance/volumewriting_test.go`, `docs/design/{volumes,engine}.md`
+
+## 2026-12-30 22:22 — git in a mounted folder
+- **Found** at GitHub on a slow computer: `git commit -a` ended with "unable to write new index file". It writes `index.lock` first, and gives it the name of the index at its end. If the server has both by then, that is a rename of a file over another one at the server, which does not work yet. With an editor for the message it happens every time.
+- **Done:** the README says so and how to get around it, and `TestVolumeWithProgramsThatTakeTurns` uses `git add` and `git commit`.
+- **Next:** let programs rename a file over another one that the server has.
+- **Files:** `README.md`, `internal/acceptance/volumewriting_test.go`
+
+## 2026-12-30 22:37 — a large copy beside a mounted folder
+- **Done:** each file that people copy makes the volumes look whether programs know its place. That went through all lists and all pairs of program and file in memory, with the lock that every call of a program needs. Both are found by their places now, and open files are looked through without a copy.
+- **Result:** with 20,000 lists and 10,000 pairs, 0.5 ms for each copied file before, 0.0001 ms now. Each test of the volumes checks at its end that both ways lead to the same. 1,740 random scenarios pass.
+- **Files:** `internal/volume/pairs.go`, `internal/volume/list.go`, `internal/volume/numbers.go`

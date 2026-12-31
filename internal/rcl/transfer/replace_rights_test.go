@@ -973,13 +973,9 @@ func TestReplaceNothingWhereNewFilesArePrivate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			program := filepath.Join(t.TempDir(), "server")
-			if err := os.WriteFile(program, []byte("#!/bin/sh\numask 077\nexec "+testssh.OpenSSH(t)+"\n"), 0o700); err != nil {
-				t.Fatal(err)
-			}
 			old, place := filepath.Join(root, "a"), "" // where the old file is, and where it is to go
 			var refuses, breaks atomic.Bool
-			to := trusted(t, testssh.Config{Dir: root, Program: program, OnRequest: func(packet []byte) testssh.Fate {
+			to := trusted(t, testssh.Config{Dir: root, Program: openSSHWith(t, "umask 077"), OnRequest: func(packet []byte) testssh.Fate {
 				const setstat, fsetstat = 9, 10
 				if packet[4] != setstat && packet[4] != fsetstat || !breaks.Swap(false) {
 					return testssh.Fate{}

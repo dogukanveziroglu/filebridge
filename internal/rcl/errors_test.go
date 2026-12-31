@@ -129,6 +129,8 @@ func TestMapError(t *testing.T) {
 			`the server refused the sign-in; check the access key and the secret key: the server says "No such key." (InvalidAccessKeyId)`},
 		{&smithyError{403, "SignatureDoesNotMatch", "Not the same."}, wire.CodeRemoteAuthFailed,
 			`the server refused the sign-in; check the access key and the secret key: the server says "Not the same." (SignatureDoesNotMatch)`},
+		{&smithyError{403, "InvalidClientTokenId", "Not valid."}, wire.CodeRemoteAuthFailed,
+			`the server refused the sign-in; check the access key and the secret key: the server says "Not valid." (InvalidClientTokenId)`},
 		{&smithyError{403, "AccessDenied", "Access Denied."}, wire.CodeRemoteDenied, `the server says "Access Denied." (AccessDenied)`},
 		{&smithyError{403, "Forbidden", "Forbidden"}, wire.CodeRemoteDenied, `the server says "Forbidden"`},
 		{&smithyError{401, "Whatever", ""}, wire.CodeRemoteAuthFailed, `the server refused the sign-in; check the access key and the secret key: the server says "Whatever"`},

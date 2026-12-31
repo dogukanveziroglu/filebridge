@@ -365,7 +365,19 @@ func (f *writableFile) Close() error {
 	return nil
 }
 
-func (f *writableFile) Abandon() { f.ends("abandon") }
+func (f *writableFile) Abandon(isLeft func() bool) {
+	if isLeft != nil && beforeAbandon != nil {
+		beforeAbandon()
+	}
+	if isLeft != nil && !isLeft() {
+		f.ends("close")
+	} else {
+		f.ends("abandon")
+	}
+}
+
+// beforeAbandon is for a slow disk, or for somebody who is just at work on the file.
+var beforeAbandon func()
 
 func (f *writableFile) ends(how string) {
 	_ = f.w.ask(context.Background(), how+" "+f.Node().Path)
@@ -411,7 +423,7 @@ func TestWritableMemory(t *testing.T) {
 		t.Errorf("after a write without room: %v", err)
 	}
 	first.Close()
-	second.Abandon()
+	second.Abandon(nil)
 	if !slices.Contains(w.asked, "open a.txt by 7") || w.count("abandon b.txt") != 1 || w.open != 0 {
 		t.Errorf("asked: %q", w.asked)
 	}

@@ -33,11 +33,15 @@ What it can do now:
   FTP and WebDAV,
 - show a server or a service as a folder of this computer, on Linux, so that every program can read
   what is there, and also save there if you want that,
+- make a link with which others can open a file in S3, for up to 7 days,
+- list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
+  of them to this computer,
 - sign in to online services such as OneDrive, Dropbox and Google Drive in the browser, also if the
   browser is on another computer,
 - keep connections, their passwords and sign-ins in an encrypted file, with notes, groups and a folder
   for downloads,
-- take over connections that rclone and SSH know already,
+- take over connections that rclone and SSH know already, and open an address such as
+  `sftp://nas.example.com/photos`,
 - ask before it trusts an SSH server, and stop when the key of the server has changed,
 - reach a server through one or more other SSH servers, as with `ProxyJump` in SSH.
 
@@ -54,6 +58,8 @@ What it cannot do yet:
 - reach FTP, WebDAV, S3 and SMB servers through an SSH server, and enter a one-time code at an SSH server that
   leads to another one,
 - open or preview a file on the screens,
+- share a file at another service than S3, share a folder, or take back a link,
+- put an old version that S3 or Nextcloud has kept back in its place, or list those of another service,
 - show a server as a folder on macOS and Windows, and let programs save in the folder of an object store,
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
@@ -289,8 +295,9 @@ like one on your disk. To change that later, unmount the folder first.
   most editors save in another way), to set the time of a file at the server, and to make links. Owners are
   accepted and change nothing. `cp -a` and `cp -p` into a folder that is there already copy everything, and end
   with exit code 1 all the same, because the folder belongs to nobody. git needs `safe.directory` there also for
-  your own repositories. Many FTP servers do not show names that start with a dot. If something is there already
-  with such a name, what you save waits in the list.
+  your own repositories. If you write the message of `git commit -a` in an editor, git ends with "unable to write
+  new index file": use `git add` before it. Many FTP servers do not show names that start with a dot. If something
+  is there already with such a name, what you save waits in the list.
 - **In some folders programs can only read,** because filebridge could not keep the old versions: object
   stores such as S3, connections of the types union, chunker and compress, and encrypted folders on this
   computer or on an SFTP, SMB or FTP server.
@@ -410,6 +417,58 @@ proves a copy, filebridge reads both files and compares them.
   before it goes on, and says so. Nothing is lost meanwhile.
 - Some services do not protect a file that somebody writes in the same moment. filebridge finds that out before
   it begins, looks before each step, and warns you: do not write to the old or the new place meanwhile.
+
+### Sharing a file in S3 with a link
+
+With a link, everybody who has it can open one file, without an account and without a password. A right click on a
+file in S3 has *Share…*. It says who can open the file and until when, and makes the link after a click on *Make link*.
+Copy the address before you close the window. The page *Shared* lists the links that still work. In the command line:
+
+```
+./filebridge share c_abcdefghijkl:bucket/report.pdf               # for one day
+./filebridge share c_abcdefghijkl:bucket/report.pdf --for 7d      # for as long as S3 allows
+./filebridge links                                                # those that still work
+```
+
+- **Nobody can take a link back before its end.** It only ends earlier if you delete the access key of the
+  connection at the service. So choose a short time.
+- **A link is for the name.** Who opens it later gets the file that has the name by then, also a new one after you
+  have replaced, renamed or deleted this one.
+- filebridge does not keep the address, so nobody can show it again. If it is lost, make a new link.
+- The command asks too, and then prints the address. In a script it wants `--yes`.
+- filebridge tries each link out before you get it. If the service does not open the file with it, for example
+  because of a rule of the bucket, you hear why, and nothing is shared.
+- If you remove a connection, its links go on working until their end, and filebridge says until when.
+- Folders cannot be shared in S3, and neither can files that are encrypted with a key of your own (`sse_customer_key`).
+
+### Old versions of a file
+
+Many buckets in S3 and most Nextclouds keep what a file had in it before. A right click on a file has *Old versions…*: the list
+has these versions, and beside them what filebridge itself has replaced, which is in the trash. *Save to this computer* puts one
+of them into the folder for downloads, or into another one that you choose. The command line can do the same:
+
+```
+./filebridge versions c_abcdefghijkl:docs/report.txt
+./filebridge versions save c_abcdefghijkl:docs/report.txt VERSION            # into the folder for downloads
+./filebridge versions save c_abcdefghijkl:docs/report.txt VERSION old.txt    # or to a place of your choice
+```
+
+- **Saving replaces nothing.** The file gets the time of the version in its name, such as
+  `report (2026-12-01 10.30.15).txt`, and a number if something has the name already. Look into it, and then decide
+  which one you need.
+- Without a place of your choice, it goes into the folder for downloads of the connection, or else into that of this computer.
+- In the web screens, keep the page open until a large version is there. If you close it or press *Stop* before, nothing is
+  saved, unless the last byte was here already.
+- The command also finds a file that is gone from S3, by its path, if the bucket still has its versions. The web screens only list
+  files that are there. After a rename, the versions from before stand under the old name in S3, and under the new one at a
+  Nextcloud.
+- What filebridge has deleted, and not replaced, is under *Trash*, and not in this list.
+- To get back a version that filebridge has replaced, you can also use `trash restore` with its `VERSION`, or *Put back* under
+  *Trash*, *Replaced*. It comes back beside the new file.
+- For Nextcloud, the address of the connection needs `/remote.php/dav/files/` and your user name in it. If filebridge itself has
+  replaced a file there, the versions from before belong to the file in the trash, and the list of the new one begins anew.
+- In S3, the list needs the right `s3:ListBucketVersions`, and saving a version `s3:GetObjectVersion`.
+- A version in an archive of S3 has to be restored on the page of the service first.
 
 ### Taking over what rclone and SSH know already
 
@@ -535,6 +594,8 @@ filebridge cannot open your connections any more: it says so and changes nothing
 ./filebridge transfers resume t_abcdefghijkl    # also: pause, cancel, retry, rm
 ./filebridge transfers clear                # takes those off the list that ended without a problem
 ./filebridge mount c_abcdefghijkl:photos    # as a folder of this computer; also: mounts, unmount NAME
+./filebridge share c_abcdefghijkl:bucket/report.pdf   # a link to a file in S3, with which others can open it; also: links
+./filebridge versions c_abcdefghijkl:docs/report.txt  # its old versions; also: versions save ID:PATH VERSION [FILE]
 ./filebridge find c_abcdefghijkl:photos istanbul    # in all folders below; "*.jpg" fits a whole name
 ./filebridge find ~/Documents --files --larger 100M --newer 2026-12-01 --long
 ./filebridge size c_abcdefghijkl:photos     # everything below it, added up
@@ -594,6 +655,40 @@ everything that you have typed, and the first stays as it is. If nothing belongs
 itself, so begin with *Duplicate…* if you want to keep both. A service where you sign in in the browser may ask you to
 sign in again.
 
+### Names and addresses in place of the ID
+
+```
+./filebridge connections add sftp://anna@nas.example.com/srv/photos --secret pass --label NAS
+./filebridge ls NAS:srv/photos
+./filebridge cp ~/Pictures sftp://nas.example.com/srv/photos
+```
+
+Wherever a command takes `ID:PATH`, it also takes the whole name of the connection, and the address of a place if a
+connection leads there. What stands before the first colon is always a connection, so a server needs its
+`sftp://`. A command never adds a connection by itself: for a server that is not known it says how to add it. If
+two connections have the name, nothing happens, and the command names both. The same goes for an address to which
+connections of different users lead. Of those of one user, the command takes the one that begins highest on the server.
+
+| Address | Meaning |
+|---|---|
+| `sftp://anna@nas.example.com/srv/x`, `ssh://…` | SSH, from the top of the server |
+| `sftp://anna@nas.example.com/~/x` | SSH, from the home folder there |
+| `ftps://…`, `ftpes://…`, `ftp://…` | FTP, always encrypted: from the first byte at port 990, otherwise as soon as the server has answered |
+| `https://…`, `davs://…` | WebDAV at exactly this address; `http://` and `dav://` only on this computer |
+| `smb://anna@nas.example.com/share/x` | a shared folder of Windows, a NAS or Samba |
+| `s3://bucket/x`, `s3://nas.example.com:443/bucket/x` | S3 at Amazon, and on a server of your own, which needs its port |
+| `file:///home/me/x` | this computer |
+
+Write no password into an address: other users of this computer can read it, so the command refuses it. Give it with
+`--secret`. In a path, `%20` is a space, and `@` is better written as `%40`. For `connections add`,
+`anna@nas.example.com` alone means SSH and the home folder there.
+
+On the screens, type or paste an address into the field above the list of connections and choose *Connect*, or drop a
+link anywhere on that page. If a connection leads there, the folder opens. Otherwise the form for a new one is filled
+in, without the password, and nothing is saved before you say so. If a connection leads to the same server but begins
+at another folder, you can add a second one with the same sign-in. *Copy address* in the menu *More* gives you the
+address of a connection, without its password.
+
 ### Names, notes and groups
 
 On the screens, *Change…* also has the name of a connection, a note, its groups and two folders: the one that is
@@ -601,14 +696,13 @@ shown first, and the one for downloads. *Open* shows both, side by side. *Duplic
 the same server. Above the list are a search, which looks at the notes too, the groups, the order, such as *Last
 used*, and *Short rows*.
 
-The commands below `connections` take the whole name of a connection in place of its ID, as long as only one
-has it:
+The commands below `connections` take the whole name of a connection too, as long as only one has it:
 
 ```
 ./filebridge connections change NAS --group Home --group Backup    # exactly these groups; --no-groups for none
 ./filebridge connections change NAS --start photos/2026            # the folder that is shown first
 ./filebridge connections change NAS --download-to ~/Pictures       # for copies without a target:
-./filebridge cp c_abcdefghijkl:photos/2026/cat.jpg
+./filebridge cp NAS:photos/2026/cat.jpg
 ./filebridge connections change NAS --note - < note.txt            # not as an argument, because other users can read those
 ./filebridge connections list --group home --sort used             # also: name, server, type
 ./filebridge connections copy NAS --label "NAS, music" --root /srv/music

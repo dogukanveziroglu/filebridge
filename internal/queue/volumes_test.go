@@ -511,3 +511,75 @@ func TestStepAsksForLinks(t *testing.T) {
 		}
 	})
 }
+
+// People give a file another name in the window, delete it, or put another file in its place. The volumes hear where that was, and what is there now counts
+// as no file of ours any more: it can look like the one that a program has saved. A file with a new name can look like one that somebody else has deleted.
+func TestVolumesHearOfStepsOfPeople(t *testing.T) {
+	for name, test := range map[string]struct {
+		does    func(p *programs) wire.Transfer
+		touched []string
+		left    []string // of what the server has from us
+	}{
+		"another name": {func(p *programs) wire.Transfer {
+			return p.request(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at(there, "docs/a")), Target: new(at(there, "docs")), Name: "c"})
+		}, []string{"docs/a", "docs/c"}, []string{"docs/b", "more/a"}},
+		"the folder": {func(p *programs) wire.Transfer {
+			return p.request(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at(there, "docs")), Target: new(at(there, "")), Name: "new"})
+		}, []string{"docs", "new"}, []string{"more/a"}},
+		"a deletion": {func(p *programs) wire.Transfer { return p.remove(at(there, "docs/a")) }, []string{"docs/a"}, []string{"docs/b", "more/a"}},
+		"another file": {func(p *programs) wire.Transfer {
+			return p.create(wire.Replace, at(there, "docs"), at(here, "a"))
+		}, []string{"docs/a"}, []string{"docs/b", "more/a"}},
+		"a new one": {func(p *programs) wire.Transfer {
+			return p.create(wire.Replace, at(there, "docs"), at(here, "new"))
+		}, []string{"docs/new"}, []string{"docs/a", "docs/b", "more/a"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := withPrograms(t)
+				p.files.servers[here].put("a", "from here")
+				p.files.servers[here].put("new", "from here")
+				for _, path := range []string{"docs/a", "docs/b", "more/a"} {
+					p.files.servers[there].put(path, "theirs")
+					p.save(path, "ours", p.base(path))
+				}
+				p.settled()
+				ours := func() (all []string) {
+					p.do(func(tx *sql.Tx) (err error) {
+						all, err = list(tx, func(row scanner) (path string, err error) { return path, row.Scan(&path) }, "SELECT path FROM sent ORDER BY path")
+						return err
+					})
+					return all
+				}
+				if got, want := ours(), []string{"docs/a", "docs/b", "more/a"}; !slices.Equal(got, want) {
+					t.Fatalf("of us the server has %q, want %q", got, want)
+				}
+				p.mu.Lock()
+				p.news = nil
+				p.mu.Unlock()
+				before := time.Now()
+				if tr := p.finish(test.does(p).ID); tr.Files.Done != 1 {
+					t.Fatalf("got %+v", tr)
+				}
+				synctest.Wait()
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				var touched []string
+				for _, is := range p.news {
+					if len(is.Gone) > 0 || len(is.Came) > 0 || len(is.Changes) > 0 || len(is.Touched) > 0 && (is.When.Before(before) || is.IsNew != (name == "a new one")) {
+						t.Errorf("the volumes hear %+v", is)
+					}
+					for _, at := range is.Touched {
+						touched = append(touched, at.Path)
+					}
+				}
+				if !slices.Equal(touched, test.touched) {
+					t.Errorf("the volumes hear of %q, want %q", touched, test.touched)
+				}
+				if got := ours(); !slices.Equal(got, test.left) {
+					t.Errorf("of us the server has %q, want %q", got, test.left)
+				}
+			})
+		})
+	}
+}

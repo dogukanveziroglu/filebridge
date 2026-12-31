@@ -117,19 +117,22 @@ func (v *VolumeSteps) Busy(tx *sql.Tx, at wire.Location, isWrite bool) error {
 // mayWrite returns in_use if a transfer or a step puts something at a place, around it or into it, or takes it away. To read the file is
 // no reason: otherwise nobody could save anything as long as a large folder is copied from the server.
 func (s *Service) mayWrite(tx *sql.Tx, at wire.Location) error {
-	for _, ignoreCase := range []bool{false, true} { // the rows were written with the one or the other
-		below, err := changes.Below(tx, at, ignoreCase)
-		if err != nil {
-			return err
+	inside, err := s.inTheWay(tx, at)
+	return cmp.Or(err, inside)
+}
+
+// inTheWay is mayWrite with two answers: inside is for what is below the place, and err for everything else.
+func (s *Service) inTheWay(tx *sql.Tx, at wire.Location) (inside, err error) {
+	err = eachBelow(tx, at, func(c changes.Change) {
+		if c.State == wire.ChangeQueued {
+			inside = work{isAsked: true}.errInTheWay(at, false)
 		}
-		for _, c := range below {
-			if c.State == wire.ChangeQueued && placeOf(c.At) != placeOf(at) {
-				return work{isAsked: true}.errInTheWay(at, false)
-			}
-		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	q := s.toSave(transfer{operation: wire.OperationVolume}, at)
-	return q.others(tx, func(w work) error {
+	err = q.others(tx, func(w work) error {
 		if w.sends(at) {
 			return nil
 		}
@@ -137,11 +140,30 @@ func (s *Service) mayWrite(tx *sql.Tx, at wire.Location) error {
 		for _, place := range slices.Concat(w.goals, w.goes()) {
 			busy.add(place)
 		}
-		if _, isBusy := busy.meet(at); isBusy {
+		if _, isAbout := busy.holder(at); isAbout {
 			return w.errInTheWay(at, false)
+		} else if _, isBusy := busy.meet(at); isBusy {
+			inside = w.errInTheWay(at, false)
 		}
 		return nil
 	})
+	return inside, err
+}
+
+// eachBelow calls each for the changes below a place, and not for the one at the place itself.
+func eachBelow(tx *sql.Tx, at wire.Location, each func(c changes.Change)) error {
+	for _, ignoreCase := range []bool{false, true} { // the rows were written with the one or the other
+		below, err := changes.Below(tx, at, ignoreCase)
+		if err != nil {
+			return err
+		}
+		for _, c := range below {
+			if placeOf(c.At) != placeOf(at) {
+				each(c)
+			}
+		}
+	}
+	return nil
 }
 
 // sends reports whether it is the sending of what a program has saved at exactly this place.
@@ -180,21 +202,37 @@ func (v *VolumeSteps) MakeFolder(ctx context.Context, at wire.Location) error {
 }
 
 // SetMode implements volume.Steps.
-func (v *VolumeSteps) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (now fs.FileMode, err error) {
+func (v *VolumeSteps) SetMode(ctx context.Context, at wire.Location, kind wire.EntryKind, mode changes.Mode) (now fs.FileMode, err error) {
 	s := v.service
-	isFree := func(ctx context.Context) error {
-		return s.db.Read(ctx, func(tx *sql.Tx) error { return s.mayWrite(tx, at) })
+	// possible returns what it can get now. On a disk, a folder has everything that was written before. Here some of it can still be on its
+	// way, and the owner must be able to write there until it has arrived.
+	possible := func(ctx context.Context) (is changes.Mode, err error) {
+		is = mode
+		err = s.db.Read(ctx, func(tx *sql.Tx) error {
+			inside, err := s.inTheWay(tx, at)
+			if err != nil || kind != wire.Folder {
+				return cmp.Or(err, inside)
+			}
+			waits := inside != nil
+			err = eachBelow(tx, at, func(c changes.Change) { waits = waits || c.State.IsUnsent() })
+			if waits {
+				is.Bits |= 0o300
+			}
+			return err
+		})
+		return is, err
 	}
-	if err := isFree(ctx); err != nil {
+	if _, err := possible(ctx); err != nil {
 		return 0, err
 	}
 	var bits atomic.Uint32 // the call can go on without this one
 	err = s.Ask(ctx, at, func(ctx context.Context) error {
 		// The server can have been away for a while, and by now a transfer puts another file there.
-		if err := isFree(ctx); err != nil {
+		is, err := possible(ctx)
+		if err != nil {
 			return err
 		}
-		now, err := s.files.SetMode(ctx, at, mode)
+		now, err := s.files.SetMode(ctx, at, is)
 		bits.Store(uint32(now))
 		return err
 	})
@@ -244,6 +282,22 @@ func (s *Service) report(news changes.News) {
 	}
 	s.volumes.news = append(s.volumes.news, news)
 	poke(s.volumes.hasNews)
+}
+
+// byPeople is for the end of a step that people wanted. It belongs into the transaction that writes that down, and the volumes hear of it after that.
+func byPeople(tx *sql.Tx, isBack bool, places ...wire.Location) (news changes.News, err error) {
+	news.IsBack, news.When = isBack, time.Now()
+	for _, at := range places {
+		if isInTrash(at.Path) { // which programs do not see
+			continue
+		}
+		touched, err := changes.Touched(tx, at, isBack)
+		if err != nil {
+			return news, err
+		}
+		news.Touched, news.Changes = append(news.Touched, at), append(news.Changes, touched...)
+	}
+	return news, nil
 }
 
 // longestUnseen is after how long the queue looks at the changes also if nobody has called Wake.

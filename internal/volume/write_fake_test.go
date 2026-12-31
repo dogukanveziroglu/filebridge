@@ -48,8 +48,8 @@ type writeSteps struct {
 	// The model hears of each content that goes there, because somebody has replaced or deleted it. Both can be nil.
 	replaces func(path, old, by string)
 	deletes  func(path, old string)
-	sentAs   func(text string, mode fs.FileMode) // each content that goes there, and who may read it; can be nil
-	diverts  func(path string)                   // where somebody else has changed the file, so a version has got the name of a conflict; can be nil
+	sentAs   func(text string, mode fs.FileMode)       // each content that goes there, and who may read it; can be nil
+	diverts  func(path, is string, base *changes.Base) // where somebody else has changed the file, so a version has got the name of a conflict; can be nil
 	told     func(changes.News)
 
 	// isExact lets the steps do more of what internal/queue does: as long as one works, nobody else begins anything at its places. A program that
@@ -246,7 +246,7 @@ func (s *writeSteps) MakeFolder(ctx context.Context, at wire.Location) error {
 	return nil
 }
 
-func (s *writeSteps) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (fs.FileMode, error) {
+func (s *writeSteps) SetMode(ctx context.Context, at wire.Location, _ wire.EntryKind, mode changes.Mode) (fs.FileMode, error) {
 	if err := s.begin(ctx, at.Path); err != nil {
 		return 0, err
 	}
@@ -497,7 +497,7 @@ func (s *writeSteps) sends() (sent []string, err error) {
 			f := s.server.files[c.At.Path]
 			if f != nil && (c.Base == nil || c.Base.Unknown || c.Base.Size != int64(len(f.data)) || c.Base.MTime == nil || !c.Base.MTime.Equal(*f.mtime)) {
 				if s.diverts != nil {
-					s.diverts(c.At.Path)
+					s.diverts(c.At.Path, string(f.data), c.Base)
 				}
 				above, name := split(c.At.Path)
 				for number := 1; ; number++ {

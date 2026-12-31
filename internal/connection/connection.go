@@ -81,6 +81,8 @@ type Service struct {
 	LastUsed func(id string) *time.Time
 	// Alone, if set, calls save while no transfer and no volume can begin to use a connection, with the ids of the volumes that show it.
 	Alone func(id string, save func(volumes []string) error) error
+	// Names writes paths as rclone does. Without it, they stay as they are.
+	Names Names
 
 	store   store.Store
 	runtime Runtime
@@ -99,7 +101,7 @@ type Service struct {
 // New returns a Service.
 func New(s store.Store, r Runtime, c Catalog, q Queue) *Service {
 	service := &Service{
-		store: s, runtime: r, catalog: c, queue: q, hasLocal: runtime.GOOS != "windows",
+		Names: sameNames{}, store: s, runtime: r, catalog: c, queue: q, hasLocal: runtime.GOOS != "windows",
 		drafts: drafts{limits: defaultDraftLimits, byID: make(map[string]*draft)},
 	}
 	service.readKey = service.readKeyFile
@@ -182,6 +184,9 @@ func (s *Service) checked(n wire.NewConnection) (store.Connection, error) {
 			return store.Connection{}, err
 		}
 	}
+	if err := s.tidy(n.Type, &wire.ConnectionChange{Start: &n.Start}); err != nil {
+		return store.Connection{}, err
+	}
 	if err := s.catalog.Validate(n.Type, n.Options); err != nil {
 		return store.Connection{}, err
 	}
@@ -190,7 +195,7 @@ func (s *Service) checked(n wire.NewConnection) (store.Connection, error) {
 	if _, err := s.store.Connections(); err != nil {
 		return store.Connection{}, err
 	}
-	c := store.Connection{Label: label, Type: n.Type, Root: n.Root, Options: n.Options, Details: store.Details{Note: note}}
+	c := store.Connection{Label: label, Type: n.Type, Root: n.Root, Options: n.Options, Details: store.Details{Note: note, Start: n.Start}}
 	return c, s.checkWay(c)
 }
 
@@ -405,6 +410,7 @@ func local() wire.Connection {
 		Options: map[string]wire.OptionValue{},
 		Groups:  []string{},
 		BuiltIn: true,
+		Can:     []string{},
 		Home:    homeFolder(),
 	}
 }
@@ -438,12 +444,23 @@ func (s *Service) view(c store.Connection) wire.Connection {
 		DownloadTo: c.DownloadTo,
 		Where:      s.whereWith(c, classes),
 		Counts:     c.Type == "s3", // not for a wrapper over it, where filebridge cannot delete anything
+		Can:        can(c),
+		Address:    s.addressOf(c),
 		CreatedAt:  &c.CreatedAt,
 	}
 	if s.LastUsed != nil {
 		v.UsedAt = s.LastUsed(c.ID)
 	}
 	return v
+}
+
+// can implements wire.Connection.Can. Through a wrapper such as an encrypted folder, a link would lead to a file that nobody can read. And
+// without a key, nobody can sign one.
+func can(c store.Connection) []string {
+	if c.Type == "s3" && c.Options["access_key_id"] != "" {
+		return []string{wire.CanLinks}
+	}
+	return []string{}
 }
 
 // classes returns the class of every option of a provider. It is empty for a

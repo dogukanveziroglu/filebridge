@@ -1,0 +1,35 @@
+[
+  {
+    "name": "S3 at Amazon",
+    "offer": {"refused": null, "opens": ["anyone"], "longest": 604800, "must_end": true, "key_ends": false, "removable": false, "pays": true},
+    "ends": "2027-01-04T10:30:00",
+    "terms": [
+      "Everybody who has this link can open the file, without signing in, until 4 January 2027, 10:30.",
+      "Nobody can take this link back before that. It only ends earlier if you delete the key of this connection at the service.",
+      "The link is for the name: who opens it gets the file that has this name by then, also a new one after you have replaced, renamed or deleted this one.",
+      "The service can charge you for each download."
+    ]
+  },
+  {
+    "name": "a server in the own network",
+    "offer": {"refused": null, "opens": ["anyone"], "longest": 604800, "must_end": true, "key_ends": false, "removable": false, "pays": false},
+    "ends": "2026-12-31T09:05:59",
+    "terms": [
+      "Everybody who has this link can open the file, without signing in, until 31 December 2026, 09:05.",
+      "Nobody can take this link back before that. It only ends earlier if you delete the key of this connection at the service.",
+      "The link is for the name: who opens it gets the file that has this name by then, also a new one after you have replaced, renamed or deleted this one."
+    ]
+  },
+  {
+    "name": "a temporary key",
+    "offer": {"refused": null, "opens": ["anyone"], "longest": 604800, "must_end": true, "key_ends": true, "removable": false, "pays": true},
+    "ends": "2027-05-20T00:00:00",
+    "terms": [
+      "Everybody who has this link can open the file, without signing in, until 20 May 2027, 00:00.",
+      "Nobody can take this link back before that. It only ends earlier if you delete the key of this connection at the service.",
+      "The link is for the name: who opens it gets the file that has this name by then, also a new one after you have replaced, renamed or deleted this one.",
+      "The key of this connection is a temporary one. The link ends with it, and nobody knows when that is.",
+      "The service can charge you for each download."
+    ]
+  }
+]

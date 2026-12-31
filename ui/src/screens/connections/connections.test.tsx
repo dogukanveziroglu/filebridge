@@ -9,6 +9,7 @@ import { EngineProvider } from '../../engine/hooks'
 import { EngineStore } from '../../engine/store'
 import { FakeEngine } from '../../fake/engine'
 import { daysAgo, file } from '../../fake/tree'
+import { formatMoment } from '../../lib/format'
 import { memorySession } from '../../test/engine'
 import { ConnectionsScreen } from '.'
 
@@ -70,6 +71,43 @@ async function openForm(search: string) {
   await user.keyboard(`${search}{Enter}`)
   return screen.findByLabelText('Name (required)')
 }
+
+test('before a connection is deleted, it says that its links go on working, and until when', async () => {
+  const website = 'c_h8d3k6v9n2qs'
+  const link = (path: string, ends: string) => fake.links.make(website, { path, kind: 'file', opens: 'anyone', ends })
+  const [early, late] = [1, 5].map((days) => new Date(Date.now() + days * 86_400_000).toISOString())
+  link('press kit.zip', late ?? '')
+  await show()
+  const ask = async (name: string) => {
+    await askToDelete(name)
+    return screen.findByRole('dialog')
+  }
+  const until = formatMoment(late ?? '')
+  expect(await within(await ask('Website bucket')).findByText(/^1 link to a file there/)).toHaveProperty(
+    'textContent',
+    `1 link to a file there goes on working until ${until}, and everybody who has it can open the file. It goes off the list “Shared”.`,
+  )
+  await user.click(button('Cancel'))
+  link('index.html', early ?? '')
+  const dialog = await ask('Website bucket')
+  expect((await within(dialog).findByText(/^2 links to files there go on working/)).textContent).toContain(`the last one until ${until}`)
+  await user.click(button('Delete connection'))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(fake.links.list(null, null)).toEqual([])
+
+  vi.spyOn(store.client, 'links').mockRejectedValue(new EngineError({ code: 'internal', message: 'broken', retryable: false }))
+  expect(await within(await ask('Media archive')).findByText(/^It is not known at the moment whether links/)).toBeTruthy()
+})
+
+test('before a connection is deleted, it says as long as nobody knows of its links and of what is in the trash', async () => {
+  vi.spyOn(store.client, 'links').mockReturnValue(new Promise(() => {}))
+  vi.spyOn(store.client, 'trash').mockReturnValue(new Promise(() => {}))
+  await show()
+  await askToDelete('Website bucket')
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(await dialog.findByText('Looking for links to its files, which would go on working…')).toBeTruthy()
+  expect(await dialog.findByText('Looking for what is still in its trash…')).toBeTruthy()
+})
 
 async function addServer() {
   await openForm('ssh')

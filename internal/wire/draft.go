@@ -19,6 +19,7 @@ type NewDraft struct {
 	Label string `json:"label,omitzero"`
 	Type  string `json:"type,omitzero"`
 	Root  string `json:"root,omitzero"`
+	Start string `json:"start,omitzero"`
 	// Options of a connection that signs in again are only those that are new, as in ConnectionChange. They are saved together with the
 	// sign-in.
 	Options    map[string]string `json:"options,omitzero"`

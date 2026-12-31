@@ -12,13 +12,15 @@ import { TrustDialog } from '../../components/TrustDialog'
 import { isUnsure, toEngineError } from '../../engine/errors'
 import { useChanges, useConnections, useEngine, useEngineState, useTransfers, useVolumes } from '../../engine/hooks'
 import { asksTheSame, dependentsOf, type Ways, waysOf } from '../../engine/jump'
+import { untilText } from '../../engine/links'
 import { lacksSignIn } from '../../engine/signin'
 import { canErase } from '../../engine/trash'
-import type { Connection, ConnectionCopy, Transfer } from '../../engine/types'
+import type { Address, Connection, ConnectionCopy, Match, Transfer } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { placeText, startOf } from '../files/place'
 import { isUnsent } from '../unsent/words'
+import { isAddress, useAddress, useDroppedLink } from './address'
 import type { Filled, Given } from './change'
 import { challengeIn, type Checked, inTurn, reachedOf, useChecks } from './checks'
 import { ConnectionForm } from './ConnectionForm'
@@ -41,6 +43,7 @@ import { type List, useList } from './useList'
 import { VolumeDialog } from './VolumeDialog'
 import { GoesToo, useReading, Volumes } from './Volumes'
 import { isOnlyHere, volumesOf } from './volumeWords'
+import { WhichConnection } from './WhichConnection'
 
 // At most so many checks at the same time that nobody has asked for one by one.
 const atOnce = 4
@@ -85,6 +88,8 @@ export function ConnectionsScreen() {
   const [imported, setImported] = useState<{ ids: ReadonlySet<string>; seen: boolean } | null>(null)
   // A way to new connections was left without one, so the focus goes back to its button.
   const [returned, setReturned] = useState<'add' | 'import' | null>(null)
+  // What the form begins with, if somebody has entered an address in the list.
+  const [begun, setBegun] = useState<Address | null>(null)
   const ways = useMemo(() => waysOf(data ?? []), [data])
   const nameOf = useCallback((of: string) => providerName(of, providers.data), [providers.data])
   const previewIsOver = useEndOfPreview(importing)
@@ -121,9 +126,10 @@ export function ConnectionsScreen() {
   }
 
   // From the list to another page. Where the focus goes afterwards is up to that way, and not to the one before.
-  const leaveList = (to: Query) => {
+  const leaveList = (to: Query, address: Address | null = null) => {
     setReturned(null)
     setFilled(null)
+    setBegun(address)
     navigate('connections', to)
   }
   const backToAdd = () => {
@@ -151,6 +157,7 @@ export function ConnectionsScreen() {
   const fill = (of: string, form: Filled) => {
     if (!drafts.isHere()) return tellLeft(`“${form.draft.label}” was not saved`)
     setReturned(null)
+    setBegun(null)
     setFilled({ type: of, form })
     reset('connections', { add: of }, { replace: false })
   }
@@ -306,7 +313,7 @@ export function ConnectionsScreen() {
         <ProviderChooser
           providers={providers}
           onRetry={readProviders}
-          onChoose={(chosen) => navigate('connections', { add: chosen })}
+          onChoose={(chosen) => leaveList({ add: chosen })} // without what an address has left, which can be old
         />
       </Screen>
     )
@@ -321,6 +328,8 @@ export function ConnectionsScreen() {
       replaces={data?.find((each) => each.id === replaced && unproven.has(each.id))}
       replaced={replaced}
       filled={filled?.type === type ? filled.form : null}
+      begun={replaced === null && begun?.types.includes(type) ? begun : undefined}
+      nameOf={nameOf}
       drafts={drafts}
       onCreated={(id) => {
         setUnproven((all) => new Set([...all, id]))
@@ -343,11 +352,11 @@ export function ConnectionsScreen() {
 }
 
 /**
- * Shows the beginning of a connection. The other pane has its folder for downloads then, or stays where it was, or shows
- * this computer.
+ * Shows the beginning of a connection, or another place in it. The other pane has its folder for downloads then, or stays where it
+ * was, or shows this computer.
  */
-function openInFiles(connection: Connection, local: Connection | undefined) {
-  const place = placeText(startOf(connection))
+function openInFiles(connection: Connection, local: Connection | undefined, path?: string) {
+  const place = placeText(path === undefined ? startOf(connection) : { connection: connection.id, path })
   if (connection.built_in) return navigate('files', { left: place })
   const downloads = local && connection.download_to && placeText({ connection: local.id, path: connection.download_to.slice(1) })
   navigate('files', { ...(downloads && { left: downloads, side: 'right' }), right: place })
@@ -357,6 +366,9 @@ const toList = () => reset('connections')
 
 /** Nobody has seen the question of the service, and without an answer it takes nothing. */
 const tellLeft = (what: string) => toast({ text: `${what}: the service asks something first, and you have left the page.`, tone: 'danger' })
+
+/** How long a dialog without a way out waits for an answer that comes at once from an engine that works, in milliseconds. */
+const patience = 10_000
 
 /** A new sign-in for a connection that has one already. */
 function SignInPage({
@@ -452,6 +464,8 @@ function FormPage({
   replaces,
   replaced,
   filled,
+  begun,
+  nameOf,
   drafts,
   onCreated,
   onAdded,
@@ -463,6 +477,8 @@ function FormPage({
   replaces: Connection | undefined
   replaced: string | null
   filled: Filled | null
+  begun: Address | undefined
+  nameOf: (type: string) => string
   drafts: DraftKeeper
   onCreated: (id: string) => void
   onAdded: (id: string) => void
@@ -475,6 +491,16 @@ function FormPage({
       title={`New connection: ${visibleText(name)}`}
       actions={<Button onClick={() => navigate('connections', { add: '' })}>Other provider</Button>}
     >
+      {drafts.id === null &&
+        begun?.types.map(
+          (other) =>
+            other !== type && (
+              <div key={other} className={styles['rest']}>
+                <p>{other === 'http' ? 'Is this only a web page with a list of files?' : 'Can you also change files there?'}</p>
+                <Button onClick={() => navigate('connections', { add: other }, { replace: true })}>Use {visibleText(shortName(nameOf(other)))}</Button>
+              </div>
+            ),
+        )}
       {form ? (
         <ConnectionForm
           form={form}
@@ -482,6 +508,7 @@ function FormPage({
           replaces={replaces}
           replaced={replaced}
           filled={filled}
+          begun={begun}
           drafts={drafts}
           onCreated={onCreated}
           onAdded={onAdded}
@@ -530,8 +557,8 @@ function ConnectionList({
   fresh: ReadonlySet<string> | undefined
   /** The user comes back from one of these pages without a new connection. */
   returned: 'add' | 'import' | null
-  /** Goes to another page. */
-  onLeave: (query: Query) => void
+  /** Goes to another page. With an address, that one is the form for it. */
+  onLeave: (query: Query, address?: Address) => void
   checks: ReturnType<typeof useChecks>['last']
   unproven: ReadonlySet<string>
   arrived: string | null
@@ -562,7 +589,10 @@ function ConnectionList({
   const alone = (volumes.data ?? []).filter(({ connection }) => gone.has(connection))
   const rows = useRef<HTMLUListElement>(null)
   const [deleting, setDeleting] = useState<Connection | null>(null)
-  const [copying, setCopying] = useState<Connection | null>(null)
+  /** With an address, the second one has its root and opens there. */
+  const [copying, setCopying] = useState<{ connection: Connection; root?: string; address?: string } | null>(null)
+  // An address that can mean several connections.
+  const [unclear, setUnclear] = useState<Address | null>(null)
   const [mounting, setMounting] = useState<Connection | null>(null)
   const [chosen, setChanging] = useState<Connection | null>(null)
   const changing = chosen ?? data?.find((each) => each.id === entering && !each.built_in)
@@ -577,9 +607,46 @@ function ConnectionList({
     if (order === 'used' && !engine.getState().connections.error) engine.refresh()
   }, [order, engine])
 
+  const search = (text: string) => list.setFilter((filter) => ({ ...filter, text }))
+  const open = ({ connection: id, path }: Pick<Match, 'connection'> & Partial<Match>) => {
+    setUnclear(null)
+    // A password can be in it.
+    search('')
+    const all = engine.getState().connections.data // it can be newer than `data`, because this comes after an answer
+    const connection = all?.find((each) => each.id === id)
+    if (connection) openInFiles(connection, all?.find((each) => each.built_in), path)
+    else navigate('files', { right: placeText({ connection: id, path: path ?? '' }) })
+  }
+  const begin = (address: Address) => {
+    search('')
+    onLeave({ add: address.types[0] }, address)
+  }
+  const address = useAddress((found) => {
+    // Another window can have made one of them.
+    const ids = [...found.matches.map(({ connection }) => connection), ...found.other_root]
+    if (ids.some((id) => !engine.getState().connections.data?.some((each) => each.id === id))) engine.refresh()
+    const [only, ...others] = found.matches
+    if (only && others.length === 0) open(only)
+    else if (only || found.other_root.length > 0) setUnclear(found)
+    else begin(found)
+  })
+  const isOver = useDroppedLink((link) => {
+    search(link)
+    void address.read(link)
+  })
+  /** Goes on with the address for which there is a second connection now. */
+  const openCopy = async (made: ConnectionCopy, typed: string, isHere: () => boolean) => {
+    // Only the engine knows where the place is in it.
+    const found = await engine.client.address({ address: typed }, AbortSignal.timeout(patience)).catch(() => null)
+    setCopying(null) // and not before, or this could take away what somebody types meanwhile
+    const place = found?.matches.find(({ connection }) => connection === made.connection.id)
+    if (place && isHere()) open(place)
+    else onCopied(made)
+  }
+
   const asked = data?.find((each) => each.id === asking)
   const challenge = asked && challengeIn(checks[asked.id])
-  const isAnother = Boolean(changing || copying || mounting || deleting)
+  const isAnother = Boolean(changing || copying || unclear || mounting || deleting)
   const hasServers = data?.some((each) => !each.built_in) ?? false
   return (
     <Screen
@@ -626,9 +693,24 @@ function ConnectionList({
         </>
       )}
       {head}
-      {data && hasServers && <Toolbar list={list} total={data.length} />}
+      {data && <Toolbar list={list} total={data.length} alone={!hasServers} address={address} isOver={isOver} />}
       {data && data.length > 0 && list.found === 0 && (
-        <EmptyState icon="search" title="No connection fits" action={<Button onClick={() => list.setFilter(noFilter)}>Show all connections</Button>} />
+        <EmptyState
+          icon="search"
+          title="No connection fits"
+          action={
+            <Button
+              onClick={() => {
+                address.forget()
+                list.setFilter(noFilter)
+              }}
+            >
+              Show all connections
+            </Button>
+          }
+        >
+          {isAddress(list.filter.text) && 'This is about the search. If you have entered an address, choose “Connect”.'}
+        </EmptyState>
       )}
       {data && list.rows.length > 0 && (
         <ul ref={rows} className={styles['list']}>
@@ -656,7 +738,7 @@ function ConnectionList({
                 onReview={() => onReview(id)}
                 onFolder={() => setMounting(connection)}
                 onDetails={() => onLeave({ change: id })}
-                onDuplicate={() => setCopying(connection)}
+                onDuplicate={() => setCopying({ connection })}
                 onDelete={() => setDeleting(connection)}
                 onSignIn={(client) => onLeave({ sign_in: id, ...(client && { client: 'new' }) })}
                 onPassword={setChanging}
@@ -717,13 +799,29 @@ function ConnectionList({
       )}
       {copying && (
         <DuplicateDialog
-          key={copying.id}
-          connection={copying}
+          key={copying.connection.id}
+          connection={copying.connection}
+          root={copying.root}
           onClose={() => setCopying(null)}
-          onMade={(made) => {
+          onMade={(made, isHere) => {
+            if (copying.address !== undefined) return void openCopy(made, copying.address, isHere)
             setCopying(null)
             onCopied(made)
           }}
+        />
+      )}
+      {unclear && data && (
+        <WhichConnection
+          address={unclear}
+          connections={data}
+          ways={ways}
+          onOpen={open}
+          onAnother={(connection) => {
+            setUnclear(null)
+            setCopying({ connection, root: unclear.root, address: list.filter.text })
+          }}
+          onNew={() => begin(unclear)}
+          onClose={() => setUnclear(null)}
         />
       )}
       {mounting && (
@@ -826,15 +924,32 @@ function DeleteDialog({ connection: { id, label, type, note }, onClose }: { conn
         </p>
       )}
       <GoesToo files={changes && changes.filter(isOnlyHere)} />
+      <StillShared id={id} />
       <InTrash id={id} type={type} onLeave={onClose} />
     </ConfirmDialog>
+  )
+}
+
+/** Says that the links to its files go on working. Without the connection, no list has them. */
+function StillShared({ id }: { id: string }) {
+  const [{ data, error }] = useRead((client, signal) => client.links({ connection: id }, signal))
+  if (error) return <p>It is not known at the moment whether links to files there still work. Those that do go on working.</p>
+  if (!data) return <Loading>Looking for links to its files, which would go on working…</Loading>
+  if (data.length === 0) return null
+  return (
+    <p>
+      {data.length === 1
+        ? `1 link to a file there goes on working ${untilText(data)}, and everybody who has it can open the file. It goes`
+        : `${plural(data.length, 'link')} to files there go on working, the last one ${untilText(data)}, and everybody who has one can open its file. They go`}{' '}
+      off the list “Shared”.
+    </p>
   )
 }
 
 /** Says what becomes of the things that were deleted there. Without the connection, nobody can find them again. */
 function InTrash({ id, type, onLeave }: { id: string; type: string; onLeave: () => void }) {
   const [{ data, error }] = useRead((client, signal) => client.trash({ connection: id }, signal))
-  if (!data && !error) return null
+  if (!data && !error) return <Loading>Looking for what is still in its trash…</Loading>
   const count = data?.totals ? data.totals.things + data.totals.left : undefined
   if (count === 0) return null
   // The engine counts the old versions only among what can go now. What it leaves out can be of both kinds, and so

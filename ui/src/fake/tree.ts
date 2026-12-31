@@ -17,7 +17,7 @@ export interface FakeFile {
   kind: 'file'
   size: number | null
   mtime: string | null
-  /** How many earlier versions a bucket has of it. */
+  /** How many earlier versions a bucket or a Nextcloud has of it. */
   earlier?: number
   /** Until when the bucket lets nobody delete it for good. */
   locked?: string

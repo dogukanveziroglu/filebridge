@@ -91,7 +91,7 @@ func (f *fakeDrafts) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Dra
 	defer f.mu.Unlock()
 	f.begun = &n
 	if f.steps == nil {
-		if _, err := f.create(ctx, wire.NewConnection{Label: n.Label, Type: n.Type, Root: n.Root, Options: n.Options}); err != nil {
+		if _, err := f.create(ctx, wire.NewConnection{Label: n.Label, Type: n.Type, Root: n.Root, Start: n.Start, Options: n.Options}); err != nil {
 			f.begun = nil
 			return wire.Draft{}, err
 		}

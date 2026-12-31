@@ -57,6 +57,7 @@ export function Tooltips() {
     document.addEventListener('focusout', hide)
     document.addEventListener('pointerdown', hide)
     document.addEventListener('keydown', key)
+    document.addEventListener('input', hide) // it can cover what appears below a field
     document.addEventListener('scroll', hide, true)
     return () => {
       hide()
@@ -65,6 +66,7 @@ export function Tooltips() {
       document.removeEventListener('focusout', hide)
       document.removeEventListener('pointerdown', hide)
       document.removeEventListener('keydown', key)
+      document.removeEventListener('input', hide)
       document.removeEventListener('scroll', hide, true)
     }
   }, [])

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"slices"
 	"strconv"
@@ -1311,7 +1312,7 @@ func TestProgramChangesTheModeOfAFileThatGoes(t *testing.T) {
 		})
 		done := make(chan error, 1)
 		go func() {
-			_, err := p.steps.SetMode(t.Context(), at(there, "a.txt"), mode)
+			_, err := p.steps.SetMode(t.Context(), at(there, "a.txt"), wire.File, mode)
 			done <- err
 		}()
 		synctest.Wait()
@@ -1324,9 +1325,59 @@ func TestProgramChangesTheModeOfAFileThatGoes(t *testing.T) {
 		if n := p.files.count("mode c_1:a.txt"); n != 0 {
 			t.Errorf("the server was asked %d times to change its permissions", n)
 		}
-		if _, err := p.steps.SetMode(t.Context(), at(there, "a.txt"), mode); err != nil {
+		if _, err := p.steps.SetMode(t.Context(), at(there, "a.txt"), wire.File, mode); err != nil {
 			t.Error(err)
 		}
+	})
+}
+
+// `tar` and `cp -a` set the permissions of a folder last, and what they have written into it is just on its way then. That is not in the way. But as
+// long as something has to get in, the owner can write there, or the server would refuse all of it.
+func TestProgramChangesTheModeOfAFolder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := withPrograms(t)
+		p.put(there, "docs/", "")
+		p.put(here, "more/b.txt", "b")
+		set := func(bits fs.FileMode) (fs.FileMode, error) {
+			return p.steps.SetMode(t.Context(), at(there, "docs"), wire.Folder, *changes.NewMode(bits, changes.ModeSet))
+		}
+		want := func(when string, bits, want fs.FileMode) {
+			t.Helper()
+			if got, err := set(bits); err != nil || got != want {
+				t.Errorf("%s: %o became %o, %v, want %o", when, bits, got, err, want)
+			}
+		}
+		want("nothing waits", 0o550, 0o550)
+		want("nothing waits", 0o700, 0o700)
+
+		goOn := make(chan bool)
+		p.files.before("put c_1", func() error { <-goOn; return nil })
+		p.save("docs/a.txt", "mine", nil)
+		want("a program has just saved something in it", 0o550, 0o750)
+		time.Sleep(time.Minute)
+		if p.files.count("upload c_1:docs/a.txt") == 0 {
+			t.Fatal("the file is not on its way, so this proves nothing")
+		}
+		want("it is on its way", 0o550, 0o750)
+		want("it is on its way", 0o755, 0o755)
+		goOn <- true
+		p.settled()
+		want("it is there", 0o550, 0o550)
+
+		p.create("skip", at(there, "docs"), at(here, "more/b.txt"))
+		time.Sleep(time.Minute)
+		want("somebody copies something into it", 0o500, 0o700)
+		goOn <- true
+		p.settled()
+
+		// Whoever moves the folder itself takes the place away.
+		p.files.before("move c_1:docs", func() error { <-goOn; return nil })
+		p.request(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at(there, "docs")), Target: new(at(there, "")), Name: "papers"})
+		time.Sleep(time.Minute)
+		_, err := set(0o755)
+		p.wantCode("the folder is just being moved", err, wire.CodeInUse)
+		goOn <- true
+		p.settled()
 	})
 }
 

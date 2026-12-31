@@ -81,9 +81,9 @@ func (p *patient) MakeFolder(ctx context.Context, at wire.Location) error {
 }
 
 // SetMode implements Steps.
-func (p *patient) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (now fs.FileMode, err error) {
+func (p *patient) SetMode(ctx context.Context, at wire.Location, kind wire.EntryKind, mode changes.Mode) (now fs.FileMode, err error) {
 	err = p.common.waitsForStep(ctx, func(ctx context.Context) (err error) {
-		now, err = p.Steps.SetMode(ctx, at, mode)
+		now, err = p.Steps.SetMode(ctx, at, kind, mode)
 		return err
 	}, folderOf(at))
 	return now, err

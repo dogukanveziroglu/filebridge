@@ -314,13 +314,13 @@ func TestParseAge(t *testing.T) {
 		"1h": {time.Hour, "1 hour"}, "36h": {36 * time.Hour, "36 hours"}, "30d": {720 * time.Hour, "30 days"},
 		"1d": {24 * time.Hour, "1 day"}, "2w": {336 * time.Hour, "2 weeks"},
 	} {
-		if length, words, err := parseAge(text); err != nil || length != want.length || words != want.words {
+		if length, words, err := parseAge("older-than", text); err != nil || length != want.length || words != want.words {
 			t.Errorf("%q: got %v, %q, %v", text, length, words, err)
 		}
 	}
 	for _, text := range []string{"", "30", "0d", "00w", "-1d", "+1d", "1.5d", "1 d", " 1d", "d", "1m", "1D", "1dd", "1d2h", "30days",
 		fmt.Sprint(uint64(math.MaxInt64), "h"), "15251w", "99999999999999999999d"} {
-		if length, _, err := parseAge(text); !errors.As(err, new(usageError)) {
+		if length, _, err := parseAge("older-than", text); !errors.As(err, new(usageError)) {
 			t.Errorf("%q: got %v, %v", text, length, err)
 		}
 	}

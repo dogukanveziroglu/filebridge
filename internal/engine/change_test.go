@@ -5,6 +5,7 @@ package engine
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -32,19 +33,26 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 		}
 	}
 	err = n.db.Write(t.Context(), func(tx *sql.Tx) error {
-		_, err := changes.Begin(tx, changes.New{Volume: "v_gone", At: wire.Location{Connection: "c_nas", Path: "docs/new.txt"}, File: "new.txt", Empty: true})
-		if err != nil {
+		if _, err := tx.Exec("INSERT INTO links (id, connection, account, path, kind, follows, removable, ends, created_at, unclear) VALUES ('l_1', 'c_nas', '', 'docs/more/b.txt', 'file', 0, 0, ?, 0, 0)",
+			time.Now().Add(time.Hour).UnixMilli()); err != nil {
 			return err
 		}
-		// People can put back what was deleted before it was sent, and then it goes to where the connection leads.
-		deleted, err := changes.Begin(tx, changes.New{Volume: "v_gone", At: wire.Location{Connection: "c_nas", Path: "docs/deleted.txt"}, File: "deleted.txt", Empty: true})
-		if err == nil {
-			_, err = changes.Whole(tx, deleted.N, changes.Version{N: deleted.Next, Size: 1, MTime: time.Now()}, time.Now().Add(-time.Hour))
+		for _, name := range []string{"new.txt", "deleted.txt"} {
+			c, err := changes.Begin(tx, changes.New{Volume: "v_gone", At: wire.Location{Connection: "c_nas", Path: "docs/" + name}, File: name, Empty: true})
+			if err != nil {
+				return err
+			}
+			if name == "deleted.txt" { // before the server had it, so nobody else has it, and people can put it back
+				now := time.Now()
+				if _, err := changes.Whole(tx, c.N, changes.Version{N: c.Next, MTime: now}, now.Add(-time.Hour)); err != nil {
+					return err
+				}
+				if _, isKept, err := changes.Remove(tx, c.N, 0, now); err != nil || !isKept {
+					return fmt.Errorf("the deleted file: %t, %w", isKept, err)
+				}
+			}
 		}
-		if err == nil {
-			_, _, err = changes.Remove(tx, deleted.N, 0, time.Now())
-		}
-		return err
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +60,7 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 	change := wire.ConnectionChange{Root: new("/")}
 	_, err = n.Update(t.Context(), "c_nas", change)
 	e, _ := err.(*wire.Error)
-	if e == nil || e.Code != wire.CodeInUse || !e.Details.SameFiles || *e.Details.Uses != (wire.Uses{InTrash: 1, Unsent: 2}) ||
+	if e == nil || e.Code != wire.CodeInUse || !e.Details.SameFiles || *e.Details.Uses != (wire.Uses{InTrash: 1, Links: 1, Unsent: 2}) ||
 		len(e.Details.Volumes) != 1 || e.Details.Volumes[0] != n.volume.ID || len(e.Details.Connections) != 1 || e.Details.Connections[0] != "c_behind" {
 		t.Fatalf("got %v, %+v", err, e)
 	}
@@ -112,6 +120,17 @@ func TestChangesOfRealProviders(t *testing.T) {
 			options{"drive_id": "d", "api_key": "y"}},
 		"a key of the service, and a server for the token": {"google cloud storage", options{"token": "{}", "anonymous": "true"}, options{"token_url": "https://a.example/token"}, "", "",
 			options{"anonymous": "true", "token_url": "https://a.example/token"}},
+		"another organisation, without a page": {"onedrive", options{"client_credentials": "true", "client_id": "i", "client_secret": "s", "tenant": "a", "token": "{}"}, options{"tenant": "b"}, "", "",
+			options{"client_credentials": "true", "client_id": "i", "client_secret": "s", "tenant": "b"}},
+		"a page again, and no program": {"onedrive", options{"client_credentials": "true", "client_id": "i", "client_secret": "s", "token": "{}"}, options{"client_credentials": ""},
+			wire.CodeSetupRequired, "client_credentials", nil},
+		"no program, but a key of the service": {"drive", options{"client_credentials": "true", "service_account_file": "/key.json", "token": "{}"}, options{"client_credentials": "false"}, "", "",
+			options{"client_credentials": "false", "service_account_file": "/key.json"}},
+		"a program, and no page": {"onedrive", options{"client_id": "i", "client_secret": "s", "token": "{}"}, options{"client_credentials": "true"}, "", "",
+			options{"client_credentials": "true", "client_id": "i", "client_secret": "s"}},
+		"no program, as before": {"box", options{"token": "{}"}, options{"client_credentials": "false", "upload_cutoff": "60Mi"}, "", "",
+			options{"token": "{}", "client_credentials": "false", "upload_cutoff": "60Mi"}},
+		"no word about a program":                         {"onedrive", options{"client_credentials": "false", "token": "{}"}, options{"client_credentials": ""}, "", "", options{"token": "{}"}},
 		"another socket gets the password in the address": {"webdav", options{"url": "https://me:pw@a.example", "unix_socket": "/run/a"}, options{"unix_socket": "/run/b"}, wire.CodeSecretsRequired, "", nil},
 		"no socket any more":                              {"webdav", options{"url": "https://me:pw@a.example", "unix_socket": "/run/a"}, options{"unix_socket": ""}, wire.CodeSecretsRequired, "", nil},
 		"a socket, and the address once more":             {"webdav", options{"url": "https://me:pw@a.example"}, options{"url": "https://me:pw@a.example", "unix_socket": "/run/b"}, "", "", options{"url": "https://me:pw@a.example", "unix_socket": "/run/b"}},

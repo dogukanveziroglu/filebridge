@@ -22,7 +22,7 @@ import { baseName, connectionName, parentOf, placeName } from '../transfers/word
 import { explain } from './words'
 
 /** The folder that is open in a dialog, and what is typed in its field. */
-function useChoice(connection: Connection, start: string) {
+export function useChoice(connection: Connection, start: string) {
   const { id, root, built_in: isHere } = connection
   // A path of this computer has its slash in front, as everywhere else.
   const textOf = (path: string) => (isHere ? fieldText(path, root) : path)

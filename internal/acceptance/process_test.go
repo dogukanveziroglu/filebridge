@@ -185,6 +185,8 @@ func TestCriterion15Strangers(t *testing.T) {
 		"POST /v1/transfers/x/pause", "POST /v1/transfers/x/resume", "POST /v1/transfers/x/cancel", "POST /v1/transfers/x/retry",
 		"POST /v1/transfers/x/restore", "GET /v1/trash", "POST /v1/trash/restore", "POST /v1/trash/erase", "POST /v1/trash/forget",
 		"POST /v1/connections/local/folders", "POST /v1/connections/local/files", "POST /v1/connections/local/copies",
+		"GET /v1/connections/local/links", "POST /v1/connections/local/links", "GET /v1/links",
+		"GET /v1/connections/local/versions", "POST /v1/connections/local/versions/save",
 		"GET /v1/events", "POST /v1/engine/stop", "POST /v1/ui/tickets",
 	} {
 		method, path, _ := strings.Cut(route, " ")

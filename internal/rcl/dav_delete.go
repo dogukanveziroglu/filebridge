@@ -176,22 +176,30 @@ func (b *Backend) DeleteOnDAV(ctx context.Context, path string) (status int, err
 // callDAV sends one request with the login and the headers of the connection. The path is one of the connection,
 // unless the request has a root of its own.
 func (b *Backend) callDAV(ctx context.Context, opts *rest.Opts) (header http.Header, body []byte, err error) {
+	resp, err := b.sendDAV(ctx, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	if body, err = rest.ReadBody(resp); err == nil {
+		progress(ctx)
+	}
+	return resp.Header, body, err
+}
+
+// sendDAV is callDAV for an answer that the caller reads and closes.
+func (b *Backend) sendDAV(ctx context.Context, opts *rest.Opts) (*http.Response, error) {
 	f, ok := b.Fs.(*webdav.Fs)
 	if !ok {
-		return nil, nil, errors.ErrUnsupported
+		return nil, errors.ErrUnsupported
 	}
 	client, _ := davClient(f)
 	if client == nil {
-		return nil, nil, wire.Errorf(wire.CodeInternal, "the webdav backend of this rclone version hides its client")
+		return nil, wire.Errorf(wire.CodeInternal, "the webdav backend of this rclone version hides its client")
 	}
 	if opts.NoRedirect = true; opts.RootURL == "" {
 		opts.Path = pathInDAV(f, opts.Path)
 	}
 	resp, err := client.Call(ctx, opts)
-	if err == nil {
-		header = resp.Header
-		body, err = rest.ReadBody(resp)
-	}
 	var refused *davapi.Error
 	if errors.As(err, &refused) {
 		err = refused // without the address, which deleteOnce makes Go put around it
@@ -203,7 +211,7 @@ func (b *Backend) callDAV(ctx context.Context, opts *rest.Opts) (header http.Hea
 	if err == nil || refused != nil {
 		progress(ctx)
 	}
-	return header, body, err
+	return resp, err
 }
 
 // davClient returns the client of a webdav backend and the address that its paths begin at, which ends with

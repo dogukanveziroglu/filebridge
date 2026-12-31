@@ -14,13 +14,18 @@ import { isElsewhere } from '../../lib/focus'
 import { sentence, visibleText } from '../../lib/text'
 import { copyName, leftText, rootHint } from './texts'
 
-/** Makes a second connection to the same server, with the same sign-in if two can use it. The passwords stay inside of the engine. */
+/**
+ * Makes a second connection to the same server, with the same sign-in if two can use it. The passwords stay inside of the engine.
+ * `root` is what the field for the folder begins with, if that is not the one of the first connection.
+ */
 export function DuplicateDialog({
   connection,
+  root: wanted = connection.root,
   onMade,
   onClose,
 }: {
   connection: Connection
+  root?: string | undefined
   /** `isHere` tells whether the user has stayed since the engine was asked. */
   onMade: (made: ConnectionCopy, isHere: () => boolean) => void
   onClose: () => void
@@ -28,7 +33,7 @@ export function DuplicateDialog({
   const engine = useEngine()
   const { data } = useConnections()
   const [label, setLabel] = useState(() => copyName(connection.label, (data ?? []).map((each) => each.label)))
-  const [root, setRoot] = useState(connection.root)
+  const [root, setRoot] = useState(wanted)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<{ field: string; text: string } | null>(null)
   const [error, setError] = useState<EngineError | null>(null)

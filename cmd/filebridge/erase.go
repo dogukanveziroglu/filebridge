@@ -62,7 +62,7 @@ nothing to delete. With --json, the output at the end is that of "filebridge tra
 				return err
 			}
 			if cmd.Flags().Changed("older-than") {
-				length, words, err := parseAge(age)
+				length, words, err := parseAge("older-than", age)
 				if err != nil {
 					return err
 				}
@@ -188,9 +188,9 @@ func (a *app) sayWhatHolds(ctx context.Context, forgotten []wire.TrashEntry) err
 	return nil
 }
 
-// parseAge reads a length of time such as 30d. A month has no fixed length, and nobody knows what a number
-// alone means.
-func parseAge(text string) (length time.Duration, words string, err error) {
+// parseAge reads the length of time in a flag, such as 30d. A month has no fixed length, and nobody knows what a
+// number alone means.
+func parseAge(flag, text string) (length time.Duration, words string, err error) {
 	number, unit, name := strings.TrimRight(text, "hdw"), time.Duration(0), ""
 	switch text[len(number):] {
 	case "h":
@@ -202,7 +202,7 @@ func parseAge(text string) (length time.Duration, words string, err error) {
 	}
 	n, err := strconv.ParseUint(number, 10, 63)
 	if err != nil || n == 0 || unit == 0 || n > uint64(math.MaxInt64/unit) {
-		return 0, "", usageError{fmt.Errorf("--older-than needs a whole number with h, d or w, such as 30d, and not %q", text)}
+		return 0, "", usageError{fmt.Errorf("--%s needs a whole number with h, d or w, such as 12h or 7d, and not %q", flag, text)}
 	}
 	return time.Duration(n) * unit, count(int64(n), name, name+"s"), nil
 }
@@ -217,7 +217,7 @@ func count(n int64, one, many string) string {
 // emptyTrash deletes everything for good that matches. If the filter has a time, age says for the user how long
 // ago that is.
 func (a *app) emptyTrash(ctx context.Context, which wire.TrashFilter, age string, yes, detach bool) error {
-	if err := a.canAsk("trash empty", yes); err != nil {
+	if err := a.canAsk("trash empty", "deletes", yes); err != nil {
 		return err
 	}
 	for try := 1; ; try++ {
@@ -381,12 +381,12 @@ func nothingInTrash(which wire.TrashFilter, age string) string {
 	return nothing + " is in the trash."
 }
 
-// canAsk returns an error if nobody can answer the question of a command that deletes for good.
-func (a *app) canAsk(command string, yes bool) error {
+// canAsk returns an error if nobody can answer the question of a command before what it does.
+func (a *app) canAsk(command, does string, yes bool) error {
 	if yes || !a.json && term.IsTerminal(int(a.in.Fd())) {
 		return nil
 	}
-	return usageError{fmt.Errorf("%q asks before it deletes; without a terminal or with --json, add --yes", command)}
+	return usageError{fmt.Errorf("%q asks before it %s; without a terminal or with --json, add --yes", command, does)}
 }
 
 // sayWhatGoes says what will be deleted. scope completes "This deletes 3 things". The things are named if they
@@ -508,7 +508,7 @@ const mostNames = 10
 
 // deleteFromTrash deletes these entries for good.
 func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach bool) error {
-	if err := a.canAsk("trash delete", yes); err != nil {
+	if err := a.canAsk("trash delete", "deletes", yes); err != nil {
 		return err
 	}
 	what := wire.EraseTrash{IDs: ids}

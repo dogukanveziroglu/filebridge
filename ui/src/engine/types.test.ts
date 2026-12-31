@@ -14,6 +14,7 @@ const narrower: Record<string, string> = {
   'NewTransfer.on_conflict': 'OnConflict',
   'NewDrop.on_conflict': 'OnConflict',
   'Check.trash': "Way | ''",
+  'FileVersions.kept': "'yes' | 'no' | ''",
   'TrustDecision.decision': "'accept' | 'replace'",
 }
 

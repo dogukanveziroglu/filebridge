@@ -68,16 +68,12 @@ exit code is 1, but the folder is there all the same. If it does not have the fo
   filebridge mount c_abcdefghijkl:photos/2026 ~/pictures-of-the-nas --at-start`,
 		Args: usage(cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			id, path, _ := strings.Cut(args[0], ":")
-			if id == "" {
-				return usageError{errors.New("the ID of the connection is empty")}
-			}
-			if err := checkUTF8(args[0]); err != nil {
+			at, err := a.parseConnection(cmd.Context(), args[0])
+			if err != nil {
 				return err
 			}
-			n := wire.NewVolume{Connection: id, Path: strings.TrimRight(path, "/"), Name: name, ReadOnly: !write, AtStart: atStart}
+			n := wire.NewVolume{Connection: at.Connection, Path: strings.TrimRight(at.Path, "/"), Name: name, ReadOnly: !write, AtStart: atStart}
 			if len(args) == 2 {
-				var err error
 				if n.Place, err = placeHere(args[1]); err != nil {
 					return err
 				}

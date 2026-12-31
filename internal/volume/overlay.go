@@ -23,8 +23,6 @@ import (
 const (
 	// ownFor is how long a list can be shown after it was asked for. What a step of ours has done before that is in every list.
 	ownFor = listLimit + longestList + time.Minute
-	// mostMoved is how many folders keep their number after a rename.
-	mostMoved = 1000
 	// mostShown is how many files that we have sent are in memory. The table has half as many.
 	mostShown = 20_000
 )
@@ -102,9 +100,9 @@ func (w *writes) opens(at wire.Location, now own) {
 	}
 }
 
-// forgetsBelow drops what is known of everything in a folder that is gone or was not there before. isFolder is false if nobody knows whether
-// it is one. The caller holds the lock.
-func (w *writes) forgetsBelow(at wire.Location, isFolder bool) {
+// forgetsBelow drops what is known of everything in a folder that is gone or was not there before, as of a moment. isFolder is false if nobody knows
+// whether it is one. The caller holds the lock.
+func (w *writes) forgetsBelow(at wire.Location, isFolder bool, when time.Time) {
 	isBelow := func(other wire.Location) bool { return other.Connection == at.Connection && isIn(other.Path, at.Path) }
 	wasListed := false
 	for _, l := range w.lists {
@@ -121,8 +119,7 @@ func (w *writes) forgetsBelow(at wire.Location, isFolder bool) {
 		w.links = map[wire.Location]linkAnswer{} // and not only without these, because an answer about them can still be on its way
 	}
 	if wasListed || isFolder {
-		now := time.Now()
-		w.forgotten = append(slices.DeleteFunc(w.forgotten, func(f forgotten) bool { return now.Sub(f.when) > ownFor }), forgotten{at, now})
+		w.forgotten = append(slices.DeleteFunc(w.forgotten, func(f forgotten) bool { return time.Since(f.when) > ownFor }), forgotten{at, when})
 	}
 	maps.DeleteFunc(w.silent, func(other wire.Location, _ *silence) bool { return isBelow(other) }) // that was about another folder
 	maps.DeleteFunc(w.own, func(folder wire.Location, _ map[string]own) bool { return isBelow(folder) })
@@ -198,12 +195,15 @@ func (w *writes) whenKnown(ctx context.Context, do func() error) error {
 type leaving struct {
 	writes *writes
 	places []wire.Location
+	id     string // of a folder, see idOf: when the step is over, another one can have the place
 }
 
 // leaves is for such a step. Whoever calls it says done when memory knows how the step has ended. Until then, nothing may begin at the places or below
 // them: a version that was to replace the file would wait for one that has gone, and one at the new place would be a conflict with nobody.
 func (w *writes) leaves(is thing, to ...wire.Location) (what changes.Thing, step *leaving) {
-	what, step = is.Thing, &leaving{w, append([]wire.Location{is.At}, to...)}
+	w.mu.Lock()
+	what, step = is.Thing, &leaving{w, append([]wire.Location{is.At}, to...), w.idOf(is.At)}
+	w.mu.Unlock()
 	hasBegun := false
 	what.Leaves = func() {
 		w.mu.Lock()
@@ -368,21 +368,20 @@ func (w *writable) nodeAt(folder wire.Location, dir string, is known) Node {
 	c := w.writes
 	n := nodeOf(join(dir, is.Name), is.Entry, is.said, is.isWhole)
 	// Each volume that shows a place has to give the same answer, and no two connections.
-	id := folder.Connection + ":" + is.Path
+	at := wire.Location{Connection: folder.Connection, Path: is.Path}
 	if n.Kind == wire.Folder {
-		id = folder.Connection + ":" + c.idOf(wire.Location{Connection: folder.Connection, Path: is.Path})
-	}
-	n.File = fileOf(id, n.Kind, n.Version)
-	if n.Kind == wire.Folder {
+		n.File = fileOf(c.idOf(at), n.Kind, n.Version)
 		return n
 	}
 	if f, isOurs := c.sent[folder][is.Name]; isOurs && f.isIt(is.Entry) {
 		n.File, n.MTime, n.Version = f.File, new(f.Shown), f.text
-	} else if e := c.files[n.File]; e != nil && e.row.At != (wire.Location{Connection: folder.Connection, Path: is.Path}) {
-		// A program changes the file that was here, and that keeps its number under its new name. This one is there again: somebody has copied it back,
-		// or a rename in the other direction has taken only what the server had.
-		n.File += "\x00again"
+		return n
 	}
+	if e := c.places[at]; e != nil && e.isAsSent(is.Entry) { // the table has only the last ones, and a program can have one of those before open
+		n.File, n.MTime, n.Version = e.file, e.at, e.text
+		return n
+	}
+	n.File = c.numberOf(at, n.Version)
 	return n
 }
 
@@ -402,76 +401,6 @@ func (w *writable) inside(at wire.Location) (path string, ok bool) {
 		return at.Path, false
 	}
 	return strings.TrimPrefix(strings.TrimPrefix(at.Path, w.view.at.Path), "/"), true
-}
-
-// moved is a folder that has another name by now, or was removed and is nowhere. The id is what its number is made of.
-type moved struct {
-	now, was wire.Location
-	id       string
-}
-
-// idOf is what the number of a folder is made of: the first path at which it was, because a shell can stand in it. A new folder at a place
-// from which another one has gone has an id of its own. The caller holds the lock.
-func (w *writes) idOf(at wire.Location) string {
-	if at.Path == "" {
-		return ""
-	}
-	gone := 0
-	for _, m := range w.moved {
-		if m.now == at {
-			return m.id
-		}
-		if m.was == at {
-			gone++
-		}
-	}
-	folder, name := folderAndName(at)
-	id := join(w.idOf(folder), name)
-	if gone > 0 {
-		id += "\x00" + decimal(int64(gone)) // which no name can have in it
-	}
-	return id
-}
-
-// movesFolder lets a folder keep its number. The caller holds the lock.
-func (w *writes) movesFolder(from, to wire.Location) {
-	is := moved{now: to, was: from, id: w.idOf(from)}
-	w.moved = slices.DeleteFunc(w.moved, func(m moved) bool {
-		if m.now == from {
-			is.was = m.was
-		}
-		return m.now == from
-	})
-	w.noteMoved(is)
-	for i := range w.moved { // those that were in it, and the places in it from which others have gone, also this one itself
-		for _, at := range []*wire.Location{&w.moved[i].now, &w.moved[i].was} {
-			if isIn(at.Path, from.Path) && at.Path != from.Path && at.Connection == from.Connection {
-				at.Path = to.Path + at.Path[len(from.Path):]
-			}
-		}
-	}
-}
-
-// removesFolder makes sure that no new folder gets the number of one that is gone. A shell can still stand in that, and as long as it does,
-// the system lets nobody make anything in the new one. The caller holds the lock.
-func (w *writes) removesFolder(at wire.Location) {
-	isInIt := func(other wire.Location) bool { return other.Connection == at.Connection && isIn(other.Path, at.Path) }
-	w.moved = slices.DeleteFunc(w.moved, func(m moved) bool {
-		return m.now == (wire.Location{}) && m.was != at && isInIt(m.was) // a new folder there is in one with another number
-	})
-	for i, m := range w.moved {
-		if isInIt(m.now) {
-			w.moved[i].now = wire.Location{}
-		}
-	}
-	w.noteMoved(moved{was: at})
-}
-
-func (w *writes) noteMoved(is moved) {
-	w.moved = append(w.moved, is)
-	if len(w.moved) > mostMoved {
-		w.moved = slices.Delete(w.moved, 0, 1)
-	}
 }
 
 // Look implements View.
@@ -679,7 +608,7 @@ func (w *writable) Now(file Node) Node {
 func (w *writable) stillAt(at wire.Location, was Node) (is known, isThere, isIt bool) {
 	is, isThere = w.listedAt(at)
 	now := w.nodeAt(folderOf(at), "", is)
-	// After a rename, only the File of a file is another one.
+	// After a step of people, only the File of a file is another one.
 	return is, isThere, isThere && now.Kind == was.Kind && (now.File == was.File || now.Kind == wire.File && now.Version == was.Version)
 }
 
@@ -727,12 +656,6 @@ func (w *writable) spelled(folder Node, l *lines, name string, except string) st
 	c, at := w.writes, w.place(folder.Path)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if l != nil && l.keys == nil {
-		l.keys = make(map[string]string, len(l.entries))
-		for i, e := range l.entries {
-			l.keys[names.Key(e.Name, true)] = l.shown[i]
-		}
-	}
 	is := func(other string) bool { return other != name && other != except && names.Key(other, true) == key }
 	for other := range c.folders[at] {
 		if is(other) {
@@ -745,7 +668,7 @@ func (w *writable) spelled(folder Node, l *lines, name string, except string) st
 		}
 	}
 	if l != nil {
-		if shown, isThere := l.keys[key]; isThere {
+		if shown, isThere := l.spelled()[key]; isThere {
 			other := l.entries[l.by[shown]].Name
 			if _, isStill := c.at(at, l, shown, other); isStill && is(other) {
 				return other

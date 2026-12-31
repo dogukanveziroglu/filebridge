@@ -85,11 +85,16 @@ func keepsRights(t *testing.T, serves func(t *testing.T, dir string) map[string]
 				if err != nil || d.IsDir() {
 					return nil
 				}
-				info, err := os.Lstat(path)
-				if err != nil || info.Mode().Perm()&0o077 == 0 {
+				f, err := os.Open(path)
+				if err != nil {
 					return nil
 				}
-				if text, _ := os.ReadFile(path); strings.Contains(string(text), "secret") && !said[path] {
+				defer func() { _ = f.Close() }()
+				text, _ := io.ReadAll(f)
+				// The content first, and then the mode of the same file. The name can have another one by then: an empty file that everybody can
+				// open comes and goes before the one for the content.
+				info, err := f.Stat()
+				if err == nil && info.Mode().Perm()&0o077 != 0 && strings.Contains(string(text), "secret") && !said[path] {
 					said[path] = true
 					t.Errorf("everybody can read %s, which has %v", path, info.Mode())
 				}

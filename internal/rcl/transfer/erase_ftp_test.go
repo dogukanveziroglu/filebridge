@@ -562,8 +562,8 @@ func TestEraseOnFTPWithoutMLSD(t *testing.T) {
 	to := onDisk(t, connect(t, "ftp", "", options), server.root)
 	to.write(ftpTrash+"/file", "x")
 	_, err = eraseOnFTP(t.Context(), t, New(runtime), to, false, "file")
-	if wantCode(t, err, wire.CodeCannotErase); !strings.Contains(err.Error(), "disable_mlsd") {
-		t.Errorf("the user cannot know why: %v", err)
+	if wantCode(t, err, wire.CodeCannotErase); !strings.Contains(err.Error(), "disable_mlsd") || !errors.As(err, new(queue.AfterAChange)) {
+		t.Errorf("the user cannot know why, or that it can change: %v", err)
 	}
 	to.wantFile(t, ftpTrash+"/file", "x")
 }

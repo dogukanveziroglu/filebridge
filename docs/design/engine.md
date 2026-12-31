@@ -2,7 +2,7 @@
 
 The engine is the Go program behind every filebridge app. It embeds rclone, owns all connections and state, and serves a private HTTP API to the command line tool, the web screens, and the macOS and Windows shells. `PLAN.md` holds the product decisions, `docs/coverage.md` the feature checklist.
 
-Built are the engine with its encrypted store, copying with its queue, the command line and the web screens, as listed in section 13; only the File Provider trial is missing there. Of phase 2, connections can be folders of this computer on Linux, in which programs can read, and also save if the user wants that ([volumes.md](volumes.md)). Names can be looked for in all folders below one, sizes of folders can be worked out, and the screens cut, copy, paste, duplicate and make empty files ([browser.md](browser.md)). Later parts are contracts to build against and say so. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
+Built are the engine with its encrypted store, copying with its queue, the command line and the web screens, as listed in section 13; only the File Provider trial is missing there. Of phase 2, connections can be folders of this computer on Linux, in which programs can read, and also save if the user wants that ([volumes.md](volumes.md)). Files in S3 can be shared with a link, and the old versions of a file can be listed and saved to this computer ([services.md](services.md)). Names can be looked for in all folders below one, sizes of folders can be worked out, and the screens cut, copy, paste, duplicate and make empty files ([browser.md](browser.md)). Later parts are contracts to build against and say so. Written in December 2026 for Go 1.27.5 and rclone v1.76.1; source references such as `fs/newfs.go:87` are relative to that rclone tree. "Tested" means a throwaway program confirmed it on Linux while this document was written. "Unverified" means nobody has confirmed it yet.
 
 ## 1. Goals and non-goals
 
@@ -66,6 +66,7 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `internal/rcl/safety` | our own layer around a backend: read-only, append-only, recorded listing errors | 1 |
 | `internal/changes`, `internal/spool` | what programs have written in such folders and what is not at the server yet: the tables with their rules, and the files; see [volumes.md](volumes.md) | 2 |
 | `internal/volume`, with `fusefront` below it | folders of connections as folders of this computer: names, lists, streams and mounts, and FUSE for Linux; see [volumes.md](volumes.md) | 2 |
+| `internal/links`, `internal/rcl/share` | links with which others can open a file: the list and its rules, which do not import rclone, and what each service can do; see [services.md](services.md) | 1 |
 | `internal/walk` | goes through all folders below a place, to find something or to add up the sizes; does not import rclone; see [browser.md](browser.md) | 2 |
 | `internal/drops` | keeps the files that a page hands over until the queue has copied them; does not import rclone; see [browser.md](browser.md) | 2 |
 | `internal/items`, `internal/watch`, `internal/content` | item ids, change detection, verified local copies | 3 |
@@ -363,10 +364,11 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 | `GET /v1/providers` | type and title of every visible backend |
 | `GET /v1/providers/{type}` | the form schema |
 | `GET /v1/connections` | list, never with secrets; `used_at` is when somebody has used each one for the last time |
-| `POST /v1/connections` `{label, type, root, options}` | 201 with the new connection |
+| `POST /v1/connections` `{label, type, root, start, options}` | 201 with the new connection |
 | `GET`, `DELETE /v1/connections/{id}` | one connection |
 | `PATCH /v1/connections/{id}` `{label, note, groups, start, download_to, root, options, where, same_files, make_public}` | 200 with the connection; what is missing stays, and `null` is refused. The rules are in [connections.md](connections.md) |
 | `POST /v1/connections/{id}/copies`, with the same fields | 201 `{connection, notes}`; a second connection with the same secrets, see [connections.md](connections.md) |
+| `POST /v1/addresses` `{address, highest}` | 200 with what somebody means with an address: the saved connections that have the place, and what a new one would need. No server is asked, and no answer repeats a password; see [connections.md](connections.md) |
 | `POST /v1/connections/{id}/check` | opens it and lists its root, and at a server of the type `ssh` only signs in; 200 with `{complete, warnings, trash, days, conditions}`, or an error such as `trust_required`. The last three say how deleted things are kept there; the check changes nothing at the server, and if that question has no answer within 15 seconds, the connection still counts as working |
 | `GET /v1/connections/{id}/size?path=&kind=&for=` | what a deletion or a move of this would mean (`for` is `delete` or `move`): how it happens, how many files and requests it is about, and why it certainly cannot be done; see [objects.md](objects.md) |
 | `POST /v1/trust/{challenge}` `{"decision": "accept" or "replace"}` | 204; `accept` for a changed key answers 409 `trust_required` again |
@@ -399,7 +401,7 @@ A draft has `state`, `step`, `question`, `sign_in`, `note` (what the provider ha
 | `GET /v1/ui/tickets/{id}` | the same without `ticket`; the id is a hash of the ticket and no secret |
 | `POST /v1/ui/session` `{ticket}` | 201 `{token, client, proof_key}`; no token needed; a wrong, old or used ticket answers 401 `unauthorized` |
 
-Later in phase 1, `check` also returns the capabilities (section 8). Reserved for later phases: `/v1/clients`. The routes of `/v1/volumes` and `/v1/changes` are in sections 7 and 11 of [volumes.md](volumes.md), and those of `/v1/walks` and `/v1/drops` in section 5 of [browser.md](browser.md).
+Later in phase 1, `check` also returns the capabilities (section 8). Reserved for later phases: `/v1/clients`. The routes of `/v1/volumes` and `/v1/changes` are in sections 7 and 11 of [volumes.md](volumes.md), those of links and old versions in sections 5, 9 and 10 of [services.md](services.md), and those of `/v1/walks` and `/v1/drops` in section 5 of [browser.md](browser.md).
 
 **Form schema.** Each field has `name`, `kind` (text, password, bool, int, float, size, duration, time, tristate, list, choice, multi_choice, encoding, connection_ref), help, default, `required`, `advanced`, `class`, `choices`, `only_choices` and `provider` (rclone's filter, including the `!A,B` form). An unknown type becomes `text`. Fields are a list, not a map: `koofr.password` exists three times with different provider filters. Hidden backends are left out. Options that rclone hides from its own form are included as `advanced`, so that clients know the class of everything that can be stored.
 
@@ -443,10 +445,10 @@ Later in phase 1, `check` also returns the capabilities (section 8). Reserved fo
 | 400, 401, 403, 421 | `bad_request`; `unauthorized`; `bad_origin`; `bad_host` |
 | 404 | `not_found` (connection, provider, challenge, client, import), `path_not_found` |
 | 409 | `trust_required` (with `details.challenge`), `not_a_folder`, `store_uninitialised`, `in_use` (with `details.transfer` if a transfer is in the way, or `details.connections` if others lead through the connection; for a change, `details.same_files` with all that depends on it), `exists`, `changed`, `not_copied` |
-| 422 | `option_invalid` (with `details.field`), `option_denied` (with `details.make_public` if a clear answer is all that is missing), `setup_required`, `secrets_required` (with `details.fields`), `cannot_move`, `password_required` (a file is encrypted, or this is not its password), `file_invalid` (with `details.line`). In an import, `details.entry` names the connection |
+| 422 | `option_invalid` (with `details.field`), `option_denied` (with `details.make_public` if a clear answer is all that is missing), `setup_required`, `secrets_required` (with `details.fields`), `cannot_move`, `password_required` (a file is encrypted, or this is not its password), `file_invalid` (with `details.line`), `not_supported` (this service or connection can never do it). In an import, `details.entry` names the connection |
 | 423, 500 | `store_locked`, `store_wrong_key`; `store_damaged`, `store_save_failed`, `internal` |
 | 502, 503, 504 | `remote_auth_failed` (with `details.asked` if the server on the way has asked for something that nobody can answer here, such as a one-time code), `remote_denied`, `remote_error`; `remote_unreachable`, `engine_stopping`; `remote_timeout` |
-| 507 | `no_room` (on the disk of this computer, for files that a page hands over) |
+| 507 | `no_room` (on the disk of this computer, for files that a page hands over, or to write down a new transfer) |
 
 A connection that ended before the answer, and the HTTP statuses 429 and 503, are `remote_unreachable`: the same request can work later. Online services say in their own ways that they have no time, such as 403 `userRateLimitExceeded` at Google; `isBusy` has the list. 502 and 504 are `remote_error`, because a gateway can give up on the same large file each time. Anything unclear is `remote_error`, never `path_not_found`. This matters: when a File Provider extension reports "no such item", macOS tries to delete the local copy ([fetchContents](https://developer.apple.com/documentation/fileprovider/nsfileproviderreplicatedextension/fetchcontents(for:version:request:completionhandler:))).
 
@@ -921,6 +923,7 @@ Accepted risks:
 - After an import, two programs have the same sign-in at a service. If the service lets only one of them renew it, and rclone does not say so, the other one has to sign in again.
 - Whoever may use the API can find out through an import whether a path of this computer has a private key, a public one or none. They could read the file itself (see above).
 - What folders of this computer that show a server add to this list is in [volumes.md](volumes.md), section 8. The largest one: every program of the user can read the files of the server, also a backup that goes through the home folder.
+- Whoever has the address of a link has the file, and at S3 nobody can take one back before its end. So the address is only in the answer to the one who has made it: not in `state.db`, the log or an error. What else can go wrong with links is in [services.md](services.md), section 8.
 - Logs and `state.db` contain host and file names. On macOS, other local users can reach a mounted volume through NFS until phase 2 finds a better way.
 
 The engine sends no telemetry and no crash reports, and never updates itself.
@@ -973,6 +976,7 @@ filebridge ui [PATH]                     open the web screens, at this folder, a
 filebridge providers [TYPE]
 filebridge connections [list] | check ID | rm ID [--force]     list: [--group NAME] [--sort name|server|type|used]
 filebridge connections add TYPE --label NAME [--root PATH] [-o name=value]... [--secret NAME]...
+filebridge connections add ADDRESS [--label NAME] [-o name=value]... [--secret NAME]...
 filebridge connections add ssh|sftp ... -o jump=ID     a server that is reached through another connection
 filebridge connections change ID [--label NAME] [--note TEXT|-] [--group NAME]... [--no-groups] [--start PATH] [--download-to FOLDER]
                                  [--root PATH] [-o name=value]... [--secret NAME]... [--same-files] [--make-public]
@@ -995,10 +999,15 @@ filebridge trash forget ID...            takes things off the list that nobody h
 filebridge mount ID[:PATH] [FOLDER]      shows a connection as a folder of this computer; [--name NAME] [--write] [--at-start]
 filebridge mounts [list] | rm NAME       also: filebridge unmount NAME|FOLDER [--force]
 filebridge unsent [list]                 what programs have saved there and no server has yet; also: retry ID [PATH] [--force] | send ID | save ID FOLDER | give-up ID [--yes]
+filebridge share ID:PATH                 makes a link with which others can open a file in S3; [--for 1d] [--yes]
+filebridge links [ID[:PATH]]             the links to files that still work
+filebridge versions ID:PATH              the old versions of a file; also: versions save ID:PATH VERSION [FILE]
 filebridge transfers [ID]                also: pause ID | resume ID | cancel ID | retry ID | restore ID [--detach] | rm ID | clear
 ```
 
 The commands below `connections` take the whole name of a connection too. If several have it, they do nothing and list the IDs.
+
+Wherever `ID:PATH` is possible, so are `NAME:PATH` and an address such as `sftp://nas.example/PATH` ([connections.md](connections.md)). A command never adds a connection for an address, and does nothing if several connections could be meant.
 
 A place in `cp`, `mv`, `rename`, `rm`, `mkdir`, `touch`, `find`, `size` and `ui` is `ID:PATH` or a path on this computer. With a `/` after the name of a symbolic link, what it leads to is copied. `mv`, `rename` and `rm` refuse that form, and `.` and `..`, so that they never touch something that nobody has named. `cp` follows the transfer to its end by asking for its state, and prints what was not copied and why. It exits with 0 if everything was copied or is unchanged, with 4 if nothing has failed but something was skipped, and with 1 otherwise. Ctrl+C pauses the transfer and says how to go on. A question about a server key is asked at the terminal, and the transfer goes on after the answer.
 
@@ -1010,7 +1019,9 @@ A place in `cp`, `mv`, `rename`, `rm`, `mkdir`, `touch`, `find`, `size` and `ui`
 
 `connections check` shows challenges too. At a terminal a new key needs the answer `yes`, a changed one the word `replace`. With servers on the way, there is one question for each, from the outside in. It says which server it is about, and through which one the key of a server behind another one came. Errors with `details.connection` name the command for that server. `connections rm` is refused while others lead through the connection, also with `--force`, and names them in the order in which they can be removed.
 
-**Not built yet:** file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, wrapper connections through the API, capabilities, accepting unencrypted servers, volumes on macOS and Windows, and imports from other programs than rclone and ssh.
+`share` prints what a link means and asks, and without a terminal it wants `--yes`. The address stands alone on standard output. `connections rm` says how many links go on working without the connection.
+
+**Not built yet:** links at other services than S3, putting back old versions, file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, wrapper connections through the API, capabilities, accepting unencrypted servers, volumes on macOS and Windows, and imports from other programs than rclone and ssh.
 
 ### Acceptance criteria (automated tests unless stated otherwise)
 
@@ -1179,7 +1190,7 @@ With the real rclone below, and with values in place of the readers, which have 
 8. After an end in order nothing is mounted, and nobody can write into the folder. The next engine brings back what is there at each start, also while the server is frozen (`TestVolumeAtStart`).
 9. A wrong path leaves nothing behind, and the right one works at the same place (`TestVolumeWithAMistakeInItsPath`).
 10. The lines for a backup in the manual leave the server out, whether its folder is mounted or not (`TestVolumeInABackup`).
-11. Where programs can save, a shell with children, `sed -i`, `cp -p`, `tar`, `rsync`, `dd`, `mv`, vim, `git`, SQLite and Python say the same as on a disk, and the server has the same afterwards: for new files, right after a save, and when the server has them already, also with the SFTP server of OpenSSH (`TestVolumeWithProgramsThatSave`). So it is for random things that a program does, whatever the queue is just doing (`TestVolumeIsLikeADisk`).
+11. Where programs can save, a shell with children, `sed -i`, `cp -p`, `tar`, `rsync`, `dd`, `mv`, vim, `git`, SQLite and Python say the same as on a disk, and the server has the same afterwards: for new files, right after a save, and when the server has them already, also with the SFTP server of OpenSSH (`TestVolumeWithProgramsThatSave`). So it is for random things that a program does, whatever the queue is just doing (`TestVolumeIsLikeADisk`), and for programs that change the same files in turn (`TestVolumeWithProgramsThatTakeTurns`).
 12. The engine is killed again and again, or ends in good order, while programs save. Whatever a program has seen succeed is at the server, whole, or in the list with all of its content, and nothing is a conflict with ourselves (`TestVolumeOfAnEngineKilledWhileProgramsSave`).
 
 ## 14. Decisions deferred to later phases

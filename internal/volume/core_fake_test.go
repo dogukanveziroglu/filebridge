@@ -587,6 +587,7 @@ func newCoreBench(t *testing.T, path string) *coreBench {
 			time.Sleep(time.Hour) // nothing may be left then
 			b.common.mu.Lock()
 			defer b.common.mu.Unlock()
+			b.isFiled()
 			b.set(func() {
 				if b.streams != 0 || b.lists != 0 || b.stored != 0 || len(b.common.streams) != 0 || b.common.stored != 0 {
 					t.Errorf("%d streams, %d lists and %d bytes are left, and %d streams of the volume with %d bytes", b.streams, b.lists, b.stored, len(b.common.streams), b.common.stored)
@@ -595,6 +596,41 @@ func newCoreBench(t *testing.T, path string) *coreBench {
 		})
 	}
 	return b
+}
+
+// isFiled checks that the lists and pairs that are found by their places are those that are remembered. The caller holds the lock.
+func (b *coreBench) isFiled() {
+	c, lists := b.common, 0
+	for at, all := range c.listed {
+		for l := range all {
+			if lists++; l.at != at || c.lists[l.key] != l {
+				b.Errorf("the list of %v is found at %v", l.at, at)
+			}
+		}
+		if len(all) == 0 {
+			b.Errorf("%v has no lists, and is remembered all the same", at)
+		}
+	}
+	if lists != len(c.lists) {
+		b.Errorf("%d of %d lists are found by their places", lists, len(c.lists))
+	}
+	if c.writes == nil {
+		return
+	}
+	p, pairs := &c.writes.pairs, 0
+	for spot := p.recent.Front(); spot != nil; spot = spot.Next() {
+		if key := spot.Value.(*pair).key; p.known[key.at][key.programKey] != spot {
+			b.Errorf("what a program has seen at %v is not found there", key.at)
+		}
+	}
+	for at, all := range p.known {
+		if pairs += len(all); len(all) == 0 {
+			b.Errorf("nobody has seen %v, and it is remembered all the same", at)
+		}
+	}
+	if pairs != p.recent.Len() {
+		b.Errorf("%d of %d pairs are found by their places", pairs, p.recent.Len())
+	}
 }
 
 func (b *coreBench) view(path string) View {

@@ -17,6 +17,7 @@ import styles from './Files.module.css'
 // links. The rows come from many folders, and one can lie in another.
 
 const backup = 'c_k3v7m2q9ab4x'
+const website = 'c_h8d3k6v9n2qs'
 
 let fake: FakeEngine
 let store: EngineStore
@@ -427,6 +428,28 @@ test('"Stop" leads from a silent folder back to the hits, and from one that was 
   await user.click(await pane('Left').findByRole('button', { name: 'Stop' }))
   await row('Left', 'daily')
   expect(address()['left']).toBe(`${backup}:`)
+})
+
+test('a hit in S3 can be shared like the file in its folder', async () => {
+  const tree = fake.connections.find(({ id }) => id === website)?.tree
+  tree?.children.set('press', folder({ deep: folder({ 'kit 2026.zip': file(9) }) }))
+  show(`${website}:`, 'local:srv')
+  await search('kit 2026')
+  await hasEnded()
+  await choose(await row('Left', 'kit 2026.zip'), 'Share…')
+  await user.click(await screen.findByRole('radio', { name: '1 hour' }))
+  await user.click(await screen.findByRole('button', { name: 'Make link' }))
+  await waitFor(() => expect(fake.links.list(null, null)).toMatchObject([{ connection: website, path: 'press/deep/kit 2026.zip' }]))
+})
+
+test('the old versions of a hit are those of the file in its folder', async () => {
+  show(`${backup}:`, 'local:srv')
+  await search('IMG_00001')
+  await hasEnded()
+  const asked = vi.spyOn(fake.versions, 'list')
+  await choose(await row('Left', 'IMG_00001.jpg'), 'Old versions…')
+  await screen.findByRole('heading', { name: 'Old versions of "IMG_00001.jpg"' })
+  await waitFor(() => expect(asked).toHaveBeenCalledWith(expect.objectContaining({ connection: backup, path: 'photos/2023 Garden/IMG_00001.jpg' })))
 })
 
 test('hits stay when the folder that is shown first goes away, and only the way back leads to where the connection begins', async () => {

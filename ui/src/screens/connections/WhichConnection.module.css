@@ -1,0 +1,27 @@
+.choices {
+  display: grid;
+  gap: var(--s2);
+}
+
+.choices li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  padding: var(--s2) var(--s3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.choices li > div {
+  display: grid;
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.choices h3 {
+  color: var(--text);
+  font-size: var(--body);
+}

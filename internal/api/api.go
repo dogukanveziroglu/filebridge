@@ -30,6 +30,8 @@ type Backend interface {
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
 	// Copy makes a second connection like this one, with its secrets.
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
+	// Address says what somebody means with an address, and asks no server.
+	Address(typed wire.TypedAddress) (wire.Address, error)
 	// Delete refuses while a transfer needs the connection. With force it does not care about
 	// an unfinished copy that would stay there.
 	Delete(id string, force bool) error
@@ -120,6 +122,7 @@ type Config struct {
 	Transfers   Transfers
 	Volumes     Volumes
 	Changes     Changes
+	Services    Services
 	Walks       Walks
 	Drops       Drops
 	Credentials []Credentials
@@ -162,7 +165,7 @@ func New(cfg Config) http.Handler {
 }
 
 func (s *server) allRoutes() []route {
-	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.walkRoutes(), s.dropRoutes())
+	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.walkRoutes(), s.dropRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

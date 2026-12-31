@@ -107,6 +107,7 @@ type NewConnection struct {
 	Label   string            `json:"label"`
 	Type    string            `json:"type"`
 	Root    string            `json:"root"`
+	Start   string            `json:"start,omitzero"` // the folder that is shown first, see Connection
 	Options map[string]string `json:"options"`
 	// MakePublic says that everybody may read what is uploaded, if the options say so.
 	MakePublic bool `json:"make_public,omitzero"`
@@ -169,6 +170,11 @@ type Connection struct {
 	BuiltIn bool   `json:"built_in"`
 	// Counts is true for an object store: before a client moves or deletes something there, it asks for the Size.
 	Counts bool `json:"counts"`
+	// Can is what else is possible there, as far as its kind and its options say so: CanLinks. What is not in it, no client offers.
+	Can []string `json:"can"`
+	// Address is that of the folder in Start, for somebody else or another program. It has no password. It is "" if no address can say
+	// where the connection leads, for example because that is over another server.
+	Address string `json:"address"`
 	// Home is the folder that a client shows first, as a path relative to the root. Only the
 	// built-in connection has one.
 	Home      string     `json:"home,omitempty"`

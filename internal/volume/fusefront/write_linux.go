@@ -768,22 +768,33 @@ func (o *open) isTakenOver() bool {
 // Release implements fs.FileReleaser. The kernel does not say who was the last one.
 func (o *open) Release(context.Context) syscall.Errno {
 	beforeRelease(o)
-	t, isLeft := o.inode.tree, o.isLeft.Load()
+	t := o.inode.tree
 	t.mu.Lock()
 	isOpen := t.open[o]
 	delete(t.open, o)
 	o.inode.open = slices.DeleteFunc(o.inode.open, func(other *open) bool { return other == o })
-	for _, other := range o.inode.open {
-		if other.isWritten.Load() && !other.isClosed.Load() {
-			isLeft = false // that one goes on, and says when it is whole
-		}
-	}
-	isLeft = isLeft && !o.isTakenOver()
 	t.mu.Unlock()
-	if isOpen {
-		o.end(isLeft)
+	switch {
+	case !isOpen:
+	case o.isLeft.Load():
+		o.file.Abandon(o.isHalf)
+	default:
+		o.file.Close()
 	}
 	return 0
+}
+
+// isHalf reports whether nobody has gone on with what an ended program has left. The core asks for that when it has waited for the disk, and for whoever
+// was just at work on the file.
+func (o *open) isHalf() bool {
+	o.inode.tree.mu.Lock()
+	defer o.inode.tree.mu.Unlock()
+	for _, other := range o.inode.open {
+		if other.isWritten.Load() && !other.isClosed.Load() {
+			return false // that one goes on, and says when it is whole
+		}
+	}
+	return !o.isTakenOver()
 }
 
 // mountHasGone implements opened. If the kernel has closed the file, it can have gone before it has said so. Otherwise nobody knows whether
@@ -792,19 +803,15 @@ func (o *open) mountHasGone(isUnmounted bool) {
 	o.inode.tree.mu.Lock()
 	isLeft := o.isLeft.Load() && !o.isTakenOver()
 	o.inode.tree.mu.Unlock()
-	o.end(!isUnmounted || isLeft || o.isWritten.Load() && !o.isClosed.Load())
-}
-
-// beforeRelease is for tests: the kernel says later that it has let go of a file.
-var beforeRelease = func(*open) {}
-
-func (o *open) end(isLeft bool) {
-	if isLeft {
-		o.file.Abandon()
+	if !isUnmounted || isLeft || o.isWritten.Load() && !o.isClosed.Load() {
+		o.file.Abandon(nil)
 	} else {
 		o.file.Close()
 	}
 }
+
+// beforeRelease is for tests: the kernel says later that it has let go of a file.
+var beforeRelease = func(*open) {}
 
 // read answers a read. Every error is the same one, because the kernel does not pass the reason on when it fills its cache.
 //

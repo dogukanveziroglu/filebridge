@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"path/filepath"
@@ -86,6 +87,28 @@ func (b *bench) create(onConflict string, target wire.Location, sources ...wire.
 		b.t.Fatal(err)
 	}
 	return t
+}
+
+// On a full disk nothing can be written down. The code says that it can work later: a page then keeps the files that it has handed over.
+func TestCreateOnAFullDisk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		n := wire.NewTransfer{Target: new(at(there, "")), Origin: "drop:d_1"}
+		for i := range 500 {
+			n.Sources = append(n.Sources, wire.Source{Location: at(here, fmt.Sprintf("%0100d", i))})
+		}
+		b.mustWrite("PRAGMA max_page_count = 1") // it cannot grow
+		if _, err := b.Create(t.Context(), n); wire.CodeOf(err) != wire.CodeNoRoom || !state.IsFull(err) {
+			t.Errorf("got %v, want %s", err, wire.CodeNoRoom)
+		}
+		if _, err := b.From(t.Context(), n.Origin); wire.CodeOf(err) != wire.CodeNotFound {
+			t.Errorf("something is left of it: %v", err)
+		}
+		b.mustWrite("PRAGMA max_page_count = 1000000")
+		if _, err := b.Create(t.Context(), n); err != nil {
+			t.Errorf("with room again: %v", err)
+		}
+	})
 }
 
 func (b *bench) get(id string) wire.Transfer {

@@ -312,6 +312,38 @@ func Removed(tx *sql.Tx, at wire.Location, ignoreCase bool, last, item int64, no
 	return gone, forgetNeighbour(tx, at)
 }
 
+// Touched is for a place where a step of people has put something else, or from which it has taken something: what is there now is no file of ours, even if
+// it looks like the one that we have sent. The names count without case, because nobody asks the server for that: at worst, a file counts as any other.
+// What a program has begun to change there gets a base that is in doubt, but for isBack, see News. touched are these changes.
+func Touched(tx *sql.Tx, at wire.Location, isBack bool) (touched []int64, err error) {
+	for _, ignoreCase := range []bool{false, true} {
+		if err := exec(tx, "DELETE FROM sent WHERE "+inside, insideOf(at, ignoreCase)...); err != nil {
+			return nil, err
+		}
+		if isBack {
+			continue
+		}
+		all, err := find(tx, placed+" AND ignore_case = ? AND "+inside, append([]any{ignoreCase}, insideOf(at, ignoreCase)...)...) // each by its own rule
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range all {
+			c.Base = c.Base.InDoubt()
+			if err := save(tx, c); err != nil {
+				return nil, err
+			}
+			touched = append(touched, c.N)
+		}
+	}
+	if isBack {
+		return nil, nil
+	}
+	// What programs have seen in the last engine is read when one of them asks for something, and that can be after this. Of ours, the number says enough.
+	const doubt = `json_set(base, iif(base ->> '$.sha256' IS NULL, '$.unknown', '$.weak'), json('true'))`
+	return touched, exec(tx, "UPDATE seen SET base = "+doubt+" WHERE connection = ? AND (? = '' OR path = ? COLLATE NOCASE OR "+
+		"substr(path, 1, length(?) + 1) = ? || '/' COLLATE NOCASE) AND base ->> '$.version' IS NULL", at.Connection, at.Path, at.Path, at.Path, at.Path)
+}
+
 // rebase returns a path below one folder as it is below another one.
 func rebase(path, from, to string) string {
 	names := strings.Split(path, "/")[strings.Count(from, "/")+1:]

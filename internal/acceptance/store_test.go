@@ -257,6 +257,9 @@ func TestCriterion5WrongKeyAndDamage(t *testing.T) {
 		if _, err := e.list(wire.LocalID, ""); err != nil {
 			t.Errorf("%s: this computer: %v", test.name, err)
 		}
+		if out, errOut, code := e.run("", "ls", "file:///"); code != 0 {
+			t.Errorf("%s: the address of this computer: code %d, %s%s", test.name, code, out, errOut)
+		}
 		if out, _, code := e.run("", "status"); code != 0 || !strings.Contains(out, string(test.state)) {
 			t.Errorf("%s: status with code %d: %s", test.name, code, out)
 		}

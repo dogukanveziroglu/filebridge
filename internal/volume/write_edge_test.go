@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
@@ -303,8 +304,8 @@ func TestWriteAbandoned(t *testing.T) {
 		time.Sleep(changes.Settle)
 		b.is("sent while it writes", len(b.send()), 0)
 		b.writeSteps.set(func() { b.woken = 0 })
-		f.Abandon()
-		reader.Abandon()
+		f.Abandon(nil)
+		reader.Abandon(nil)
 		b.is("changes", b.rows(), []string{"settling a.txt", "interrupted a.txt"})
 		if b.woken == 0 { // or it would wait for a minute more
 			t.Error("the queue does not hear that it can send the version before that")
@@ -314,10 +315,34 @@ func TestWriteAbandoned(t *testing.T) {
 		one, two := b.mustOpen(p, "b.txt", toSave), b.mustOpen(program(2), "b.txt", toAppend)
 		b.writes(one, "one", 0)
 		b.writes(two, "two", 0)
-		one.Abandon()
+		one.Abandon(nil)
 		b.closes(two)
 		b.is("changes", b.rows(), []string{"settling a.txt", "interrupted a.txt", "interrupted b.txt"})
 		b.isLeft("good", "ha", "onetwo")
+	})
+}
+
+// A program that writes on while the file of a killed one still waits for the disk, or for whoever is just at work on it, says itself when all is whole.
+func TestWriteOnDuringAnAbandonment(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		killed, one := b.mustOpen(program(2), "a.txt", toSave), b.mustOpen(program(1), "a.txt", toAppend)
+		b.writes(killed, "k", 0)
+		b.writes(one, "1", AtEnd)
+		if err := one.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		e := one.(*handle).edit
+		e.turn <- struct{}{}
+		var both sync.WaitGroup
+		var hasWritten atomic.Bool
+		both.Go(func() { b.writes(one, "2", AtEnd); hasWritten.Store(true) })
+		synctest.Wait()
+		both.Go(func() { killed.Abandon(func() bool { return !hasWritten.Load() }) })
+		synctest.Wait()
+		e.free()
+		both.Wait()
+		b.closes(one)
+		b.is("changes", b.rows(), []string{"settling a.txt"})
 	})
 }
 
@@ -333,7 +358,7 @@ func TestWriteOnAfterAnAbandonment(t *testing.T) {
 				if err := one.Flush(); err != nil {
 					t.Fatal(err)
 				}
-				killed.Abandon()
+				killed.Abandon(nil)
 				if writesOn {
 					b.writes(one, "2", AtEnd)
 				}
@@ -352,7 +377,7 @@ func TestWriteSizeOfWhatIsAbandoned(t *testing.T) {
 		seen := b.mustFind("a.txt")
 		reader := b.mustOpen(program(2), "a.txt", toRead)
 		b.writes(f, " and more", 4)
-		f.Abandon()
+		f.Abandon(nil)
 		now := b.Now(seen)
 		if is := reader.Node(); now.File != seen.File || now.Size != 13 || now.Version == seen.Version || now.Size != is.Size || !is.IsWeak {
 			t.Errorf("for whoever has it open, it is %+v, and the open file is %+v", now, is)
@@ -1601,7 +1626,7 @@ func TestWriteNumbersOfFolders(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		b.is("folders that somebody has to know", len(b.common.writes.moved), 4)
+		b.is("places that somebody has to know", len(b.common.writes.touches), 4)
 		if fifth := make("a"); fifth == third {
 			t.Errorf("a new folder has the number of the one that was removed: %q", fifth)
 		}

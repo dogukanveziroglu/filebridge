@@ -303,6 +303,19 @@ test('the list of the trash and its numbers can have only the old versions, or o
   })
 })
 
+test('what an erase has found in the place of an old version is no old version', async () => {
+  twoSites()
+  await run(site('replace'))
+  const [old] = await entries()
+  if (!old) throw new Error('nothing was replaced')
+  const versions = async () => (await client.versions(backup, old.path)).versions.filter(({ trash }) => trash !== '').map(({ id }) => id)
+  expect(await versions()).toEqual([old.id])
+  put(there(old.place), file(7, 1))
+  await run(client.eraseTrash({ ids: [old.id] }))
+  expect((await entries()).find(({ id }) => id === old.id)).toMatchObject({ size: 7, problem: { code: 'changed' } })
+  expect(await versions()).toEqual([])
+})
+
 /** That of a session of its own. */
 async function token(): Promise<string> {
   const answer = await fake.fetch('/v1/ui/session', { method: 'POST', body: JSON.stringify({ ticket: fake.ticket() }) })

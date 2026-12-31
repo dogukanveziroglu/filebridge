@@ -100,6 +100,11 @@ func (a *app) askAboutCopies(ctx context.Context, n wire.NewTransfer) error {
 	say(a.errOut, "If the bucket keeps versions, the old ones stay under the old name and take up space.\n")
 	say(a.errOut, "Files with an encryption key or rights of their own get those of the bucket. So do files with a storage class\n")
 	say(a.errOut, "that filebridge does not know, such as NEARLINE.\nGo on? [y/N] ")
+	return a.agrees(ctx, result)
+}
+
+// agrees reads the answer to a question that ends with [y/N]. Everything but a yes is an error with the text no.
+func (a *app) agrees(ctx context.Context, no string) error {
 	reply, err := a.readLine(ctx)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
@@ -108,7 +113,7 @@ func (a *app) askAboutCopies(ctx context.Context, n wire.NewTransfer) error {
 	case "y", "yes":
 		return nil
 	}
-	return errors.New(result)
+	return errors.New(no)
 }
 
 // counting adds up what a service has to copy.

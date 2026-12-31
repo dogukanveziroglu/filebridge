@@ -617,8 +617,11 @@ func TestPutNewWithoutASize(t *testing.T) {
 // openSSHWith returns the server of OpenSSH as a program that does something else first, such as "umask 022".
 func openSSHWith(t testing.TB, command string) string {
 	t.Helper()
-	program := filepath.Join(t.TempDir(), "server")
-	if err := os.WriteFile(program, []byte("#!/bin/sh\n"+command+"\nexec '"+testssh.OpenSSH(t)+"'\n"), 0o700); err != nil {
+	program, text := filepath.Join(t.TempDir(), "server"), "#!/bin/sh\n"+command+"\nexec '"+testssh.OpenSSH(t)+"'\n"
+	syscall.ForkLock.RLock() // or a program that another test starts now has the file open for a moment, and nobody can start it
+	err := os.WriteFile(program, []byte(text), 0o700)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return program

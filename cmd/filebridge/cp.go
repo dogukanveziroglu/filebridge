@@ -28,7 +28,9 @@ func (a *app) cpCommand() *cobra.Command {
 		Short: "Copy files and folders between connections and this computer",
 		Long: `Copy files and folders into the folder TARGET, which must exist. A place is either
 ID:PATH, with a path relative to the root of the connection, or a path on this computer.
-"filebridge connections" shows the IDs. Write ./ in front of the name of a file on this
+"filebridge connections" shows the IDs. The whole name of the connection does it too, as in
+NAS:PATH, and so does an address such as sftp://nas.example/PATH, if a connection leads there.
+If several could be meant, nothing happens. Write ./ in front of the name of a file on this
 computer that contains a colon.
 
 Without a target, one SOURCE of a connection goes into the folder for downloads of that connection.
@@ -93,11 +95,11 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 				return usageError{errors.New("only one of --skip-existing, --replace and --update is possible")}
 			}
 			for i, arg := range args {
-				parse := parsePlace
+				parse := a.parseSource
 				if i > 0 && i == len(args)-1 {
-					parse = parseTarget
+					parse = a.parseTarget
 				}
-				at, err := parse(arg)
+				at, err := parse(cmd.Context(), arg)
 				if _, ok := errors.AsType[notUTF8](err); ok {
 					err = usageError{fmt.Errorf("%w; copy the folder that it is in", err)}
 				}
@@ -148,40 +150,6 @@ func detachFlag(c *cobra.Command, detach *bool) {
 	c.Flags().BoolVar(detach, "detach", false, "do not wait for the end of the transfer")
 }
 
-// parsePlace reads an argument that is ID:PATH or a path on this computer.
-func parsePlace(arg string) (wire.Location, error) {
-	// An unset variable of a script must not become the current folder.
-	if arg == "" {
-		return wire.Location{}, usageError{errors.New("a path is empty; write . for the current folder")}
-	}
-	if id, path, found := cutConnection(arg); found {
-		if _, err := os.Lstat(arg); err == nil {
-			return wire.Location{}, usageError{fmt.Errorf("%q can mean two things: write ./%s for the file on this computer; for the connection %s, run the command in another folder", arg, arg, id)}
-		}
-		return wire.Location{Connection: id, Path: path}, checkUTF8(arg)
-	}
-	full, err := absolute(arg)
-	if err != nil {
-		return wire.Location{}, err
-	}
-	at := wire.Location{Connection: wire.LocalID, Path: toEngine(strings.TrimPrefix(filepath.ToSlash(full), "/"))}
-	return at, checkUTF8(full) // also the folders above it
-}
-
-// cutConnection takes an argument apart that is ID:PATH.
-func cutConnection(arg string) (id, path string, found bool) {
-	id, path, found = strings.Cut(arg, ":")
-	return id, path, found && id != "" && !strings.ContainsAny(id, `/\`) && filepath.VolumeName(arg) == ""
-}
-
-// parseTarget is parsePlace for the folder into which something goes. People write a slash after it, and a
-// link means what it leads to with and without one.
-func parseTarget(arg string) (wire.Location, error) {
-	at, err := parsePlace(arg)
-	at.Path = strings.TrimRight(at.Path, "/")
-	return at, err
-}
-
 func checkUTF8(path string) error {
 	if utf8.ValidString(path) {
 		return nil
@@ -192,7 +160,7 @@ func checkUTF8(path string) error {
 type notUTF8 struct{ path string }
 
 func (e notUTF8) Error() string {
-	return fmt.Sprintf("%q is not valid UTF-8 and cannot be named here", e.path)
+	return shown(e.path) + " is not valid UTF-8 and cannot be named here"
 }
 
 // absolute makes a path of this computer absolute. As everywhere, a slash at the end of a link

@@ -771,3 +771,50 @@ func eraseWhile(t *testing.T, g *target, f *front, l *tardiness, kind wire.Entry
 		}
 	}
 }
+
+// The answer to an upload into an object store is lost, and the store does it at any moment of the calls that follow, also after a new start of
+// the engine. Whichever of the two is there, it is the copy. If the name counted as taken, a move would leave a second copy beside it.
+func TestUploadThatArrivesLate(t *testing.T) {
+	t.Parallel()
+	source := localDisk(t)
+	source.write("a", theNew)
+	for _, isLoose := range []bool{false, true} {
+		for _, isAgain := range []bool{false, true} {
+			for after := 1; ; after++ {
+				to, server := objectStore(t, nil)
+				server.Set(func(w *s3test.Switches) { w.IgnoresNew = isLoose })
+				files := New(runtime)
+				u := newUpload(t, files, source.at("a"), to.at("a"))
+				sentAt, hasHappened := 0, false
+				server.Fail(func(r s3test.Request) s3test.Fault {
+					switch {
+					case sentAt == 0 && r.Operation == "PutObject":
+						sentAt = r.Number
+						return s3test.Late
+					case sentAt > 0 && !hasHappened && r.Number >= sentAt+after:
+						hasHappened = true
+						server.Deliver()
+					}
+					return s3test.None
+				})
+				r, err := queue.Receipt{}, errors.New("nobody has asked")
+				var said []error
+				for try := 0; err != nil && !errors.Is(err, queue.ErrExists) && try < 5; try++ {
+					u.Item = fmt.Sprintf("i%d", number.Add(1)) // as in the queue, so nobody can know the first copy by its id
+					if r, err = files.Upload(t.Context(), u, ignore); err != nil && !errors.Is(err, queue.ErrExists) {
+						_ = files.Discard(t.Context(), u)
+					}
+					if said = append(said, err); isAgain {
+						files = New(runtime)
+					}
+				}
+				if got := server.Objects()["a"]; err != nil || got != theNew || r.Size != int64(len(theNew)) {
+					t.Errorf("without conditions %t, a new start %t, before request %d after it: %+v, %q, and there is %q", isLoose, isAgain, after, r, said, got)
+				}
+				if !hasHappened {
+					break
+				}
+			}
+		}
+	}
+}

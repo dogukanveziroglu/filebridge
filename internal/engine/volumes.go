@@ -499,8 +499,13 @@ func (c *realCore) Delete(id string, force bool) error {
 		return err
 	}
 	c.uses.forget(id)
+	// Nobody can delete it a second time, so what fails must not keep the rest.
+	var errs []error
 	if err := c.volumes.Forget(context.Background(), id); err != nil {
-		return errors.Join(wire.Errorf(wire.CodeInternal, "the connection is deleted, but its folders on this computer are still in the list"), err)
+		errs = append(errs, wire.Errorf(wire.CodeInternal, "the connection is deleted, but its folders on this computer are still in the list"), err)
 	}
-	return nil
+	if err := c.links.Forget(id); err != nil {
+		errs = append(errs, wire.Errorf(wire.CodeInternal, "the connection is deleted, but its links are still in the list"), err)
+	}
+	return errors.Join(errs...)
 }

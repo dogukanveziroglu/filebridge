@@ -11,7 +11,8 @@
 // replacefaults_test.go and replace_linux_test.go; those about moves to another connection are in
 // between_test.go, betweenfaults_test.go and betweenmounts_linux_test.go; those about servers behind others
 // are in jump_linux_test.go; those about object stores are in objects_test.go, objectfaults_test.go and
-// objects_linux_test.go; those about folders of this computer that show a server are in volumes_test.go. Those in
+// objects_linux_test.go; those about folders of this computer that show a server are in volumes_test.go; those about
+// links are in links_test.go, and those about old versions in versions_test.go. Those in
 // browser_test.go use the web screens in a real browser.
 //
 // Wrappers and the config adapter cannot be reached through the API yet, so a part of the

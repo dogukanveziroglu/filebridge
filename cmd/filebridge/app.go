@@ -45,8 +45,10 @@ type app struct {
 	json   bool   // --json
 	client *client.Client
 
-	settingUp bool   // the command makes a connection or signs in again, so nobody has to be told how to do that
-	about     string // the id of the connection that an error is about, or "" if it can be one of several
+	settingUp bool // the command makes a connection or signs in again, so nobody has to be told how to do that
+	// connections are all of them as they were when a name or an address was looked up, or nil. See saved.
+	connections []wire.Connection
+	about       string // the id of the connection that an error is about, or "" if it can be one of several
 }
 
 // usageError is a mistake on the command line.
@@ -91,7 +93,7 @@ func (a *app) rootCommand() *cobra.Command {
 		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.providersCommand(),
 		a.connectionsCommand(), a.importCommand(), a.lsCommand(), a.findCommand(), a.sizeCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(), a.touchCommand(),
-		a.trashCommand(), a.transfersCommand(),
+		a.trashCommand(), a.transfersCommand(), a.shareCommand(), a.linksCommand(), a.versionsCommand(),
 		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "print the engine's answer as JSON")

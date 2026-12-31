@@ -244,8 +244,8 @@ func (s *Service) baseOf(ctx context.Context, r *run, it *item, u *upload, c cha
 		return nil, goesAway{wire.Errorf(wire.CodeInUse, "the version of %q before this one is still to be sent", shown(c.At))}
 	case !isKnown && base.SHA256 == "": // only its number is known
 		return &changes.Base{Unknown: true}, nil
-	case !isKnown:
-		return base, nil
+	case !isKnown: // people have been there since, so it can be another file that looks the same, see changes.Touched
+		return base.InDoubt(), nil
 	}
 	_, name := split(ours.At.Path)
 	_, wanted := split(u.Target.Path)

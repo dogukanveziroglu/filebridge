@@ -135,6 +135,16 @@ os.rename(p + ".tmp", p); os.fchmod(w, 0o600)
 os.write(w, b"abc"); os.utime(w, (5, 5)); print(end(w)); os.write(w, b"def")
 os.close(w)`,
 			"13\n", "another one", 0},
+		// Somebody else puts the file back that was there before a program has changed it. That is not the one that is open.
+		{"put back", "the old one", hour, `
+at = os.stat(there); w = os.open(p, rw); end(w); os.write(w, b", and more"); os.close(w); sent("the old one, and more")
+f = os.open(p, rw); os.read(f, 100)
+with open(there + ".old", "w") as g: g.write("the old one")
+os.utime(there + ".old", ns=(at.st_mtime_ns,) * 2); os.rename(there + ".old", there)
+until(lambda: os.stat(p).st_size == 11)
+g = os.open(p, rw); time.sleep(1.2)
+print(end(g), os.fstat(f).st_size, os.pread(g, 100, 0), os.pread(f, 100, 0)); os.write(g, b", again")`,
+			"11 21 b'the old one' b'the old one, and more'\n", "the old one, again", 0},
 		{"closed to others", "password=one", hour, `
 os.chmod(p, 0o644); f = os.open(p, r); os.chmod(p, 0o600)
 print(oct(os.stat(p).st_mode), oct(os.fstat(f).st_mode)); subprocess.run(["sed", "-i", "s/one/two/", p])

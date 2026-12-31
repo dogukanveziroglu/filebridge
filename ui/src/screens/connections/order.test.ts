@@ -14,6 +14,7 @@ const made = (id: string, rest: Partial<Connection> & { host?: string } = {}): C
     ...noDetails,
     built_in: false,
     counts: false,
+    can: [],
     created_at: null,
     ...own,
   }

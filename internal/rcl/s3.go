@@ -14,6 +14,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	rclone "github.com/rclone/rclone/backend/s3"
@@ -31,6 +32,8 @@ type S3 struct {
 	Connection string
 	// ID is another one after somebody has changed the connection.
 	ID string
+	// Endpoint is the address of the server, or empty for AWS.
+	Endpoint string
 	// InTheWay is the name of an option of the connection with which nothing there can be moved or deleted, or empty.
 	InTheWay string
 	// PartsFrom is the size from which on the server copies an object only in parts, or 0 if it always does it at once.
@@ -77,7 +80,8 @@ func optionsOfS3(o *opening, of fs.Fs) *S3 {
 	}
 	s := &S3{
 		Connection: o.id, ID: fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%s %#v", f.Root(), *opt))),
-		ACL: types.ObjectCannedACL(opt.ACL), Encryption: types.ServerSideEncryption(opt.ServerSideEncryption), KMSKey: opt.SSEKMSKeyID,
+		Endpoint: aws.ToString(client.Options().BaseEndpoint),
+		ACL:      types.ObjectCannedACL(opt.ACL), Encryption: types.ServerSideEncryption(opt.ServerSideEncryption), KMSKey: opt.SSEKMSKeyID,
 		Class:     types.StorageClass(opt.StorageClass),
 		MostParts: int64(opt.MaxUploadParts), FirstLists: opt.ListVersion == 1, OldSignature: opt.V2Auth,
 		root: f.Root(), names: opt.Enc, canMove: f.Root() != "" && opt.Endpoint == "",

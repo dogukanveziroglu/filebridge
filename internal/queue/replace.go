@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -636,14 +637,21 @@ func (s *Service) askReplace(r *run, t transfer, u upload, old Old) (kept Kept, 
 
 // replaced writes down that a file has the name of an older one, and where that is.
 func (s *Service) replaced(r *run, u upload, kept Kept, settled []statement) {
-	_ = s.write(r, func(tx *sql.Tx) error {
+	var news changes.News
+	err := s.write(r, func(tx *sql.Tx) (err error) {
 		if kept.Warning != "" {
 			if err := warn(tx, u.transfer, mostWarnings, kept.Warning); err != nil {
 				return err
 			}
 		}
+		if news, err = byPeople(tx, false, u.Target); err != nil {
+			return err
+		}
 		return exec(tx, append(settled, named(u, *u.receipt)...)...)
 	})
+	if err == nil {
+		s.report(news)
+	}
 }
 
 // dropReplace ends the upload of a transfer that was cancelled, if nothing has changed at the target. The

@@ -97,6 +97,24 @@ func TestEveryNameLeadsToItsFile(t *testing.T) {
 	}
 }
 
+// Names as other programs show them come back as they were, and lead to the same file as the names in a list.
+func TestNamesOfServers(t *testing.T) {
+	for _, typ := range []string{"sftp", "smb", "webdav", "local"} {
+		if typ == "local" && runtime.GOOS == "windows" {
+			continue
+		}
+		for _, name := range oddNames {
+			path := Names{}.FromServer(typ, "folder/"+name+"/"+name)
+			if back := (Names{}).ToServer(typ, path); back != "folder/"+name+"/"+name {
+				t.Errorf("%s: %q became %q and then %q", typ, name, path, back)
+			}
+			if typ == "sftp" && exactPath(path) != path {
+				t.Errorf("%q is %q, and in a list %q", name, path, exactPath(path))
+			}
+		}
+	}
+}
+
 func TestPathFromDisk(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("other characters are allowed there")

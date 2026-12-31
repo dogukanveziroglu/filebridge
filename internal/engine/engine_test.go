@@ -57,6 +57,8 @@ func (f *fakeCore) Changes() api.Changes {
 	return fakeChanges{}
 }
 
+func (f *fakeCore) Services() api.Services { return nil }
+
 func (f *fakeCore) Walks() api.Walks { return nil }
 
 func (f *fakeCore) Drops() api.Drops { return nil }

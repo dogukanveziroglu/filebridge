@@ -62,13 +62,14 @@ export function ChangeQuestion({
 
 /** What belongs to a connection, and what becomes of it if other files are at the new place. */
 export function usesText({ uses, volumes = [], connections = [] }: Details): { belongs: string; wrong: string } {
-  const { transfers = 0, unfinished = 0, in_trash: inTrash = 0, unsent = 0 } = uses ?? {}
+  const { transfers = 0, unfinished = 0, in_trash: inTrash = 0, unsent = 0, links = 0 } = uses ?? {}
   const all: [n: number, one: string, many: string, wrong: string][] = [
     [transfers, 'transfer', 'transfers', 'these transfers will fail or go on at the wrong place'],
     [unfinished, 'unfinished copy', 'unfinished copies', 'what is left of unfinished copies stays at the old place'],
     [inTrash, 'thing in the trash', 'things in the trash', 'what is in the trash cannot be put back until you change this back'],
     // Also what was deleted before it was sent: that goes nowhere by itself, but people can put it back.
     [unsent, 'file that programs have saved and the server does not have', 'files that programs have saved and the server does not have', 'what the server does not have goes to the new place, also if somebody puts it back later'],
+    [links, 'link to a file', 'links to files', 'the list “Shared” does not fit them'],
     [volumes.length, 'folder of this computer', 'folders of this computer', 'programs find those other files in the folders of this computer'],
     [connections.length, 'connection that leads through it', 'connections that lead through it', 'connections that lead through it may not work any more'],
   ]

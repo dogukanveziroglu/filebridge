@@ -33,13 +33,13 @@ const (
 func (w *erasing) inStore(ctx context.Context, bucketOf func(path string) (versioned, string, error)) (err error) {
 	last := w.files.reserved(w.Folder.Connection, w.folder)
 	s, folder, err := bucketOf(w.folder)
-	if errors.As(err, new(refusal)) { // by an option of the connection
+	if errors.As(err, new(refusal)) { // by an option of the connection, which can change
 		if w.Ask { // nobody has asked the server anything yet, and only its answer begins the time to wait
 			if asked := w.askStore(ctx); asked != nil && (statusOf(asked) == 0 || w.b.CodeOf(asked) == wire.CodeRemoteAuthFailed) {
 				return asked
 			}
 		}
-		err = wire.Errorf(wire.CodeCannotErase, "%s", textOf(err))
+		err = afterAChange(wire.CodeCannotErase, "%s", textOf(err))
 	}
 	if err != nil {
 		return w.orAtWork(last, err)

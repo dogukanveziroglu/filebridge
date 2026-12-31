@@ -10,7 +10,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// routes is the API without the volumes, see volumeRoutes. Every other path outside of /v1 is one of the web screens.
+// routes is the API without the volumes and the services, see volumeRoutes and serviceRoutes. Every other path outside of /v1 is one of the web screens.
 func (s *server) routes() []route {
 	const ok = http.StatusOK
 	return []route{
@@ -24,6 +24,7 @@ func (s *server) routes() []route {
 		{pattern: "GET /v1/connections/{id}", status: ok, handle: s.connection},
 		{pattern: "PATCH /v1/connections/{id}", status: ok, handle: s.update, body: true},
 		{pattern: "POST /v1/connections/{id}/copies", status: http.StatusCreated, handle: s.copyConnection, body: true},
+		{pattern: "POST /v1/addresses", status: ok, handle: s.address, body: true},
 		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete, query: []string{"force"}},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
@@ -142,6 +143,14 @@ func (s *server) copyConnection(r *http.Request) (any, error) {
 	return s.Backend.Copy(r.Context(), r.PathValue("id"), n)
 }
 
+func (s *server) address(r *http.Request) (any, error) {
+	var typed wire.TypedAddress
+	if err := decodeWithoutNull(r, &typed); err != nil {
+		return nil, err
+	}
+	return s.Backend.Address(typed)
+}
+
 func (s *server) delete(r *http.Request) (any, error) {
 	force := r.URL.Query().Get("force")
 	if force != "" && force != "true" {
@@ -171,8 +180,8 @@ func (s *server) files(r *http.Request) (any, error) {
 func (s *server) size(r *http.Request) (any, error) {
 	q := r.URL.Query()
 	kind, operation := wire.EntryKind(q.Get("kind")), wire.Operation(q.Get("for"))
-	if kind != "" && kind != wire.File && kind != wire.Folder {
-		return nil, wire.Errorf(wire.CodeBadRequest, "kind must be file or folder; leave it out if nobody knows").WithField("kind")
+	if err := checkKind(kind); err != nil {
+		return nil, err
 	}
 	if operation != wire.OperationDelete && operation != wire.OperationMove {
 		return nil, wire.Errorf(wire.CodeBadRequest, "for must be delete or move").WithField("for")

@@ -162,7 +162,7 @@ func TestWriteOpenWhenMemoryHasForgotten(t *testing.T) {
 		forgets := func() {
 			w.mu.Lock()
 			defer w.mu.Unlock()
-			w.forgetsBelow(wire.Location{Connection: "c_1", Path: "docs"}, true)
+			w.forgetsBelow(wire.Location{Connection: "c_1", Path: "docs"}, true, time.Now())
 		}
 		opens := func(by Program) File {
 			t.Helper()
@@ -228,7 +228,7 @@ func TestWriteOpenWhileHalfAFileGoesAside(t *testing.T) {
 					if isFirst {
 						opens()
 					}
-					all.Go(killed.Abandon)
+					all.Go(func() { killed.Abandon(nil) })
 					standStill()
 					if !isFirst {
 						opens()
@@ -256,12 +256,12 @@ func TestWriteOpenWhileAProgramDies(t *testing.T) {
 					synctest.Wait() // whoever still tidies up could look for the function just now, and also after the open
 					b.common.writes.moment = func() {
 						if count.Add(1) == int64(n) {
-							killed.Abandon()
+							killed.Abandon(nil)
 						}
 					}
 					f, err := b.opens(program(2), "a.txt", how)
 					if hasCome = count.Swap(int64(n)) >= int64(n); !hasCome {
-						killed.Abandon()
+						killed.Abandon(nil)
 						f.Close()
 						return
 					}
@@ -294,7 +294,7 @@ func TestWriteOpenAfterAProgramHasDied(t *testing.T) {
 				if err := other.Flush(); err != nil {
 					t.Fatal(err)
 				}
-				killed.Abandon()
+				killed.Abandon(nil)
 				f, err := b.opens(program(3), "log", how)
 				if err != nil {
 					t.Fatal(err)
@@ -321,7 +321,7 @@ func TestWriteOpenOfAHalfThatIsJustGone(t *testing.T) {
 		if err := other.Flush(); err != nil {
 			t.Fatal(err)
 		}
-		killed.Abandon()
+		killed.Abandon(nil)
 		done := make(chan bool)
 		b.writeSteps.set(func() {
 			told := b.writeSteps.told
@@ -379,8 +379,8 @@ func TestWriteRenameOverWhatIsFetched(t *testing.T) {
 }
 
 // A shell opens a file for a program that needs long until it says something. Meanwhile another one adds lines, and they get to the server. What the
-// first one writes then goes to the same file: nobody else has changed it, so there is no conflict. It is the same if it has read one of the lines, but
-// not if it empties the file: then nothing of what the other one has saved is in it, and that may not go without a word.
+// first one writes then goes to the same file: nobody else has changed it, so there is no conflict. It is the same if it has read one of the lines, or if
+// it empties the file: then what the other one has saved is in the trash.
 func TestWriteAfterALineOfAnother(t *testing.T) {
 	const others = "second\nthird\n"
 	for name, does := range map[string]func(b *writeBench, f File){
@@ -413,15 +413,107 @@ func TestWriteAfterALineOfAnother(t *testing.T) {
 				}
 				b.closes(f)
 				time.Sleep(changes.Settle)
-				sent := b.send()
+				b.is("sent", b.send(), []string{"log"})
 				if does != nil {
-					b.is("sent", sent, []string{"log"})
 					b.is("the server", b.at("log"), others+"first\n")
 					return
 				}
-				if b.is("the server", b.at("log"), others); len(sent) != 1 || !strings.HasPrefix(sent[0], "log (conflict ") || b.at(sent[0]) != "first\n" {
-					t.Errorf("sent %q", sent)
+				b.is("the server", b.at("log"), "first\n")
+				b.is("the trash", b.trash["log"], others)
+			})
+		})
+	}
+}
+
+// Programs of this computer save, delete and rename at one place, one after the other. The last one wins, as on a disk, whatever the others have seen
+// there before, and nobody has a conflict with nobody. But what somebody else has saved last at the server stays: none of them has seen that.
+func TestWriteOneAfterTheOther(t *testing.T) {
+	for script, want := range map[string]string{
+		"1 saves b 01, 2 saves b 02, 1 saves b 03":                                                           "b=03",
+		"1 saves b 01, 2 removes b, 3 renames c b, 1 saves b 09, 4 renames b free":                           "free=09",
+		"1 saves b 01, 2 saves b 02, 1 removes b":                                                            "",
+		"1 saves b 01, 2 saves b 02, 1 renames b free":                                                       "free=02",
+		"1 reads a, 2 saves a 02, 1 saves a 03":                                                              "a=03",
+		"1 reads a, 2 removes a, 2 saves a 02, 1 saves a 03":                                                 "a=03",
+		"1 reads a, 2 removes a, 2 renames c a, 1 removes a":                                                 "",
+		"1 reads a, 2 renames a a~, 2 saves a 02, 2 removes a~, 1 saves a 03":                                "a=03",
+		"1 opens a, 2 saves a 02, 1 changes a 3":                                                             "a=32",
+		"1 opens a, 2 saves a 02, 1 empties a, 1 changes a 03":                                               "a=03",
+		"1 opens new, at once 2 saves b 02, at once 1 changes new 01, at once 3 renames new b, 2 saves b 03": "b=03", // it is older than what it replaces
+		"1 saves b 01, 2 saves b 02, else saves b X, 1 saves b 03":                                           "b=X conflict=03",
+		"1 saves b 01, 2 removes b, else saves b X, 1 saves b 03":                                            "b=X conflict=03",
+		"1 saves b 01, 2 removes b, 3 renames c b, else saves b X, 1 saves b 03":                             "b=X conflict=03",
+		"1 reads a, else saves a X, 2 reads a, 1 saves a 03":                                                 "a=X conflict=03",
+		"1 reads a, 2 reads a, else saves a X, 2 saves a 02, 1 saves a 03":                                   "a=X conflict=02 conflict=03",
+		"1 reads a, 2 saves a 02, else saves a X, 1 removes a":                                               "a=X busy",
+		"1 opens a, 2 saves a 02, else saves a X, 1 empties a, 1 changes a 03":                               "a=X conflict=03",
+		"1 opens a, 2 saves a 02, else saves a X, 1 reads a, 1 changes a 3":                                  "a=X conflict=32",
+		// What somebody else has saved was only away for a moment, and program 1 still has not seen it.
+		"1 reads a, else saves a X, 2 renames a a~, 2 renames a~ a, 1 saves a 03":                             "a=X conflict=03",
+		"1 reads a, else saves a X, 2 renames a a~, 2 renames a~ a, 1 removes a":                              "a=X busy",
+		"1 reads a, else saves a X, 2 renames a t, 2 renames c a, 2 renames a c, 2 renames t a, 1 saves a 03": "a=X conflict=03",
+		"1 reads a, else saves a X, 2 renames a a~, 2 renames a~ a, 2 saves a 02, 1 saves a 03":               "a=03",
+		// Here it has seen what it replaces.
+		"1 opens a, 2 saves a 02, else saves a X, 1 reads a, 1 empties a, 1 changes a 03": "a=03",
+	} {
+		t.Run(script, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				b.put("a", "of the server")
+				b.put("c", "of the server, too")
+				var open File
+				started, all := b.started, []string{}
+				for step := range strings.SplitSeq(script, ", ") {
+					step, isAtOnce := strings.CutPrefix(step, "at once ")
+					if !isAtOnce {
+						time.Sleep(changes.Longest)
+						b.send()
+					}
+					var who, does, path, more string
+					fmt.Sscan(step, &who, &does, &path, &more)
+					number, _ := strconv.Atoi(who)
+					by, err := Program{PID: number, Start: started}, error(nil)
+					switch does {
+					case "saves":
+						if who == "else" {
+							b.put(path, more)
+						} else {
+							b.saves(by, path, more)
+						}
+					case "reads":
+						b.readsAs(by, path)
+					case "removes":
+						err = b.Remove(t.Context(), b.folder(""), path, by)
+					case "renames":
+						err = b.Writable.Rename(t.Context(), b.folder(""), path, b.folder(""), more, false, by)
+					case "opens":
+						open = b.mustOpen(by, path, toChange)
+						_, err = b.all(open)
+					case "empties":
+						err = open.Truncate(t.Context(), 0)
+					case "changes":
+						b.writes(open, more, 0)
+						b.closes(open)
+					}
+					if isCode(err, wire.CodeChanged) {
+						all = append(all, "busy")
+					} else if err != nil {
+						t.Errorf("%s: %v", step, err)
+					}
 				}
+				time.Sleep(changes.Longest)
+				b.send()
+				b.set(func() {
+					for path, f := range b.coreServer.files {
+						if strings.Contains(path, " (conflict ") {
+							path = "conflict"
+						}
+						if f.kind == wire.File && !strings.HasPrefix(string(f.data), "of the server") {
+							all = append(all, path+"="+string(f.data))
+						}
+					}
+				})
+				slices.Sort(all)
+				b.is("the server", strings.Join(all, " "), want)
 			})
 		})
 	}

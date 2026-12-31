@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -250,11 +251,20 @@ func (s *Service) needFolder(ctx context.Context, r *run, t transfer, it item) e
 	})
 }
 
-// done writes down that a file has arrived.
+// done writes down that a file has arrived. Nothing was at its place, but programs can still have seen or have open what was there before, and that can look
+// the same.
 func (s *Service) done(r *run, u upload, receipt Receipt) {
-	_ = s.write(r, func(tx *sql.Tx) error {
+	var news changes.News
+	err := s.write(r, func(tx *sql.Tx) (err error) {
+		if news, err = byPeople(tx, false, u.Target); err != nil {
+			return err
+		}
+		news.IsNew = true
 		return exec(tx, named(u, receipt)...)
 	})
+	if err == nil {
+		s.report(news)
+	}
 }
 
 // named returns the changes for a file that has its final name.

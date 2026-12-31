@@ -14,9 +14,11 @@ interface Server {
   logins: number
   /** An empty folder on this computer. */
   target: string
+  /** The home folder there, from the top of the server. */
+  files: string
 }
 
-test('sign in, add a server, approve its key, copy its files, and give it a note and a second one', async ({ page }) => {
+test('sign in, add a server, approve its key, copy its files, give it a note and a second one, and enter its address', async ({ page }) => {
   const problems = watch(page)
   await open(page)
   await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/files\?/)
@@ -124,14 +126,14 @@ test('sign in, add a server, approve its key, copy its files, and give it a note
   await page.getByRole('dialog').getByRole('button', { name: 'Duplicate' }).click()
   const second = page.getByRole('listitem', { name: 'NAS 2' })
   await expect(second.getByText('Works', { exact: true })).toBeVisible()
-  await page.getByRole('searchbox', { name: 'Search the connections' }).fill('ışık')
+  await page.getByRole('searchbox', { name: 'Search, or enter an address' }).fill('ışık')
   await expect(page.getByRole('listitem', { name: 'This computer' })).toHaveCount(0)
   await second.getByRole('button', { name: 'Open NAS 2 in Files' }).click()
   await expect(right(page).getByRole('row', { name: /^data\.csv/ })).toBeVisible()
   await expect(left(page).getByRole('row', { name: /^Çalışma notları/ })).toBeVisible()
 
   await page.getByRole('link', { name: 'Connections' }).click()
-  await page.getByRole('searchbox', { name: 'Search the connections' }).fill('')
+  await page.getByRole('searchbox', { name: 'Search, or enter an address' }).fill('')
   await page.getByRole('combobox', { name: 'Sort by' }).selectOption('Last used')
   await expect(page.getByRole('listitem', { name: /^NAS/ }).first()).toHaveAccessibleName('NAS 2')
   for (const name of ['NAS 2', 'NAS']) {
@@ -163,6 +165,30 @@ test('sign in, add a server, approve its key, copy its files, and give it a note
   await expect(attic).toHaveCount(1)
   await expect(attic).toContainText('Up the ladder')
   await expect(attic).toContainText('Işık')
+
+  // An address opens the place in the connection that has it. Its password goes nowhere.
+  const enter = async (host: string, folder: string) => {
+    await page.getByRole('link', { name: 'Connections' }).click()
+    const field = page.getByRole('searchbox', { name: 'Search, or enter an address' })
+    await field.fill(`sftp://${server.user}:other@${host}:${server.port}${folder}`)
+    await field.press('Enter')
+  }
+  await enter(server.host, '/~/Çalışma%20notları')
+  await expect(right(page).getByRole('row', { name: /^ığdır gezisi\.txt/ })).toBeVisible()
+  // The top of the server needs a second connection, which has the password of the first one.
+  await enter(server.host, `${server.files}/links`)
+  await page.getByRole('button', { name: 'Add another one like Attic' }).click()
+  await page.getByRole('button', { name: 'Duplicate', exact: true }).click()
+  await expect(right(page).getByRole('row', { name: /^data\.csv/ })).toBeVisible()
+  // Under another name it is another server, so the form asks for the password.
+  await enter('localhost', `${server.files}/links`)
+  await expect(page.getByText('The password in the address was not taken over. Enter it below.')).toBeVisible()
+  await page.getByLabel('Password', { exact: true }).fill(server.password)
+  await page.getByRole('button', { name: 'Save and check' }).click()
+  await page.getByRole('button', { name: 'Trust this key' }).press('Enter')
+  await expect(page.getByRole('listitem', { name: 'localhost' }).getByText('Works', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Open localhost in Files' }).click()
+  await expect(right(page).getByRole('row', { name: /^data\.csv/ })).toBeVisible()
 
   expect(problems).toEqual([])
 })

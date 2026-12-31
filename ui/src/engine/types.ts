@@ -64,6 +64,8 @@ export interface NewConnection {
   label: string
   type: string
   root: string
+  /** The folder that is shown first, see Connection. */
+  start?: string
   options: Record<string, string>
   /** Everybody may read what is uploaded, if the options say so. */
   make_public?: boolean
@@ -117,11 +119,47 @@ export interface Connection {
   built_in: boolean
   /** For an object store: before something there is moved or deleted, ask for its Size. */
   counts: boolean
+  /** What else is possible there: `links`. What is not in it has no place in a menu. */
+  can: string[]
+  /** That of the folder in `start`, without a password. It is empty if no address can say where the connection leads. */
+  address: string
   /** The folder to show first. Only this computer has one. */
   home?: string
   created_at: string | null
   /** When somebody has used it for the last time. It can be a minute old. */
   used_at: string | null
+}
+
+/** What somebody has typed, pasted or dropped. A password can be in it. */
+export interface TypedAddress {
+  address: string
+  /** Asks for the connection that begins highest on the server, and not for the one that begins closest to the place. */
+  highest?: boolean
+}
+
+/** What somebody means with an address. No server was asked, and nothing in it is secret. */
+export interface Address {
+  /** The saved connections that have the place. If there are several, ask which one is meant. */
+  matches: Match[]
+  /** The ids of connections to the same server with the same user, if the place is in the root of none of them. */
+  other_root: string[]
+  /**
+   * The providers that a new connection could have, the most likely first. The rest is for that connection too. Without a type, the
+   * address is only the name of a saved connection, or a place on this computer.
+   */
+  types: string[]
+  label: string
+  root: string
+  start: string
+  options: Record<string, string>
+  /** Secrets that the address has: `password` or `access_key_id`. The form asks for them. */
+  left_out: string[]
+  notes: ImportNote[]
+}
+
+export interface Match {
+  connection: string
+  path: string
 }
 
 /** A stored option. A secret has only `set`; an address without its password has both. */
@@ -570,6 +608,7 @@ export type Code =
   | 'file_invalid'
   | 'cannot_write'
   | 'mount_unavailable'
+  | 'not_supported'
   | 'no_room'
 
 export interface ErrorBody {
@@ -626,6 +665,8 @@ export interface Uses {
   in_trash: number
   /** Files that programs have saved in volumes, and that the server does not have yet. */
   unsent: number
+  /** Those that still work. */
+  links: number
 }
 
 /** Whether this computer can show volumes. */
@@ -754,6 +795,96 @@ export interface Program {
   name: string
 }
 
+/** The answer to the question what a link to something can be. */
+export interface LinksAt {
+  offer: LinkOffer
+  /** Those to exactly this that still work. Without `known`, the service has no list, and these are only those of filebridge. */
+  links: SharedLink[]
+  known: boolean
+}
+
+export interface LinkOffer {
+  /** Why there can be none. Then nothing else here means anything. */
+  refused: ErrorPayload | null
+  /** For whom a link can be: `anyone`. */
+  opens: string[]
+  /** How long it can work, in seconds; 0 for no limit. */
+  longest: number
+  must_end: boolean
+  /** The key of the connection is a temporary one. A link ends with it, and nobody knows when. */
+  key_ends: boolean
+  /** It can be taken back before its end. */
+  removable: boolean
+  /** Each download can cost the owner money. */
+  pays: boolean
+}
+
+/** `ends` is null for a link without an end. */
+export interface NewLink {
+  path: string
+  kind: EntryKind
+  opens: string
+  ends: string | null
+}
+
+/** Who has the address has the file. It is only in the answer to a new link, and empty in every list. */
+export interface SharedLink {
+  id: string
+  address: string
+  path: string
+  opens: string
+  ends: string | null
+  warnings: string[]
+}
+
+/** A link that filebridge has made and that still works. */
+export interface MadeLink {
+  id: string
+  connection: string
+  path: string
+  kind: EntryKind
+  ends: string | null
+  removable: boolean
+  created_at: string
+}
+
+/** What the service has kept of a file, and what filebridge itself has replaced. The version of now is the first one. */
+export interface FileVersions {
+  versions: FileVersion[]
+  /** False if there are older ones. */
+  complete: boolean
+  /** Whether the service keeps the old versions of this file, or empty if nobody knows. */
+  kept: 'yes' | 'no' | ''
+  /** After how many days the service deletes one. 0 is never, and null means that nobody knows. */
+  days: number | null
+  /** Why the list has only what filebridge itself has replaced. */
+  refused: ErrorPayload | null
+}
+
+export interface FileVersion {
+  id: string
+  /** The id in the trash of what filebridge has replaced, and empty for what the service has. */
+  trash: string
+  size: number | null
+  time: string | null
+  current: boolean
+  /** The file was deleted then, so there is no content. */
+  deleted: boolean
+}
+
+/** Without a folder, a version goes into the one for downloads, and without a name it gets that of the file with its time. */
+export interface SaveVersion {
+  path: string
+  version: string
+  folder?: string
+  name?: string
+}
+
+/** Where a version is on this computer. */
+export interface SavedVersion {
+  file: string
+}
+
 /** The answer to GET /v1/hello. `proof` shows who has answered; see proof.ts. */
 export interface Hello {
   product: string
@@ -783,6 +914,7 @@ export interface NewDraft {
   label?: string
   type?: string
   root?: string
+  start?: string
   /** Of a connection that signs in again, only those that are new. They are saved together with the sign-in. */
   options?: Record<string, string>
   connection?: string

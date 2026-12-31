@@ -52,7 +52,7 @@ const rows = () => screen.queryAllByRole('listitem').filter((each) => each.tabIn
 const button = (name: string | RegExp, inside: HTMLElement = document.body) => within(inside).getByRole<HTMLButtonElement>('button', { name })
 const field = (name: string) => screen.getByRole<HTMLInputElement>('textbox', { name })
 const box = (name: string) => screen.getByRole<HTMLInputElement>('checkbox', { name })
-const searchField = () => screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search the connections' })
+const searchField = () => screen.getByRole<HTMLInputElement>('searchbox', { name: 'Search, or enter an address' })
 const chooser = (name: string) => screen.getByRole<HTMLSelectElement>('combobox', { name })
 
 async function choose(item: string, name: string) {

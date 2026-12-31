@@ -155,7 +155,7 @@ func writeCrowd(t *testing.T, b *writeBench, seed uint64, opened, wrote, moved *
 						disk = time.Minute
 						open = append(open[:k], open[k+1:]...)
 					case 6:
-						f.Abandon()
+						f.Abandon(nil)
 						disk = time.Minute
 						open = append(open[:k], open[k+1:]...)
 					default:

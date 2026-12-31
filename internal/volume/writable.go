@@ -9,7 +9,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"maps"
 	"strings"
 	"time"
 
@@ -59,8 +58,7 @@ type handle struct {
 	by     Program
 	began  time.Time // when the program has asked for it
 
-	failed     error // of its writes; the turn of its edit guards it, and the next one
-	hasWritten bool
+	failed error // of its writes; the turn of its edit guards it, and the next one
 	// isOpening says that the program does not have it yet. If the file has gone by the time in which it is emptied or cut for the program, that
 	// returns errFaster, and nothing has happened.
 	isOpening bool
@@ -70,6 +68,8 @@ type handle struct {
 	at       wire.Location // where its program knows it; a conflict gives the edit another place without a word to the program
 	reader   Reader
 	from     wire.Location // where the reader looks
+	hasMoved bool          // a program has given its file another name since, and that is still there
+	isGone   bool          // a program has deleted its file, or has put another one in its place
 	node     Node
 	read     *changes.Base // what this one has read last, if it has not written since: the version of the server, or of a program here
 	isClosed bool
@@ -133,7 +133,7 @@ func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error)
 	w := h.volume
 	c := w.writes
 	c.mu.Lock()
-	at, node, hasMoved := h.at, h.node, h.at != h.from
+	at, node, hasMoved := h.at, h.node, h.hasMoved
 	c.mu.Unlock()
 	path, isInside := w.inside(at)
 	if !hasMoved || !isInside {
@@ -153,7 +153,7 @@ func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error)
 	if err != nil {
 		return nil, err
 	}
-	r, err := w.view.Open(ctx, plain) // which looks whether it is the same one
+	r, err := w.view.open(ctx, plain, false) // which looks whether it is the same one
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +163,7 @@ func (h *handle) looksElsewhere(ctx context.Context, was Reader) (Reader, error)
 		go r.Close()
 		return nil, nil
 	}
-	h.reader, h.from = r, at
+	h.reader, h.from, h.hasMoved = r, at, h.at != at
 	go was.Close()
 	return r, nil
 }
@@ -271,17 +271,22 @@ func (h *handle) closes(isClose bool) error {
 
 // Close implements Reader.
 func (h *handle) Close() error {
-	h.ends(false)
+	h.ends(nil)
 	return nil
 }
 
 // Abandon implements File.
-func (h *handle) Abandon() { h.ends(true) }
+func (h *handle) Abandon(isLeft func() bool) {
+	if isLeft == nil {
+		isLeft = func() bool { return true }
+	}
+	h.ends(isLeft)
+}
 
 // fails is for an open file that no program gets. Another one can be busy with it for a while, and nobody waits for that.
-func (h *handle) fails() { go h.ends(false) }
+func (h *handle) fails() { go h.ends(nil) }
 
-func (h *handle) ends(isAbandoned bool) {
+func (h *handle) ends(isLeft func() bool) {
 	c := h.volume.writes
 	c.mu.Lock()
 	if h.isClosed {
@@ -304,7 +309,7 @@ func (h *handle) ends(isAbandoned bool) {
 	}
 	e.takeSynced(h, true)
 	defer e.free()
-	e.leaves(h, isAbandoned)
+	e.leaves(h, isLeft != nil && isLeft())
 }
 
 // joins gives a program the content of an edit. false: it is not there any more.
@@ -380,7 +385,7 @@ func (h *handle) isTooLate(err error) bool {
 		return false
 	}
 	delete(e.handles, h)
-	h.edit, h.hasWritten = nil, false
+	h.edit = nil
 	go c.whenFree(e, e.ends)
 	return true
 }
@@ -445,7 +450,10 @@ func (w *writable) opensToRead(ctx context.Context, h *handle, file Node) error 
 		if err != nil {
 			return err
 		}
-		r, err := w.view.Open(ctx, plain)
+		if w.isStale(ctx, at, file) {
+			return errOtherFile
+		}
+		r, err := w.view.open(ctx, plain, false)
 		if err != nil {
 			return err
 		}
@@ -464,6 +472,17 @@ func (w *writable) opensToRead(ctx context.Context, h *handle, file Node) error 
 		return nil
 	}
 	return errTooBusy
+}
+
+// isStale reports whether a program has named a file that is not at its place any more, and what is there has the same size and the same time. For a moment, the
+// system can still believe in the name, and it would keep what is there now as the content of the other one.
+func (w *writable) isStale(ctx context.Context, at wire.Location, file Node) bool {
+	c := w.writes
+	_ = c.lockWith(ctx, folderOf(at))
+	defer c.mu.Unlock()
+	is, isThere := w.listedAt(at)
+	now := w.nodeAt(folderOf(at), "", is)
+	return isThere && now.Version == file.Version && now.File != file.File
 }
 
 // hasOpened notes which version of a file at the server a program has opened. The caller holds the lock.
@@ -892,7 +911,9 @@ func (w *writable) opensPlace(ctx context.Context, e *edit, n Node) (Reader, wir
 	if err != nil {
 		return nil, at, err
 	}
-	r, err := w.view.Open(ctx, plain)
+	// What a program changes goes to the server. So it is what the server has now, and never what a stream from before has in store: somebody else can
+	// have put another file there since, with the same size and time.
+	r, err := w.view.open(ctx, plain, true)
 	if err != nil {
 		return nil, at, err
 	}
@@ -1099,7 +1120,7 @@ func (w *writable) MakeFolder(ctx context.Context, folder Node, name string, mod
 	var refused error
 	if made := changes.NewMode(mode, changes.ModeMade); made.Shuts() {
 		var now fs.FileMode
-		if now, refused = w.with.Steps.SetMode(ctx, at, *made); errors.Is(refused, errors.ErrUnsupported) {
+		if now, refused = w.with.Steps.SetMode(ctx, at, wire.Folder, *made); errors.Is(refused, errors.ErrUnsupported) {
 			refused = nil
 		}
 		is.Mode = uint32(now)
@@ -1108,7 +1129,7 @@ func (w *writable) MakeFolder(ctx context.Context, folder Node, name string, mod
 	is.said = time.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.forgetsBelow(at, true)
+	c.forgetsBelow(at, true, time.Now())
 	c.notes(at, own{entry: is.Entry, at: is.said})
 	c.hasMade(by, at, wire.Folder)
 	return w.nodeAt(folderOf(at), folder.Path, is), refused
@@ -1295,12 +1316,12 @@ func (w *writable) Remove(ctx context.Context, folder Node, name string, by Prog
 	if err != nil {
 		return err
 	}
-	c.isDeleted(is)
+	c.isDeleted(is, step)
 	return nil
 }
 
 // isDeleted puts a deletion into memory. Whoever has the file open goes on without a name.
-func (w *writes) isDeleted(is thing) {
+func (w *writes) isDeleted(is thing, step *leaving) {
 	w.hasGone(is, nil)
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1308,8 +1329,11 @@ func (w *writes) isDeleted(is thing) {
 		e.isNameless = e.isNameless || !e.isPlaced
 		e.going--
 	}
+	w.goesAway(is.At)
 	if is.node.Kind == wire.Folder {
-		w.removesFolder(is.At)
+		w.removes(is.At, step.id)
+	} else {
+		w.vacates(is.At, time.Now())
 	}
 }
 
@@ -1339,7 +1363,7 @@ func (w *writes) hasGone(is thing, came map[wire.Location]wire.Entry) {
 	w.mu.Unlock()
 	if is.node.Kind == wire.Folder {
 		w.mu.Lock()
-		w.forgetsBelow(is.At, true)
+		w.forgetsBelow(is.At, true, time.Now())
 		w.mu.Unlock()
 	}
 	_ = w.follows(&news) // for the program it has happened all the same
@@ -1392,7 +1416,7 @@ func (w *writable) RemoveFolder(ctx context.Context, folder Node, name string, b
 	c.mu.Lock()
 	c.unmakes(at)
 	c.mu.Unlock()
-	c.isDeleted(is)
+	c.isDeleted(is, step)
 	return nil
 }
 
@@ -1641,7 +1665,9 @@ func (w *writable) renames(ctx context.Context, e *edit, at, to wire.Location, i
 		return false, err
 	}
 	c.mu.Lock()
+	c.goesAway(to)
 	c.goAlong(at, to)
+	c.carries(at, to, "", "") // it is a change, which has its number
 	c.hasMade(by, to, wire.File)
 	delete(c.made, c.madeBy(by, at))
 	c.pairs.forgets(by, at)
@@ -1669,24 +1695,46 @@ func hasOtherPlace(tx *sql.Tx, change int64, at, to wire.Location, replaced, idl
 
 // goAlong gives open files another place because a program has renamed them, or a folder above them. The caller holds the lock.
 func (w *writes) goAlong(from, to wire.Location) {
-	all := map[*handle]bool{}
-	for _, handles := range w.readers {
-		maps.Copy(all, handles)
-	}
-	for _, e := range w.edits {
-		maps.Copy(all, e.handles)
-	}
 	for _, e := range w.contents { // also those that have lost their place, but not their folder
-		maps.Copy(all, e.handles)
 		if at := &e.row.At; !e.isPlaced && at.Connection == from.Connection && at.Path != from.Path && isIn(at.Path, from.Path) {
 			at.Path = to.Path + at.Path[len(from.Path):]
 		}
 	}
-	for h := range all {
-		if h.at.Connection == from.Connection && isIn(h.at.Path, from.Path) {
-			h.at = wire.Location{Connection: to.Connection, Path: to.Path + h.at.Path[len(from.Path):]}
+	for h := range w.openAt(from) {
+		h.at = wire.Location{Connection: to.Connection, Path: to.Path + h.at.Path[len(from.Path):]}
+		h.hasMoved = !h.isGone
+	}
+}
+
+// goesAway says that whoever has something at a place open, or something in it, does not find it there any more, whatever comes there next. The caller
+// holds the lock.
+func (w *writes) goesAway(at wire.Location) {
+	for h := range w.openAt(at) {
+		h.isGone, h.hasMoved = true, false
+		w.takes(h.node.File, false)
+	}
+}
+
+// openAt returns the open files of a place, or below it. The caller holds the lock.
+func (w *writes) openAt(at wire.Location) map[*handle]bool {
+	all := map[*handle]bool{}
+	adds := func(handles map[*handle]bool) {
+		for h := range handles {
+			if h.at.Connection == at.Connection && isIn(h.at.Path, at.Path) {
+				all[h] = true
+			}
 		}
 	}
+	for _, handles := range w.readers {
+		adds(handles)
+	}
+	for _, e := range w.edits {
+		adds(e.handles)
+	}
+	for _, e := range w.contents {
+		adds(e.handles)
+	}
+	return all
 }
 
 // moves gives something at the server another name.
@@ -1748,10 +1796,11 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 	}
 	c.goAlong(is.At, to)
 	if is.node.Kind == wire.Folder {
-		c.movesFolder(is.At, to)
+		c.carries(is.At, to, step.id, "")
 		c.pairs.follows(is.At, to)
 		c.unmakes(is.At)
 	} else {
+		c.carries(is.At, to, is.node.File, is.node.Version)
 		// Some programs keep the old file under another name while they save, and delete it afterwards. If nobody knows whether this one has
 		// seen what is in it, the deletion must say so.
 		isOwn := is.Seen == nil || isOurs && f.isIt(*is.Seen)
@@ -1760,6 +1809,14 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 		}
 		c.hasMade(by, to, wire.File)
 		delete(c.made, c.madeBy(by, is.At))
+		if is.Seen != nil { // or it is a change, and the queue tells when that is at the server
+			now := pair{base: c.baseOf(folderOf(is.At), known{Entry: *is.Seen, said: began}), seen: *is.Seen}
+			if now.base.IsWeak = now.base.IsWeak || is.node.IsWeak; isOwn {
+				now.base = f.Base
+			}
+			c.pairs.takes(is.At, now)
+			c.pairs.brings(to, now)
+		}
 		c.pairs.goes(by, is.At, to)
 	}
 	c.mu.Unlock()
@@ -1983,7 +2040,7 @@ func (w *writable) setModeThere(ctx context.Context, at wire.Location, what Node
 	if err := w.mayChange(ctx, what.Path, by); err != nil {
 		return err
 	}
-	now, err := w.with.Steps.SetMode(ctx, at, mode)
+	now, err := w.with.Steps.SetMode(ctx, at, what.Kind, mode)
 	if errors.Is(err, errors.ErrUnsupported) {
 		return nil
 	} else if err != nil {

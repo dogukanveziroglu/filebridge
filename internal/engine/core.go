@@ -14,9 +14,11 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/drops"
 	imported "github.com/dogukanveziroglu/filebridge/internal/imports"
+	"github.com/dogukanveziroglu/filebridge/internal/links"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/catalog"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/share"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -37,12 +39,15 @@ type realCore struct {
 	files   *ownFiles
 	// objects is what files is made of, for what only an object store has. The engine has no place there.
 	objects objects
-	volumes *volume.Service
-	front   volume.Front
-	walks   *walk.Service
-	drops   *drops.Service
-	sleeper *sleeper
-	uses    *uses
+	// versions is the same again, for what services have kept of a file.
+	versions *transfer.Files
+	volumes  *volume.Service
+	links    *links.Service
+	front    volume.Front
+	walks    *walk.Service
+	drops    *drops.Service
+	sleeper  *sleeper
+	uses     *uses
 	// using makes sure that no connection is deleted or led somewhere else while a new transfer or a volume begins to use it.
 	using sync.RWMutex
 	// left is what the last engine has left behind, see volume.CleanUp.
@@ -83,7 +88,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	files := transfer.New(c.runtime)
-	c.objects = files
+	c.objects, c.versions = files, files
 	c.files = newOwnFiles(files, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
 	c.files.shown, c.files.incoming = shown, incomingFolder(home)
 	// Before the first step of the queue: whoever looks at the folder of a dead mount gets an error, or waits for another engine.
@@ -95,11 +100,14 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	c.warnings = warnings
+	if c.links, err = links.Open(c.db, share.New(c.runtime), c.using.RLocker()); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
 	if c.queue, err = queue.Open(c.db, c.files, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
-	c.Service.MayOpen, c.Service.LastUsed, c.Service.Alone = shown.mayOpen, c.uses.at, c.alone
+	c.Service.MayOpen, c.Service.LastUsed, c.Service.Alone, c.Service.Names = shown.mayOpen, c.uses.at, c.alone, rcl.Names{}
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -128,13 +136,16 @@ func (n news) Changed(connection string) {
 	n.core.volumes.Changed(connection)
 }
 
-// Uses implements connection.Queue. What programs have saved and the files that a page is still handing over are not in the queue.
+// Uses implements connection.Queue. What programs have saved, the links and the files that a page is still handing over are not in the queue.
 func (n news) Uses(ctx context.Context, connection string) (wire.Uses, error) {
 	uses, err := n.Service.Uses(ctx, connection)
 	if err != nil {
 		return uses, err
 	}
 	uses.Transfers += n.core.drops.For(connection)
+	if uses.Links, err = n.core.links.Count(ctx, connection); err != nil {
+		return uses, err
+	}
 	uses.Unsent, err = n.core.volumes.Unsent().Count(ctx, connection)
 	return uses, err
 }
@@ -176,6 +187,22 @@ func withoutSecrets(c store.Connection) map[string]string {
 		}
 	}
 	return options
+}
+
+// Create refuses a folder that no connection can have, as Update does.
+func (c *realCore) Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error) {
+	if err := checkFolder("start", n.Start); err != nil {
+		return wire.Connection{}, err
+	}
+	return c.Service.Create(ctx, n)
+}
+
+// CreateDraft refuses the same.
+func (c *realCore) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Draft, error) {
+	if err := checkFolder("start", n.Start); err != nil {
+		return wire.Draft{}, err
+	}
+	return c.Service.CreateDraft(ctx, n)
 }
 
 // Update refuses folders that no connection can have. The rules for them are those of rclone.
@@ -333,7 +360,7 @@ func (t *transfers) RestoreTrash(ctx context.Context, ids []string) (wire.Transf
 func (t *transfers) Trash(ctx context.Context, which wire.TrashFilter, cursor string) (wire.Trash, error) {
 	t.core.using.RLock() // or the list could be empty because the connection is just being deleted
 	defer t.core.using.RUnlock()
-	if err := t.exists(which.Connection); err != nil {
+	if err := t.core.exists(which.Connection); err != nil {
 		return wire.Trash{}, err
 	}
 	return t.behind.Trash(ctx, which, cursor)
@@ -344,7 +371,7 @@ func (t *transfers) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Tra
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
 	if e.All != nil {
-		if err := t.exists(e.All.Connection); err != nil {
+		if err := t.core.exists(e.All.Connection); err != nil {
 			return wire.Transfer{}, err
 		}
 	}
@@ -355,18 +382,18 @@ func (t *transfers) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Tra
 func (t *transfers) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
-	if err := t.exists(f.Connection); err != nil {
+	if err := t.core.exists(f.Connection); err != nil {
 		return wire.ForgottenTrash{}, err
 	}
 	return t.behind.ForgetEntries(ctx, f)
 }
 
 // exists returns not_found if there is certainly no such connection. Nil stands for all of them.
-func (t *transfers) exists(connection *string) error {
+func (c *realCore) exists(connection *string) error {
 	if connection == nil {
 		return nil
 	}
-	if _, err := t.core.Get(*connection); wire.CodeOf(err) == wire.CodeNotFound {
+	if _, err := c.Get(*connection); wire.CodeOf(err) == wire.CodeNotFound {
 		return err
 	}
 	return nil

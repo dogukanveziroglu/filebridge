@@ -119,7 +119,7 @@ describe('back and forward', () => {
 })
 
 test('a connection begins at the folder that the user has chosen, and this computer at the home folder', () => {
-  const connection = { id: 'c_1', label: 'NAS', type: 'sftp', root: '/srv', options: {}, ...noDetails, built_in: false, counts: false, created_at: null }
+  const connection = { id: 'c_1', label: 'NAS', type: 'sftp', root: '/srv', options: {}, ...noDetails, built_in: false, counts: false, can: [], created_at: null }
   expect(startOf(connection)).toEqual({ connection: 'c_1', path: '' })
   expect(startOf({ ...connection, start: 'photos/2026' })).toEqual({ connection: 'c_1', path: 'photos/2026' })
   expect(startOf({ ...connection, home: 'home/user' }).path).toBe('home/user')

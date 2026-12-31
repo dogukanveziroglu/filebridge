@@ -6,7 +6,7 @@ import { Screen } from '../../components/Screen'
 import { EmptyState, Loading } from '../../components/States'
 import { toastError } from '../../components/Toast'
 import { isAbort, toEngineError } from '../../engine/errors'
-import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
+import { useConnections, useEngine, useNewConnections, useTransfers } from '../../engine/hooks'
 import type { Transfer } from '../../engine/types'
 import { focusTitle } from '../../lib/focus'
 import { filterNamed } from './filters'
@@ -23,7 +23,7 @@ export function TransfersScreen() {
   const { data: transfers } = useTransfers()
   const { data: connections } = useConnections()
   const box = useRef<HTMLDivElement>(null)
-  useNewConnections()
+  useNewConnections(transfers?.flatMap((each) => [...connectionsOf(each)]))
 
   // Back in the list, the keyboard goes on at the transfer that was open, if it is still there. The other way, the
   // list is hidden with what had the focus, and the title gets it, also if there is no such transfer any more.
@@ -129,21 +129,4 @@ function Transfers({ children }: { children: ReactNode }) {
       {children}
     </>
   )
-}
-
-/**
- * Reads the connections again when a transfer uses one that is not known. Another program can
- * add a connection and use it at once, and there is no event for that.
- */
-function useNewConnections(): void {
-  const { refresh } = useEngine()
-  const { data: transfers } = useTransfers()
-  const { data: connections } = useConnections()
-  const used = new Set(transfers?.flatMap((transfer) => [...connectionsOf(transfer)]))
-  for (const { id } of connections ?? []) used.delete(id)
-  const unknown = connections === null ? '' : [...used].toSorted().join(' ')
-  // Only once for the same ones: the connection can have been deleted, too.
-  useEffect(() => {
-    if (unknown !== '') refresh()
-  }, [unknown, refresh])
 }

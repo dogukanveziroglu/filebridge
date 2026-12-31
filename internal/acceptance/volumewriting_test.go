@@ -4,6 +4,7 @@ package acceptance
 
 import (
 	"bufio"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -707,6 +709,235 @@ open(path, "w").write(text + "from here\n")' "$M/letter.txt"`
 	}
 }
 
+// Files with one size and one time, as from an archive, take each other's places, also with their folders, and programs change them and read them on.
+// In between, people do the same in the window, the engine starts anew, or somebody else puts an old file back. Whatever the order is, and however long
+// the system remembers a name, everybody gets what a disk would have. All of it is random. FILEBRIDGE_MODEL_RUNS sets the number of runs, and
+// FILEBRIDGE_MODEL_FIRST the first one.
+func TestVolumeWhereFilesChangePlaces(t *testing.T) {
+	t.Parallel()
+	first, _ := strconv.Atoi(os.Getenv("FILEBRIDGE_MODEL_FIRST"))
+	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "12"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for seed := first; seed < first+runs; seed++ {
+		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
+			t.Parallel()
+			e, _ := startAtHome(t)
+			p := &changingPlaces{engine: e, random: rand.New(rand.NewPCG(uint64(seed), 11)), folders: []string{t.TempDir(), t.TempDir()},
+				names: []string{"d1/a", "d1/b", "d1/c", "d2/a", "d2/b", "d2/c"}}
+			for i := range p.names {
+				p.puts(i)
+			}
+			p.connection = e.addTrustedWith(testssh.Start(t, testssh.Config{Dir: p.folders[0]}).Options())
+			v := e.mounted(p.connection, "--name", "NAS", "--write")
+			for round := range 3 {
+				if round > 0 {
+					v = p.meanwhile(v)
+				}
+				onDisk := v
+				onDisk.Place = p.folders[1]
+				script := p.script(round)
+				if got, want := sh(t, v, script), sh(t, onDisk, script); got != want {
+					t.Errorf("round %d: %s\nsays: %q\nand on a disk: %q", round, script, got, want)
+				}
+				if left := e.sent(); len(left) > 0 {
+					t.Fatalf("not sent: %+v", left)
+				}
+				compareTrees(t, fmt.Sprintf("the server in round %d", round), texts(t, p.folders[0]), texts(t, p.folders[1]))
+			}
+			if t.Failed() {
+				t.Log("in between: ", p.said)
+			}
+		})
+	}
+}
+
+// changingPlaces has the same files in a folder of a server and in one of this computer.
+type changingPlaces struct {
+	*engine
+	random     *rand.Rand
+	folders    []string // that of the server, and the other one
+	names      []string
+	connection string
+	said       []string // what was done in between
+}
+
+// puts gives a file its first content and its first time.
+func (p *changingPlaces) puts(i int) {
+	p.t.Helper()
+	packed := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
+	for _, folder := range p.folders {
+		full := filepath.Join(folder, p.names[i])
+		if err := errors.Join(os.MkdirAll(filepath.Dir(full), 0o700), os.WriteFile(full, fmt.Appendf(nil, "%02d\n", 90+i), 0o600), os.Chtimes(full, packed, packed)); err != nil {
+			p.t.Fatal(err)
+		}
+	}
+}
+
+// meanwhile does what no program in the folder does, and returns the volume by then.
+func (p *changingPlaces) meanwhile(v wire.Volume) wire.Volume {
+	p.t.Helper()
+	swaps := func(folder, one, two string) {
+		for _, step := range [][2]string{{one, "t"}, {two, one}, {"t", two}} {
+			if _, errOut, code := p.run("", "rename", p.connection+":"+folder+step[0], step[1]); code != 0 {
+				p.t.Fatal(errOut)
+			}
+			if err := os.Rename(filepath.Join(p.folders[1], folder, step[0]), filepath.Join(p.folders[1], folder, step[1])); err != nil {
+				p.t.Fatal(err)
+			}
+		}
+		p.said = append(p.said, "people swap "+folder+one+" and "+two)
+		time.Sleep(1100 * time.Millisecond) // so long, the system shows what was there
+	}
+	isThere := func(name string) bool {
+		_, err := os.Lstat(filepath.Join(p.folders[1], name))
+		return err == nil
+	}
+	switch p.random.IntN(4) {
+	case 0:
+		swaps("", "d1", "d2")
+	case 1:
+		folder := []string{"d1/", "d2/"}[p.random.IntN(2)]
+		if isThere(folder+"a") && isThere(folder+"b") {
+			swaps(folder, "a", "b")
+		}
+	case 2:
+		p.said = append(p.said, "the engine starts anew")
+		if code := p.stop(syscall.SIGTERM); code != 0 {
+			p.t.Fatalf("the engine ended with code %d", code)
+		}
+		p.launch()
+		v = p.mounted(p.connection, "--name", "NAS", "--write")
+		fallthrough // because then nobody remembers which numbers were given
+	case 3:
+		if i := p.random.IntN(len(p.names)); !isThere(p.names[i]) {
+			p.puts(i)
+			p.said = append(p.said, "somebody puts "+p.names[i]+" back")
+			sh(p.t, v, `for i in $(seq 600); do [ -e "$M/$1" ] && exit; sleep 0.1; done`, p.names[i]) // a volume does not hear of that at once
+		}
+	}
+	return v
+}
+
+// script is what programs do in one round. Most often another one does what changes a file, as if somebody typed it.
+func (p *changingPlaces) script(round int) string {
+	const packed = "2021-02-03 04:05:06 UTC"
+	var script strings.Builder
+	say := func(format string, args ...any) { fmt.Fprintf(&script, format+"\n", args...) }
+	say(`cd "$M"; exec 2>&1`)
+	all := strings.Join(p.names, " ")
+	if p.random.IntN(2) == 0 {
+		say("cat %s", all)
+	}
+	isOpen, isWriting := false, false
+	for number := range 8 {
+		if p.random.IntN(4) == 0 {
+			say("sleep 1.1") // the system has forgotten all names by then
+		}
+		one, two := p.names[p.random.IntN(len(p.names))], p.names[p.random.IntN(len(p.names))]
+		both := fmt.Sprintf("[ ! -e %s ] || [ %s = %s ]", one, one, two)
+		switch p.random.IntN(13) {
+		case 0, 1, 2:
+			say("%s || [ ! -e %s ] || { mv %s t; mv %s %s; mv t %s; }", both, two, one, two, one, two)
+		case 3:
+			say("mv d1 t; mv d2 d1; mv t d2")
+		case 4:
+			say("%s || { rm -f %s; mv %s %s; }", both, two, one, two)
+		case 5:
+			say("%s || cp -p %s %s", both, one, two)
+		case 6:
+			say("rm -f %s", one)
+		case 7:
+			say("[ ! -e %s ] || sh -c 'echo %d >>%s'", one, number, one)
+		case 8:
+			save := fmt.Sprintf("echo %d%d >%s", round, number, one)
+			if number%2 == 0 {
+				save = "sh -c '" + save + "'"
+			} // or the shell does it itself, which has seen other files at this place before
+			say("%s; touch -d '%s' %s", save, packed, one)
+		case 9:
+			if isOpen = !isOpen; isOpen {
+				say("[ -e %s ] || sh -c 'echo new >%s'; exec 3<%s", one, one, one)
+			} else {
+				say("echo open; cat <&3; exec 3<&-")
+			}
+		case 10: // and writes to it when it can have another name, or none
+			if isWriting = !isWriting; isWriting {
+				say("[ -e %s ] || sh -c 'echo new >%s'; exec 4>>%s", one, one, one)
+			} else {
+				say("echo late %d >&4; exec 4>&-", number)
+			}
+		default:
+			say("cat %s %s", one, two)
+		}
+	}
+	say("for f in %s; do echo $f; cat $f; done", all)
+	return script.String()
+}
+
+// Programs of one computer change the same files one after the other, and each of them has seen another version of it. The last one wins, as on a disk, and
+// nobody has a conflict with nobody. After each rest, the server has what was saved.
+func TestVolumeWithProgramsThatTakeTurns(t *testing.T) {
+	t.Parallel()
+	// Not "git commit -a": that writes index.lock first and gives it the name of the index at its end. On a slow computer the server has both by then, and
+	// that does not work yet, see README.md.
+	for name, script := range map[string]string{
+		"a shell and mv": `echo 01 >b; rm b; mv c b; echo 09 >b; mv b free; cat free`,
+		"two shells":     `echo 01 >b; rest; sh -c 'echo 02 >b'; rest; echo 03 >b; rest; rm b; mv c b; rest; echo 04 >b; rest; mv b free; cat free`,
+		"sed":            `cat a; echo x >a; rest; sed -i s/x/y/ a; rest; echo z >a; rest; sed -i s/z/zz/ a; cat a`,
+		"make": `printf 'out: in\n\tcp in out.tmp && mv out.tmp out\n' >Makefile; echo 1 >in; make -s; rest; echo by hand >out; rest; sleep 0.1; echo 2 >in
+			make -s; rest; echo by hand again >out; cat out`,
+		"git": `export HOME="$PWD" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*'
+			git init -q g && cd g && git config user.name ada && git config user.email ada@example.org && echo one >f && git add f && git commit -qm 1 &&
+			git checkout -qb two && echo two >f && git add f && git commit -qm 2 && rest && git checkout -q - && rest && echo three >f && rest && git stash -q && rest &&
+			cat f && echo four >f; git status --short; rm -rf .git`,
+		"python": `python3 -c '
+import os, subprocess, time
+def another(does):
+    subprocess.run(["sh", "-c", does], check=True)
+    time.sleep(float(os.environ["REST"]))
+def save(name, text):
+    with open(name, "w") as f: f.write(text)
+print(open("a").read())
+another("echo by another >a")
+os.rename("a", "a~"); save("a", "mine"); os.remove("a~")
+another("sed -i s/mine/yours/ a")
+save("a.tmp", "mine again"); os.replace("a.tmp", "a")
+another("echo more >a")
+os.remove("a"); save("a", "last"); print(open("a").read())
+f = open("c", "r+"); f.read()
+another("echo by another >c")
+f.seek(0); f.truncate(); f.write("all of it"); f.close(); print(open("c").read())
+'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if program := strings.Replace(name, "python", "python3", 1); !strings.Contains(name, "shell") {
+				if _, err := exec.LookPath(program); err != nil {
+					t.Skip(program, "is not there")
+				}
+			}
+			e, _ := startAtHome(t)
+			root, disk := t.TempDir(), t.TempDir()
+			for _, folder := range []string{root, disk} {
+				put(t, folder, map[string]string{"a": "a of the server\n", "c": "c of the server\n"})
+			}
+			v := e.mounted(e.addTrustedWith(testssh.Start(t, testssh.Config{Dir: root}).Options()), "--name", "NAS", "--write")
+			onDisk := v
+			onDisk.Place = disk
+			script := `exec 2>&1; cd "$M"; rest() { sleep "$REST"; }; ` + script
+			if got, want := sh(t, v, "export REST=3; "+script), sh(t, onDisk, "export REST=0; "+script); got != want {
+				t.Errorf("%s\nsays: %s\nand on a disk: %s", script, got, want)
+			}
+			if left := e.sent(); len(left) > 0 {
+				t.Errorf("not sent: %+v", left)
+			}
+			compareTrees(t, "the server", texts(t, root), texts(t, disk))
+		})
+	}
+}
+
 // Programs work with files that have the character ／ in their names. SFTP servers have a quote sign in front of it in a path, and the others do
 // not. Whoever looks at the server finds the names that a disk would have.
 func TestVolumeWithASlashInAName(t *testing.T) {
@@ -734,7 +965,7 @@ func TestVolumeWithASlashInAName(t *testing.T) {
 			connection, root := start(t, e)
 			disk := t.TempDir()
 			for _, folder := range []string{root, disk} {
-				put(t, folder, map[string]string{"docs/1／2.txt": "old\n"})
+				put(t, folder, map[string]string{"docs/1／2.txt": "old\n", "docs/one／": "one\n", "docs/two／": "two\n"})
 			}
 			v := e.mounted(connection, "--name", "NAS", "--write")
 			onDisk := v
@@ -743,6 +974,9 @@ func TestVolumeWithASlashInAName(t *testing.T) {
 				`cat 1／2.txt; echo "something longer" >1／2.txt; sleep 1.2; stat -c %s 1／2.txt; cat 1／2.txt`,
 				`echo "as editors save" >tmp && mv tmp 1／2.txt; cat 1／2.txt; echo a >3／4.txt; mkdir 5／6 && echo b >5／6/7／8; cat 5／6/7／8`,
 				`mv 1／2.txt 1／2.txt~ && echo "as vim does it" >1／2.txt && rm 1／2.txt~; mv 5／6 9／10; rm 3／4.txt; ls; cat 1／2.txt 9／10/7／8`,
+				// Two files with one size and one time swap their names, and no program gets the content of the wrong one.
+				`cat one／ two／; mv one／ t && mv two／ one／ && mv t two／; cat one／ two／; sleep 1.2; cat one／ two／`,
+				`mv one／ t && mv two／ one／ && mv t two／; echo more >>one／; echo "even more" >>two／; cat one／ two／`,
 			} {
 				script = `cd "$M/docs"; ` + script
 				if got, want := sh(t, v, script), sh(t, onDisk, script); got != want {

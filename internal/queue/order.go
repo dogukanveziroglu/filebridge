@@ -57,18 +57,23 @@ func (all *places) add(at wire.Location) {
 	}
 }
 
-// meet returns the one of the places that is the same as another one, above it or below it.
-func (all *places) meet(other wire.Location) (wire.Location, bool) {
+// holder returns the one of the places that is the same as another one or above it.
+func (all *places) holder(other wire.Location) (wire.Location, bool) {
 	p := placeOf(other)
-	if at, found := all.around[p]; found {
-		return at, true
-	}
 	for ok := true; ok; p, ok = p.above() {
 		if at, found := all.at[p]; found {
 			return at, true
 		}
 	}
 	return wire.Location{}, false
+}
+
+// meet returns the one of the places that is the same as another one, above it or below it.
+func (all *places) meet(other wire.Location) (wire.Location, bool) {
+	if at, found := all.around[placeOf(other)]; found {
+		return at, true
+	}
+	return all.holder(other)
 }
 
 // request is a transfer that nobody has accepted yet.

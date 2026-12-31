@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -82,6 +83,9 @@ func (f *fake) Copy(_ context.Context, id string, n wire.NewCopy) (wire.Connecti
 	f.copied = n
 	return wire.ConnectionCopy{Connection: wire.Connection{ID: "copy of " + id, Label: n.Label}, Notes: []wire.ImportNote{}}, f.err
 }
+func (f *fake) Address(typed wire.TypedAddress) (wire.Address, error) {
+	return wire.Address{Label: fmt.Sprint(typed.Address, typed.Highest)}, f.err
+}
 func (f *fake) Check(context.Context, string) (wire.Check, error) { return f.check, f.err }
 func (f *fake) Files(ctx context.Context, id, path string) (wire.Listing, error) {
 	if err := f.wait(ctx); err != nil {
@@ -116,6 +120,7 @@ type fixture struct {
 	queue   *fakeQueue
 	volumes *fakeVolumes
 	changes *fakeChanges
+	links   *fakeServices
 	walks   *fakeWalks
 	drops   *fakeDrops
 	handler http.Handler
@@ -123,7 +128,7 @@ type fixture struct {
 }
 
 func newFixture() *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, walks: &fakeWalks{}, drops: &fakeDrops{}}
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}}
 	redactor := redact.New()
 	redactor.Add(password)
 	f.handler = New(Config{
@@ -131,6 +136,7 @@ func newFixture() *fixture {
 		Transfers:   f.queue,
 		Volumes:     f.volumes,
 		Changes:     f.changes,
+		Services:    f.links,
 		Walks:       f.walks,
 		Drops:       f.drops,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
@@ -269,7 +275,7 @@ func TestChecks(t *testing.T) {
 // TestChecks has every case for one route, and this one a few cases for every route.
 func TestStrangersAtEveryRoute(t *testing.T) {
 	routes := newFixture().handler.(*server).allRoutes()
-	if len(routes) < 35 {
+	if len(routes) < 41 {
 		t.Fatalf("only %d routes", len(routes))
 	}
 	for _, rt := range routes {
@@ -420,6 +426,28 @@ func TestCopyConnection(t *testing.T) {
 	}
 }
 
+func TestAddressRoute(t *testing.T) {
+	f := newFixture()
+	for body, want := range map[string]string{
+		`{"address":"sftp://nas.example"}`:                `"label":"sftp://nas.examplefalse"`,
+		`{"address":"sftp://nas.example","highest":true}`: `"label":"sftp://nas.exampletrue"`,
+	} {
+		if w := f.do(http.MethodPost, "/v1/addresses", body, nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {
+			t.Errorf("%s: got %d %s", body, w.Code, w.Body)
+		}
+	}
+	for _, body := range []string{`{"address":null}`, `{"address":"a","open":true}`, `[]`} {
+		wantError(t, f.do(http.MethodPost, "/v1/addresses", body, nil), wire.CodeBadRequest)
+	}
+	f.err = wire.Errorf(wire.CodeOptionInvalid, "the address is empty").WithField("address")
+	const typed = "sftp://anna:geheim@nas.example/x@y"
+	w := f.do(http.MethodPost, "/v1/addresses", `{"address":"`+typed+`"}`, nil)
+	wantError(t, w, wire.CodeOptionInvalid)
+	if strings.Contains(w.Body.String()+f.log.String(), "geheim") {
+		t.Errorf("the password is in the answer or in the log: %s\n%s", w.Body, f.log.String())
+	}
+}
+
 // What a route does not know is refused before anything happens.
 func TestSurplusInput(t *testing.T) {
 	for _, target := range []string{
@@ -433,7 +461,7 @@ func TestSurplusInput(t *testing.T) {
 		"POST /v1/transfers/clear?x=1", "POST /v1/transfers/t_1/cancel?x=1", "POST /v1/transfers/t_1/retry?x=1", "GET /v1/events?Last-Event-ID=1",
 		"POST /v1/transfers/t_1/restore?x=1", "GET /v1/trash?state=x", "GET /v1/trash?connection=a&connection=b", "POST /v1/trash/restore?x=1",
 		"POST /v1/connections/c_1/folders?path=a", "POST /v1/connections/c_1/files?path=a",
-		"POST /v1/walks?x=1", "GET /v1/walks/w_1?limit=1", "POST /v1/walks/w_1/go_on?x=1", "DELETE /v1/walks/w_1?x=1",
+		"POST /v1/addresses?x=1", "POST /v1/walks?x=1", "GET /v1/walks/w_1?limit=1", "POST /v1/walks/w_1/go_on?x=1", "DELETE /v1/walks/w_1?x=1",
 	} {
 		// The fake backend panics on most calls that get through.
 		method, path, _ := strings.Cut(target, " ")

@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, use, useSyncExternalStore } from 'react'
+import { createContext, type ReactNode, use, useEffect, useSyncExternalStore } from 'react'
 import type { EngineStore, Loaded, State } from './store'
 import type { Change, Connection, Transfer, Volume } from './types'
 
@@ -23,6 +23,22 @@ export function useEngineState<T>(select: (state: State) => T): T {
 
 export function useConnections(): Loaded<Connection[]> {
   return useEngineState((state) => state.connections)
+}
+
+/**
+ * Reads the connections again when something uses one that is not known. Another program can add a connection and use it at
+ * once, and there is no event for that.
+ */
+export function useNewConnections(used: readonly string[] = []): void {
+  const { refresh } = useEngine()
+  const { data: connections } = useConnections()
+  const news = new Set(used)
+  for (const { id } of connections ?? []) news.delete(id)
+  const unknown = connections === null ? '' : [...news].toSorted().join(' ')
+  // Only once for the same ones: the connection can have been deleted, too.
+  useEffect(() => {
+    if (unknown !== '') refresh()
+  }, [unknown, refresh])
 }
 
 export function useTransfers(): Loaded<Transfer[]> {

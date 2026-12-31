@@ -65,17 +65,17 @@ const homeFolder = () =>
     '.config': folder({ 'settings.ini': file(812, 40) }),
   })
 
-/** Files of which a bucket has some earlier versions each. */
+/** Files of which a bucket or a Nextcloud has some earlier versions each. */
 const withVersions = (nodes: Record<string, FakeNode>, earlier: number): Record<string, FakeNode> =>
   Object.fromEntries(Object.entries(nodes).map(([name, node]) => [name, node.kind === 'file' ? { ...node, earlier } : node]))
 
 const option = (value: string) => ({ value })
 const secret = { set: true }
 
-type Chosen = Pick<Connection, 'note' | 'groups' | 'start' | 'download_to' | 'used_at' | 'where'>
+type Chosen = Pick<Connection, 'note' | 'groups' | 'start' | 'download_to' | 'address' | 'used_at' | 'where'>
 
 /** A connection for which nobody has chosen anything, and that nobody has used. None of them leads to another server yet. */
-export const noDetails: Chosen = { note: '', groups: [], start: '', download_to: '', used_at: null, where: 'w_1' }
+export const noDetails: Chosen = { note: '', groups: [], start: '', download_to: '', address: '', used_at: null, where: 'w_1' }
 
 /** The connections at the start. Each has one difficulty that the screens must show. */
 export function connections(): FakeConnection[] {
@@ -88,6 +88,7 @@ export function connections(): FakeConnection[] {
       options: {},
       built_in: true,
       counts: false,
+      can: [],
       home: 'home/user',
       created_at: null,
       tree: folder({
@@ -108,6 +109,7 @@ export function connections(): FakeConnection[] {
       used_at: daysAgo(0.05),
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(210),
       tree: folder({
         daily: folder(files(90, (n) => `backup-${String(n).padStart(3, '0')}.tar.zst`, 2_300_000_000, 90)),
@@ -135,6 +137,7 @@ export function connections(): FakeConnection[] {
       },
       built_in: false,
       counts: true,
+      can: ['links'],
       created_at: daysAgo(95),
       keepsTimes: false,
       tree: folder(
@@ -164,6 +167,7 @@ export function connections(): FakeConnection[] {
       used_at: daysAgo(3),
       built_in: false,
       counts: true,
+      can: ['links'],
       created_at: daysAgo(60),
       keepsTimes: false,
       versions: { days: 30 },
@@ -193,10 +197,11 @@ export function connections(): FakeConnection[] {
       used_at: daysAgo(1),
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(30),
       tree: folder(
         {
-          Minutes: folder(files(52, (n) => `Week ${String(n).padStart(2, '0')}.md`, 9_000)),
+          Minutes: folder(withVersions(files(52, (n) => `Week ${String(n).padStart(2, '0')}.md`, 9_000), 3)),
           Shared: folder({ 'Plan.gdoc': file(null, 4) }),
           Templates: folder({}),
         },
@@ -211,6 +216,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('ftp.example.com'), user: option('orders'), pass: secret, explicit_tls: option('true') },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(12),
       keepsTimes: false,
       tree: folder(
@@ -226,6 +232,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('web.example.com'), user: option('deploy'), key_file: option('/home/user/.ssh/id_ed25519') },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(0.1),
       key: {
         address: 'web.example.com:22',
@@ -242,6 +249,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('192.0.2.44'), user: option('ci'), pass: secret },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(500),
       key: {
         address: '192.0.2.44:22',
@@ -259,6 +267,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('192.0.2.80'), user: option('office'), pass: secret },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(320),
       fails: ['remote_unreachable', 'cannot connect to 192.0.2.80:445: no route to host'],
       tree: folder({}),
@@ -271,6 +280,7 @@ export function connections(): FakeConnection[] {
       options: { token: secret, drive_id: option('b!fake-1'), drive_type: option('business') },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(210),
       fails: ['remote_auth_failed', 'the sign-in has ended or was withdrawn'],
       tree: folder({ Offers: folder(files(9, (n) => `Offer ${n}.docx`, 88_000)), 'Holidays.xlsx': file(21_000, 12) }),
@@ -283,6 +293,7 @@ export function connections(): FakeConnection[] {
       options: { token: secret, scope: option('drive') },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(700),
       fails: [
         'remote_auth_failed',
@@ -299,6 +310,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('gate.example.com'), user: option('admin'), key_file: option('/home/user/.ssh/id_ed25519') },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(60),
       tree: folder({}),
     },
@@ -310,6 +322,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('db.internal.example'), user: option('admin'), pass: secret, jump: option('c_j5v8w2n4t6yk') },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(59),
       key: {
         address: 'db.internal.example:22',
@@ -326,6 +339,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('lab.internal.example'), user: option('lab'), pass: secret, jump: option('c_j5v8w2n4t6yk') },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(58),
       tree: folder({ 'read me.txt': file(900, 58) }),
     },
@@ -337,6 +351,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('results.lab.example'), port: option('2222'), user: option('lab'), pass: secret, jump: option('c_t8h4k7z3f9ws') },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(57),
       tree: folder({ '2026': folder(files(31, (n) => `run-${n}.csv`, 1_200_000, 30)) }),
     },
@@ -348,6 +363,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('old-gate.example.com'), user: option('admin'), pass: secret },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(800),
       fails: ['remote_auth_failed', 'the server refused the sign-in: the password is wrong'],
       tree: folder({}),
@@ -360,6 +376,7 @@ export function connections(): FakeConnection[] {
       options: { host: option('files.old.example'), user: option('files'), pass: secret, jump: option('c_n4d7r9m2x5cv') },
       built_in: false,
       counts: false,
+      can: [],
       created_at: daysAgo(790),
       tree: folder({ Orders: folder(files(8, (n) => `Order ${n}.pdf`, 130_000)) }),
     },

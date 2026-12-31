@@ -1,5 +1,5 @@
 import { FakeEngine } from './engine'
-import { addTransfers, addUnsent, addVolumes } from './scenario'
+import { addLinks, addTransfers, addUnsent, addVolumes } from './scenario'
 import { onService, ServicePage } from './ServicePage'
 
 const servicePath = '/fake-sign-in'
@@ -11,6 +11,7 @@ const servicePath = '/fake-sign-in'
 export async function start() {
   const fake = new FakeEngine()
   addTransfers(fake)
+  addLinks(fake)
   await addVolumes(fake)
   addUnsent(fake)
   fake.volumes.pause = 600

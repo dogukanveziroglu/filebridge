@@ -32,11 +32,13 @@ import type {
   NewFile,
   NewFolder,
   NewImport,
+  NewLink,
   NewTransfer,
   NewVolume,
   NewWalk,
   Provider,
   RetryChange,
+  SaveVersion,
   SendDrop,
   Session,
   Size,
@@ -46,6 +48,7 @@ import type {
 } from '../engine/types'
 import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
+import { addressOf, readAddress } from './addresses'
 import { FakeChanges } from './changes'
 import { cleanLabel, tidy } from './details'
 import { FakeDrafts } from './drafts'
@@ -53,11 +56,13 @@ import { FakeDrops } from './drops'
 import { Failure, payload } from './fail'
 import { FakeImports } from './imports'
 import { forms, providers } from './providers'
+import { FakeLinks } from './links'
 import { checkName, join, makeFolder, nameOf, parentOf } from './moves'
 import { noFolder, sizeOf, wayOf } from './objects'
 import { FakeTransfers } from './transfers'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
+import { FakeVersions } from './versions'
 import { FakeVolumes } from './volumes'
 import { FakeWalks } from './walks'
 import { mayBePublic, type Plan, planOf } from './where'
@@ -69,6 +74,9 @@ const pageSize = 5_000
 const queries: Record<string, readonly string[]> = {
   'GET /connections/*/files': ['path', 'cursor'],
   'GET /connections/*/size': ['path', 'kind', 'for'],
+  'GET /connections/*/links': ['path', 'kind'],
+  'GET /links': ['connection', 'path'],
+  'GET /connections/*/versions': ['path'],
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
   'DELETE /changes/*': ['version'],
@@ -156,12 +164,14 @@ export class FakeEngine {
     reach: (connection) => this.reach(connection),
     emit: (event, data) => this.emit(event, data),
   })
+  readonly links = new FakeLinks((id) => this.connection(id))
   readonly drops = new FakeDrops({
     tree: this.connection('local').tree,
     create: (request, origin) => this.transfer(request, origin),
     transfers: () => this.transfers.list(),
   })
   readonly walks = new FakeWalks({ connection: (id) => this.connection(id), reach: (connection) => this.reach(connection) })
+  readonly versions = new FakeVersions(this.disk, this.trash)
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
@@ -258,13 +268,15 @@ export class FakeEngine {
       case 'GET /connections':
         return { status: 200, body: this.connections.map(shown) }
       case 'POST /connections':
-        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'options') as Partial<NewConnection>) }
+        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options') as Partial<NewConnection>) }
       case 'GET /connections/*':
         return { status: 200, body: shown(this.connection(id)) }
       case 'PATCH /connections/*':
         return { status: 200, body: this.change(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
       case 'POST /connections/*/copies':
         return { status: 201, body: this.copy(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
+      case 'POST /addresses':
+        return { status: 200, body: readAddress(String(fields(body, 'address').address), this.connections) }
       case 'DELETE /connections/*':
         this.remove(id, query.get('force') === 'true')
         return { status: 204 }
@@ -282,6 +294,25 @@ export class FakeEngine {
       }
       case 'GET /connections/*/size':
         return { status: 200, body: this.size(id, query) }
+      case 'GET /connections/*/links':
+        checkPath(query.get('path') ?? '')
+        return { status: 200, body: this.links.at(id, query.get('path') ?? '', query.get('kind') ?? '') }
+      case 'POST /connections/*/links': {
+        const link = fields(body, 'path', 'kind', 'opens', 'ends') as Partial<NewLink>
+        checkPath(link.path ?? '')
+        return { status: 201, body: this.links.make(id, link) }
+      }
+      case 'GET /connections/*/versions':
+        checkPath(query.get('path') ?? '')
+        return { status: 200, body: this.versions.list({ connection: id, path: query.get('path') ?? '' }) }
+      case 'POST /connections/*/versions/save': {
+        const version = fields(body, 'path', 'version', 'folder', 'name') as Partial<SaveVersion>
+        checkPath(version.path ?? '')
+        await wait(this.versions.pause, signal)
+        return { status: 201, body: this.versions.save(id, version) }
+      }
+      case 'GET /links':
+        return { status: 200, body: this.links.list(query.get('connection'), query.get('path')) }
       case 'GET /connections/*/files':
         return { status: 200, body: this.used(await this.list(id, query.get('path') ?? '', query.get('cursor'), signal), id) }
       case 'POST /connections/*/folders':
@@ -289,7 +320,7 @@ export class FakeEngine {
       case 'POST /connections/*/files':
         return { status: 201, body: this.addFile(id, fields(body, 'path') as unknown as NewFile) }
       case 'POST /drafts':
-        return { status: 201, body: this.drafts.create(fields(body, 'label', 'type', 'connection', ...leading) as NewDraft) }
+        return { status: 201, body: this.drafts.create(fields(body, 'label', 'type', 'start', 'connection', ...leading) as NewDraft) }
       case 'GET /drafts/*':
         return { status: 200, body: this.drafts.get(id) }
       case 'POST /drafts/*/answer':
@@ -460,10 +491,11 @@ export class FakeEngine {
   }
 
   /** Refuses what is wrong before anybody is asked anything. */
-  private checkNew({ label = '', type = '', options = {}, make_public: agreed }: NewDraft): void {
+  private checkNew({ label = '', type = '', start = '', options = {}, make_public: agreed }: NewDraft): void {
     if (label.trim() === '' || label.length > 100) {
       throw new Failure('option_invalid', 'the label must have 1 to 100 characters', { field: 'label' })
     }
+    tidy({ id: '', type }, { start }, [])
     const { fields: all } = form(type)
     for (const [name, value] of Object.entries(options)) {
       const field = all.find((each) => each.name === name)
@@ -492,11 +524,11 @@ export class FakeEngine {
   }
 
   /** Saves what somebody has typed. The description is the note. */
-  private saveTyped({ label = '', type = '', root = '', options: { description = '', ...options } = {} }: NewDraft): Connection {
+  private saveTyped({ label = '', type = '', root = '', start = '', options: { description = '', ...options } = {} }: NewDraft): Connection {
     const { fields: all } = form(type)
     const secret = (name: string) => all.some((each) => each.name === name && each.class === 'secret') || name.endsWith('token')
     const hidden = Object.entries(options).map(([name, value]) => [name, secret(name) ? { set: true } : { value }] as const)
-    return this.save({ label, type, root, options: Object.fromEntries(hidden), note: description.trimEnd() }, false)
+    return this.save({ label, type, root, start, options: Object.fromEntries(hidden), note: description.trimEnd() }, false)
   }
 
   private addImported({ type, root, options, note, needs }: ImportEntry, label: string, trusted: boolean): Connection {
@@ -505,13 +537,14 @@ export class FakeEngine {
   }
 
   /** A new connection. An SSH server has a key that nobody has approved, unless it is trusted already. */
-  private save(from: Pick<Connection, 'label' | 'type' | 'root' | 'options'> & { note?: string }, trusted: boolean): Connection {
+  private save(from: Pick<Connection, 'label' | 'type' | 'root' | 'options'> & { note?: string; start?: string }, trusted: boolean): Connection {
     const connection: FakeConnection = {
       id: `c_new${(++this.count).toString(36).padStart(9, 'a')}`,
       ...noDetails,
       ...from,
       built_in: false,
       counts: from.type === 's3',
+      can: from.type === 's3' && from.options.access_key_id ? ['links'] : [],
       created_at: new Date().toISOString(),
       tree: folder({ Documents: folder({ 'welcome.txt': file(400, 1) }), 'read me.txt': file(1_300, 1) }),
       ...(['sftp', 'ssh'].includes(from.type) && !trusted && { key: newKey(from) }),
@@ -545,6 +578,7 @@ export class FakeEngine {
       unfinished: 0,
       in_trash: this.trash.countIn(id),
       unsent: this.changes.list().filter(({ connection, state }) => connection === id && state !== 'kept').length,
+      links: this.links.list(id, null).length,
     }
     // Also those that are off: their files and those that wait for them are there.
     const volumes = this.volumes.list().filter((each) => each.connection === id).map((each) => each.id)
@@ -626,6 +660,7 @@ export class FakeEngine {
     this.trash.forget(id)
     this.volumes.forget(id)
     this.changes.forgetKept({ connection: id, path: '' }, this.volumes.list())
+    this.links.forget(id)
     this.connections.splice(this.connections.indexOf(this.connection(id)), 1)
   }
 
@@ -853,8 +888,9 @@ export class FakeEngine {
 
 /** A connection without what only the fake engine may know. */
 function shown(connection: FakeConnection): Connection {
-  const { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, home, created_at, used_at } = connection
-  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, ...(home !== undefined && { home }), created_at, used_at }
+  const { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, home, created_at, used_at } = connection
+  const address = addressOf(connection)
+  return { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts, can, address, ...(home !== undefined && { home }), created_at, used_at }
 }
 
 /** What says where a connection leads, see `ConnectionChange`. */

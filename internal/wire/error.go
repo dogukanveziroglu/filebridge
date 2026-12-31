@@ -46,6 +46,7 @@ const (
 	CodeFileInvalid        Code = "file_invalid"
 	CodeCannotWrite        Code = "cannot_write"
 	CodeMountUnavailable   Code = "mount_unavailable" // this computer cannot show servers as folders
+	CodeNotSupported       Code = "not_supported"     // this service or connection can never do it
 	CodeNoRoom             Code = "no_room"           // on a disk of this computer
 )
 
@@ -65,7 +66,7 @@ func (c Code) Status() int {
 	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
 		return http.StatusConflict
 	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeSecretsRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
-		CodeCannotWrite:
+		CodeCannotWrite, CodeNotSupported:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
 		return http.StatusLocked
@@ -142,6 +143,7 @@ type Uses struct {
 	Unfinished int `json:"unfinished"` // copies and moves that no transfer in the list goes on with
 	InTrash    int `json:"in_trash"`
 	Unsent     int `json:"unsent"` // files that programs have saved in volumes, and that the server does not have yet
+	Links      int `json:"links"`  // that still work
 }
 
 // Errorf builds an Error. A %w verb in format sets the cause.

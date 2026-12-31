@@ -257,6 +257,10 @@ func lend(ctx context.Context, f *sftp.Fs, c *sftpConn) (giveBack func(err error
 // needs to start, and shorter than a program waits for an answer.
 const silentTogether = 20 * time.Second
 
+// looksTogether is how often the answers are counted meanwhile. The silence begins with the last answer, and one can still come right after
+// the end of a file. Counted only once in 20 seconds, that one made it 40, and whoever waited for the connection got an error before.
+const looksTogether = silentTogether / 10
+
 type sharedSFTP interface {
 	answers() uint32
 	probe()
@@ -274,7 +278,8 @@ func cutIfSilent(ctx context.Context, c sharedSFTP) (done func()) {
 	isDone := make(chan struct{})
 	var finish sync.Once // the file can close between the timeout and the last check
 	unhook := context.AfterFunc(ctx, func() {
-		for answers := c.answers(); ; {
+		answers, silent := c.answers(), time.Duration(0)
+		for {
 			select {
 			case <-isDone:
 				return
@@ -289,10 +294,12 @@ func cutIfSilent(ctx context.Context, c sharedSFTP) (done func()) {
 			select {
 			case <-isDone:
 				return
-			case <-time.After(silentTogether):
+			case <-time.After(looksTogether):
 			}
 			before := answers
-			if answers = c.answers(); answers == before {
+			if answers = c.answers(); answers != before {
+				silent = 0
+			} else if silent += looksTogether; silent >= silentTogether {
 				finish.Do(c.cut)
 				return
 			}

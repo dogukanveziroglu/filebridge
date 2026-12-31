@@ -112,8 +112,10 @@ type File interface {
 	// mapping comes through any open file.
 	Flush() error
 	Sync() error
-	// Abandon is Close if the kernel has gone away. Nobody knows whether a writer was done, so its version is interrupted.
-	Abandon()
+	// Abandon is Close if the kernel has gone away, or if a program was ended while it wrote. Nobody knows whether it was done, so its version is
+	// interrupted. If isLeft is not nil, it is asked last, after the wait for the disk: another program can have gone on with the file by then, and
+	// says itself when all of it is whole.
+	Abandon(isLeft func() bool)
 }
 
 // AtEnd is the position of a Write that goes to the end of the file, wherever that is at this moment.
@@ -171,8 +173,9 @@ type Steps interface {
 	// this can be called twice, and whoever wants a new one looks before.
 	MakeFolder(ctx context.Context, at wire.Location) error
 	// SetMode changes who can use a file or a folder at the server, and returns the bits that it has then. errors.ErrUnsupported: the server
-	// knows no permissions. A refusal is only an error if somebody can read it who should not. It can be called twice.
-	SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (now fs.FileMode, err error)
+	// knows no permissions. A refusal is only an error if somebody can read it who should not. It can be called twice. As long as something
+	// is on its way into a folder, the owner can write there whatever the mode says, and the bits say so too.
+	SetMode(ctx context.Context, at wire.Location, kind wire.EntryKind, mode changes.Mode) (now fs.FileMode, err error)
 	// Trash deletes a file with its change, only its change, or a folder with nothing in it. A sending is given up before.
 	Trash(ctx context.Context, volume string, what changes.Thing) error
 	// Move is for everything that the server has. The changes at the place and below it go along. So does a version that is just getting its

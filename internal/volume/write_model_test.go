@@ -32,7 +32,8 @@ import (
 // be a link. At the end there are four questions: is each save that a program has seen succeed at the server, in its trash or in the list,
 // whole? Is nothing that only half was written at the place of a file? Was no version of the other computer replaced or deleted that nobody
 // here has seen? And could nobody else ever read at the server what a program has made private?
-// And at every moment, what somebody has saved is in the list of its folder.
+// And at every moment, what somebody has saved is in the list of its folder. Without a crash, no version gets the name of a conflict because of another one
+// of a program here.
 // FILEBRIDGE_MODEL_RUNS sets the number of runs, and FILEBRIDGE_MODEL_FIRST the first one.
 func TestWriteModel(t *testing.T) {
 	t.Parallel()
@@ -85,6 +86,7 @@ type modelWorld struct {
 	// next list has that of somebody else. Or the engine has ended before the kernel has let go of the file, so it is interrupted.
 	left  map[string]bool
 	gone  map[string]bool // temporary names that nobody makes again
+	late  map[string]bool // the new names of renames that have ended with an error, and can have happened
 	log   []string
 	seen  map[string]map[string]bool // by path: the contents that programs here have seen or could mean
 	looks []modelLook
@@ -570,7 +572,7 @@ func (p *modelProgram) saves(path string, how Access) error {
 		switch {
 		case isClosed:
 		case p.ctx.Err() != nil: // a program that is ended in the middle; the front hears of that
-			f.Abandon()
+			f.Abandon(nil)
 		default:
 			f.Close()
 		}
@@ -666,7 +668,7 @@ func (p *modelProgram) renames(from, to string) error {
 	if err != nil {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		p.left[from] = true
+		p.left[from], p.late[to] = true, true
 		return err
 	}
 	p.known[to] = p.known[from]
@@ -862,7 +864,7 @@ func (p *modelProgram) works(paths []string, all *sync.WaitGroup, good *atomic.I
 
 func writeModel(t *testing.T, seed uint64, good *atomic.Int64) {
 	random := rand.New(rand.NewPCG(seed, 7))
-	m := &modelWorld{T: t, server: newCoreServer(), folder: t.TempDir(), texts: map[string]*modelText{"": {}}, last: map[string]*modelText{}, left: map[string]bool{}, gone: map[string]bool{}, seen: map[string]map[string]bool{}, busy: map[string]chan struct{}{}}
+	m := &modelWorld{T: t, server: newCoreServer(), folder: t.TempDir(), texts: map[string]*modelText{"": {}}, last: map[string]*modelText{}, left: map[string]bool{}, gone: map[string]bool{}, late: map[string]bool{}, seen: map[string]map[string]bool{}, busy: map[string]chan struct{}{}}
 	m.steps = &writeSteps{t: t, server: m.server, spool: testspool.New(), busy: map[string]bool{}, trash: map[string]string{}, told: func(changes.News) {}}
 	m.spool = m.steps.spool
 	m.server.delay = time.Duration(random.IntN(100)) * time.Millisecond
@@ -892,10 +894,14 @@ func writeModel(t *testing.T, seed uint64, good *atomic.Int64) {
 			t.Errorf("everybody can read %q at the server, which has the mode %o", text, mode)
 		}
 	}
-	m.steps.diverts = func(path string) {
+	hasCrashed := false // then nobody knows what programs have seen
+	m.steps.diverts = func(path, text string, base *changes.Base) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.left[path] = true
+		if is := m.texts[text]; is != nil && !is.isOther && !hasCrashed && !m.late[path] {
+			t.Errorf("%s: a conflict with %q, which was saved here; the base is %+v", path, text, base)
+		}
 	}
 	m.steps.links = map[string]bool{"docs": seed%4 == 3}
 	m.server.looked = func(path, text string) {
@@ -1029,6 +1035,9 @@ func writeModel(t *testing.T, seed uint64, good *atomic.Int64) {
 					t.Error(err)
 				}
 			}
+			m.mu.Lock()
+			hasCrashed = hasCrashed || !isInOrder
+			m.mu.Unlock()
 			e.dies(!isInOrder && random.IntN(2) == 0)
 			m.works()
 			all.Wait()

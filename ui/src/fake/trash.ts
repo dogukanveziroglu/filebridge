@@ -2,6 +2,7 @@ import type {
   AllTrash,
   EraseTrash,
   ErrorPayload,
+  FileVersion,
   ItemState,
   Location,
   Source,
@@ -227,6 +228,19 @@ export class FakeTrash {
     }
     for (const { id } of entries) this.entries.delete(id)
     return entries.map(show)
+  }
+
+  /**
+   * What was replaced at exactly this place, the last one first, without what is on its way out or nobody knows where, and without
+   * what an erase has found to be something else.
+   */
+  oldVersions({ connection, path }: Location): FileVersion[] {
+    const { tree } = this.server.connection(connection)
+    const isOne = (entry: Kept) =>
+      entry.replaced && entry.kind === 'file' && !entry.unclear && !entry.incomplete && entry.problem?.code !== 'changed' && this.users.takes(entry)?.operation !== 'erase'
+    return this.matching({ connection, replaced: true })
+      .filter((entry) => entry.path === path && isOne(entry))
+      .map(({ id, size, place, hidden }) => ({ id, trash: id, size, time: (hidden ?? find(tree, place))?.mtime ?? null, current: false, deleted: false }))
   }
 
   countIn(connection: string): number {

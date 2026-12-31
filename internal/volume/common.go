@@ -54,13 +54,16 @@ type Common struct {
 
 	// See list.go.
 	lists  map[listKey]*folder
-	recent *list.List // of what lists has, without what is on its way; the one that was used last is in front
+	listed map[wire.Location]map[*folder]bool // the same by their places, see folder.at; a place without one is not in it
+	recent *list.List                         // of what lists has, without what is on its way; the one that was used last is in front
 	names  int
 	prints map[printKey]*print
 	oldest *list.List // of prints; the last one goes first
 
-	// See read.go.
+	// See read.go. begun has every open file and every open that is on its way, and turns counts the steps in anotherAt.
 	streams  map[source]map[*stream]bool
+	begun    map[*begun]bool
+	turns    int
 	stored   int64
 	contents map[contentKey]*content
 	kept     int64
@@ -74,7 +77,7 @@ func NewCommon(files Files, gates Gates) *Common {
 	c := &Common{
 		files: files, gates: gates,
 		rooms: map[string]*room{}, silent: map[wire.Location]*silence{}, came: map[news]time.Time{}, outages: map[string]*outage{}, refused: make(chan struct{}), left: make(chan struct{}),
-		streams: map[source]map[*stream]bool{},
+		streams: map[source]map[*stream]bool{}, begun: map[*begun]bool{},
 	}
 	c.clear()
 	gates.Watch(c.gatesChanged)
@@ -85,7 +88,7 @@ func NewCommon(files Files, gates Gates) *Common {
 func (c *Common) clear() {
 	c.epoch++
 	lists := c.lists
-	c.lists, c.recent, c.names = map[listKey]*folder{}, list.New(), 0
+	c.lists, c.listed, c.recent, c.names = map[listKey]*folder{}, map[wire.Location]map[*folder]bool{}, list.New(), 0
 	for _, l := range lists {
 		c.keepNames(l)
 	}

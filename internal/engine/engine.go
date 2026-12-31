@@ -235,6 +235,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Transfers:   b.Transfers(),
 			Volumes:     b.Volumes(),
 			Changes:     b.Changes(),
+			Services:    b.Services(),
 			Walks:       b.Walks(),
 			Drops:       b.Drops(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
@@ -324,6 +325,7 @@ type core interface {
 	Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error)
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
+	Address(typed wire.TypedAddress) (wire.Address, error)
 	Delete(id string, force bool) error
 	Check(ctx context.Context, id string) (wire.Check, error)
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
@@ -336,6 +338,7 @@ type core interface {
 	Transfers() api.Transfers
 	Volumes() api.Volumes
 	Changes() api.Changes
+	Services() api.Services
 	VolumeSupport() wire.VolumeSupport
 	Walks() api.Walks
 	Drops() api.Drops

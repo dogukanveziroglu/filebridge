@@ -217,6 +217,7 @@ var whereItIsSafe = map[string]string{
 	"transfer/upload.go discardPartial":      "only the temporary name of the upload, which has its id",
 	"transfer/upload.go remove":              "one file; its callers know that an upload has written it",
 	"transfer/upload.go rename":              "gives a proven copy its name after a look whether it is free",
+	"transfer/versions.go removeHalf":        "the temporary file of a saved version on this computer, whose name has an id of this version; a link with that name goes itself, and no other call works on it",
 }
 
 // Whoever deletes in internal/rcl has to say here why it is safe. The functions are looked for by their names
