@@ -259,7 +259,7 @@ func (a *app) mount(ctx context.Context, n wire.NewVolume, saysWrite, saysAtStar
 		isNoFolder = wire.CodeOf(err) == wire.CodePathNotFound || wire.CodeOf(err) == wire.CodeNotAFolder
 	}
 	if known < 0 && (!isMounted || isNoFolder) {
-		a.takeBack(ctx, v) // or it would be in the way of the same command without the mistake
+		a.takeBack(ctx, v, true) // or it would be in the way of the same command without the mistake
 		return err
 	}
 	if !isMounted {
@@ -326,11 +326,12 @@ func (a *app) tryVolume(ctx context.Context, v wire.Volume) (warnings []string, 
 	return warnings, err
 }
 
-// takeBack removes a volume that this command has made and that cannot be used, also after Ctrl+C. No program can have found anything there.
-func (a *app) takeBack(ctx context.Context, v wire.Volume) {
+// takeBack removes a volume that this command has made and that cannot be used, also after Ctrl+C. No program can have found anything there. Without
+// force, it stays if somebody else has mounted it meanwhile and uses it.
+func (a *app) takeBack(ctx context.Context, v wire.Volume, force bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	_, err := a.call(ctx, http.MethodPost, volumePath(v.ID, "/unmount"), wire.Unmount{Force: true}, nil)
+	_, err := a.call(ctx, http.MethodPost, volumePath(v.ID, "/unmount"), wire.Unmount{Force: force}, nil)
 	if err == nil {
 		_, err = a.call(ctx, http.MethodDelete, volumePath(v.ID, ""), nil, nil)
 	}

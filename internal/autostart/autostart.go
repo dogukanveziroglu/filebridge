@@ -93,6 +93,11 @@ func look(ctx context.Context, c *computer, e Engine) (State, error) {
 		}
 	}
 	found.Notes = c.notes(ctx, e)
+	if c.needsIcon && found.On && found.Problem == "" {
+		if s, err := c.icon.look(ctx, e); err != nil || !s.On {
+			found.Notes = append(found.Notes, "At the sign-in, the icon in the tray does not come by itself, because its file is missing or was changed. The engine starts all the same.")
+		}
+	}
 	isThis := found.Program == e.Program
 	if isThis {
 		found.Program = ""
@@ -144,6 +149,13 @@ func on(ctx context.Context, c *computer, e Engine) error {
 			return err
 		}
 	}
+	if c.icon != nil { // look says if that has not worked, and the engine does not need it
+		if _, err := c.icon.look(ctx, e); err == nil && c.needsIcon {
+			_ = c.icon.on(ctx, e)
+		} else if err == nil {
+			_ = c.icon.off(ctx, e)
+		}
+	}
 	return nil
 }
 
@@ -167,6 +179,11 @@ func off(ctx context.Context, c *computer, e Engine) error {
 	for _, w := range all {
 		if err := w.off(ctx, e); err != nil {
 			return err
+		}
+	}
+	if c.icon != nil {
+		if _, err := c.icon.look(ctx, e); err == nil {
+			return c.icon.off(ctx, e)
 		}
 	}
 	return nil
@@ -228,7 +245,7 @@ func (e Engine) line(args ...string) []string {
 
 // wanted are the variables that an engine needs from the terminal in which it is switched on, because the session may not have them. None of them
 // has a secret in it. On Linux these are its folders, if somebody has chosen others. launchd has a PATH without /usr/local and Homebrew, and some
-// connections start a program such as ssh.
+// connections start a program such as ssh. And whoever wants no icon does not want it at the sign-in either.
 func (e Engine) wanted(c *computer) (all [][2]string) {
 	var names []string
 	if c.goos == "darwin" {
@@ -241,6 +258,9 @@ func (e Engine) wanted(c *computer) (all [][2]string) {
 		if value != "" && utf8.ValidString(value) && !strings.ContainsFunc(value, unicode.IsControl) && (name == "PATH" || filepath.IsAbs(value)) {
 			all = append(all, [2]string{name, value})
 		}
+	}
+	if c.getenv(IconVariable) == "off" {
+		all = append(all, [2]string{IconVariable, "off"})
 	}
 	return all
 }

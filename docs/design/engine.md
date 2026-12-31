@@ -18,6 +18,7 @@ Non-goals for now: special speed work (plan phase 8), mobile apps, several users
 
 - One engine process per operating system user. It alone opens the connection store and the state database, and it alone calls rclone. rclone keeps its config, jobs and statistics in process globals, so two engines would overwrite each other's refreshed OAuth tokens. Lock files enforce this, one in the config folder and one in the runtime folder: the two can be chosen separately, and an engine would delete the runtime file of another one. A second engine prints the process id of the first and exits. It cannot know the id if the first one uses a different runtime folder; then it says so and names `XDG_RUNTIME_DIR`.
 - There is one binary, `filebridge`. `filebridge engine run` is the engine; other commands are API clients. The exceptions are `filebridge init`, which creates the store while no engine runs, and `engine start` and `engine at-sign-in`, which let the system start an engine (section 10, "Start in the background and at the sign-in").
+- `filebridge tray` is a process of its own too: the icon in the menu bar or in the tray, a client like the others ([tray.md](tray.md)).
 - If no engine is running, the CLI says so and prints the command that starts it. *Rejected:* running the API handler inside the CLI process. It adds a second lifetime, and a long `ls` would hold the lock against the real engine.
 - Mounts, transfers and pollers all run inside the engine. *Rejected:* one worker process per mount or backend. It isolates crashes, but splits rclone's global state and multiplies memory use.
 - Service managers restart the engine after a crash, except after exit code 3. Durable work must therefore live on disk, never only in memory.
@@ -30,7 +31,7 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | Role | Linux | macOS | Windows |
 |---|---|---|---|
 | config: `connections.sealed` and its copy `.bak`, `engine.lock` | `$XDG_CONFIG_HOME/filebridge` | `~/Library/Application Support/filebridge` | `%LOCALAPPDATA%\filebridge` |
-| state: `state.db`, `state.lock`, writes not uploaded yet, `shown.json` with the two folders that the screens have shown last, `starts.json`, `engine.log` where the system keeps no log, `tmp` for files that are needed only for a moment | `$XDG_STATE_HOME/filebridge` | same folder | same folder |
+| state: `state.db`, `state.lock`, writes not uploaded yet, `shown.json` with the two folders that the screens have shown last, `starts.json`, `engine.log` where the system keeps no log, `tray.lock`, `tray.json` and `tray.log` of the icon in the tray, `tmp` for files that are needed only for a moment | `$XDG_STATE_HOME/filebridge` | same folder | same folder |
 | cache: anything that can be rebuilt | `$XDG_CACHE_HOME/filebridge` | `~/Library/Caches/filebridge` | `%LOCALAPPDATA%\filebridge\cache` |
 | runtime: `engine.json`, `runtime.lock`, `mounts.json` while something is mounted | `$XDG_RUNTIME_DIR/filebridge` | config folder + `/run` | config folder + `\run` |
 
@@ -63,6 +64,8 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `internal/rcl/way` | our own SSH client: the way to a server behind others, and the one sign-in to a server that wants a person; sharing, sign of life, the SOCKS server for rclone, and the channels for it in one connection | 1 |
 | `internal/redact` | log handler and error filter that remove known secrets | 0 |
 | `internal/api`, `internal/client` | HTTP server and Go client; neither imports rclone | 0 |
+| `internal/tray` | the icon in the menu bar or in the tray, and its menu; a client that does not import rclone; see [tray.md](tray.md) | 4 |
+| `internal/visible` | writes texts of others so that nothing in them is hidden, for the commands and the icon | 0 |
 | `internal/webui` | serves the built web screens, which are embedded in the program | 1 |
 | `internal/testssh`, `internal/testcloud`, `internal/s3test`, `internal/teststate`, `internal/testaccess`, `internal/rcl/testvault`, `internal/acceptance`, `internal/licences` | tests only: SSH server, a fake of the online services, S3 server, databases, closed folders, rclone's own cipher for encrypted folders, acceptance criteria with the real program and a real browser, licence list | 0 |
 | `internal/state` | the database `state.db`: tables, versions, damage | 1 |
@@ -82,7 +85,7 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `ui/` | the web screens in TypeScript and React; `ui/README.md` describes them | 1 |
 | `apple/`, `windows/` | Swift (0 trial, 3), Windows shell (6) | |
 
-`internal/rcl/safety` and everything of phase 3 and later but `internal/compare` and `internal/jobs` do not exist yet. Of `internal/volume`, saving on Windows is missing.
+`internal/rcl/safety` and everything of phase 3 and later but `internal/compare`, `internal/jobs` and `internal/tray` do not exist yet. Of `internal/volume`, saving on Windows is missing.
 
 **Import rule, checked by a test:** only `internal/rcl` and packages below it import `github.com/rclone/...`. An rclone upgrade then touches one folder.
 
@@ -983,7 +986,8 @@ rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`
 | macOS | `~/Library/LaunchAgents/io.github.dogukanveziroglu.filebridge.plist` | the same with `launchctl bootstrap`, or a process of its own if it is off | again after 10 seconds, see `Attempts` |
 | Windows | the value `filebridge` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | a process without a window | not again |
 
-- **What is written down** is the path of the program, `--home` if there is one, and the `XDG` folders if the user has chosen others; on macOS also `PATH`, because launchd has one without Homebrew. Nothing of that is secret. A proxy can have a password in its address, so it is not kept but named, if the session does not have it. If the program was started through a link, the path is that of the link, because the file behind it often has the version in its path. An engine whose program was moved while it runs writes nothing down, and says so: nothing could start from that path. Each home folder has a name of its own, with a hash of its path.
+- **The icon** in the tray comes with it, see [tray.md](tray.md), section 1. Only on Linux with systemd does it need a file of its own, `~/.config/autostart/filebridge-tray.desktop`, because systemd starts the engine before the desktop is there. If somebody has changed or deleted that file, the engine starts all the same, and `at-sign-in` says it.
+- **What is written down** is the path of the program, `--home` if there is one, and the `XDG` folders if the user has chosen others; on macOS also `PATH`, because launchd has one without Homebrew; and `FILEBRIDGE_TRAY=off` for whoever wants no icon. Nothing of that is secret. A proxy can have a password in its address, so it is not kept but named, if the session does not have it. If the program was started through a link, the path is that of the link, because the file behind it often has the version in its path. An engine whose program was moved while it runs writes nothing down, and says so: nothing could start from that path. Each home folder has a name of its own, with a hash of its path.
 - **Only what filebridge has made** is replaced or deleted. Each file has a line with the checksum of the rest. Without it, with a wrong one, or if the file is a link, such as that of `systemctl --user mask`, the answer is `changed` with the path. On Windows, the value has to be exactly the line that filebridge writes. Settings of the user for the unit belong into `systemctl --user edit filebridge`.
 - **The option `--unattended`** of `engine run` is for an engine that no person watches. It does not show in the help.
   - *The home folder is not there:* the engine waits for its config and its state folder and never makes them, because their disk can come later. A new, empty store would be behind that disk then, and all connections would seem to be gone. `on` makes the folders if it was off before, and `engine start` refuses while the start is on and they are missing. Without systemd and on Windows, `engine start --unattended` waits by itself before it starts the engine, whose log is in the state folder. An engine that runs does not make them again either, if their disk goes away.
@@ -1002,6 +1006,7 @@ rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`
 | Threat | Defence |
 |---|---|
 | Another local user | loopback plus token, 0600 files, identity proof, a check who can change the runtime file, no secrets on command lines |
+| A program that clicks in the menu of the icon in the tray, over the bus of the desktop | nothing there deletes, overwrites or gives anything up, and the ticket for the screens goes only into a file of the user; see [tray.md](tray.md), section 4 |
 | A web page in the user's browser | token in a header, Host and Origin checks, no CORS; the web screens cannot be put into a frame |
 | Somebody who sees a sign-in code | it lives for 15 seconds and works once; a second use ends the session and warns the user |
 | Another user, or a page, that waits for the code of a sign-in | the engine listens on both addresses of `localhost` or not at all; only who knows the state is heard; a proof (PKCE) where the service is known to take it |

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -81,7 +82,12 @@ func (a *app) engineRunCommand() *cobra.Command {
 			if unattended {
 				options.Vault = vault.Patient(options.Vault, vaultWait)
 				return a.runUnattended(ctx, self, dirs, func(ready func()) error {
-					options.Ready = func(wire.Engine) { ready() }
+					options.Ready = func(wire.Engine) {
+						ready()
+						if runtime.GOOS == "darwin" { // on Linux, the desktop brings the icon, and on Windows, what has started this
+							bringIconLater(self, autostart.Beside)
+						}
+					}
 					return engine.Run(ctx, options)
 				})
 			}
@@ -111,19 +117,11 @@ func (a *app) engineStopCommand() *cobra.Command {
 		Short: "Stop the running engine and wait until it has ended",
 		Args:  usage(cobra.NoArgs),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			dirs, err := a.engineDirs(cmd.Context())
-			if err != nil {
-				return err
-			}
-			before, err := dirs.ReadRuntime()
-			if err != nil {
+			if _, err := a.engineDirs(cmd.Context()); err != nil {
 				return err
 			}
 			here := a.onlyHere(cmd.Context(), nil) // afterwards, nobody can say it any more
-			if err := a.show(cmd.Context(), http.MethodPost, "/v1/engine/stop", nil, nil); err != nil {
-				return err
-			}
-			if err := waitForEnd(cmd.Context(), dirs, before); err != nil {
+			if err := a.stopEngine(cmd.Context()); err != nil {
 				return err
 			}
 			a.done("The engine has stopped.")
@@ -133,6 +131,22 @@ func (a *app) engineStopCommand() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// stopEngine ends the engine and waits until it has ended.
+func (a *app) stopEngine(ctx context.Context) error {
+	dirs, err := a.engineDirs(ctx)
+	if err != nil {
+		return err
+	}
+	before, err := dirs.ReadRuntime()
+	if err != nil {
+		return err
+	}
+	if err := a.show(ctx, http.MethodPost, "/v1/engine/stop", nil, nil); err != nil {
+		return err
+	}
+	return waitForEnd(ctx, dirs, before)
 }
 
 // waitForEnd waits until the runtime file is gone, which is the last thing an engine

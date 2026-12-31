@@ -119,7 +119,7 @@ func TestSwitchWithSystemd(t *testing.T) {
 		if err := on(t.Context(), c, e); err != nil {
 			t.Fatal(err)
 		}
-		want := []string{".config/systemd/user/default.target.wants/filebridge.service -> .config/systemd/user/filebridge.service", ".config/systemd/user/filebridge.service"}
+		want := []string{".config/autostart/filebridge-tray.desktop", ".config/systemd/user/default.target.wants/filebridge.service -> .config/systemd/user/filebridge.service", ".config/systemd/user/filebridge.service"}
 		if got := files(t, c.home); !slices.Equal(got, want) {
 			t.Errorf("got %q", got)
 		}
@@ -147,6 +147,47 @@ func TestSwitchWithSystemd(t *testing.T) {
 	}
 }
 
+// The icon in the tray has a file of its own for the desktop, because systemd starts the engine before that is there. The engine needs neither the icon
+// nor its file: what somebody has made of that stays, and is said.
+func TestIconAtTheSignIn(t *testing.T) {
+	c := linuxComputer(t, &fakeSystemd{}, nil)
+	c.wayNote = func(context.Context, Engine) string { return "" }
+	e := Engine{Program: program(t, "filebridge")}
+	file := filepath.Join(c.home, ".config/autostart/filebridge-tray.desktop")
+	turn := func(do func(context.Context, *computer, Engine) error) State {
+		t.Helper()
+		if err := do(t.Context(), c, e); err != nil {
+			t.Fatal(err)
+		}
+		return mustLook(t, c, e)
+	}
+	if s := turn(on); len(s.Notes) != 0 {
+		t.Errorf("it says %q", s.Notes)
+	}
+	text, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, "the file", string(text), "\nExec="+e.Program+" tray run --unattended\n", "\nComment=Shows the icon")
+	c.getenv = func(name string) string { return map[string]string{IconVariable: "off"}[name] } // only in this terminal, and the desktop does not have it
+	if s := turn(on); len(s.Notes) != 0 {
+		t.Errorf("it says %q", s.Notes)
+	}
+	if text, err = os.ReadFile(file); err != nil {
+		t.Fatal(err)
+	}
+	has(t, "the file of somebody who wants no icon", string(text), "\nExec=/usr/bin/env \"FILEBRIDGE_TRAY=off\" "+e.Program+" tray run --unattended\n")
+	if err := os.WriteFile(file, append(text, "Hidden=true\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := turn(on); !s.On || s.Problem != "" || len(s.Notes) != 1 || !strings.Contains(s.Notes[0], "the icon in the tray does not come") {
+		t.Errorf("with a file that somebody has changed: %+v", s)
+	}
+	if s := turn(off); s.On || !slices.Equal(files(t, c.home), []string{".config/autostart/filebridge-tray.desktop"}) {
+		t.Errorf("the file of somebody else is gone, or the start is still on: %+v", s)
+	}
+}
+
 // Without systemd, a desktop starts it, and it starts only once if both are there.
 func TestSwitchWithoutSystemd(t *testing.T) {
 	c := linuxComputer(t, nil, nil)
@@ -170,7 +211,7 @@ func TestSwitchWithoutSystemd(t *testing.T) {
 	if err := on(t.Context(), with, e); err != nil {
 		t.Fatal(err)
 	}
-	if got := files(t, c.home); len(got) != 2 || !strings.HasPrefix(got[0], ".config/systemd") {
+	if got := files(t, c.home); len(got) != 3 || got[0] != ".config/autostart/filebridge-tray.desktop" || !strings.HasPrefix(got[1], ".config/systemd") {
 		t.Errorf("with both, there is %q", got)
 	}
 	if err := off(t.Context(), c, e); err != nil {

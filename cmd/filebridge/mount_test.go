@@ -47,6 +47,11 @@ func (f *fakeVolumes) find(id string) (*wire.Volume, error) {
 	return new(wire.Volume), wire.Errorf(wire.CodeNotFound, "there is no volume %q", id)
 }
 
+func (f *fakeVolumes) Get(_ context.Context, id string) (wire.Volume, error) {
+	v, err := f.find(id)
+	return *v, err
+}
+
 func (f *fakeVolumes) Create(_ context.Context, n wire.NewVolume) (wire.Volume, error) {
 	text, _ := json.Marshal(n)
 	f.asked = append(f.asked, "create "+string(text))

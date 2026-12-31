@@ -67,6 +67,7 @@ type fakeEngine struct {
 	home        string
 	stopped     func()
 	asked       func() // called by Engine, if set
+	checked     func() // the same by Check
 	created     *wire.NewConnection
 	changed     map[string]string // by the last Update
 	deleted     string
@@ -242,6 +243,9 @@ func (f *fakeEngine) Delete(id string, force bool) error {
 }
 
 func (f *fakeEngine) Check(ctx context.Context, id string) (wire.Check, error) {
+	if f.checked != nil {
+		f.checked()
+	}
 	l, err := f.Files(ctx, id, "")
 	check := f.kept
 	check.Complete, check.Warnings = l.Complete, l.Warnings

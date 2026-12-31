@@ -48,7 +48,8 @@ func (a *app) engineStartCommand() *cobra.Command {
 		Use:   "start",
 		Short: "Start the engine in the background",
 		Long: `Start the engine in the background, and say when it is ready or why it is not. If it runs
-already, nothing happens. It goes on when this terminal is closed.
+already, nothing happens. It goes on when this terminal is closed. On a desktop, it brings
+its icon, see "filebridge tray".
 
 With systemd, it is a service of yours, which ends when you have signed out everywhere.
 On a server, "loginctl enable-linger" lets it go on.`,
@@ -63,9 +64,14 @@ On a server, "loginctl enable-linger" lets it go on.`,
 					return nil
 				}
 				_, err := autostart.Spawn(e)
+				bringIconLater(e)
 				return err
 			}
-			return a.startEngine(cmd.Context(), e, dirs)
+			if err := a.startEngine(cmd.Context(), e, dirs); err != nil {
+				return err
+			}
+			a.bringIcon(cmd.Context(), e, dirs)
+			return nil
 		},
 	}
 	unattendedOption(c, &unattended)

@@ -42,13 +42,8 @@ func (c *computer) spawn(e Engine) (*Begun, error) {
 		return nil, err
 	}
 	defer log.Close()
-	line := e.line("engine", "run")
-	command := exec.Command(line[0], line[1:]...)
-	command.Dir = filepath.Dir(path) // it must not keep the folder of the terminal in use
-	command.Stdout, command.Stderr = log, log
-	// Set by internal/rcenv for this program only.
-	command.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "RCLONE_CONFIG=") })
-	if err := startAlone(command); err != nil {
+	command, err := alone(e.line("engine", "run"), filepath.Dir(path), log, log)
+	if err != nil {
 		return nil, err
 	}
 	ended := make(chan struct{})
@@ -64,6 +59,59 @@ func (c *computer) spawn(e Engine) (*Begun, error) {
 			return false
 		}
 	}}, nil
+}
+
+// alone starts a program that goes on when this one has ended. folder is where it stays: it must not keep the one of the terminal in use.
+func alone(line []string, folder string, out, errOut *os.File) (*exec.Cmd, error) {
+	command := exec.Command(line[0], line[1:]...)
+	command.Dir = folder
+	if out != nil {
+		command.Stdout = out
+	}
+	if errOut != nil {
+		command.Stderr = errOut
+	}
+	// Set by internal/rcenv for this program only.
+	command.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "RCLONE_CONFIG=") })
+	return command, startAlone(command)
+}
+
+// IconVariable can be "off" for computers and scripts on which no icon shall ever come by itself.
+const IconVariable = "FILEBRIDGE_TRAY"
+
+// Beside is the option of "tray run" for an icon that comes with an engine which runs already. If that has ended before the icon looks for it, the icon
+// waits for no other one.
+const Beside = "--beside-engine"
+
+// SpawnIcon starts the icon of an engine in the tray, as a process of its own. If somebody waits for what it says, that comes from out, and otherwise out
+// is nil.
+func SpawnIcon(e Engine, isWaiting bool, options ...string) (out *os.File, err error) {
+	line := append(e.line("tray", "run"), options...)
+	path := filepath.Join(e.State, "tray.log")
+	_ = shorten(path)
+	log, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer log.Close()
+	if !isWaiting {
+		command, err := alone(line, e.State, nil, log)
+		if err == nil {
+			go func() { _ = command.Wait() }() // or it stays in the list of the processes after its end
+		}
+		return nil, err
+	}
+	out, in, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	defer in.Close()
+	line = slices.DeleteFunc(line, func(word string) bool { return word == Unattended })
+	if _, err := alone(line, e.State, in, log); err != nil {
+		out.Close()
+		return nil, err
+	}
+	return out, nil
 }
 
 // maxLog is how much an engine without a terminal keeps of what the ones before it have said.
