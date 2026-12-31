@@ -1,0 +1,7 @@
+# DEB and RPM want a list of changes. That of filebridge is on the page of each release.
+- semver: "@PACKAGED@"
+  date: @DATE@
+  packager: dogukanveziroglu <dogukanveziroglu@users.noreply.github.com>
+  deb: { urgency: medium, distributions: [stable] }
+  changes:
+    - note: "@PAGE@/releases"

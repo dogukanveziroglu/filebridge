@@ -1,0 +1,28 @@
+{
+    "##": "For Scoop. scripts/release.sh fills in the words between the @ signs.",
+    "version": "@VERSION@",
+    "description": "Client for remote storage: SFTP, FTP, SMB, WebDAV, S3 and online services",
+    "homepage": "@PAGE@",
+    "license": "@LICENCE_OR_UNKNOWN@",
+    "notes": [
+        "Start filebridge from the start menu, or with: filebridge ui --start",
+        "Before you update or uninstall it, stop its engine: filebridge engine stop",
+        "Your connections, and what was not sent to a server yet, stay in %LOCALAPPDATA%\\filebridge.",
+        "Servers as drives need WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos: https://github.com/winfsp/winfsp"
+    ],
+    "architecture": {
+        "64bit": {
+            "url": "@FILES@/filebridge-@VERSION@-windows-amd64.zip",
+            "hash": "@SUM_windows_amd64@",
+            "extract_dir": "filebridge-@VERSION@-windows-amd64"
+        },
+        "arm64": {
+            "url": "@FILES@/filebridge-@VERSION@-windows-arm64.zip",
+            "hash": "@SUM_windows_arm64@",
+            "extract_dir": "filebridge-@VERSION@-windows-arm64"
+        }
+    },
+    "uninstaller": { "script": "if ($cmd -eq 'uninstall') { & \"$dir\\filebridge.exe\" engine at-sign-in off }" },
+    "bin": "filebridge.exe",
+    "shortcuts": [["filebridge.exe", "filebridge", "ui --start"]]
+}

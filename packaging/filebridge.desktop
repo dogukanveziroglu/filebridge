@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=filebridge
+GenericName=Client for remote storage
+Comment=Copy, move and open files on servers and at online services
+Exec=filebridge ui --start
+Icon=filebridge
+Terminal=false
+StartupNotify=true
+Categories=Network;FileTransfer;
+Keywords=sftp;ftp;smb;webdav;s3;ssh;server;cloud;sync;
