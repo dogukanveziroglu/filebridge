@@ -50,7 +50,8 @@ What it can do now:
   and open an address such as `sftp://nas.example.com/photos`,
 - ask before it trusts an SSH server, and stop when the key of the server has changed,
 - ask about the certificate of a server at home that your computer does not trust, for FTP, WebDAV, S3 and Swift,
-- reach a server through one or more other SSH servers, as with `ProxyJump` in SSH.
+- reach a server through one or more other SSH servers, as with `ProxyJump` in SSH,
+- sign in to SSH servers that want a one-time code or a yes on your phone, once for everything.
 
 Nothing is replaced unless you ask for it, and then the old version goes to the trash. Nothing is
 deleted for good before you ask for that there. The few cases in which a server or a disk does not
@@ -62,8 +63,7 @@ What it cannot do yet:
   servers that it does not know: there, what is in the trash still takes up space,
 - rename or delete in other object stores than S3, such as Azure or Google Cloud Storage; and in S3,
   replace files or move something into another bucket or to another connection,
-- reach FTP, WebDAV, S3 and SMB servers through an SSH server, and enter a one-time code at an SSH server that
-  leads to another one,
+- reach FTP, WebDAV, S3 and SMB servers through an SSH server,
 - open or preview a file on the screens,
 - share a file at another service than S3, share a folder, or take back a link,
 - put an old version that S3 or Nextcloud has kept back in its place, or list those of another service,
@@ -201,6 +201,30 @@ what you have accepted, and *Take it back* makes filebridge ask again.
 There is no such question for online services and for Seafile, for a server to which another one sends filebridge on,
 and if the way goes over a proxy that `HTTPS_PROXY` names. The error says so, and what helps. If you have an authority
 of your own, add its certificate to those that your computer trusts, and nobody asks you.
+
+### SSH servers that want a code
+
+Many servers of universities and companies want more than a password or a key: a code from an app, or a yes on your phone.
+filebridge asks you then, in the words of the server. Press *Sign in*, enter what the server wants, and press Enter. The
+code goes to that server and nowhere else, and filebridge does not save it. If you have saved your password with the
+connection, filebridge sends it by itself, but only to a question that is certainly about the password.
+
+One code is enough for everything: copies, lists, the folder of a server on this computer, a search, the trash. All of
+that goes over the one connection that you have signed in to. It stays open until the server or the network ends it, the
+engine stops, or nobody has used it for 12 hours. A short break of the network or a short sleep of the computer does not
+end it, a longer one can. Then everything waits and shows *Sign in*. After the next code it goes on where it was. Nobody
+signs in while you are not there, so a copy at night waits for you in the morning.
+
+- **Duo.** The server shows a menu, such as `1. Duo Push to XXX-XXX-1234`. Enter `1`, say yes on your phone, and wait: the
+  page goes on by itself. A code from the app or from a text message works too. If the server is set to send the push by
+  itself (`autopush`), you get one more at the very first contact, because filebridge does not know yet that it does so.
+- **A wrong code** goes to the server once. filebridge never tries again by itself, because some servers lock an account
+  after a few wrong ones.
+- **Without a saved password**, begin with `filebridge connections sign-in ID` at a terminal, and the server asks for the
+  password too.
+- **Two connections to one server** need a code each. If you want another folder of the same server as a connection of its
+  own, choose the type *Folder of a connection*: it uses the same sign-in.
+- **Servers on the way** to another one can ask too. The question names the server that asks.
 
 ### Limiting the speed
 
@@ -807,6 +831,11 @@ the other, and signs in to none before you have answered. The key of a server be
 that one, so compare it with what the owner of the server itself says. A connection through which others lead
 can only be removed after those. As soon as a connection leads through another one, an older version of
 filebridge cannot open your connections any more: it says so and changes nothing.
+
+If the server wants a one-time code or a yes on your phone, every command at a terminal asks you in the words of the server
+and then goes on, see "SSH servers that want a code". `filebridge connections sign-in ID` only signs in, for example before
+a long copy. A script cannot answer: there the command ends with exit code 1 and says what to do. A code is never an
+argument, because other users of the computer could read it.
 
 `ls` asks in the same way about a certificate that this computer does not trust, see "Servers with a certificate of their
 own". Type `yes`, or `replace` if the server had another one before or your computer has trusted it until now. `filebridge connections certificates ID` shows what

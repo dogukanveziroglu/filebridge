@@ -164,7 +164,7 @@ The first program that meets a frozen server waits 30 seconds. All after it get 
 |---|---|---|
 | `path_not_found` | `ENOENT` | No such file or directory |
 | `not_a_folder` | `ENOTDIR` | Not a directory |
-| `remote_denied`, `bad_request`; `remote_auth_failed`, `wrong_password`, `trust_required`, every `store_*` | `EACCES` | Permission denied |
+| `remote_denied`, `bad_request`; `remote_auth_failed`, `wrong_password`, `trust_required`, `code_required`, every `store_*` | `EACCES` | Permission denied |
 | `remote_unreachable` | `EHOSTDOWN` | Host is down |
 | `remote_timeout` | `ETIMEDOUT` | Connection timed out |
 | `changed` | `ESTALE` | the kernel tries once more, then: Stale file handle |
