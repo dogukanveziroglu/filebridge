@@ -301,6 +301,7 @@ func (s *Sealed) Delete(id string) error {
 func (s *Sealed) without(old *Memory, id string) *Memory {
 	stripped := old.clone()
 	c := stripped.connections[id]
+	c.Vault = Vault{} // whoever has these files can try passphrases
 	if c.Note = ""; !c.Settled {
 		c.Options = s.withoutSecrets(c)
 	}
@@ -360,6 +361,11 @@ func (s *Sealed) Settle(c Connection) error {
 		return nil // or every engine would write the file once more
 	}
 	return s.change(func(m *Memory) error { return m.Settle(c) }, nil)
+}
+
+// KeepVault implements Store.
+func (s *Sealed) KeepVault(id string, change func(*Vault)) error {
+	return s.change(func(m *Memory) error { return m.KeepVault(id, change) }, nil)
 }
 
 // SetOption implements Store. It is no change by the user, so it leaves the copy alone: a

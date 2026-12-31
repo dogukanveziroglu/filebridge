@@ -40,6 +40,8 @@ const (
 	CodeCodeRequired       Code = "code_required" // the server wants something at the sign-in that only a person has
 	CodeRemoteDenied       Code = "remote_denied"
 	CodeWrongPassword      Code = "wrong_password" // of an encrypted folder; no server has said it
+	CodeLocked             Code = "locked"         // a vault whose passphrase somebody has to type
+	CodeWrongVault         Code = "wrong_vault"    // another vault is in the place of the one for which a connection was made, or none
 	CodeRemoteError        Code = "remote_error"
 	CodeRemoteUnreachable  Code = "remote_unreachable"
 	CodeEngineStopping     Code = "engine_stopping"
@@ -69,7 +71,7 @@ func (c Code) Status() int {
 	case CodeTrustRequired, CodeCodeRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied, CodeNeedsAnswer:
 		return http.StatusConflict
 	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeSecretsRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
-		CodeCannotWrite, CodeNotSupported, CodeWrongPassword:
+		CodeCannotWrite, CodeNotSupported, CodeWrongPassword, CodeLocked, CodeWrongVault:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
 		return http.StatusLocked

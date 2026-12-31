@@ -153,6 +153,27 @@ export interface NewConnection {
   builds_on?: Reference[]
   /** The engine makes a password that nobody can guess, for `crypt`. */
   make_password?: boolean
+  /** False if the passphrase of a vault of Cryptomator shall not be saved. */
+  remember?: boolean
+}
+
+/** How a connection is that shows a vault of Cryptomator. */
+export interface Vault {
+  /** Nothing can be read before somebody types the passphrase. */
+  locked: boolean
+  /** The passphrase is saved. */
+  remembered: boolean
+}
+
+/** Locks a vault. `in_use` if a transfer or a program is at work there, and it is not `anyway`. */
+export interface Lock {
+  anyway?: boolean
+}
+
+export interface Unlock {
+  password: string
+  /** Save the passphrase, or take the saved one away. */
+  remember: boolean
 }
 
 /** Only here does a page ever get a password from the engine: once, to show it. */
@@ -234,6 +255,8 @@ export interface Connection {
   /** What its server has said to the last use. For one that is built on others, look at `servers`. */
   contact: Contact
   certificates: Certificate[]
+  /** Only for a connection that shows a vault of Cryptomator. */
+  vault?: Vault
   /** Its SSH server has wanted something from a person at the last sign-in, such as a one-time code. */
   asks_person: boolean
 }
@@ -359,6 +382,8 @@ export interface Look {
   unsure: string[]
   /** A trash with something in it, or an unfinished copy, is there. So it is no place for a new encrypted folder. */
   ours: boolean
+  /** That of a vault of Cryptomator: 7 or 8. */
+  format?: number
   /** With `fits`, the folder that is the encrypted one, if somebody has chosen one above it. */
   inside?: string
 }
@@ -377,6 +402,7 @@ export type LookState =
   | 'wrong_password'
   | 'other_settings'
   | 'unknown'
+  | 'vault'
 
 export interface Challenge {
   id: string
@@ -852,6 +878,8 @@ export type Code =
   | 'code_required'
   | 'remote_denied'
   | 'wrong_password'
+  | 'locked'
+  | 'wrong_vault'
   | 'remote_error'
   | 'remote_unreachable'
   | 'engine_stopping'

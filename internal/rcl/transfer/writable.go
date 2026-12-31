@@ -7,6 +7,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -29,6 +30,8 @@ func cannotReplace(typ string) string {
 		return noRename
 	case "archive", "cache", "chunker", "compress", "union": // see isComposed
 		return inParts
+	case policy.Vault: // rclone knows none, and internal/engine only reads in one
+		return "filebridge only reads in a vault of Cryptomator"
 	case "ssh": // see rcl
 		return "it only leads to other servers, and has no files"
 	}

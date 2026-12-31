@@ -11,12 +11,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/cryptomator"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Most is how many lenses can be one behind the other.
@@ -214,6 +216,9 @@ func (t *Table) Covers(at wire.Location, kind wire.EntryKind) []wire.Location {
 	return []wire.Location{at}
 }
 
+// inVault is the name behind which Covers writes the plain paths in a vault of Cryptomator. It is that of a file there.
+const inVault = cryptomator.ConfigFile
+
 // covers is Covers. isRead says that rclone has written the path, because it opens the connection itself.
 func (t *Table) covers(at wire.Location, kind wire.EntryKind, depth int, isRead bool) (all []wire.Location) {
 	c, err := t.connection(at.Connection)
@@ -262,6 +267,8 @@ func (t *Table) covers(at wire.Location, kind wire.EntryKind, depth int, isRead 
 				add(c.BuildsOn[0], k.written(at.Path, form), form)
 			}
 		}
+	case c.Type == policy.Vault: // only the server knows where it is; nothing can be below a file, so this is no real place, and it is in the folder of the vault
+		add(c.BuildsOn[0], below(inVault, norm.NFC.String(at.Path)), kind)
 	case (c.Type == "chunker" || c.Type == "compress") && kind != wire.Folder: // the parts of a file have other names beside it
 		add(c.BuildsOn[0], above(at.Path), wire.Folder)
 	default: // alias and hasher, and union, which can have it in each of its folders
@@ -344,6 +351,10 @@ func (t *Table) seenIn(c store.Connection, at wire.Location, kind wire.EntryKind
 				if plain, isOurs := k.openedPath(rest, form); isOurs {
 					paths = append(paths, plain)
 				}
+			}
+		case c.Type == policy.Vault:
+			if plain, isOurs := strings.CutPrefix(rest, inVault+"/"); isOurs {
+				paths = append(paths, plain)
 			}
 		case (c.Type == "chunker" || c.Type == "compress") && kind != wire.Folder: // a file has other names there, and nobody can write to it here
 		default:
@@ -561,6 +572,17 @@ func isIn(at, folder wire.Location) bool {
 //
 // A link on this computer can lead into an encrypted folder too. Whoever comes to it through that folder has gone through it all the same.
 func (t *Table) Past(at wire.Location, kind wire.EntryKind, since time.Time) (connection string, err error) {
+	return t.past(at, kind, since, isEncrypted)
+}
+
+// PastVault is Past only for the vaults of Cryptomator. Nothing at all can be changed there, whatever the user says about it.
+func (t *Table) PastVault(at wire.Location) (connection string, err error) {
+	return t.past(at, "", time.Time{}, func(c store.Connection) bool { return c.Type == policy.Vault })
+}
+
+func isEncrypted(c store.Connection) bool { return c.Type == "crypt" || c.Type == policy.Vault }
+
+func (t *Table) past(at wire.Location, kind wire.EntryKind, since time.Time, counts func(store.Connection) bool) (connection string, err error) {
 	if t.store.State() == store.Uninitialised {
 		return "", nil
 	}
@@ -568,7 +590,7 @@ func (t *Table) Past(at wire.Location, kind wire.EntryKind, since time.Time) (co
 	if err != nil {
 		return "", err
 	}
-	all = slices.DeleteFunc(all, func(c store.Connection) bool { return c.Type != "crypt" })
+	all = slices.DeleteFunc(all, func(c store.Connection) bool { return !counts(c) })
 	if len(all) == 0 { // and no disk is asked for its links
 		return "", nil
 	}
@@ -609,7 +631,7 @@ func (t *Table) Holds(folder wire.Location, since time.Time) (connections []stri
 		return nil, err
 	}
 	all = slices.DeleteFunc(all, func(c store.Connection) bool {
-		return c.Type != "crypt" || !since.IsZero() && c.CreatedAt.Before(since)
+		return !isEncrypted(c) || !since.IsZero() && c.CreatedAt.Before(since)
 	})
 	if len(all) == 0 { // and no disk is asked for its links
 		return nil, nil
@@ -694,6 +716,13 @@ func (t *Table) Written(c store.Connection) (option, value string, err error) {
 // Passes returns the same as Depends, but with an error if the connections cannot be read. So it is for whoever has to know that he has
 // missed none, and it may take as long as the store needs to open.
 func (t *Table) Passes(ctx context.Context, at wire.Location) ([]string, error) {
+	return t.passes(ctx, at, 0)
+}
+
+func (t *Table) passes(ctx context.Context, at wire.Location, depth int) ([]string, error) {
+	if depth > Most { // vaults that are in each other, as only a damaged store can have them
+		return nil, wire.Errorf(wire.CodeOptionInvalid, "more than %d vaults are in each other", Most)
+	}
 	w, err := t.follow(ctx, at, wire.Folder)
 	if err != nil {
 		return nil, err
@@ -701,6 +730,13 @@ func (t *Table) Passes(ctx context.Context, at wire.Location) ([]string, error) 
 	ids := make([]string, len(w.steps))
 	for i, s := range w.steps {
 		ids[i] = s.at.Connection
+	}
+	if c, err := t.connection(w.end.Connection); err == nil && w.end.Parts == nil && c.Type == policy.Vault && len(c.BuildsOn) > 0 {
+		more, err := t.passes(ctx, wire.Location{Connection: c.BuildsOn[0].Connection, Path: c.BuildsOn[0].Path}, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, more...)
 	}
 	return ids, nil
 }

@@ -16,6 +16,7 @@ import (
 	sdkFiles "github.com/dropbox/dropbox-sdk-go-unofficial/v6/dropbox/files"
 
 	"github.com/dogukanveziroglu/filebridge/internal/pace"
+	"github.com/dogukanveziroglu/filebridge/internal/policy"
 
 	"github.com/rclone/rclone/backend/archive"
 	"github.com/rclone/rclone/backend/azureblob"
@@ -209,7 +210,7 @@ func TestUploadClientsOfEveryBackend(t *testing.T) {
 	r := &Runtime{pacer: pace.New()}
 	for _, ri := range fs.Registry {
 		isKnown := slices.ContainsFunc(append([]string{ri.Name}, ri.Aliases...), func(name string) bool { return backendTypes[name] != nil })
-		if isForTests := strings.Contains(ri.Name, "test"); !isKnown && ri.Name != "alias" && ri.Name != onlyAWay && !isForTests {
+		if isForTests := strings.Contains(ri.Name, "test"); !isKnown && ri.Name != "alias" && ri.Name != onlyAWay && ri.Name != policy.Vault && !isForTests {
 			t.Errorf("nobody knows how %q sends files: add it to backendTypes, and to uploadClients if it uses HTTP", ri.Name)
 		}
 	}

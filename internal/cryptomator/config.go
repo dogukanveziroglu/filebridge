@@ -203,3 +203,66 @@ func open(ctx context.Context, files Files, passphrase string) (*Vault, []byte, 
 	v, err := newVault(info, k)
 	return v, content, key.Version, err
 }
+
+// Is reports whether what is in the folder now is this vault: its keys have signed ConfigFile, or in format 7 the version in KeyFile. ErrOtherKey:
+// it is another one. A new passphrase changes nothing about that. The other errors are those of Look.
+func (v *Vault) Is(ctx context.Context, files Files) error {
+	_, _, key, said, err := look(ctx, files)
+	if err != nil {
+		return err
+	}
+	return v.with(func(k *keys) error {
+		if said != nil && !said.isSignedWith(k) || said == nil && !key.isVersionOf(k) {
+			return ErrOtherKey
+		}
+		return nil
+	})
+}
+
+// KeyFiles are the two files that open a vault together with the passphrase. Config is nil in format 7. Whoever has a copy of them opens a copy of
+// the vault, also with the passphrase of that day.
+type KeyFiles struct{ Config, Key []byte }
+
+// ReadKeyFiles returns the two files as they are now, once they say that this package can open the vault.
+func ReadKeyFiles(ctx context.Context, files Files) (KeyFiles, Info, error) {
+	kept := &keeper{Files: files}
+	info, key, _, _, err := look(ctx, kept)
+	return KeyFiles{Config: kept.config, Key: key}, info, err
+}
+
+type keeper struct {
+	Files
+	config []byte
+}
+
+func (k *keeper) Read(ctx context.Context, path string, most int64) ([]byte, error) {
+	content, err := k.Files.Read(ctx, path, most)
+	if err == nil && path == ConfigFile {
+		k.config = content
+	}
+	return content, err
+}
+
+// OpenWith opens a vault with copies of its two files, without asking for anything else.
+func OpenWith(ctx context.Context, files KeyFiles, passphrase string) (*Vault, error) {
+	return Open(ctx, copies(files), passphrase)
+}
+
+// copies are Files that nobody can change.
+type copies KeyFiles
+
+var errCopies = errors.New("these are only copies of the two files of a vault")
+
+func (c copies) Read(_ context.Context, path string, _ int64) ([]byte, error) {
+	switch {
+	case path == ConfigFile && len(c.Config) > 0:
+		return c.Config, nil
+	case path == KeyFile && len(c.Key) > 0:
+		return c.Key, nil
+	}
+	return nil, fs.ErrNotExist
+}
+
+func (copies) Create(context.Context, string, []byte) error          { return errCopies }
+func (copies) Replace(context.Context, string, []byte, []byte) error { return errCopies }
+func (copies) MakeFolder(context.Context, string) error              { return errCopies }

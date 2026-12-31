@@ -21,6 +21,8 @@ type Look struct {
 	Unsure  []string          `json:"unsure"`  // the settings that the folder does not tell
 	// Ours says that a trash with something in it, or an unfinished copy, is there. So it is no place for a new encrypted folder.
 	Ours bool `json:"ours"`
+	// Format is that of a vault of Cryptomator: 7 or 8. It is 0 for everything else.
+	Format int `json:"format,omitzero"`
 	// Inside is a folder in which names open, as a path of the connection, if none in the folder itself does. So that one is the encrypted
 	// one, and somebody has chosen one above it. Otherwise it is "".
 	Inside string `json:"inside,omitempty"`
@@ -49,4 +51,5 @@ const (
 	LookWrong     LookState = "wrong_password" // it opens nothing
 	LookOther     LookState = "other_settings" // it is right, but the files were written with other settings
 	LookUnknown   LookState = "unknown"        // nothing was found so far on which it could be tried
+	LookVault     LookState = "vault"          // it is a vault of Cryptomator, and nobody has tried a passphrase
 )
