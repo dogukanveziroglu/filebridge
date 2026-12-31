@@ -224,6 +224,8 @@ export interface Entry {
   kind: EntryKind
   size: number | null
   mtime: string | null
+  /** The name of the volume that a drive of this computer shows, only in the list of the drives. */
+  volume?: string
 }
 
 /** One folder. Without `complete`, entries can be missing, and `warnings` says why. */
@@ -731,7 +733,7 @@ export interface Details {
   entry?: string
   /** The number of the line that nobody can read. */
   line?: number
-  /** What this computer needs to show volumes, for `mount_unavailable`: `fuse3` or `/dev/fuse`, and on a Mac `/sbin/mount_nfs`. */
+  /** What this computer needs to show volumes, for `mount_unavailable`: `fuse3` or `/dev/fuse`, on a Mac `/sbin/mount_nfs`, and on Windows `winfsp`. */
   missing?: string[]
   /** The programs that use a folder, for `in_use`. */
   programs?: Program[]
@@ -776,6 +778,8 @@ export interface VolumeSupport {
   closes_files: boolean
   /** The place of a volume has to be one where nothing is yet, because the engine makes every folder itself. */
   makes_folders: boolean
+  /** The letters that a new volume can get, the usual one first, where a volume is a drive, as on Windows. Null where it is a folder. */
+  drives: string[] | null
 }
 
 /** Looks for something in all folders below `at`, or adds up what is there. Either `find` or `count` is set. */
@@ -840,14 +844,16 @@ export interface Problem extends Location {
 /** `waiting`: programs can use the folder, but the server does not answer or wants something from the user. Without a reason, it was asked and has not answered yet. */
 export type VolumeState = 'off' | 'starting' | 'on' | 'waiting' | 'stopping'
 
-/** A folder of a connection that this computer shows as a folder of its own. */
+/** A folder of a connection that this computer shows as a folder of its own, or as a drive on Windows. */
 export interface Volume {
   id: string
   connection: string
   path: string
   name: string
-  /** The folder on this computer. */
+  /** The folder on this computer, or a drive such as `S:`. */
   place: string
+  /** Another path of the same, for programs that do not see the drive. Only a drive that is there has one. */
+  network_path?: string
   read_only: boolean
   at_start: boolean
   state: VolumeState

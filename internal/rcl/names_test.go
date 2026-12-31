@@ -20,6 +20,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/obscure"
+	"github.com/rclone/rclone/lib/encoder"
 )
 
 // oddNames are different names on a disk that look much the same to rclone.
@@ -406,5 +407,41 @@ func TestHas(t *testing.T) {
 	// No answer is not a no.
 	if found, err := has("c_smb", "share/dir"); found || wire.CodeOf(err) != wire.CodeRemoteUnreachable {
 		t.Errorf("a server that is off: %t, %v", found, err)
+	}
+}
+
+// A name of a server is one name on Windows too, also if it looks like the path of something on a drive, and leads back to the same thing.
+func TestNamesOnWindows(t *testing.T) {
+	last := localEncoding
+	t.Cleanup(func() { localEncoding = last })
+	localEncoding = encoder.Base | encoder.EncodeWin | encoder.EncodeBackSlash | encoder.EncodeCtl | encoder.EncodeRightSpace | encoder.EncodeRightPeriod | encoder.EncodeInvalidUtf8 // as encoder.OS there
+	seen := map[string]string{}
+	for name, want := range map[string]string{
+		"a:b": "a：b", "a:": "a：", "C:": "C：", "a：b": "a‛：b", "a?*<>|\"b": "a？＊＜＞｜＂b", `a\b`: "a＼b", "a.": "a．", "a ": "a␠", "a␊b": "a␊b", "‛␊": "‛␊", "a\xffb": "a‛FFb",
+		"aux": "aux", "a／b": "a／b", " a": " a", ".a": ".a", "ü": "ü", "a.b": "a.b", "...": "..．",
+	} {
+		got := NameToDisk(name)
+		if got != want {
+			t.Errorf("%q is shown as %q, want %q", name, got, want)
+		}
+		if back := NameFromDisk(got); back != name {
+			t.Errorf("%q leads back to %q and not to %q", got, back, name)
+		}
+		if other, isTaken := seen[got]; isTaken {
+			t.Errorf("%q and %q are both %q", name, other, got)
+		}
+		seen[got] = name
+	}
+	clear(seen)
+	for _, raw := range oddNames { // on a server, and as a list of it has them
+		if raw == "␀" || strings.Contains(raw, "\x00") {
+			continue
+		}
+		name := exactPath(encoder.EncodeRaw.ToStandardName(raw))
+		got := NameToDisk(name)
+		if other, isTaken := seen[got]; isTaken || NameFromDisk(got) != name || strings.ContainsAny(got, "<>:\"|?*\\/\n") || strings.HasSuffix(got, " ") || strings.HasSuffix(got, ".") {
+			t.Errorf("%q, listed as %q, is shown as %q, which leads back to %q; %q is there too", raw, name, got, NameFromDisk(got), other)
+		}
+		seen[got] = name
 	}
 }

@@ -195,6 +195,12 @@ func (s *Service) show(v *volume) (Mounted, error) {
 	if err := s.cfg.Front.Problem(); err != nil {
 		return nil, err
 	}
+	if err := s.movesHere(s.running, v); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	r = v.row
+	s.mu.Unlock()
 	if isOthers, err := s.cleanUp(v); isOthers {
 		return nil, wire.Errorf(wire.CodeInUse, "Another engine of filebridge shows something in %s. Unmount it there first.", r.place)
 	} else if err != nil {
@@ -203,7 +209,11 @@ func (s *Service) show(v *volume) (Mounted, error) {
 	var place string // without the links that have come on the way since
 	var isOurs bool
 	closed := s.closedOthers(v)
-	err := s.onDiskOf(r.place, func(ctx context.Context) error {
+	err := s.onDiskOf(r.place, func(ctx context.Context) (err error) {
+		if s.letters() != nil {
+			place, err = s.newLetter(ctx, r.place, r.at(), v)
+			return err
+		}
 		real, isMissing, err := s.checkPlace(ctx, r.place, r.at(), v, closed)
 		switch {
 		case err != nil:
@@ -247,6 +257,7 @@ func (s *Service) show(v *volume) (Mounted, error) {
 	if err := s.fronts.add(r.id, mounted.Number()); err != nil {
 		s.cfg.Logger.Warn("cannot write down a mount", "error", err)
 	}
+	s.notes(v, place)
 	return mounted, nil
 }
 
@@ -355,11 +366,7 @@ func (s *Service) finish(v *volume, l *live) {
 		defer s.mu.Unlock()
 		v.live, v.state, v.space, v.left = nil, wire.VolumeOff, nil, time.Now()
 		if !l.isWanted {
-			text := "Another program has unmounted this folder."
-			if s.makesFolders() { // there the system does it too, and nobody can say who it was
-				text = "Another program has unmounted this folder, or macOS has, which does that if filebridge stands still for half a minute."
-			}
-			v.reason = &wire.ErrorPayload{Code: wire.CodeChanged, Message: text}
+			v.reason = &wire.ErrorPayload{Code: wire.CodeChanged, Message: s.goneText()}
 		}
 		s.announce(v.id)
 	})
@@ -417,7 +424,7 @@ func (s *Service) unmount(ctx context.Context, v *volume, force bool) error {
 				}
 			}()
 		}
-		return wire.Errorf(wire.CodeRemoteTimeout, "The system has not taken the folder of “%s” away yet.", s.nameOf(v))
+		return wire.Errorf(wire.CodeRemoteTimeout, "The system has not taken the %s of “%s” away yet.", s.thing(), s.nameOf(v))
 	}
 }
 

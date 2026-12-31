@@ -238,8 +238,13 @@ type serviceComputer struct {
 func newServiceComputer(t *testing.T) *serviceComputer {
 	t.Helper()
 	if os.PathSeparator != '/' {
-		t.Skip("no front shows volumes here")
+		t.Skip("volumes are drives here, see newDriveComputer")
 	}
+	return newComputer(t)
+}
+
+func newComputer(t *testing.T) *serviceComputer {
+	t.Helper()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
