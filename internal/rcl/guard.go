@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -368,17 +369,58 @@ func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.
 	return values, nil
 }
 
-// mayOpenFile asks Config.MayOpen for the value of an option, if that is the path of a file.
+// mayOpenFile asks Config.MayOpen and MayName for the value of an option, if that is the path of a file. Every opening comes here, right before
+// rclone or the engine reads the file, and every setup.
 func (r *Runtime) mayOpenFile(provider string, option fs.Option, value string) error {
-	if r.mayOpen == nil || value == "" || policy.Classify(describe(provider, option)) != policy.File {
+	if value == "" || policy.Classify(describe(provider, option)) != policy.File {
 		return nil
 	}
-	path := env.ShellExpand(value)
-	// A ticket of Kerberos can also be written as FILE:/path or DIR:/folder.
-	if kind, rest, _ := strings.Cut(path, ":"); option.Name == "kerberos_ccache" && (kind == "FILE" || kind == "DIR") {
-		path = rest
+	file := fileOf(provider, option.Name, value)
+	if r.mayOpen != nil {
+		if err := r.mayOpen(file); err != nil {
+			return wire.AboutField(err, option.Name)
+		}
 	}
-	return wire.AboutField(r.mayOpen(path), option.Name)
+	if r.MayName == nil {
+		return nil
+	}
+	err := r.MayName(file)
+	if refused, ok := errors.AsType[*wire.Error](err); ok {
+		return wire.Errorf(wire.CodeOptionDenied, "the option %s cannot name this file: %s", option.Name, refused.Message).WithField(option.Name)
+	}
+	return err
+}
+
+// fileOf returns the path that rclone opens for the value of an option. Each backend has its own way to read one, and another file must not be
+// checked than the one that is read.
+func fileOf(provider, name, value string) string {
+	switch {
+	case provider == "oracleobjectstorage":
+		return fileOfOracle(value)
+	case name == "unix_socket":
+		return value
+	case name == "kerberos_ccache": // it can also be written as FILE:/path or DIR:/folder
+		if kind, rest, _ := strings.Cut(value, ":"); kind == "FILE" || kind == "DIR" {
+			return rest
+		}
+		return value
+	}
+	return env.ShellExpand(value)
+}
+
+// fileOfOracle is expandPath of backend/oracleobjectstorage/client.go, but for a ~ alone, with which that one crashes. It knows no variables, and
+// takes a .. out before the system sees it.
+func fileOfOracle(value string) string {
+	value = path.Clean(value)
+	rest, isBelowHome := strings.CutPrefix(value, "~")
+	if !isBelowHome {
+		return value
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return value
+	}
+	return path.Join(home, rest[min(1, len(rest)):])
 }
 
 // mayRead asks for all files of the options of a setup. Some providers read one before a backend is opened, and only

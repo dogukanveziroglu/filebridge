@@ -10,13 +10,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	_ "unsafe" // for go:linkname
 
+	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -26,6 +29,7 @@ import (
 	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/fs/fshttp"
 	"github.com/rclone/rclone/fs/object"
+	"github.com/rclone/rclone/lib/env"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -566,5 +570,73 @@ func TestGuardAsksForPathsOfThisComputer(t *testing.T) {
 	}
 	if err := openOnly(r, wire.LocalID); err != nil || asked[len(asked)-1] != "/" {
 		t.Errorf("this computer: %v; asked for %q", err, asked)
+	}
+}
+
+//go:linkname expandForOracle github.com/rclone/rclone/backend/oracleobjectstorage.expandPath
+func expandForOracle(path string) string
+
+// rclone can send what is in a file to a server. So each option that names one is asked about with the path that the backend opens, at each opening and
+// before it, and so is a new one with the next version of rclone.
+func TestGuardAsksForEachFileOfAnOption(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	t.Setenv("FOLDER", "/of a variable")
+	inHome := env.ShellExpand("~/key") // which remembers the home folder of the first time
+	if !filepath.IsAbs(inHome) {
+		t.Fatalf("got %s", inHome)
+	}
+	var asked []string
+	r.MayName = func(file string) error {
+		asked = append(asked, file)
+		return wire.Errorf(wire.CodeBadRequest, "not that one")
+	}
+	seen := 0
+	for _, provider := range fs.Registry {
+		for _, option := range provider.Options {
+			if policy.Classify(describe(provider.Name, option)) != policy.File {
+				continue
+			}
+			seen++
+			for value, want := range map[string]string{"/a/key": "/a/key", "~/key": inHome, "$FOLDER/key": "/of a variable/key"} {
+				if value != "/a/key" && slices.Contains([]string{"config_file", "sse_customer_key_file", "kerberos_ccache", "unix_socket"}, option.Name) {
+					continue // see TestFilesAsBackendsReadThem
+				}
+				id := s.add("c_file", provider.Name, map[string]string{option.Name: value})
+				asked = nil
+				e := wantCode(t, openOnly(r, id), wire.CodeOptionDenied)
+				if e.Details == nil || e.Details.Field != option.Name || !strings.Contains(e.Message, option.Name) || !strings.HasSuffix(e.Message, "not that one") {
+					t.Errorf("%s of %s: %+v", option.Name, provider.Name, e)
+				}
+				if len(asked) != 1 || filepath.ToSlash(asked[0]) != filepath.ToSlash(want) {
+					t.Errorf("%s of %s is %q: asked for %q, want %q", option.Name, provider.Name, value, asked, want)
+				}
+				if _, err := r.Prepare(t.Context(), store.Connection{Type: provider.Name, Options: map[string]string{option.Name: value}}); wire.CodeOf(err) != wire.CodeOptionDenied {
+					t.Errorf("%s of %s in a setup: %v", option.Name, provider.Name, err)
+				}
+				if err := s.Delete(id); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if seen < 14 {
+		t.Errorf("only %d options name a file", seen)
+	}
+}
+
+func TestFilesAsBackendsReadThem(t *testing.T) {
+	t.Setenv("FOLDER", "/of a variable")
+	for _, value := range []string{"/a/key", "/a/../b/key", "~/key", "~//key", "~x/a/key", "~/../key", "$FOLDER/key", "/a/$FOLDER/../key", "key", "./key"} {
+		if got, want := fileOf("oracleobjectstorage", "sse_customer_key_file", value), expandForOracle(value); got != want {
+			t.Errorf("%s: got %q, and the backend opens %q", value, got, want)
+		}
+	}
+	if got, err := os.UserHomeDir(); err != nil || fileOf("oracleobjectstorage", "config_file", "~") != filepath.ToSlash(got) && fileOf("oracleobjectstorage", "config_file", "~") != got {
+		t.Errorf("the home folder alone: %v", err)
+	}
+	for value, want := range map[string]string{"/a/key": "/a/key", "FILE:/a/key": "/a/key", "DIR:/a": "/a", "$FOLDER/key": "$FOLDER/key", "KCM:0": "KCM:0"} {
+		if got := fileOf("smb", "kerberos_ccache", value); got != want {
+			t.Errorf("the ticket %s: got %q", value, got)
+		}
 	}
 }

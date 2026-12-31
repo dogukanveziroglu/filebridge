@@ -61,6 +61,9 @@ type Runtime struct {
 	// MayRead, if set before the first call, refuses files of this computer that rclone has found below another connection, by their full
 	// names. A file of a chunker, for example, is read from others whose names nobody else knows.
 	MayRead func(files []string) error
+	// MayName, if set before the first call, refuses a file that an option of a connection names, as rclone opens it. That can send what is in it to the
+	// server of the connection, such as a key with which that one is to encrypt.
+	MayName func(file string) error
 	// MayEnter, if set before the first call, refuses a place in a connection that has files of its own if nobody may look there. A look at an
 	// encrypted folder also goes into the folders in it, and nobody else knows which.
 	MayEnter func(ctx context.Context, at wire.Location) error

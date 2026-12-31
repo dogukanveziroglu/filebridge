@@ -73,7 +73,7 @@ func newOwnFiles(files servers, s store.Store, r *rcl.Runtime, places func() []s
 		o.home = filepath.Clean(home)
 	}
 	_, _ = o.look() // whoever needs a place asks again, and gets the error
-	r.MayRead = o.mayRead
+	r.MayRead, r.MayName = o.mayRead, o.mayName
 	r.MayEnter = func(ctx context.Context, at wire.Location) error { return o.outside(ctx, at.Connection, at.Path) }
 	return o
 }
@@ -520,6 +520,23 @@ func (o *ownFiles) mayRead(files []string) error {
 	return nil
 }
 
+// mayName is check for a file that an option of a connection names, see rcl.Runtime.
+func (o *ownFiles) mayName(file string) error {
+	file, err := filepath.Abs(file) // as the system does it
+	if err != nil {
+		return err
+	}
+	now, err := o.look()
+	if err != nil {
+		return err
+	}
+	own, err := now.ownAt(file)
+	if err == nil && own != "" {
+		err = wire.Errorf(wire.CodeBadRequest, "%q belongs to filebridge itself, which keeps its own files out of every connection", asWritten(own))
+	}
+	return err
+}
+
 // leads is a place without the links on the way to it, and until when that counts. As long as the disk has not answered, it has no end.
 type leads struct {
 	to    wire.Location
@@ -796,13 +813,21 @@ func (p *places) needs(here fs.FileInfo) string {
 // mayUse refuses a path that leads to a place of the engine or to something in it. It follows links. A
 // folder above a place is fine: the home folder is one, and people list it and put things there.
 func (p *places) mayUse(name string) error {
+	own, err := p.ownAt(name)
+	if err == nil && own != "" {
+		err = wire.Errorf(wire.CodeBadRequest, "%q belongs to the engine of filebridge itself; nothing is copied, moved or deleted there", asWritten(own))
+	}
+	return err
+}
+
+// ownAt returns the place of the engine to which a path leads, or "".
+func (p *places) ownAt(name string) (own string, err error) {
 	if err := meansWhatItSays(name); err != nil {
-		return err
+		return "", err
 	}
 	here, rest := follow(name, func(fs.FileInfo) {})
-	own, err := placeAbove(here, p.own)
-	if err != nil {
-		return err
+	if own, err = placeAbove(here, p.own); err != nil {
+		return "", err
 	}
 	// What gets the name of a place that is gone would be the place of the next engine.
 	real := filepath.Join(here, rest)
@@ -811,10 +836,7 @@ func (p *places) mayUse(name string) error {
 			own = place.path
 		}
 	}
-	if own != "" {
-		return wire.Errorf(wire.CodeBadRequest, "%q belongs to the engine of filebridge itself; nothing is copied, moved or deleted there", asWritten(own))
-	}
-	return nil
+	return own, nil
 }
 
 // meansWhatItSays refuses a path at which the system finds something else than follow does, or something

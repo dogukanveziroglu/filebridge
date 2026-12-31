@@ -108,7 +108,13 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
-	c.Service.MayOpen, c.Service.LastUsed, c.Service.Alone, c.Service.Names = shown.mayOpen, c.uses.at, c.alone, rcl.Names{}
+	c.Service.MayOpen = func(file string) error {
+		if err := shown.mayOpen(file); err != nil { // before any look at it
+			return err
+		}
+		return ours.mayName(file)
+	}
+	c.Service.LastUsed, c.Service.Alone, c.Service.Names = c.uses.at, c.alone, rcl.Names{}
 	c.Service.HasDrives = c.runtime.HasDrives()
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {

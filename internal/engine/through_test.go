@@ -8,12 +8,15 @@ import (
 	"io"
 	"io/fs"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -765,6 +768,75 @@ func TestOwnFilesAsParts(t *testing.T) {
 			t.Errorf("%s: got %v", at, err)
 		}
 	}
+}
+
+// An Oracle store gets what is in a file as the key with which it is to encrypt, and the key of our store has the form for that. The file is looked at
+// each time that the connection is opened: it can be another one than when somebody has saved the connection.
+func TestOwnFilesInOptions(t *testing.T) {
+	d := newDisk(t)
+	const key, fine = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", "ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA="
+	var mu sync.Mutex
+	var heard []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		heard = append(heard, r.Header.Get("opc-sse-customer-key"))
+		w.Header().Set("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT")
+	}))
+	t.Cleanup(server.Close)
+	folder := t.TempDir()
+	own, other, link, hard := filepath.Join(folder, "own.key"), filepath.Join(folder, "changes"), filepath.Join(folder, "link"), filepath.Join(folder, "hard")
+	if err := errors.Join(os.WriteFile(d.keyFile, []byte(key), 0o600), os.WriteFile(own, []byte(fine), 0o600), os.WriteFile(other, []byte(fine), 0o600),
+		os.Symlink(d.keyFile, link), os.Link(d.keyFile, hard)); err != nil {
+		t.Fatal(err)
+	}
+	asks := func(file string) error {
+		t.Helper()
+		c := store.Connection{ID: "c_oracle", Label: "O", Type: "oracleobjectstorage", Root: "bucket", Options: map[string]string{
+			"provider": "no_auth", "namespace": "n", "region": "eu-frankfurt-1", "endpoint": server.URL, "sse_customer_key_file": file}}
+		if err := d.connections.Add(c); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = d.connections.Delete(c.ID) }()
+		d.runtime.Invalidate(c.ID)
+		mu.Lock()
+		heard = nil
+		mu.Unlock()
+		return d.runtime.UseSoon(t.Context(), c.ID, func(ctx context.Context, b *rcl.Backend) error {
+			_, err := b.Fs.NewObject(ctx, "a.txt")
+			return err
+		})
+	}
+	hears := func(what string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Contains(heard, what)
+	}
+	isRefused := func(name, file string) {
+		t.Helper()
+		err := asks(file)
+		e, ok := errors.AsType[*wire.Error](err)
+		if !ok || e.Code != wire.CodeOptionDenied || e.Details == nil || e.Details.Field != "sse_customer_key_file" || !strings.Contains(e.Message, "belongs to filebridge itself") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if hears(key) {
+			t.Errorf("%s: the server has the key of the store", name)
+		}
+	}
+	for name, file := range map[string]string{"the key": d.keyFile, "a link": link, "another name of the same file": hard, "from the home folder": "~/link to other/keys/key",
+		"with a detour": strings.Join([]string{filepath.Dir(d.keyFile), "..", "keys", "key"}, string(filepath.Separator)), "the store itself": filepath.Join(d.places[0], "connections.sealed")} {
+		isRefused(name, file)
+	}
+	if err := asks(own); err != nil || !hears(fine) {
+		t.Errorf("a key of the user: %v; the server has heard %q", err, heard)
+	}
+	if err := asks(other); err != nil {
+		t.Error(err)
+	}
+	if err := errors.Join(os.Remove(other), os.Symlink(d.keyFile, other)); err != nil {
+		t.Fatal(err)
+	}
+	isRefused("one that has become a link since", other)
 }
 
 // If somebody has moved the folder of a reference, everything in it is missing, and nothing new gets there.

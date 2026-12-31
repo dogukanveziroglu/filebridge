@@ -150,7 +150,7 @@ A connection has an `id`, a `label` for people, a provider `type`, a `root` path
 | secret | all `IsPassword` options; all `Sensitive` ones except a reviewed list such as `host` and `user` | write-only; the API returns `{"set": true}` |
 | url | `http.url`, `sftp.socks_proxy`, `ftp.http_proxy` | may contain `user:password@`; the password is treated as a secret and left out of answers |
 | reference | `crypt.remote`, `union.upstreams` | refused as an option; `builds_on` has the connections and paths |
-| file | `sftp.key_file` | allowed; marked in the form as reading a local file |
+| file | `sftp.key_file` | allowed; marked in the form as reading a local file. A file of the engine is `option_denied`, whatever its path is called and each time that the connection is opened: Oracle, for example, gets the content of `sse_customer_key_file` (*tested*) |
 | exec | `sftp.ssh`, `webdav.bearer_token_command`, `use_az` and `env_auth` of azureblob and azurefiles, `env_auth`, `profile` and `shared_credentials_file` of s3 | can run a local program; refused, see below |
 | weakens | `ftp.no_check_certificate`, `sftp.use_insecure_cipher`, `sftp.ciphers`, `key_exchange` and `macs` (they can name broken algorithms), `webdav.auth_redirect`, any unencrypted connection (section 6) | needs explicit acceptance per connection (phase 1); refused until then |
 | managed | `sftp.host_keys`, `known_hosts_file`, `pin_host_key`, `host_key_algorithms`, `ask_password`, `crypt.strict_names`, `cache.tmp_upload_path`, `s3.no_head` | set only by the engine |
