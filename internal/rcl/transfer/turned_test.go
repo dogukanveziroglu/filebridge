@@ -150,7 +150,15 @@ func turn(from, to password) *queue.Turn {
 		return stored, nil
 	}}
 	if from != 0 {
-		turned.Open = from.open
+		turned.Open, turned.OpenHead = from.open, sealHead
+		turned.Within = func(begin []byte, at int64) (int64, func(io.Reader) (io.Reader, error), error) {
+			first := at / sealBlock
+			return sealHead + first*(sealBlock+secretbox.Overhead), func(stored io.Reader) (io.Reader, error) {
+				in := &unsealing{in: stored, key: [32]byte{byte(from)}, random: begin[8:sealHead], i: int(first)}
+				_, err := io.CopyN(io.Discard, in, at%sealBlock)
+				return in, err
+			}, nil
+		}
 	}
 	if to != 0 {
 		turned.Head = sealHead

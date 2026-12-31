@@ -686,6 +686,7 @@ func turnOf(from, to lens.Place, why *failure) *queue.Turn {
 	}}
 	if from.IsSealed() {
 		turn.Open = func(stored io.Reader) (io.Reader, error) { return why.open(from, stored) }
+		turn.Within, turn.OpenHead = from.Within, from.Head()
 	}
 	if to.IsSealed() {
 		turn.Head, turn.NewSeal = to.Head(), sealOf(to)
@@ -728,7 +729,11 @@ func (t *through) Upload(ctx context.Context, u queue.Upload, progress func(queu
 	said := progress
 	if to.IsSealed() {
 		said = func(p queue.Progress) {
-			p.Bytes = to.SoFar(p.Bytes)
+			p.Bytes, p.From = to.SoFar(p.Bytes), to.SoFar(p.From)
+			if p.Half != nil && p.Half.Size > 0 {
+				p.Half = new(*p.Half)
+				p.Half.Shown = to.SoFar(p.Half.Size)
+			}
 			progress(p)
 		}
 	}

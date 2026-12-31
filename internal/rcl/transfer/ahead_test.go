@@ -175,7 +175,7 @@ func TestTargetGetsWhatIsThere(t *testing.T) {
 			r.Body = struct {
 				io.Reader
 				io.Closer
-			}{io.TeeReader(r.Body, counts{io.Discard, &arrived}), r.Body}
+			}{io.TeeReader(r.Body, counts{io.Discard, &arrived, &line{}}), r.Body}
 		}
 		return false
 	})
