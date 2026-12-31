@@ -25,6 +25,7 @@ import { nameOf, paneNames, parentOf, pathIn, placeAt, placeText, readPlace, sam
 import type { Picked, Task } from './requests'
 import { keyFor, toRows, visibleRows } from './rows'
 import { load, type Rule, safeRule, save } from './saved'
+import { useLook } from './useLook'
 import { type PaneState, usePane } from './usePane'
 import { useTasks } from './useTasks'
 import { useUploads } from './useUploads'
@@ -124,6 +125,7 @@ export function FilesScreen() {
     pane.go(startOf(encrypted))
   })
   const uploads = useUploads(tasks.adopt)
+  const look = useLook(panes, active, focusList)
   const { data: connections } = useConnections()
   /** A drop with Shift, as long as nobody has said what to do with it. */
   const [dropped, setDropped] = useState<{ picked: Picked; target: Location; to: string; note: string | undefined; seen: readonly Entry[] } | null>(null)
@@ -335,6 +337,7 @@ export function FilesScreen() {
           flushSync(() => setActive(other(side)))
           focusList(other(side))
         }}
+        onLook={look.show}
         onSaved={(file) => setSaved({ file })}
         drag={{
           get: dragged,
@@ -395,6 +398,7 @@ export function FilesScreen() {
             {paneOf('left')}
             {paneOf('right')}
           </SplitPane>
+          {look.aside}
         </div>
       </div>
       <div ref={bottom} className={styles['bottom']}>
@@ -422,6 +426,7 @@ export function FilesScreen() {
       </div>
       {tasks.question}
       {uploads.question}
+      {look.window}
       {dropped && (
         <MoveQuestion
           picked={dropped.picked}

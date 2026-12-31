@@ -1,14 +1,28 @@
 // Names, labels and messages can come from a server that means harm. Characters that change
 // the order of the text (so that "gpj.exe" looks like "exe.jpg") or that cannot be seen (so
 // that two names look the same) are written out, in the same form as the command line tool
-// does it. The two joiners, U+200C and U+200D, stay: some scripts and many emoji need them. The
-// last ones are letters and signs that are blank.
-const dangerous = /(?![\u200c\u200d])[\p{Cc}\p{Cf}\u2028\u2029\ufffd\u115f\u1160\u3164\uffa0\u2800]/gu
+// does it. The two joiners, U+200C and U+200D, and the signs that choose the look of an emoji,
+// U+FE0E and U+FE0F, stay: some scripts and many emoji need them. But no text needs one behind
+// the other, except U+200D behind U+FE0F, and with many of them a file can hide a whole program
+// between two letters.
+const dangerous =
+  /(?!\u200c|\u200d|\ufe0e|\ufe0f)[\p{Cc}\p{Cf}\p{DI}\u2028\u2029\ufffd\u2800]|(?<=\u200c|\u200d|\ufe0e)(?:\u200c|\u200d|\ufe0e|\ufe0f)|(?<=\ufe0f)(?:\u200c|\ufe0e|\ufe0f)/gu
 
 /** Text from outside, safe to show. Everything that is not dangerous stays as it is. */
 export function visibleText(text: string): string {
   return text.replace(dangerous, codeOf)
 }
+
+/** visibleText for a text with several lines. The ends of the lines and the tabs in it stay what they are. */
+export function visibleLines(text: string): string {
+  return text.replaceAll('\r\n', '\n').replace(dangerous, (char) => (char === '\n' || char === '\t' ? char : codeOf(char)))
+}
+
+/**
+ * A text in pieces, for boxes of their own. The time that a browser needs for one box grows with the square of its length if the text in it turns
+ * around at each letter: 17 seconds for 256 KiB, in which the page does nothing else. A piece ends with a line, if there is an end in reach.
+ */
+export const inPieces = (text: string): string[] => text.match(/.{0,4095}\n|.{1,4096}/gsu) ?? []
 
 function codeOf(char: string): string {
   const code = char.codePointAt(0) ?? 0

@@ -150,6 +150,6 @@ test('the last one of 1,000 versions can be saved', async ({ page }) => {
   // By their elements: to find out what so many buttons are called takes longer than everything else here.
   const all = page.locator('dialog[open] li')
   await expect(all).toHaveCount(1_000)
-  await all.last().locator('button').click()
+  await all.last().getByRole('button', { name: /^Save to this computer/ }).click()
   await expect(all.last()).toContainText('Saved as “/home/user/Downloads/index (')
 })

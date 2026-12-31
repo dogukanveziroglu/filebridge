@@ -1,0 +1,151 @@
+/* What is shown of a file. It never gets out of its box, whatever is in it. */
+.figure {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--s2);
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+}
+
+.figure figcaption {
+  flex: none;
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.frame {
+  display: grid;
+  flex: 1;
+  min-height: 120px;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sunken);
+}
+
+.frame canvas {
+  max-width: 100%;
+  max-height: 60dvh;
+  object-fit: contain;
+}
+
+.text {
+  flex: 1;
+  min-height: 120px;
+  max-height: 60dvh;
+  margin: 0;
+  padding: var(--s2);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--sunken);
+  contain: content;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  unicode-bidi: plaintext;
+  white-space: pre-wrap;
+}
+
+/* No block: copying would put the end of a line behind each of them, also in the middle of a line, and in a terminal that starts a command. */
+.piece {
+  display: inline-block;
+  width: 100%;
+  unicode-bidi: plaintext;
+  vertical-align: top;
+}
+
+.why {
+  max-width: 60ch;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.waiting,
+.sum {
+  display: grid;
+  gap: var(--s2);
+  justify-items: start;
+}
+
+.note {
+  color: var(--text-muted);
+  font-size: var(--small);
+}
+
+.details {
+  display: grid;
+  gap: var(--s4);
+}
+
+.details h3 {
+  margin-bottom: var(--s1);
+}
+
+.lines {
+  display: grid;
+  gap: var(--s1);
+  margin: 0;
+}
+
+.lines > div {
+  display: grid;
+  grid-template-columns: minmax(80px, 152px) minmax(0, 1fr);
+  gap: var(--s2);
+}
+
+.lines dt {
+  color: var(--text-muted);
+}
+
+.lines dd {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* Beside the panes, for whoever wants to see it for each file. */
+.beside {
+  display: flex;
+  flex: 0 0 clamp(280px, 27vw, 440px);
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s1);
+  padding-right: var(--s1);
+}
+
+.head > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.inside {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--s2);
+  min-height: 0;
+  padding: var(--s3);
+  overflow-y: auto;
+}
+
+.inside h2 {
+  flex: none;
+  overflow-wrap: anywhere;
+}
+
+.inside .frame canvas,
+.inside .text {
+  max-height: none;
+}

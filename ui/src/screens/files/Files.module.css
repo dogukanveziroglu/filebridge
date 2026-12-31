@@ -22,8 +22,14 @@
 }
 
 .both {
+  display: flex;
   flex: 1;
   min-height: 0;
+}
+
+.both > :first-child {
+  flex: 1;
+  min-width: 0;
 }
 
 .pane {
@@ -642,6 +648,13 @@
 .versionTime,
 .versionWhat {
   display: block;
+}
+
+.versionButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  justify-content: flex-end;
 }
 
 .versionTime {

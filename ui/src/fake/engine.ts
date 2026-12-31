@@ -58,6 +58,7 @@ import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
 import { addressOf, readAddress } from './addresses'
 import { FakeChanges } from './changes'
+import { FakeContents } from './contents'
 import { cleanLabel, tidy } from './details'
 import { FakeDrafts } from './drafts'
 import { FakeDrops } from './drops'
@@ -87,6 +88,9 @@ const queries: Record<string, readonly string[]> = {
   'GET /connections/*/links': ['path', 'kind'],
   'GET /links': ['connection', 'path'],
   'GET /connections/*/versions': ['path'],
+  'GET /connections/*/preview': ['path', 'size', 'mtime', 'version'],
+  'GET /connections/*/info': ['path', 'kind'],
+  'GET /connections/*/checksum': ['path', 'size', 'mtime'],
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
   'DELETE /changes/*': ['version'],
@@ -189,6 +193,7 @@ export class FakeEngine {
   })
   readonly walks = new FakeWalks({ connection: (id) => this.connection(id), reach: (connection) => this.reach(connection) })
   readonly versions = new FakeVersions(this.disk, this.trash)
+  readonly contents = new FakeContents(this.disk, this.versions)
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
@@ -247,7 +252,7 @@ export class FakeEngine {
         length: init.body && typeof init.body !== 'string' ? (init.body as ArrayBuffer).byteLength : null,
         signal: init.signal ?? null,
       })
-      if (body instanceof ReadableStream) return new Response(body, { status })
+      if (body instanceof ReadableStream || body instanceof ArrayBuffer) return new Response(body, { status })
       return new Response(body === undefined ? null : JSON.stringify(body), { status })
     } catch (err) {
       if (!(err instanceof Failure)) throw err
@@ -349,6 +354,16 @@ export class FakeEngine {
       case 'GET /connections/*/versions':
         checkPath(query.get('path') ?? '')
         return { status: 200, body: this.versions.list({ connection: id, path: query.get('path') ?? '' }) }
+      case 'GET /connections/*/preview':
+        checkPath(query.get('path') ?? '')
+        return { status: 200, body: await this.contents.preview(id, query, signal) }
+      case 'GET /connections/*/info':
+        checkPath(query.get('path') ?? '')
+        checkKind(query.get('kind') ?? '')
+        return { status: 200, body: this.contents.info(this.connection(id), query.get('path') ?? '') }
+      case 'GET /connections/*/checksum':
+        checkPath(query.get('path') ?? '')
+        return { status: 200, body: await this.contents.checksum(id, query, signal) }
       case 'POST /connections/*/versions/save': {
         const version = fields(body, 'path', 'version', 'folder', 'name') as Partial<SaveVersion>
         checkPath(version.path ?? '')
@@ -876,14 +891,12 @@ export class FakeEngine {
   }
 
   private size(id: string, query: URLSearchParams): Size {
-    const [path, kind, operation] = ['path', 'kind', 'for'].map((name) => query.get(name) ?? '')
-    if (kind !== '' && kind !== 'file' && kind !== 'folder') {
-      throw new Failure('bad_request', 'kind must be file or folder; leave it out if nobody knows', { field: 'kind' })
-    }
+    const [path, operation] = ['path', 'for'].map((name) => query.get(name) ?? '')
+    const kind = checkKind(query.get('kind') ?? '')
     if (operation !== 'delete' && operation !== 'move') throw new Failure('bad_request', 'for must be delete or move', { field: 'for' })
     this.open({ connection: id, path: '' })
     checkPath(path ?? '')
-    return sizeOf(this.connection(id), path ?? '', kind ?? '', operation, this.mostCounted)
+    return sizeOf(this.connection(id), path ?? '', kind, operation, this.mostCounted)
   }
 
   /** The node at a place, without waiting for a slow folder. */
@@ -1126,6 +1139,11 @@ function notNull(body: object): object {
 function checkPath(path: string, field?: string): void {
   const wrong = path !== '' && path.split(/[/\\]/).some((part) => part === '' || part === '.' || part === '..')
   if (wrong || path.includes('\0')) throw new Failure('bad_request' satisfies Code, `"${path}" is not a valid path`, field === undefined ? undefined : { field })
+}
+
+function checkKind(kind: string): '' | 'file' | 'folder' {
+  if (kind === '' || kind === 'file' || kind === 'folder') return kind
+  throw new Failure('bad_request', 'kind must be file or folder; leave it out if nobody knows', { field: 'kind' })
 }
 
 function randomHex(bytes: number): string {
