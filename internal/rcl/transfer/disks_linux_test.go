@@ -41,10 +41,21 @@ func TestDisksThatComeAndGo(t *testing.T) {
 	}
 	below := asks(wire.Location{Connection: usb})[0]
 	is("before", asks(base.at("usb/docs")), below)
-	if below.Inside != "" || strings.HasPrefix(below.ID, "tmpfs one") {
+	if below.Inside != "" {
 		t.Fatalf("%+v", below)
 	}
-	one, two := queue.Disk{ID: "tmpfs one"}, queue.Disk{ID: "tmpfs two"}
+	// A disk in memory is known by its own number, and each one has another. Whatever the system says of the source, it is no name of a disk.
+	known := map[string]bool{below.ID: true}
+	inMemory := func(inside string) queue.Disk {
+		t.Helper()
+		mount(t, "memory", filepath.Join(base.root, inside), "tmpfs", "")
+		disk := asks(base.at(inside))[0]
+		if known[disk.ID] || disk.Vague || disk.Inside != "" || !strings.HasPrefix(disk.ID, "tmpfs ") {
+			t.Errorf("a new disk at %s is %+v, and these were there before: %v", inside, disk, known)
+		}
+		known[disk.ID] = true
+		return disk
+	}
 	place := filepath.Join(base.root, "usb")
 	unmount := func(at string) {
 		t.Helper()
@@ -52,20 +63,20 @@ func TestDisksThatComeAndGo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mount(t, "one", place, "tmpfs", "")
+	one := inMemory("usb")
 	is("mounted, and without the folder", asks(wire.Location{Connection: usb}), one)
 	unmount(place)
 	is("gone", asks(wire.Location{Connection: usb}), below)
 	is("gone, with a folder that is not there", asks(base.at("usb/docs/new/x")), below)
-	mount(t, "two", place, "tmpfs", "")
+	two := inMemory("usb")
 	is("another one in its place", asks(wire.Location{Connection: usb}), two)
 	is("from above", asks(base.at("")), below, queue.Disk{Inside: "usb", ID: two.ID})
 	folder(t, base.root, "usb/docs/deep er/disk")
-	mount(t, "three", filepath.Join(place, "docs/deep er/disk"), "tmpfs", "")
-	is("one in the other", asks(wire.Location{Connection: usb}), two, queue.Disk{Inside: "deep er/disk", ID: "tmpfs three"})
-	mount(t, "four", filepath.Join(place, "docs"), "tmpfs", "")
-	is("one that hides the last one", asks(wire.Location{Connection: usb}), queue.Disk{ID: "tmpfs four"})
-	is("the same from above", asks(base.at("")), below, queue.Disk{Inside: "usb", ID: two.ID}, queue.Disk{Inside: "usb/docs", ID: "tmpfs four"})
+	three := inMemory("usb/docs/deep er/disk")
+	is("one in the other", asks(wire.Location{Connection: usb}), two, queue.Disk{Inside: "deep er/disk", ID: three.ID})
+	four := inMemory("usb/docs")
+	is("one that hides the last one", asks(wire.Location{Connection: usb}), four)
+	is("the same from above", asks(base.at("")), below, queue.Disk{Inside: "usb", ID: two.ID}, queue.Disk{Inside: "usb/docs", ID: four.ID})
 	unmount(filepath.Join(place, "docs"))
 
 	// A part of the same disk: without it, one sees an empty folder of that disk.
@@ -91,7 +102,7 @@ func TestDisksOfAServer(t *testing.T) {
 		}
 	}
 	disks, err := files.Disks(t.Context(), wire.Location{Connection: wire.LocalID, Path: "proc/self"})
-	if err != nil || len(disks) == 0 || disks[0] != (queue.Disk{ID: "proc proc"}) {
+	if err != nil || len(disks) == 0 || disks[0] != (queue.Disk{ID: "proc proc", Vague: true}) { // each of them is called that
 		t.Errorf("%v, %v", disks, err)
 	}
 }

@@ -84,6 +84,11 @@ func (p *plan) counts(tx *sql.Tx, isNew bool) error {
 			}
 			brakes = append(brakes, b)
 		}
+		unsure, err := p.unsure(tx, side)
+		if err != nil {
+			return err
+		}
+		brakes = append(brakes, unsure...)
 	}
 	var isHidden *bool // see hidesSomething
 	var held, unseen []wire.Brake
@@ -156,6 +161,105 @@ func (p *plan) counts(tx *sql.Tx, isNew bool) error {
 	}
 	_, err = tx.Exec("UPDATE runs SET numbers = ?, brakes = ? WHERE n = ?", pack(*n), packList(answers), p.run.n)
 	return err
+}
+
+// fewKnown is how many files of a disk have to be known before anybody asks because of them. In a folder with one or two files, all of them change each day.
+const fewKnown = 3
+
+// unsure returns a brake for each disk of a side that has the same ID as at the last run, but one that another disk can have too, and with not a single
+// file as it was then. It only matters if something would be deleted or replaced because of that. Accepting it means that it is the same disk: the memory is right then.
+func (p *plan) unsure(tx *sql.Tx, side compare.Side) (brakes []wire.Brake, err error) {
+	is := p.run.aIs
+	if side == compare.B {
+		is = p.run.bIs
+	}
+	if is == nil {
+		return nil, nil
+	}
+	elsewhere := p.elsewhere(side)
+	for _, disk := range is.Disks {
+		if !disk.Vague || slices.Contains(elsewhere, "") || slices.Contains(elsewhere, disk.Inside) {
+			continue
+		}
+		b := wire.Brake{Kind: wire.BrakeOtherSide, Side: string(side), Folder: disk.Inside}
+		known, same, err := p.knownAt(tx, side, disk.Inside)
+		if err != nil {
+			return nil, err
+		}
+		// What is on a disk that is mounted in it says nothing about this one.
+		var inner []string
+		for _, other := range is.Disks {
+			if other.Inside != disk.Inside && isAtOrBelow(other.Inside, []string{disk.Inside}) {
+				inner = append(inner, other.Inside)
+			}
+		}
+		slices.SortFunc(inner, func(a, b string) int { return cmp.Compare(len(a), len(b)) })
+		for i, place := range inner {
+			if isAtOrBelow(place, inner[:i]) {
+				continue
+			}
+			its, itsSame, err := p.knownAt(tx, side, place)
+			if err != nil {
+				return nil, err
+			}
+			known, same = known-its, same-itsSame
+		}
+		if known < fewKnown || same > 0 {
+			continue
+		}
+		where, args := holdsBack(p.run.n, b)
+		loses, err := isThere(tx, "SELECT 1 FROM entries WHERE run = ? AND state = 'open' AND ("+deletes+" OR "+replaces+") AND ("+where+")", append([]any{p.run.n}, args...)...)
+		if err != nil {
+			return nil, err
+		}
+		if loses {
+			b.Of = known
+			if b.Files, err = p.countsBehind(tx, b); err != nil {
+				return nil, err
+			}
+			brakes = append(brakes, b)
+		}
+	}
+	return brakes, nil
+}
+
+// knownAt counts the files that a side had at the last run at a place and below it, and how many of them are there now as they were. What a rule leaves out now
+// is neither.
+func (p *plan) knownAt(tx *sql.Tx, side compare.Side, place string) (known, same int64, err error) {
+	leavesOut, err := compare.Patterns(p.run.jobAs.LeaveOut, p.run.jobAs.WithSystemFiles)
+	if err != nil {
+		return 0, 0, err
+	}
+	col := string(side)
+	for _, key := range placeKeys(place) {
+		args := belowArgs(key)
+		// In a folder that was read, each file with a line that is not as it was has a row.
+		var changed, out int64
+		err := tx.QueryRow(`SELECT coalesce(sum(a IS NOT NULL OR b IS NOT NULL), 0), coalesce(sum(a IS NULL AND b IS NULL), 0) FROM entries
+			WHERE folder IN (SELECT n FROM folders WHERE run = ? AND `+below("path")+`) AND line ->> '$.k' = 'file' AND line ->> '$.l' IS NULL
+			AND NOT (coalesce(`+col+` ->> '$.State', 0) = 1 AND `+col+` ->> '$.Entry.k' = 'file')`, append([]any{p.run.n}, args...)...).Scan(&changed, &out)
+		if err != nil {
+			return 0, 0, err
+		}
+		err = eachRow(p.ctx, tx, func(row scanner) error {
+			var path string
+			var files int64
+			var isRead bool
+			err := row.Scan(&path, &files, &isRead)
+			switch {
+			case isRead:
+				known, same = known+files, same+files
+			case leavesOut(path, true) == compare.In:
+				known += files
+			}
+			return err
+		}, "SELECT folder, files, EXISTS (SELECT 1 FROM folders WHERE run = ? AND path = folder AND state = 'read') FROM memory WHERE job = ? AND files > 0 AND "+below("folder"), append([]any{p.run.n, p.job.n}, args...)...)
+		if err != nil {
+			return 0, 0, err
+		}
+		known, same = known-out, same-out-changed
+	}
+	return known, same, nil
 }
 
 // hidesSomething reports whether something that a brake has held back can still be there although this plan does not show it.

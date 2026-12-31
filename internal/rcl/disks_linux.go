@@ -2,18 +2,21 @@ package rcl
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// placed is a mount with the kind of its file system and what is mounted, such as a device or the address of a server.
+// placed is a mount with the kind of its file system, what is mounted, such as a device or the address of a server, and with which options.
 type placed struct {
 	mount
-	kind, from string
+	kind, from, options string
 }
 
 // mountTable is /proc/self/mountinfo.
@@ -25,7 +28,7 @@ func parseMountTable(text string) (table mountTable) {
 		_, rest, _ := strings.Cut(strings.TrimSpace(line), " - ")
 		if words := strings.Split(rest, " "); len(words) > 1 {
 			for _, m := range parseMountInfo(line) {
-				table = append(table, placed{m, words[0], plain.Replace(words[1])})
+				table = append(table, placed{m, words[0], plain.Replace(words[1]), plain.Replace(strings.Join(words[2:], " "))})
 			}
 		}
 	}
@@ -114,8 +117,8 @@ func (m placed) waits() bool { return m.kind == "autofs" }
 // comesWithin is how long somebody waits for such a disk.
 const comesWithin = 5 * time.Second
 
-// disksOf returns the disks of Backend.Disks for a full path of this computer. The id is the UUID of the file system. One of a server and one
-// in memory have none, so there it is the kind with what is mounted, such as "cifs //server/share". If only a folder of the disk is mounted, as
+// disksOf returns the disks of Backend.Disks for a full path of this computer. The id is the UUID of the file system. One of a server has none, so there
+// it is the kind with what is mounted, such as "cifs //server/share", and for others what nameOf finds. If only a folder of the disk is mounted, as
 // with mount --bind or a subvolume, that comes behind it: without the mount, one can see an empty folder of the same disk.
 func disksOf(folder string) ([]Disk, error) {
 	asked := map[string]bool{}
@@ -147,9 +150,11 @@ func disksOf(folder string) ([]Disk, error) {
 		}
 		if len(missing) == 0 {
 			known := foldersOfDevices
-			disks := []Disk{{ID: known.idOf(on)}}
+			disks := []Disk{known.disk(on)}
 			for _, m := range below {
-				disks = append(disks, Disk{Inside: strings.TrimPrefix(m.at[len(strings.TrimSuffix(name, "/")):], "/"), ID: known.idOf(m)})
+				disk := known.disk(m)
+				disk.Inside = strings.TrimPrefix(m.at[len(strings.TrimSuffix(name, "/")):], "/")
+				disks = append(disks, disk)
 			}
 			return disks, nil
 		}
@@ -194,23 +199,54 @@ func bring(places []string) {
 }
 
 // deviceFolders are where the system says what it knows about disks. None of them is on one.
-type deviceFolders struct{ byUUID, blocks, btrfs string }
+type deviceFolders struct {
+	byUUID, blocks, btrfs string
+	numberAt              func(place string) string // see numberOfDisk
+}
 
-var foldersOfDevices = deviceFolders{"/dev/disk/by-uuid", "/sys/dev/block", "/sys/fs/btrfs"}
+var foldersOfDevices = deviceFolders{"/dev/disk/by-uuid", "/sys/dev/block", "/sys/fs/btrfs", numberOfDisk}
 
-func (d deviceFolders) idOf(m placed) string {
-	id := d.uuidOf(m)
-	if id == "" {
-		from := m.from
-		if file, err := os.ReadFile(filepath.Join(d.blocks, m.device, "loop", "backing_file")); err == nil {
-			from = strings.TrimSuffix(string(file), "\n") // the image of a disk, whose device has another number each time
-		}
-		id = m.kind + " " + from
+// disk returns what a mount is known by, without its place.
+func (d deviceFolders) disk(m placed) (is Disk) {
+	if is.ID = d.uuidOf(m); is.ID == "" {
+		is.ID, is.Vague = d.nameOf(m)
 	}
 	if m.root != "/" {
-		id += " " + m.root
+		is.ID += " " + m.root
 	}
-	return id
+	return is
+}
+
+// nameOf is for a disk without a UUID, or on a computer that does not tell it, as in a container. isVague: that can be the name of another disk, too.
+func (d deviceFolders) nameOf(m placed) (name string, isVague bool) {
+	if file, err := os.ReadFile(filepath.Join(d.blocks, m.device, "loop", "backing_file")); err == nil {
+		return m.kind + " " + strings.TrimSuffix(string(file), "\n"), false // the image of a disk, whose device has another number each time
+	}
+	switch m.kind {
+	case "tmpfs", "ext2", "ext3", "ext4", "btrfs":
+		if number := d.numberAt(m.at); number != "" {
+			return m.kind + " " + number, false
+		}
+	case "overlay": // each of them has the source "overlay"
+		for _, option := range []string{"upperdir=", "lowerdir="} {
+			if _, folder, ok := strings.Cut(","+m.options, ","+option); ok {
+				folder, _, _ = strings.Cut(folder, ",")
+				return m.kind + " " + folder, false
+			}
+		}
+	}
+	return m.kind + " " + m.from, !isNameOfDisk(m.kind, m.from)
+}
+
+// numberOfDisk returns the number that a file system gives itself (f_fsid), or "". It is only one for those of which nameOf asks for it: these make it
+// from their UUID, and one in memory gets a new one with each mount, as it gets new files. Most others say the number of their device there, which the next disk
+// gets too. All of these are in this computer, so nobody waits for an answer.
+func numberOfDisk(place string) string {
+	var is unix.Statfs_t
+	if err := unix.Statfs(place, &is); err != nil || is.Fsid.Val == [2]int32{} {
+		return ""
+	}
+	return fmt.Sprintf("%08x%08x", uint32(is.Fsid.Val[0]), uint32(is.Fsid.Val[1]))
 }
 
 func (d deviceFolders) uuidOf(m placed) string {

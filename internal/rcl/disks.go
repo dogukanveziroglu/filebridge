@@ -4,6 +4,7 @@ import (
 	"context"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/rclone/rclone/backend/local"
@@ -13,7 +14,18 @@ import (
 type Disk struct {
 	Inside string // where it is mounted, as a path of the connection from the folder, or "" for the one that has the folder itself
 	ID     string // see disksOf
+	// Vague: the system has nothing that tells this disk from another one of its kind, so the same ID can be another disk.
+	Vague bool
 }
+
+// isNameOfDisk reports whether the source of a mount says which one it is: the address of a server with a folder, or a path. The name of a device is
+// none, because the next disk gets it too, and neither is a word such as "tmpfs" or "s3fs", which a program writes there for each of its mounts.
+func isNameOfDisk(kind, from string) bool {
+	return slices.Contains(namedKinds, kind) || !strings.HasPrefix(from, "/dev/") && strings.ContainsAny(from, "/:@")
+}
+
+// namedKinds are the file systems whose source is always the name of what is mounted, also if it is only one word, such as that of a pool or of a share.
+var namedKinds = []string{"9p", "vboxsf", "virtiofs", "zfs"}
 
 // Disks returns the disk that has a folder, also if the folder is not there, and then those that are mounted in it. It is nil for all other
 // backends than the local disk, and on a system that does not tell.

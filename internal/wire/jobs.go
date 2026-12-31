@@ -252,8 +252,8 @@ type Brake struct {
 	Side   string `json:"side"`   // "a" or "b": the one that the condition is about, and not always the one that would lose something
 	Folder string `json:"folder"` // "" for the whole side
 	Files  int64  `json:"files"`  // how many files it is about, and of how many; for no_room these are bytes, and with 0 for many_replaced only deletions wait
-	Of     int64  `json:"of"`
-	Held   bool   `json:"held"` // it is from an earlier run, and its condition is not true any more
+	Of     int64  `json:"of"`     // for other_side 0, or, if nobody can say whether it is another disk, how many files the last run knew there: none of them is as it was
+	Held   bool   `json:"held"`   // it is from an earlier run, and its condition is not true any more
 }
 
 // The kinds of a Brake, see "The brakes" in docs/design/sync.md.

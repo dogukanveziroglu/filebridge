@@ -488,11 +488,12 @@ func TestStop(t *testing.T) {
 			[]string{"At an earlier run, very many files in backup (NAS) would have been replaced. None would be now. If you go on, what waits because of that goes to the trash of backup (NAS)."}},
 		"replaced": {[]wire.Brake{{Kind: wire.BrakeManyReplaced, Side: "b", Files: 9100, Of: 12411}},
 			[]string{"STOP: 9,100 of 12,411 files in backup (NAS) would be replaced. If you have not changed so many, look at some of them in Documents first: a program can have damaged them.\n"}},
-		"room":         {[]wire.Brake{{Kind: wire.BrakeNoRoom, Side: "b", Files: 40 << 30, Of: 12 << 30}}, []string{"STOP: 42.9 GB are to be copied, and backup (NAS) has 12.9 GB left.\n", "!--hold"}},
-		"a disk":       {[]wire.Brake{{Kind: wire.BrakeOtherSide, Side: "a", Files: 7}}, []string{"STOP: Documents is on another disk than at the last run. If that disk is not connected, connect it and compare again.", "!--hold"}},
-		"a disk below": {[]wire.Brake{{Kind: wire.BrakeOtherSide, Side: "a", Folder: "stick", Files: 7}}, []string{"STOP: “stick” in Documents is on another disk", "--hold other_side\n"}},
-		"a user":       {[]wire.Brake{{Kind: wire.BrakeOtherSide, Side: "b", Files: 7}}, []string{"STOP: filebridge signs in at backup (NAS) with another user name than at the last run"}},
-		"a newer one":  {[]wire.Brake{{Kind: "full_moon", Side: "b"}}, []string{"STOP: this plan needs an answer to “full_moon”\n"}},
+		"room":                  {[]wire.Brake{{Kind: wire.BrakeNoRoom, Side: "b", Files: 40 << 30, Of: 12 << 30}}, []string{"STOP: 42.9 GB are to be copied, and backup (NAS) has 12.9 GB left.\n", "!--hold"}},
+		"a disk":                {[]wire.Brake{{Kind: wire.BrakeOtherSide, Side: "a", Files: 7}}, []string{"STOP: Documents is on another disk than at the last run. If that disk is not connected, connect it and compare again.", "!--hold"}},
+		"a disk below":          {[]wire.Brake{{Kind: wire.BrakeOtherSide, Side: "a", Folder: "stick", Files: 7}}, []string{"STOP: “stick” in Documents is on another disk", "--hold other_side\n"}},
+		"a disk without a name": {[]wire.Brake{{Kind: wire.BrakeOtherSide, Side: "a", Files: 7, Of: 5}}, []string{"STOP: This can be another disk than at the last run: none of the 5 files that Documents had then is as it was, and nothing tells this disk from others.", "--accept other_side\n"}},
+		"a user":                {[]wire.Brake{{Kind: wire.BrakeOtherSide, Side: "b", Files: 7}}, []string{"STOP: filebridge signs in at backup (NAS) with another user name than at the last run"}},
+		"a newer one":           {[]wire.Brake{{Kind: "full_moon", Side: "b"}}, []string{"STOP: this plan needs an answer to “full_moon”\n"}},
 	} {
 		plan := planned()
 		plan.Brakes = test.brakes

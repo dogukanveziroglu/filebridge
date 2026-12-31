@@ -1646,6 +1646,53 @@ func TestSettleBrakeThatIsHeld(t *testing.T) {
 	settleWant(t, "what is held of it", len(b.job.held), 0)
 }
 
+// Nothing says which disk this is, and another one of its kind has the same name. If not a single file is there as it was at the last run, a person has to look.
+func TestSettleADiskThatNothingTellsFromOthers(t *testing.T) {
+	five := []string{"1", "2", "3", "4", "5"}
+	in := func(folder string, names ...string) (all []string) {
+		for _, name := range names {
+			all = append(all, folder+name)
+		}
+		return all
+	}
+	root := func(isVague bool) []queue.Disk { return []queue.Disk{{ID: "fuse.s3fs s3fs", Vague: isVague}} }
+	usb := func(isVague bool) []queue.Disk {
+		return append(root(!isVague), queue.Disk{Inside: "Usb", ID: "xfs /dev/sdb1", Vague: isVague})
+	}
+	for name, test := range map[string]struct {
+		disks              []queue.Disk
+		had, changed, gone []string
+		want               []string
+	}{
+		"another disk":                      {root(true), five, in("", "1", "2"), in("", "3", "4", "5"), []string{"other_side a 6/5"}},
+		"all of them have changed":          {root(true), five, five, nil, []string{"other_side a 6/5"}},
+		"one file is as it was":             {root(true), five, in("", "1", "2"), in("", "3", "4"), nil},
+		"nothing changes at the target":     {root(true), five, nil, nil, nil},
+		"a disk that the system can name":   {root(false), five, in("", "1", "2"), in("", "3", "4", "5"), nil},
+		"too few to say anything":           {root(true), in("", "1", "2"), in("", "1", "2"), nil, nil},
+		"a disk in it":                      {usb(true), append(in("Usb/", five...), five...), in("Usb/", "1"), in("Usb/", "2", "3", "4", "5"), []string{"other_side a Usb 5/5"}},
+		"only what is on another one stays": {usb(false), append(in("Usb/", five...), five...), five, nil, []string{"other_side a 6/5"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := settleNew(t, settleMirror)
+			b.put(test.had...)
+			b.remember()
+			for _, path := range test.changed {
+				b.a.put(path, 4321, lookNoon.Add(time.Hour))
+			}
+			for _, path := range test.gone {
+				b.a.drop(path)
+			}
+			b.put("a:new")
+			b.begins(wire.ByScript)
+			b.job.aIs, b.run.aIs = &identity{Disks: test.disks}, &identity{Disks: test.disks}
+			b.write(func(tx *sql.Tx) error { _, err := tx.Exec("UPDATE jobs SET a_is = ?", packNull(b.job.aIs)); return err })
+			got := slices.DeleteFunc(settleBrakes(b.settles()), func(brake string) bool { return !strings.HasPrefix(brake, wire.BrakeOtherSide) })
+			settleWant(t, name, got, test.want)
+		})
+	}
+}
+
 // "Keep them for now" holds everything in each of these folders, also if there are thousands of them, and if a name is not UTF-8: the brakes of a run are
 // JSON, and that has another name then.
 func TestSettleHoldsAllFolders(t *testing.T) {

@@ -83,8 +83,9 @@ type Facts struct {
 
 // Disk is a disk of this computer on which files of a folder are.
 type Disk struct {
-	Inside string `json:"inside"` // "" for that of the folder itself, or the path below it at which another one is mounted
-	ID     string `json:"id"`     // the UUID of the file system; without one, its type and its source
+	Inside string `json:"inside"`          // "" for that of the folder itself, or the path below it at which another one is mounted
+	ID     string `json:"id"`              // the UUID of the file system; without one, its type and its source
+	Vague  bool   `json:"vague,omitempty"` // another disk can have the same ID
 }
 
 // exactly is the rule of a part for a name that is taken, in the column on_conflict. No client can send it.

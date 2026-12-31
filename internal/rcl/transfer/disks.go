@@ -23,7 +23,7 @@ func (t *Files) Disks(ctx context.Context, at wire.Location) ([]queue.Disk, erro
 	}
 	disks := make([]queue.Disk, len(found))
 	for i, disk := range found {
-		disks[i] = queue.Disk{Inside: disk.Inside, ID: disk.ID}
+		disks[i] = queue.Disk{Inside: disk.Inside, ID: disk.ID, Vague: disk.Vague}
 	}
 	return disks, nil
 }
