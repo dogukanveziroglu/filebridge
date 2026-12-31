@@ -2176,3 +2176,9 @@
 - **Done:** a run that goes on looks at once at what a server has not answered (`queue.TryAgain`), as a transfer does. `TestJobsEveryNight` goes by what has happened and not by the clock, and `TestJobsPausedAndCancelled` until something was paused. Two disk tests know the numbers of disks in memory.
 - **Result:** the failures on Ubuntu and on a Mac were the test, which froze its network one night too late. The next night needs 0.9 s after a server that stood still, and not 31. The two minutes for a request that can still arrive stay.
 - **Files:** `internal/queue/part.go`, `internal/jobs/requests.go`, `internal/acceptance/{jobs,jobs_waits}_test.go`, `internal/rcl/disks_linux_test.go`, `docs/design/sync.md`
+
+## 2026-12-31 21:35 — Comparing folders: disks without a UUID, and what people asked for
+- **Done:** A disk without a UUID is known by its own number, folder or address, or the run knows that nobody can tell it and asks. An empty original needs somebody, with one question. New: `trash restore --run`, Compare for the selected folder with "Make …", names in place of ids.
+- **Result:** Before, a run without a person deleted three of five files in the copy, because another disk in memory had the same name; two disks each of three kinds stop now. Screens, commands, jobs and policy pass; macOS and Windows are only compiled.
+- **Files:** `internal/rcl/disks*.go`, `internal/jobs/settle_brakes.go`, `internal/compare/brakes.go`, `cmd/filebridge/{trash,names,compare,jobs}.go`, `ui/src/screens/jobs/CompareDialog.tsx`, `docs/design/sync.md`
+- **Next / open issue:** run the disk tests on a Mac and on Windows; real CIFS and NFS mounts; "Undo this run" in the next slice.

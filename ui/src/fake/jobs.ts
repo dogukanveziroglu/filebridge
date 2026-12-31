@@ -86,6 +86,8 @@ export function newJob(id: string, asked: NewJob, now: Date): Job {
   return {
     ...asked,
     id,
+    a_name: '',
+    b_name: '',
     seen: false,
     paused: false,
     next_run: null,
@@ -283,8 +285,11 @@ export class FakeJobs {
     const needsYou = ended?.needsYou ?? 0
     const reason = last?.stage === 'ended' ? null : (last?.shown.reason ?? null)
     const waits = reason !== null && asksSomebody.includes(reason.code)
+    const { a, b } = this.names(job)
     return {
       ...job,
+      a_name: a,
+      b_name: b,
       last_run: last ? this.show(last) : null,
       last_complete: complete?.shown.ended_at ?? null,
       needs_you: needsYou,

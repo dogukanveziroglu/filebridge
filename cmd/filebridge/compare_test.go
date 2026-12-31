@@ -385,7 +385,7 @@ func TestPutBackWhatARunHasDeleted(t *testing.T) {
 		t.Errorf("got %d with %d calls, %+v", r.code, len(calls), c.queue.which)
 	}
 	contains(t, "at the end", r.out, "What this run has deleted comes back in backup (NAS), and not in Documents, so the next comparison can want to delete it again. Bring it to Documents too with: "+
-		c.home+" compare -- c_nas:backup "+onScreen("/srv/Documents")+"\n", "The old versions of 1 file that it has replaced are still in the trash. See: "+c.home+" trash --run r_1 --replaced\n")
+		c.home+" compare -- NAS:backup "+onScreen("/srv/Documents")+"\n", "The old versions of 1 file that it has replaced are still in the trash. See: "+c.home+" trash --run r_1 --replaced\n")
 
 	c.queue.trash, c.queue.calls = nil, nil
 	if r := c.run(t, "", "trash", "restore", "--run", "r_1"); r.code != exitOK || !strings.Contains(r.out, "Nothing that this run has deleted is in the trash any more.") || len(c.queue.calls) != 0 {
@@ -489,7 +489,7 @@ func TestExitCodesOfRuns(t *testing.T) {
 			"the original has lost all of its files, so nothing was done. Look at it, and decide, with: ", " run Pictures\n", "!runs start"}},
 		"a full disk": {full, exitError, []string{"there is not enough room for the copies, so nothing was done. ", "!accident"}},
 		"gone":        {gone, exitError, []string{"r_1: stopped, 0 of 1,256 steps done: Documents is not there\n", "the run was stopped\n", "!mkdir"}},
-		"no target":   {noTarget, exitError, []string{"If this folder shall be new, make it first with: ", " mkdir c_nas:backup\n"}},
+		"no target":   {noTarget, exitError, []string{"If this folder shall be new, make it first with: ", " mkdir NAS:backup\n"}},
 		// Nothing is deleted there, so no brake speaks of it. A script would take that for a good backup, night after night.
 		"an empty original": {empty, exitSkipped, []string{"r_1: done, but something needs you\n", "filebridge: Documents is empty, so there was nothing to copy. Is its disk there?\n"}},
 		// All of its files can be in there.

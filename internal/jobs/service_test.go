@@ -282,7 +282,7 @@ func TestServiceStages(t *testing.T) {
 			p.begin()
 			synctest.Wait()
 			j, err := p.Job(t.Context(), p.job.id)
-			if err != nil || j.Needs != test.want || (j.LastRun.Result == wire.ResultNeedsYou) != (test.want != "") || j.LastComplete == nil {
+			if err != nil || j.Needs != test.want || (j.LastRun.Result == wire.ResultNeedsYou) != (test.want != "") || j.LastComplete == nil || j.NameA == "" || j.NameB == "" {
 				t.Errorf("the job is %+v with %+v, %v", j, j.LastRun, err)
 			}
 			p.end()

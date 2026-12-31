@@ -139,9 +139,9 @@ func (a *app) restoreRun(ctx context.Context, id string, wait waiting) error {
 	defer cancel()
 	var j wire.Job
 	if _, jobErr := a.call(longer, http.MethodGet, jobPath(r.Job, ""), nil, &j); len(back) > 0 && callErr == nil && jobErr == nil {
-		s := a.sidesOf(longer, j)
+		s, place := a.sidesOf(longer, j), a.placesOf(longer)
 		say(a.out, "What this run has deleted comes back in %s, and not in %s, so the next comparison can want to delete it again. Bring it to %s too with: %s\n",
-			s.b, s.a, s.a, a.command("compare", "--", quote(printPlace(j.B)), quote(printPlace(j.A))))
+			s.b, s.a, s.a, a.command("compare", "--", quote(place(j.B)), quote(place(j.A))))
 	}
 	if old > 0 {
 		say(a.out, "The old versions of %s that it has replaced are still in the trash. See: %s\n", countLarge(old, "file", "files"), a.command("trash", "--run", id, "--replaced"))
