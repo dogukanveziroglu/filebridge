@@ -52,6 +52,8 @@ type Options struct {
 	KeyFiles, Vault vault.Source
 	// InitCommand is the command that creates a store with a key file, for texts to the user.
 	InitCommand string
+	// Program tells the user when it is not the one any more that is installed. See LookAtProgram.
+	Program Program
 	// Self is this engine as the system would start it.
 	Self autostart.Engine
 	// Debug turns on debug logging.
@@ -120,7 +122,7 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir,
 		WithoutSecrets: withoutSecrets,
 		InitCommand:    opts.InitCommand,
 	})
-	b := &backend{stop: stop, store: sealed}
+	b := &backend{stop: stop, store: sealed, program: opts.Program}
 	defer func() {
 		if err := b.store.Close(); err != nil {
 			logger.Error("cannot close the store", "error", err)
@@ -398,6 +400,7 @@ type backend struct {
 	store   *store.Sealed
 	stop    func()
 	started time.Time
+	program Program
 }
 
 // Engine implements api.Backend.
@@ -409,7 +412,7 @@ func (b *backend) Engine() wire.Engine {
 		PID:           os.Getpid(),
 		StartedAt:     b.started,
 		Store:         string(b.store.State()),
-		Warnings:      slices.Concat(b.store.Warnings(), b.core.Warnings()),
+		Warnings:      slices.Concat(b.program.warnings(), b.store.Warnings(), b.core.Warnings()),
 		Volumes:       b.core.VolumeSupport(),
 	}
 }

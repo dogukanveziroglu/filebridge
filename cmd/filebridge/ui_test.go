@@ -155,13 +155,16 @@ func waitForFile(t *testing.T, name string) string {
 	}
 }
 
+// ticketPage finds the address of the screens and the ticket.
+var ticketPage = regexp.MustCompile(`<meta http-equiv="refresh" content="0;url=(http://[^"#]+)#ticket=(\w+)">`)
+
 func TestUIOpensTheBrowser(t *testing.T) {
 	f := startFake(t)
 	browser := fakeBrowser(t, "")
 	j := f.background(t, noInput(t), "ui")
 
 	page := waitForFile(t, filepath.Join(browser, "page"))
-	m := regexp.MustCompile(`<meta http-equiv="refresh" content="0;url=(http://[^"#]+)#ticket=(\w+)">`).FindStringSubmatch(page)
+	m := ticketPage.FindStringSubmatch(page)
 	if m == nil || m[1] != f.address(t) {
 		t.Fatalf("the page leads to the wrong place:\n%s", page)
 	}

@@ -69,6 +69,7 @@ func (a *app) engineRunCommand() *cobra.Command {
 				KeyFiles:    vault.File{},
 				Vault:       vault.System(dirs.Config),
 				InitCommand: a.command("init", "--key-file", "PATH"),
+				Program:     engine.LookAtProgram(self.Program, a.command("engine", "stop"), a.command("engine", "start")),
 				Self:        self,
 				Debug:       debug,
 			}

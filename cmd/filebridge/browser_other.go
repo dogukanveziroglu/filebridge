@@ -6,6 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 // hasBrowser reports whether a browser can appear in front of the user, not at the other
@@ -27,3 +30,12 @@ func folderCommand(place string) *exec.Cmd {
 
 // trayHere is where an icon is on this computer.
 const trayHere = "tray"
+
+var getConsoleProcessList = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetConsoleProcessList")
+
+// ownsWindow reports whether the window of this program closes with it, as after a start from the menu: then nobody can read there why it has ended.
+func ownsWindow() bool {
+	var ids [2]uint32
+	n, _, _ := getConsoleProcessList.Call(uintptr(unsafe.Pointer(&ids[0])), uintptr(len(ids)))
+	return n == 1 // only this one is in the window, and no shell
+}
