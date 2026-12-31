@@ -159,7 +159,7 @@ That is only needed for an entry without a line, or if both sides have changed. 
 - A file with a time of whole seconds that no other file has can be taken for the new name of one that has gone, if last name, size and time are the same. Then the old content gets the new name at the other side.
 - If somebody changes only the case of a name, a side that ignores case keeps the old spelling.
 - An FTP server without `MLSD` shows minutes for a new file, and only the day after half a year. Then all files there look changed once, and are copied once more. In the mode `copy` they are asked about.
-- The case rule of a comparison is that of its roots. A disk below a root that ignores case where the root does not, such as a FAT stick, costs steps that fail, and no file (*not tried*). So does the root of an SFTP server that ignores case and has no letter of ASCII in its name, and a WebDAV server that ignores case, because nobody asks it.
+- The case rule of a comparison is that of its roots. A disk below a root that ignores case where the root does not, such as a FAT stick, costs steps that fail, and no file (*not tried*). So does a WebDAV server that ignores case, because nobody asks it. A folder that is not there yet counts as the one around it, and so does one of an SFTP server without a letter of ASCII in its name. If a disk begins just there, that can be wrong.
 - A new time without a new content, as `touch` sets it, looks like a change, and the file is copied once more. After a look at the content, one request could set the time at the other side (`Files.SetTime`, from `volumes.md`). That is for later.
 
 ## 4. One direction

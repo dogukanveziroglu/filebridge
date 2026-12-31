@@ -309,6 +309,30 @@ func (o *ownFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, erro
 	return o.files.Look(ctx, at)
 }
 
+// Detail implements queue.Files.
+func (o *ownFiles) Detail(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return wire.Entry{}, err
+	}
+	return o.files.Detail(ctx, at)
+}
+
+// Facts implements queue.Files.
+func (o *ownFiles) Facts(ctx context.Context, at wire.Location) (queue.Facts, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return queue.Facts{}, err
+	}
+	return o.files.Facts(ctx, at)
+}
+
+// Disks implements queue.Files.
+func (o *ownFiles) Disks(ctx context.Context, at wire.Location) ([]queue.Disk, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return nil, err
+	}
+	return o.files.Disks(ctx, at)
+}
+
 // IsLink implements queue.Files.
 func (o *ownFiles) IsLink(ctx context.Context, at wire.Location, child string) (bool, error) {
 	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
@@ -716,6 +740,9 @@ type step struct {
 	to   string      // as in way
 }
 
+// homeFolder is way.to of the only one that does not lead to the engine.
+const homeFolder = "your home folder"
+
 func placeAt(path string) (place, error) {
 	info, err := os.Stat(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -749,7 +776,7 @@ func (o *ownFiles) close() {
 func (o *ownFiles) look() (*places, error) {
 	now := &places{shown: o.shown}
 	if o.home != "" { // first, because most people know it better than the places
-		now.ways = append(now.ways, way{o.home, "your home folder"})
+		now.ways = append(now.ways, way{o.home, homeFolder})
 	}
 	for _, path := range o.places() {
 		if path == "" {

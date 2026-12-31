@@ -62,6 +62,10 @@ func (a *asked) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Transfer,
 	return wire.Transfer{ID: "t_new"}, nil
 }
 
+func (a *asked) Get(_ context.Context, id string) (wire.Transfer, error) {
+	return wire.Transfer{ID: id}, nil
+}
+
 func (a *asked) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
 	a.calls = append(a.calls, "forget "+strings.Join(f.IDs, " "))
 	a.during()
@@ -402,6 +406,7 @@ func TestWhatClearLeaves(t *testing.T) {
 		"all originals went":        {wire.Transfer{State: wire.TransferFinished, Originals: originals(wire.Originals{Total: 2, Done: 2})}, true},
 		"one was left out":          {wire.Transfer{State: wire.TransferFinished, Files: wire.FileCounts{Skipped: 1}, Originals: originals(wire.Originals{Total: 2, Done: 1})}, true},
 		"one original has a reason": {wire.Transfer{State: wire.TransferFinished, Files: wire.FileCounts{Total: 9, Done: 9}, Originals: originals(wire.Originals{Total: 2, Done: 1, Failed: 1})}, false},
+		"a part of a run":           {wire.Transfer{State: wire.TransferFinished, Origin: wire.RunOrigin + "r_1"}, false},
 		"nobody knows where one is": {wire.Transfer{State: wire.TransferFinished, Files: wire.FileCounts{Skipped: 1}, Originals: originals(wire.Originals{Total: 1, Unclear: 1})}, false},
 	} {
 		if got := isWithoutProblem(test.transfer); got != test.want {

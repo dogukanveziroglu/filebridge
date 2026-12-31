@@ -286,6 +286,7 @@ func (s *Service) selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (
 	matches := func(e trashRow) bool {
 		return (which.Before == nil || e.createdAt.UnixMilli() < which.Before.UnixMilli()) &&
 			(which.Replaced == nil || e.replaced == *which.Replaced) && (which.Transfer == nil || e.transferID == *which.Transfer) &&
+			(which.Run == nil || e.run == *which.Run) &&
 			(seen == nil || seen.isOlder(e))
 	}
 	isUnproven := unproven(rows)

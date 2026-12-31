@@ -240,7 +240,7 @@ const isTaking = "(transfers.operation = 'move' AND items.how = 'copy')"
 const isRenameOver = "(items.how = 'move' AND coalesce(items.seen ->> '$.over.kind', '') <> '')"
 
 // isReplacing is true for a transfer that can replace files.
-const isReplacing = "(transfers.operation = 'copy' AND transfers.on_conflict IN ('replace', 'update'))"
+const isReplacing = "(transfers.operation = 'copy' AND transfers.on_conflict IN ('replace', 'update', '" + exactly + "'))"
 
 // openUploads are all uploads and moves that have begun. Their transfers can have been cancelled or
 // removed. A marker is only a place at its target. An upload that replaces a file has the place of that in

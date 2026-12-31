@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
@@ -192,6 +193,9 @@ func (o onDrives) Upload(ctx context.Context, u queue.Upload, progress func(queu
 		}
 		err = &queue.ConnectionError{Connection: at, Err: about.Err}
 	}
+	if err == nil && receipt.Shown != nil {
+		receipt.Shown = compare.Save(to.Entry(receipt.Shown.Entry()))
+	}
 	return receipt, to.Error(err, from)
 }
 
@@ -274,6 +278,39 @@ func (o onDrives) Look(ctx context.Context, at wire.Location) (wire.Entry, error
 		return wire.Entry{Kind: wire.Folder}, nil
 	}
 	return entryOn(place)(o.files.Look(ctx, place.Location))
+}
+
+// Detail implements queue.Files.
+func (o onDrives) Detail(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	place, err := o.runtime.OnDrive(at)
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	if place.IsList() {
+		return wire.Entry{Kind: wire.Folder}, nil
+	}
+	return entryOn(place)(o.files.Detail(ctx, place.Location))
+}
+
+// Facts implements queue.Files. The drives together are no folder that somebody can compare: each has rules of its own, and nothing can be made
+// beside them.
+func (o onDrives) Facts(ctx context.Context, at wire.Location) (queue.Facts, error) {
+	place, err := o.on(at)
+	if err != nil {
+		return queue.Facts{}, err
+	}
+	facts, err := o.files.Facts(ctx, place.Location)
+	return facts, place.Error(err)
+}
+
+// Disks implements queue.Files, like Facts.
+func (o onDrives) Disks(ctx context.Context, at wire.Location) ([]queue.Disk, error) {
+	place, err := o.on(at)
+	if err != nil {
+		return nil, err
+	}
+	disks, err := o.files.Disks(ctx, place.Location)
+	return disks, place.Error(err)
 }
 
 // IsLink implements queue.Files.

@@ -24,6 +24,19 @@ func mountIn(name string) (string, error) {
 
 // mountPoints returns every folder on which something is mounted.
 func mountPoints() ([]string, error) {
+	table, err := mountedNow()
+	if err != nil {
+		return nil, err
+	}
+	mounts := make([]string, 0, len(table))
+	for _, mount := range table {
+		mounts = append(mounts, unix.ByteSliceToString(mount.Mntonname[:]))
+	}
+	return mounts, nil
+}
+
+// mountedNow returns the table of the mounts as the system has it in memory.
+func mountedNow() ([]unix.Statfs_t, error) {
 	for {
 		n, err := unix.Getfsstat(nil, unix.MNT_NOWAIT)
 		if err != nil {
@@ -33,14 +46,9 @@ func mountPoints() ([]string, error) {
 		if n, err = unix.Getfsstat(table, unix.MNT_NOWAIT); err != nil {
 			return nil, err
 		}
-		if n == len(table) {
-			continue // there can be more
-		}
-		mounts := make([]string, 0, n)
-		for _, mount := range table[:n] {
-			mounts = append(mounts, unix.ByteSliceToString(mount.Mntonname[:]))
-		}
-		return mounts, nil
+		if n < len(table) {
+			return table[:n], nil
+		} // there can be more
 	}
 }
 

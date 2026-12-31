@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -27,7 +28,7 @@ import (
 type Files interface {
 	// Stat describes one path. It returns path_not_found only when that is certain.
 	Stat(ctx context.Context, at wire.Location) (wire.Entry, error)
-	// List returns one folder, with the rules of Runtime.List.
+	// List returns one folder, with the rules of Runtime.List. See also WithNews.
 	List(ctx context.Context, at wire.Location) (wire.Listing, error)
 	// Folder returns nil only if a path is certainly a folder, and path_not_found only if there
 	// is certainly none. It does not have to read the folder. mount is where the disk is mounted
@@ -128,8 +129,19 @@ type Files interface {
 	Discard(ctx context.Context, u Upload) error
 
 	// SHA256 reads a file and returns the hash of its content, which is the plain one, see Receipt.Content. The error is changed if it is
-	// another one than seen, or if it changes meanwhile, and Unreadable if it is damaged.
+	// another one than seen, or if it changes meanwhile, and Unreadable if it is damaged. It says how far it is, see WithNews.
 	SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (string, error)
+
+	// Facts says what somebody can rely on who compares a folder with another one. It asks as little as it can, and changes nothing. IgnoreCase is what this
+	// folder does; Names only knows what is so for all of the connection.
+	Facts(ctx context.Context, at wire.Location) (Facts, error)
+	// Disks returns the disks of this computer on which files of a folder are, that of the folder itself first, also if the folder is missing. It
+	// reads the table of the mounts, and asks no disk. It is nil for a server, and for a folder of which nobody can say it.
+	Disks(ctx context.Context, at wire.Location) ([]Disk, error)
+	// Detail asks for this one name, never with a list of its folder, and returns everything that the answer says, also Entry.Stamp and
+	// Entry.Hash, and the time that a copy keeps. path_not_found is a proof. The error is errors.ErrUnsupported, tested with errors.Is, if the
+	// service cannot be asked like that, as over FTP.
+	Detail(ctx context.Context, at wire.Location) (wire.Entry, error)
 
 	// Look describes one thing without reading the folder that it is in, where the server can say
 	// it in another way. A symbolic link of the local disk is a link. Most servers show what a
@@ -573,6 +585,9 @@ type Receipt struct {
 	// MTime is the time that the server has shown for the copy under its temporary name, as in packTime. Only the queue sets it, for
 	// what a program has written in a volume.
 	MTime string `json:"mtime,omitempty"`
+	// Shown is what the target shows of the copy, as the user sees it, with the time and the stamp that its lists will have as far as anybody
+	// knows. It is nil if nobody has looked. Only a part of a run needs it.
+	Shown *compare.Saved `json:"shown,omitempty"`
 }
 
 // Content returns the hash that Files.SHA256 has for the file.

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -131,7 +132,9 @@ func (r *recorder) Upload(_ context.Context, u queue.Upload, progress func(queue
 		r.t.Errorf("the upload is %+v", u)
 	}
 	progress(queue.Progress{Bytes: 2})
-	return queue.Receipt{Size: int64(len(r.content()))}, r.note("Upload", u.Source, u.Target)
+	shown := r.entry(u.Target)
+	shown.Stamp = "stamp"
+	return queue.Receipt{Size: int64(len(r.content())), Shown: compare.Save(shown)}, r.note("Upload", u.Source, u.Target)
 }
 func (r *recorder) Commit(_ context.Context, u queue.Upload, _ queue.Receipt) error {
 	return r.note("Commit", u.Source, u.Target)
@@ -158,6 +161,17 @@ func (r *recorder) Read(_ context.Context, at wire.Location, _ wire.Entry, read 
 func (r *recorder) Info(_ context.Context, at wire.Location, kind wire.EntryKind) (wire.Info, error) {
 	said := map[string]string{"MD5": "of what the server has"}
 	return wire.Info{Entry: r.entry(at), LeadsTo: r.names("b"), Mode: "rw-r--r--", Type: "text/plain", Hashes: said, More: said}, r.note("Info "+string(kind), at)
+}
+func (r *recorder) Detail(_ context.Context, at wire.Location) (wire.Entry, error) {
+	e := r.entry(at)
+	e.Stamp, e.Hash = "stamp", "md5:123"
+	return e, r.note("Detail", at)
+}
+func (r *recorder) Facts(_ context.Context, at wire.Location) (queue.Facts, error) {
+	return queue.Facts{SideFacts: wire.SideFacts{Writes: true, IgnoreCase: true}}, r.note("Facts", at)
+}
+func (r *recorder) Disks(_ context.Context, at wire.Location) ([]queue.Disk, error) {
+	return []queue.Disk{{ID: "one"}, {Inside: r.names("x/y"), ID: "other"}}, r.note("Disks", at)
 }
 func (r *recorder) IsLink(_ context.Context, at wire.Location, child string) (bool, error) {
 	return true, r.note("IsLink "+child, at)
@@ -279,6 +293,21 @@ func every(t *testing.T, l *through, connection, folder string) map[string]func(
 			name, _ := path(list.Entries[0], nil)
 			return name + " " + list.Warnings[0], nil
 		},
+		"Detail": func() (string, error) {
+			e, err := l.Detail(ctx, a)
+			if p, _ := l.Below(ctx, a, wire.File); err == nil && (e.Stamp != "stamp" || (e.Hash == "") != p.IsSealed()) {
+				t.Errorf("the stamp of a file is %q, and its hash %q", e.Stamp, e.Hash)
+			}
+			return path(e, err)
+		},
+		"Facts": func() (string, error) { return is(l.Facts(ctx, a)) },
+		"Disks": func() (said string, err error) {
+			disks, err := l.Disks(ctx, a)
+			for _, disk := range disks {
+				said += disk.Inside + "=" + disk.ID + " "
+			}
+			return said, err
+		},
 		"Folder":     func() (string, error) { return l.Folder(ctx, a) },
 		"HasFolder":  func() (string, error) { return is(l.HasFolder(ctx, a)) },
 		"Has":        func() (string, error) { return is(l.Has(ctx, a)) },
@@ -294,8 +323,8 @@ func every(t *testing.T, l *through, connection, folder string) map[string]func(
 		"Names": func() (string, error) { return is(l.Names(ctx, a)) },
 		"Upload": func() (string, error) {
 			r, err := l.Upload(ctx, u, func(queue.Progress) {})
-			if err == nil && r.Size != 3 {
-				t.Errorf("the receipt is %+v", r)
+			if err == nil && (r.Size != 3 || r.Shown == nil || *r.Shown.Size != 3 || string(r.Shown.Path) != b.Path || r.Shown.Stamp != "stamp") {
+				t.Errorf("the receipt is %+v with %+v", r, r.Shown)
 			}
 			return "", err
 		},
@@ -380,6 +409,7 @@ func TestThrough(t *testing.T) {
 	// S and R are how the server writes what comes behind them: the whole path, or only these names. B is the folder on which it is built.
 	expected := map[string]want{
 		"Stat": {"Stat S/a", "a U/a"}, "Look": {"Look S/a", "a U/a"}, "List": {"List S/a", "a U/a/a “U/a/b” is left out"},
+		"Detail": {"Detail S/a", "a U/a"}, "Facts": {"Facts S/a", ""}, "Disks": {"Disks S/a", "=one x/y=other "},
 		"Folder": {"Folder S/a", "/mnt"}, "HasFolder": {"HasFolder S/a", ""}, "Has": {"Has S/a", ""},
 		// Nobody makes the folder anew on which a connection is built.
 		"MakeFolder": {"Names S/a|Folder B|MakeFolder S/a", ""},

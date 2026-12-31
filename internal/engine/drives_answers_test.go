@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -51,6 +52,12 @@ func (b *told) SetTime(_ context.Context, at wire.Location, _ wire.Entry, to tim
 func (b *told) SHA256(_ context.Context, at wire.Location, _ wire.Entry) (string, error) {
 	return "", b.says(at)
 }
+func (b *told) Facts(_ context.Context, at wire.Location) (queue.Facts, error) {
+	return queue.Facts{}, b.says(at)
+}
+func (b *told) Disks(_ context.Context, at wire.Location) ([]queue.Disk, error) {
+	return nil, b.says(at)
+}
 func (b *told) Read(_ context.Context, at wire.Location, _ wire.Entry, _ func(io.Reader) error) error {
 	return b.says(at)
 }
@@ -78,6 +85,8 @@ func (b *told) Upload(_ context.Context, u queue.Upload, _ func(queue.Progress))
 		return queue.Receipt{}, &queue.ConnectionError{Connection: u.Source.Connection, Err: err}
 	case "target":
 		return queue.Receipt{}, &queue.ConnectionError{Connection: u.Target.Connection, Err: err}
+	case "nothing":
+		return queue.Receipt{Shown: compare.Save(wire.Entry{Name: "x", Path: u.Target.Path, Kind: wire.File})}, nil
 	default:
 		return queue.Receipt{}, err
 	}
@@ -112,6 +121,8 @@ func TestAnswersOfDrives(t *testing.T) {
 		"Open":        func(at wire.Location) error { _, _, err := o.Open(ctx, at, wire.Entry{}, 0); return err },
 		"CanBeFolder": func(at wire.Location) error { return o.CanBeFolder(ctx, at) },
 		"TrashFolder": func(at wire.Location) error { return second(o.TrashFolder(ctx, at, "")) },
+		"Facts":       func(at wire.Location) error { return second(o.Facts(ctx, at)) },
+		"Disks":       func(at wire.Location) error { return second(o.Disks(ctx, at)) },
 	}
 	changing := map[string]func(at wire.Location) error{
 		"NewFile":   func(at wire.Location) error { return second(o.NewFile(ctx, at, nil)) },
@@ -184,6 +195,10 @@ func TestAnswersOfDrives(t *testing.T) {
 		if shown, ok := errors.AsType[*wire.Error](err); !ok || !isConnection || e.Connection != wire.LocalID || shown.Message != want {
 			t.Errorf("an error about the %s: %+v, want %s", about, shown, want)
 		}
+	}
+	below.about = "nothing"
+	if r, err := o.Upload(ctx, upload(here("C:/Users/me/x")), nil); err != nil || string(r.Shown.Path) != "C:/Users/me/x" {
+		t.Errorf("a copy is shown as %+v, %v", r.Shown, err)
 	}
 	below.got = nil
 	kept, err := o.Replace(ctx, upload(here("C:/Users/me/x")), queue.Receipt{}, queue.Old{Place: "C:/Users/me/trash/x"})

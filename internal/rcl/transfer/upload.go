@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -133,6 +134,10 @@ func plain(err error) error {
 }
 
 func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item, say func(queue.Progress)) (receipt queue.Receipt, err error) {
+	// The stamps are only for Receipt.Shown. Nobody compares that of the source with the one of a list: a server that writes an ETag in another
+	// way there could never be copied from.
+	onSource := ctx
+	ctx = rcl.WithStamps(ctx)
 	name, direct := partial(u), to.IsDirect()
 	if direct {
 		name = u.Target.Path
@@ -156,7 +161,7 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 			return receipt, err
 		}
 	}
-	o, before, err := from.Find(ctx, u.Source.Path)
+	o, before, err := from.Find(onSource, u.Source.Path)
 	if err != nil {
 		return receipt, err
 	}
@@ -235,6 +240,7 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		}
 		if last != nil {
 			i.forget() // what this try has written is not there
+			uploaded = last
 			if copied, err = src.content(); err == nil {
 				verified, err = verify(ctx, to, last, copied)
 			}
@@ -247,7 +253,8 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		return receipt, err
 	}
 	proven := wallClock() // the look at the source can take long
-	o, after, err := from.Find(ctx, u.Source.Path)
+	shown := compare.Save(to.ShownAs(ctx, uploaded, u.Target.Path))
+	o, after, err := from.Find(onSource, u.Source.Path)
 	if err != nil {
 		if direct && !found && wire.CodeOf(err) == wire.CodePathNotFound {
 			i.sure, i.suspect = false, true // nobody else may have the content now
@@ -262,7 +269,7 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	if !direct {
 		i.proven = proven
 	}
-	return queue.Receipt{Verified: verified, Committed: direct, Size: copied.size, SHA256: copied.sums[proof], Plain: copied.plain}, nil
+	return queue.Receipt{Verified: verified, Committed: direct, Size: copied.size, SHA256: copied.sums[proof], Plain: copied.plain, Shown: shown}, nil
 }
 
 // takeUp decides what to do about a file that already has the final name. The engine may have

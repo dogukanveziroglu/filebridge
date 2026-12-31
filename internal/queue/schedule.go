@@ -179,7 +179,7 @@ func (s *Service) startSteps() time.Duration {
 // done, and what programs have saved.
 func (s *Service) findWork() (jobs []job, rests []step, unsent unsent, err error) {
 	s.mu.Lock()
-	waiting := len(s.tooLarge)
+	waiting, isChecked := len(s.tooLarge), s.checks != nil
 	s.mu.Unlock()
 	err = s.db.Read(s.ctx, func(tx *sql.Tx) (err error) {
 		if unsent.due, unsent.next, err = changes.Due(tx, time.Now()); err != nil {
@@ -190,6 +190,9 @@ func (s *Service) findWork() (jobs []job, rests []step, unsent unsent, err error
 			return err
 		}
 		for _, t := range all {
+			if t.isPart() && !isChecked {
+				continue
+			}
 			j, err := s.findNext(tx, t, waiting)
 			if err != nil {
 				return err
@@ -301,6 +304,9 @@ func (s *Service) findNext(tx *sql.Tx, t transfer, waiting int) (job, error) {
 						r.target = wire.Location{Connection: t.target.Connection, Path: target}
 					}
 					r.leadTo(s.needsOf(source, r.target))
+					if t.other != nil {
+						r.leadTo(needs{r.connections, r.servers}.and(s.places.Depends(*t.other)))
+					}
 					return step{run: r, notBefore: time.UnixMilli(r.notBefore), reason: reason}, err
 				}, "SELECT n, not_before, coalesce(error, ''), source_path, target_path"+toDo(stage)+" AND server = ?"+look.which+" ORDER BY not_before, n LIMIT ?", t.n, connection, server, most)
 				if err != nil {
@@ -683,7 +689,11 @@ func (p *pass) explain(jobs []job) {
 		m := p.memory[j.n]
 		if g := p.held[j.n]; works[j.n] {
 		} else if g != nil {
-			waiting = g.reasonFor(j.named())
+			named := j.named()
+			if j.isPart() { // a run has two sides, and says which of them it is, see jobs.ofPart
+				named = nil
+			}
+			waiting = g.reasonFor(named)
 		} else if text := p.retries[j.n]; text != "" {
 			waiting = m.retryFor(text)
 		}

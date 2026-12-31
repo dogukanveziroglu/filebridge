@@ -319,7 +319,9 @@ func (c *counted) Write(part []byte) (int, error) {
 		return 0, context.Cause(c.ctx)
 	}
 	progress(c.ctx)
-	return len(part), c.add(strings.Count(string(part), "\n"), len(part))
+	err := c.add(strings.Count(string(part), "\n"), len(part))
+	more(c.ctx, int64(c.names)-3) // the folder itself, the one above it, and how large all of it is can be there too
+	return len(part), err
 }
 
 // listOnSMB is List of the backend (backend/smb/smb.go:470).

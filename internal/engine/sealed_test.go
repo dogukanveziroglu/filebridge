@@ -1500,7 +1500,7 @@ func TestVaultWithAWrongPassword(t *testing.T) {
 		}
 	}
 	before := tree(t, filepath.Join(d.folder, "vault"))
-	saysNothing := []string{"Names", "Store", "Space", "MayWrite", "Discard", "HasFolder", "Size", "CanMove", "TimeStep", "SetsTimes"} // of what is in a folder
+	saysNothing := []string{"Names", "Store", "Space", "MayWrite", "Discard", "HasFolder", "Size", "CanMove", "TimeStep", "SetsTimes", "Facts", "Disks"} // of what is in a folder
 	for _, id := range []string{"c_wrong", "c_behind"} {
 		all := every(t, l, id, "in")
 		all["Replace"] = func() (string, error) {
@@ -1511,7 +1511,7 @@ func TestVaultWithAWrongPassword(t *testing.T) {
 		all["a list of all"] = func() (string, error) { _, err := l.List(ctx, wire.Location{Connection: id}); return "", err }
 		for name, call := range all {
 			_, err := call()
-			if slices.Contains(saysNothing, name) {
+			if slices.Contains(saysNothing, name) || name == "Detail" && errors.Is(err, errors.ErrUnsupported) { // which is an answer too
 				continue
 			}
 			if about, ok := errors.AsType[*queue.ConnectionError](err); !ok || about.Connection != "c_wrong" || wire.CodeOf(err) != wire.CodeWrongPassword {

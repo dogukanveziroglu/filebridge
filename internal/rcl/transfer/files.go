@@ -302,6 +302,9 @@ func (t *Files) Stat(ctx context.Context, at wire.Location) (wire.Entry, error) 
 
 // List implements queue.Files.
 func (t *Files) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
+	if said := queue.NewsOf(ctx); said != nil {
+		ctx = rcl.WithNews(ctx, said)
+	}
 	listing, err := t.runtime.List(rcl.Unhurried(ctx), at.Connection, at.Path)
 	if err == nil {
 		t.hasAnswered(at.Connection)
