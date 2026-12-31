@@ -44,11 +44,11 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 | Heading | Rows | rclone: full | part | nothing | other | Status: yes | partial | form |
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 67 | 37 |
-| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 7 | 50 | 0 |
+| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 8 | 50 | 0 |
 | 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 19 | 48 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 4 | 6 | 0 |
-| 5. Platforms | 25 | 5 | 1 | 18 | 1 | 3 | 6 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 45 | 177 | 37 |
+| 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 6 | 0 |
+| Total | 549 | 204 | 109 | 222 | 14 | 47 | 177 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -348,7 +348,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| M1 Online mode: read on demand, upload when the program finishes saving, keep nothing after disconnect | yes ([md-online]) | - | part: `mount/mount` (`cmd/mountlib/rc.go:49`). With no cache rclone cannot open a file for reading and writing at once (`vfs/vfs.md`), so a small disk cache is needed and must be cleared on disconnect | partial: programs cannot save on a Mac yet, and nowhere in an object store | 2 |
+| M1 Online mode: read on demand, upload when the program finishes saving, keep nothing after disconnect | yes ([md-online]) | - | part: `mount/mount` (`cmd/mountlib/rc.go:49`). With no cache rclone cannot open a file for reading and writing at once (`vfs/vfs.md`), so a small disk cache is needed and must be cleared on disconnect | partial: programs cannot save on a Mac or on Windows yet, and nowhere in an object store | 2 |
 | M2 Smart Synchronization mode: local cache, offline use, background upload, on a network volume | yes ([md-sync]) | - | part: `vfs_cache_mode=full` with write-back. Folder listings are kept in memory only, there is no offline pin and no conflict handling | no | 4 |
 | M3 Integrated mode on macOS (File Provider) | yes, version 5 ([md-integrated]) | - | nothing | no | 3 |
 | M4 Integrated mode on Windows (Cloud Files) | yes, version 5 ([md-integrated]) | - | nothing | no | 6 |
@@ -356,12 +356,12 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 | M6 Clear message when the mode is changed: cached files are deleted and the folder moves | yes ([md-integrated], [md-prefs]) | - | nothing | no | 4? |
 | M7 Buffering switch: keep opened files until disconnect | yes ([md-prefs]) | - | full: `vfs_cache_mode` (`vfs/vfscommon/options.go:54`) | no | 2? |
 | M8 Several volumes at the same time | yes ([md-ui]) | - | full: `mount/listmounts` | yes | 2 |
-| M9 Choose the mount folder (not in Integrated mode) | yes ([md-prefs]) | - | full: `mountPoint` | yes: on a Mac, nothing may be there before | 2 |
-| M10 Volume named after the bookmark | yes ([md-ui]) | - | part: `volname`, Windows and macOS only (`cmd/mountlib/mount.go:132`); its effect on an NFS mount is unverified | partial: only tried without the whole program, and nobody has looked at what Finder shows beside the disks | 2 |
+| M9 Choose the mount folder (not in Integrated mode) | yes ([md-prefs]) | - | full: `mountPoint` | yes: on a Mac, nothing may be there before, and on Windows it is a letter | 2 |
+| M10 Volume named after the bookmark | yes ([md-ui]) | - | part: `volname`, Windows and macOS only (`cmd/mountlib/mount.go:132`); its effect on an NFS mount is unverified | partial: only tried without the whole program, and nobody has looked at what Finder and the Explorer show beside the disks | 2 |
 | M160 Volume in the Finder sidebar, with an icon per service in Finder and Explorer | yes ([md-issues]); icons in 3.0.1 (changelog) | - | nothing | no | 2? |
 | M161 Choosing a connected bookmark in the menu shows its volume | yes ([md-ui]) | - | nothing | no | 2? |
-| M11 Fixed drive letter on Windows | yes ([md-ui]) | - | full: drive letter as mount point | no | 6 |
-| M12 Read-only volume | yes ([md-ui]) | - | full: `read_only` (`vfs/vfscommon/options.go:44`) | yes: on a Mac, there is no other kind so far | 2 |
+| M11 Fixed drive letter on Windows | yes ([md-ui]) | - | full: drive letter as mount point | yes: the CI has Windows Server 2025 for it | 6 |
+| M12 Read-only volume | yes ([md-ui]) | - | full: `read_only` (`vfs/vfscommon/options.go:44`) | yes: on a Mac and on Windows, there is no other kind so far | 2 |
 | M13 Reconnect volumes at sign-in (login item plus saved workspace) | yes ([md-prefs]) | - | nothing | partial: the folders come back when filebridge starts, but nothing starts it at sign-in | 2 |
 | M14 Unmount or ask when the connection fails; option to stay mounted | yes ([md-online]) | - | nothing | partial: a folder always stays, says what it waits for, and works again by itself; nobody can choose that it goes | 2? |
 | M162 Connect while the server cannot be reached and work with the cached files | yes ([md-compare]); fixes in 4.15.0 and 5.0.2 (changelog) | - | nothing: opening an `sftp` remote already needs the server (`backend/sftp/sftp.go:1638`), so the mount cannot start | partial: a folder can be there without its server, but no files are in it then | 3 |
@@ -878,9 +878,9 @@ The engine is the same Go code everywhere. What differs is the shell around it.
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| L19 Engine builds and runs, x64 and ARM64 | yes, ARM64 since 5.3.0 (changelog) | yes; ARM64 not stated | full | partial: it is not built for ARM64; for x64, the CI runs the tests of its parts, and the whole program was only tried by hand | 0? |
+| L19 Engine builds and runs, x64 and ARM64 | yes, ARM64 since 5.3.0 (changelog) | yes; ARM64 not stated | full | partial: it is not built for ARM64; for x64, the CI runs the tests of its parts, and the whole program only with drives | 0? |
 | L20 Oldest supported Windows decided and tested | Windows 10 1809 for version 5 ([md-install]) | page is old: Windows 7 for 7.1 ([cd-install]) | nothing. The Cloud Files API needs Windows 10 1709 ([ms-cfapi]) | no | 6? |
-| L21 Drive letter mount | yes, with a driver ([md-install]) | - | full: `cmount` with WinFsp; needs a build with the `cmount` tag (`cmd/cmount/mount.go:1`). WinFsp is GPLv3 with an exception for open source software ([winfsp]); the plan checks the details in this phase | no: see M11 | 6 |
+| L21 Drive letter mount | yes, with a driver ([md-install]) | - | full: `cmount` with WinFsp; needs a build with the `cmount` tag (`cmd/cmount/mount.go:1`). WinFsp is GPLv3 with an exception for open source software ([winfsp]); the plan checks the details in this phase | yes: see M11 | 6 |
 | L22 Integrated mode with Cloud Files | yes ([md-integrated]) | - | nothing | no: see M4 | 6 |
 | L23 Explorer badges and menu | yes ([md-ui]) | - | nothing | no | 6 |
 | L24 Passwords in Credential Manager | yes ([cd-connection]) | yes | nothing | yes: in a file that Windows encrypts for the account, and not in the Credential Manager. It has the key of one encrypted file with all passwords | 6 |

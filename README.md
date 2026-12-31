@@ -310,9 +310,12 @@ different:
   is shown as `readme (2)`. A character that Windows cannot have is shown as one that looks like it, such as `a：b` for `a:b`,
   and a name that is too long is cut. filebridge finds the right file for each of these names, also if you copy it from the
   drive. On Windows 10, most programs cannot open names such as `aux` or `con.txt`.
+- **A file that has changed at the server** while a program has it open: that program gets an error at its next read, and until it
+  closes the file, others hear that it is used by another process.
 - **With `unmount --force`,** a program gets an error for the files that it has open. A terminal on the drive counts as a program
   that uses it, and so does a window of the Explorer that shows it.
-- **Only you can use the drive,** and nothing can be started from it. `git` does not trust a repository there until you name it in
+- **Only you can use the drive,** and nothing can be started from it. An administrator of the computer can read it with a program
+  for backups, as he can read your disk. `git` does not trust a repository there until you name it in
   `safe.directory`.
 
 The drive was tried on Windows Server 2025, which has the kernel of Windows 11, with programs of the command line. Nobody has

@@ -245,12 +245,13 @@ jobs:
       # only that one makes.
       - if: contains(matrix.parts, 'queue')
         run: printf '%s\n' "TEMP=$RUNNER_TEMP" "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
-      # The driver with which a server is a drive, see internal/volume/winfspfront.
+      # The driver with which a server is a drive, see internal/volume/winfspfront. A test installs it, first the version that filebridge refuses.
       - if: contains(matrix.parts, 'drives')
         run: |
-          curl -fsSL --retry 5 --max-time 300 -o "$RUNNER_TEMP/winfsp.msi" https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi
-          echo "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19 *$RUNNER_TEMP/winfsp.msi" | sha256sum -c
-          MSYS_NO_PATHCONV=1 msiexec /i "$(cygpath -w "$RUNNER_TEMP/winfsp.msi")" /qn /norestart
+          get() { curl -fsSL --retry 5 --max-time 300 -o "$RUNNER_TEMP/$1" "https://github.com/winfsp/winfsp/releases/download/$2" && echo "$3 *$RUNNER_TEMP/$1" | sha256sum -c; }
+          get old.msi v2.1/winfsp-2.1.25156.msi 073a70e00f77423e34bed98b86e600def93393ba5822204fac57a29324db9f7a
+          get new.msi v2.2/winfsp-2.2.26323.msi 36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19
+          echo "FILEBRIDGE_TEST_WINFSP=$(cygpath -w "$RUNNER_TEMP/old.msi");$(cygpath -w "$RUNNER_TEMP/new.msi")" >> "$GITHUB_ENV"
       - env:
           RACE: ''
           LOGS: ${{ runner.temp }}/logs
