@@ -2211,3 +2211,8 @@
 - **Result:** Before, a run without a person deleted three of five files in the copy, because another disk in memory had the same name; two disks each of three kinds stop now. Screens, commands, jobs and policy pass; macOS and Windows are only compiled.
 - **Files:** `internal/rcl/disks*.go`, `internal/jobs/settle_brakes.go`, `internal/compare/brakes.go`, `cmd/filebridge/{trash,names,compare,jobs}.go`, `ui/src/screens/jobs/CompareDialog.tsx`, `docs/design/sync.md`
 - **Next / open issue:** run the disk tests on a Mac and on Windows; real CIFS and NFS mounts; "Undo this run" in the next slice.
+
+## 2026-12-31 21:52 — Security, the parts that came later
+- **Done:** exports, the start at the sign-in and trusted keys write JSON for a terminal without control characters too. New tests: nothing leaves TLS after a redirect, and only this computer reaches the API. The design says what lies on this computer in plain text, and that other users of a Mac cannot look into a folder there.
+- **Result:** both promises were kept; now a test would say if not.
+- **Files:** `cmd/filebridge/{text,export,atsignin,trust}.go`, `internal/rcl`, `internal/engine`, `docs/design/{engine,volumes}.md`

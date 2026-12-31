@@ -736,6 +736,26 @@ func (f *fakeVault) Put(_ context.Context, name string, key []byte) error {
 
 func (f *fakeVault) Delete(context.Context, string) error { return errors.New("not expected") }
 
+// Only this computer reaches the API. An engine that listens at every address would also answer at these two, which need no network.
+func TestListensOnlyAtItsAddress(t *testing.T) {
+	dirs := tempDirs(t)
+	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	f, err := dirs.ReadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(f.URL, "http://"))
+	if err != nil || host != "127.0.0.1" {
+		t.Fatalf("it says that it is at %s: %v", f.URL, err)
+	}
+	for _, other := range []string{"127.0.0.2", "::1"} {
+		if conn, err := net.DialTimeout("tcp", net.JoinHostPort(other, port), time.Second); err == nil {
+			conn.Close()
+			t.Errorf("somebody answers at %s too", other)
+		}
+	}
+}
+
 func TestLockFilesArePrivate(t *testing.T) {
 	dirs := tempDirs(t)
 	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
