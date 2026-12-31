@@ -229,8 +229,7 @@ test('a run that has done nothing says why, so that nobody takes it for a backup
   // All of its files can be in a folder that nobody may read.
   expect(endText({ ...ended({ files_b: 2, unread: 1 }), result: 'needs_you' }, 1)).toBe('1 file or folder needs you')
   expect(nothingText(ended({ files_a: 3, files_b: 3, equal: 3 }), names, false)).toBe('3 files are the same.')
-  expect(nothingText(ended({ files_a: 3, files_b: 5, equal: 3 }), names, false)).toMatch(/^3 files are the same\. There is no new difference\. If you have left something as it is before, that is not shown again: /)
-  expect(nothingText(ended({ files_a: 3, files_b: 3 }), names, false)).toMatch(/^There is no new difference\./)
+  expect(nothingText(ended({ files_a: 3, files_b: 5, equal: 3 }), names, false)).toMatch(/^3 files are the same\. There is no new difference: what you have left as it is before is not shown again\./)
 })
 
 test('a report names what was left, and not what was done', () => {

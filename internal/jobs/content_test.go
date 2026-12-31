@@ -67,6 +67,9 @@ func TestContent(t *testing.T) {
 	r := b.now()
 	b.wants("d: remember", "d/changes: unclear none", "d/later: unclear none", "d/mind: unclear none", "d/other: changed copy b", "d/same: remember")
 	settleWant(t, "the groups", settleGroups(r), []string{"changed b 1", "unclear 3"})
+	if n := r.numbers; n.Look.Equal != 1 || *n.Listed != 0 {
+		t.Errorf("%d files are the same, and %d by the lists alone", n.Look.Equal, *n.Listed)
+	}
 	if e := b.row("d/same"); e.state != entryDone || !e.isNoted {
 		t.Errorf("got %+v", e)
 	}

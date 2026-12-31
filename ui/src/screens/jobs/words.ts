@@ -554,8 +554,7 @@ export function nothingText(run: Pick<Run, 'groups' | 'look'>, { a, b }: Names, 
   }
   const same = `${plural(look.equal, 'file')} ${isOne(look.equal) ? 'is' : 'are'} the same.`
   if (groups.length > 0 || look.equal >= Math.max(look.files_a, look.files_b)) return same
-  // Files that are only seconds old are not counted, so it need not be somebody who has left something.
-  return `${look.equal > 0 ? `${same} ` : ''}There is no new difference. If you have left something as it is before, that is not shown again: “Ask me again about what I have left” in the menu above changes that.`
+  return `${same} There is no new difference: what you have left as it is before is not shown again. “Ask me again about what I have left” in the menu above changes that.`
 }
 
 /** What a screen reader says when a run has come to its next stage. The numbers change all the time, so they are not among it. */

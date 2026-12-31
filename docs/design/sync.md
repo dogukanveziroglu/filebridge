@@ -428,6 +428,8 @@ A backup is a job in the mode `mirror` or `copy` with `keep`. *Where:* what it r
 
 `Run.pausing` is true from a pause until the last server has answered. Until then, `state` is still `looking` or `working`.
 
+`look.equal` counts the files that are the same: those that the lists show as such, and those of which only the plan or their content could say it, such as a file that was saved in the seconds before the look, because a list is no proof for that one. Without these, "There is no new difference" said that somebody had left something (*tried*).
+
 In the mode `copy`, nobody reads a folder that only B has. `GroupCount.folders` says how many of the "files" of a group are such folders, and the page and the commands say it beside the number of files of that side: "13 files, not counting what is in 1 folder that only it has". Otherwise a full backup has "0 files", which looks like a wrong direction. A look that has not come to its end has no numbers and no "There is no difference".
 
 While a run waits for a server, `reason.message` begins with the name of that connection, because a run can have two of them. That holds for its parts too: there the queue names in `details.connection` which connection is out of order, and the run takes that away again if it is one of its sides, because it stands for a server on the way everywhere else. Only an error that costs an attempt, and closes no gate, comes without a name.

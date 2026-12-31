@@ -197,6 +197,8 @@ type numbers struct {
 	NeedsYou int64 `json:"needs_you,omitempty"`
 	// Empty: the original had no file at all, and nothing would have gone because of it, so no brake has said so.
 	Empty bool `json:"empty,omitempty"`
+	// Listed is how many files the lists alone have shown to be the same. Look.Equal has those too of which only settling, or their content, could say it.
+	Listed *int64 `json:"listed,omitempty"`
 	// FactsA and FactsB are from the beginning of the look. No client sees them.
 	FactsA *queue.Facts `json:"facts_a,omitempty"`
 	FactsB *queue.Facts `json:"facts_b,omitempty"`
