@@ -1882,3 +1882,10 @@
 - **Result:** `TestReadWhileStreamsEnd` gives six dead connections back at the two moments that count, and fails without each half of the correction. A server that says that it is full is still asked only once; one that ends each new connection without a word, four times in place of two.
 - **Also:** vsftpd ends a connection with TLS by a text without TLS ("500 OOPS: ..."). That counted as an error of the server and cost a file one of its attempts; now the transfer waits, as after every lost connection. Seen once on GitHub (run 52932967036), and not again in 8 rounds here.
 - **Files:** `internal/rcl/{dead,errors}.go`, `internal/rcl/transfer/open.go`
+
+## 2026-12-31 13:15 — The tests can only read what is on this computer
+- **Done:** `scripts/alone.sh` makes every disk of the computer, and those that it has mounted from others, readable only for the tests. What stays: the folders for temporary files, the caches, the modules of Go and the working copy. It costs 0.05 seconds for each package.
+- **Why:** a new test gave "/" to the function of the tests that encrypts all files of a folder where they are. The rights of root stopped it at the first name, so nothing was changed.
+- **Found by it at once:** `TestLinksOfTheEngine` made a folder for a volume in the real home folder. It has one of its own now.
+- **Result:** `TestTestsOnlyReadThisComputer` names every place that a test could still write to, and fails with the script as it was. The small packages, the mounts and most of `internal/acceptance` pass. The CI does not use the script: there each part has a computer of its own.
+- **Files:** `scripts/alone.sh`, `internal/policy/alone_linux_test.go`, `internal/engine/services_test.go`
