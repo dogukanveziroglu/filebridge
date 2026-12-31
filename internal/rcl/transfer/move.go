@@ -277,7 +277,8 @@ func (s *step) mayHave(name string) {
 // wire.Error, because Use takes everything around that away.
 type refusal struct {
 	error
-	lasting bool // see queue.Refused
+	lasting bool // see queue.Refused, and so is unsent
+	unsent  bool
 }
 
 func (r refusal) Unwrap() error { return r.error }
@@ -286,12 +287,14 @@ func (r refusal) Unwrap() error { return r.error }
 var errMounted = errors.New("another disk is mounted there")
 
 // certain marks an error as a refusal.
-func certain(err error) error {
+func certain(err error) error { return certainly(err, false) }
+
+func certainly(err error, unsent bool) error {
 	var known *wire.Error
 	if !errors.As(err, &known) {
-		return refusal{error: err} // Use makes a wire.Error of it
+		return refusal{error: err, unsent: unsent} // Use makes a wire.Error of it
 	}
-	marked := wire.Errorf(known.Code, "%w", refusal{errors.New(known.Message), errors.Is(err, errMounted)})
+	marked := wire.Errorf(known.Code, "%w", refusal{errors.New(known.Message), errors.Is(err, errMounted), unsent})
 	marked.Details = known.Details
 	return marked
 }
@@ -302,7 +305,7 @@ func refuse(code wire.Code, format string, args ...any) error {
 
 // refuseForGood is refuse for an answer that stays the same until the user has done something about it.
 func refuseForGood(code wire.Code, format string, args ...any) error {
-	return wire.Errorf(code, "%w", refusal{fmt.Errorf(format, args...), true})
+	return wire.Errorf(code, "%w", refusal{fmt.Errorf(format, args...), true, false})
 }
 
 // because is an error of the queue with a text for the user.
@@ -332,7 +335,8 @@ func (s *step) answer(err error) error {
 	s.mu.Lock()
 	s.over = true
 	var mark refusal
-	settled := errors.As(err, &mark) || !s.sent && !s.Again
+	isMarked := errors.As(err, &mark)
+	settled := isMarked || !s.sent && !s.Again
 	between, waits := s.between, s.waits
 	s.mu.Unlock()
 	switch {
@@ -357,7 +361,7 @@ func (s *step) answer(err error) error {
 	case errors.Is(err, queue.ErrCannotMove), settled && code == wire.CodePathNotFound:
 		return err
 	case settled:
-		return &queue.Refused{Err: err, Lasting: mark.lasting}
+		return &queue.Refused{Err: err, Lasting: mark.lasting, Unsent: mark.unsent || !isMarked}
 	case !errors.As(err, &known):
 		return err
 	}
@@ -643,7 +647,7 @@ func (r *renaming) judge(ctx context.Context, v verdict, err error) error {
 		if r.again || errors.Is(err, queue.ErrCannotMove) {
 			return err
 		}
-		return certain(err)
+		return certainly(err, true)
 	}
 	// This rename was refused, but one before it may still be at work, or have worked.
 	open := func() error {

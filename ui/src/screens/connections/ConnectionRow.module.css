@@ -17,6 +17,11 @@
   color: var(--text-muted);
 }
 
+/* Right below the connection on whose server its files are. */
+.row[data-below] {
+  margin-left: var(--s6);
+}
+
 .what {
   min-width: 0;
 }
@@ -94,8 +99,10 @@
 
 .more {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s2);
   grid-column: 2 / -1;
+  overflow-wrap: anywhere;
 }
 
 .more:empty {

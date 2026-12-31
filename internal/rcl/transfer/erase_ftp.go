@@ -48,6 +48,7 @@ type ftpSession struct {
 	notEmpty string   // the answer to RMD for a folder with something in it, see withoutPath
 	missing  string   // the same for one that is not there
 	number   string   // of the folder of the operation, see ftpList
+	named    string   // the connection in a text, see rcl.Runtime.Named; only for an error that somebody reads
 }
 
 // dialFTP opens the connection. It does not look at the folder of the operation.
@@ -142,7 +143,7 @@ func (s *ftpSession) prove() error {
 	}
 	switch {
 	case isOff:
-		return afterAChange(wire.CodeCannotErase, "the option disable_mlsd of the connection is on, and without these lists filebridge cannot find out how this FTP server deletes, so everything stays; turn it off, and try again")
+		return afterAChange(wire.CodeCannotErase, "%s has the option disable_mlsd on, and without these lists filebridge cannot find out how this FTP server deletes, so everything stays; turn it off there, and try again", s.named)
 	case list.number == "":
 		return wire.Errorf(wire.CodeCannotErase, "filebridge knows only of vsftpd, ProFTPD and Pure-FTPd how they delete, and this is another FTP server, so everything stays; delete it on the server, and take it off the list")
 	}
@@ -638,6 +639,7 @@ func (w *erasing) onFTP(ctx context.Context) error {
 		return err
 	}
 	defer s.Close()
+	s.named = w.files.runtime.Named(w.Folder.Connection)
 	if err := s.prove(); err != nil {
 		if w.Ask && wire.CodeOf(err) == wire.CodeCannotErase {
 			return nil // the server is not at work, and nobody can tell what is gone

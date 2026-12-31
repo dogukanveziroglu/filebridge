@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,10 @@ func (s *Service) sendChange(ctx context.Context, r *run) {
 	if err != nil {
 		return
 	}
+	if err := s.staysReadable(t, u.Target, file, time.Time{}); err != nil { // a program cannot say that it is right
+		s.notSent(r, it, u, err, sqlf("DELETE FROM uploads WHERE n = ?", u.n))
+		return
+	}
 	if it.seen, err = s.whatToReplace(ctx, r, t, &it, &u, c); err != nil {
 		s.notSent(r, it, u, err, sqlf("DELETE FROM uploads WHERE n = ?", u.n))
 		s.leaveFolder(r, t, it, u, err)
@@ -51,14 +56,19 @@ func (s *Service) sendChange(ctx context.Context, r *run) {
 	}
 	size := it.size
 	var receipt Receipt
+	var left []statement // see copyFile
 	for names := (conflict{}); ; {
+		left = []statement{sqlf("DELETE FROM uploads WHERE n = ?", u.n)}
 		err = s.ask(ctx, r, func() (err error) {
 			receipt, err = s.files.Upload(ctx, u.Upload, func(p Progress) { s.progress(r, size, p) })
+			if !errors.As(err, new(*Refused)) {
+				left = nil
+			}
 			if err == nil && receipt.Verified == "" {
 				err = wire.Errorf(wire.CodeInternal, "the copy was not verified")
 			}
 			return err
-		}, wire.SpoolID, u.Target.Connection)
+		}, u.Source, u.Target)
 		if !errors.Is(err, ErrExists) {
 			break
 		}
@@ -73,7 +83,7 @@ func (s *Service) sendChange(ctx context.Context, r *run) {
 				err = wire.Errorf(wire.CodeRemoteError, "%q cannot be sent, because its content %s", shown(u.Target), changes.LostText)
 			}
 		}
-		s.notSent(r, it, u, whyNotReplaced(u, err))
+		s.notSent(r, it, u, whyNotReplaced(u, err), left...)
 		s.leaveFolder(r, t, it, u, err)
 		return
 	}
@@ -125,7 +135,7 @@ func (s *Service) beginSending(r *run) (t transfer, it item, u upload, c changes
 		waits, pause := s.inTheWayOf(tx, t, c.At), retryPauses[0]
 		if waits == nil { // the rest of the last upload can still be there, or a program has come since the item was written
 			isBusy := false
-			if isBusy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", c.At.Connection, name); err != nil {
+			if isBusy, err = s.isReserved(tx, c.At, c.IgnoreCase, 0); err != nil {
 				return err
 			}
 			if isBusy || s.isHeld(c.N) {
@@ -172,9 +182,9 @@ func insertSending(tx *sql.Tx, u upload, name string) (n int64, err error) {
 // inTheWayOf returns in_use if something else works at the place of a change, or around it. The old version can go to the trash.
 func (s *Service) inTheWayOf(tx *sql.Tx, t transfer, at wire.Location) error {
 	q := s.toSave(t, at)
-	q.add(at, true)
+	q.add(at, wire.File, true)
 	return q.others(tx, func(w work) error {
-		if w.sends(at) {
+		if q.isSending(w, at) {
 			return nil
 		}
 		return q.compare(w)
@@ -204,7 +214,7 @@ func (s *Service) whatToReplace(ctx context.Context, r *run, t transfer, it *ite
 		return old, err
 	}
 	if !isTaken {
-		return old, s.needPlace(ctx, r, c, base != nil)
+		return old, s.needPlace(ctx, r, c, base != nil && !c.Base.WasTaken)
 	}
 	if base != nil {
 		isBase, err := s.isBase(ctx, r, u.Target, *base, found)
@@ -247,10 +257,17 @@ func (s *Service) baseOf(ctx context.Context, r *run, it *item, u *upload, c cha
 	case !isKnown: // people have been there since, so it can be another file that looks the same, see changes.Touched
 		return base.InDoubt(), nil
 	}
+	if ours.At == u.Target {
+		return &ours.Base, nil
+	}
+	rules, err := s.rules(ctx, r, u.Target)
+	if err != nil {
+		return nil, err
+	}
 	_, name := split(ours.At.Path)
 	_, wanted := split(u.Target.Path)
-	isConflict := above(ours.At) == above(u.Target) && changes.IsConflict(name, wanted)
-	if ours.At == u.Target || !isConflict && ours.File != c.File {
+	isConflict := above(ours.At) == above(u.Target) && changes.IsConflict(cmp.Or(rules.Longest, longestName), name, wanted) // see divert
+	if !isConflict && ours.File != c.File {
 		return &ours.Base, nil
 	}
 	found, isLeft, err := s.lookFor(ctx, r, ours.At)
@@ -285,9 +302,18 @@ func (s *Service) lookFor(ctx context.Context, r *run, at wire.Location) (found 
 }
 
 // isBase reports whether a file at the server is the version that a change may replace. The size and the time are enough, unless the time
-// was so new that a later version can have it too. Otherwise the content decides, if anybody knows that of the base.
+// was so new that a later version can have it too. Otherwise the content decides, if anybody knows that of the base. Of two files without a
+// size, only the times are compared, and only if both are damaged ones in an encrypted folder.
 func (s *Service) isBase(ctx context.Context, r *run, at wire.Location, base changes.Base, found wire.Entry) (bool, error) {
-	if base.Unknown || found.Kind != wire.File || found.Size == nil || *found.Size != base.Size {
+	switch {
+	case base.Unknown || found.Kind != wire.File:
+		return false, nil
+	case found.Size == nil && base.Size == changes.NoSize:
+		rules, err := s.rules(ctx, r, at)
+		if err != nil || !isDamaged(found.Size, rules.Longest) {
+			return false, err
+		}
+	case found.Size == nil || *found.Size != base.Size:
 		return false, nil
 	}
 	hasTimes := base.MTime != nil && found.MTime != nil
@@ -310,7 +336,11 @@ func (s *Service) hasContent(ctx context.Context, r *run, at wire.Location, foun
 	err := s.ask(ctx, r, func() (err error) {
 		got, err = s.files.SHA256(ctx, at, found)
 		return err
-	}, at.Connection)
+	}, at)
+	if errors.As(err, new(Unreadable)) {
+		s.alive(r)
+		return false, nil
+	}
 	switch wire.CodeOf(err) {
 	case wire.CodeChanged, wire.CodePathNotFound:
 		if err != nil && !errors.As(err, new(held)) {
@@ -323,14 +353,15 @@ func (s *Service) hasContent(ctx context.Context, r *run, at wire.Location, foun
 
 // needPlace returns path_not_found if the folder of a change is not there, or can be another one than that in which the program has saved:
 // after a restart of the server, a disk can be missing, and an empty folder is in its place. hadFile says that the file itself was there
-// and is not any more. Whether the folder is there at all, Upload finds out as well, and it makes none.
+// and is not any more, and that nobody here has taken it away. Whether the folder is there at all, Upload finds out as well, and it makes none.
 func (s *Service) needPlace(ctx context.Context, r *run, c changes.Change, hadFile bool) error {
-	if c.IsForced || len(c.Neighbours) == 0 && !hadFile {
+	mustBeThere := func(name string) bool { return !strings.HasPrefix(name, changes.WasTaken) }
+	if c.IsForced || !hadFile && !slices.ContainsFunc(c.Neighbours, mustBeThere) {
 		return nil
 	}
 	folder := above(c.At)
 	for _, name := range c.Neighbours {
-		if isLeft, err := s.has(ctx, r, wire.Location{Connection: folder.Connection, Path: join(folder.Path, name)}); isLeft || err != nil {
+		if isLeft, err := s.has(ctx, r, wire.Location{Connection: folder.Connection, Path: join(folder.Path, strings.TrimPrefix(name, changes.WasTaken))}); isLeft || err != nil {
 			return err
 		}
 	}
@@ -351,13 +382,17 @@ type conflict struct {
 
 // divert gives a version that is being sent the next name of a conflict. More statements belong to the same change.
 func (s *Service) divert(r *run, it *item, u *upload, names *conflict, more ...statement) error {
+	rules, err := s.rules(s.ctx, r, u.Target)
+	if err != nil {
+		return err
+	}
 	folder, name := split(u.Target.Path)
 	if names.number == 0 {
 		names.name, names.at = name, time.Now()
 	}
 	for names.number < mostConflicts {
 		names.number++
-		to := wire.Location{Connection: u.Target.Connection, Path: join(folder, changes.ConflictName(names.name, names.at, names.number))}
+		to := wire.Location{Connection: u.Target.Connection, Path: join(folder, changes.ConflictNameUpTo(cmp.Or(rules.Longest, longestName), names.name, names.at, names.number))}
 		// The server would say so too, but until then programs would find this version there, and not the file that has the name.
 		if _, isTaken, err := s.lookFor(s.ctx, r, to); err != nil {
 			return err
@@ -388,7 +423,7 @@ func (s *Service) goTo(r *run, it *item, u *upload, to wire.Location, base *chan
 			return err
 		}
 		name := key(to.Path, c.IgnoreCase)
-		if isTaken, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ? AND n <> ?", to.Connection, name, u.n); err != nil || isTaken {
+		if isTaken, err = s.isReserved(tx, to, c.IgnoreCase, u.n); err != nil || isTaken {
 			return err
 		}
 		if err := changes.Diverted(tx, c.N, to, base); err != nil {
@@ -463,7 +498,7 @@ func (s *Service) giveName(r *run, t transfer, it item, u upload) {
 		}
 	}
 	for names := (conflict{}); ; {
-		err := s.ask(s.ctx, r, func() error { return s.files.Commit(s.ctx, u.Upload, *u.receipt) }, u.Target.Connection)
+		err := s.ask(s.ctx, r, func() error { return s.files.Commit(s.ctx, u.Upload, *u.receipt) }, u.Target)
 		if err == nil {
 			s.sent(r, it, u, *u.receipt, "", sqlf("DELETE FROM uploads WHERE n = ?", u.n))
 			return
@@ -495,7 +530,7 @@ func (s *Service) giveName(r *run, t transfer, it item, u upload) {
 // noteTime writes down which time the server shows for a copy, as long as it has the temporary name that nobody else knows. A look afterwards
 // could already show the file of somebody else. It returns false if the step is over.
 func (s *Service) noteTime(r *run, it item, u *upload) bool {
-	_, copied := replacement{upload: *u}.places()
+	_, copied := s.replacementOf(*u, trashRow{}).places()
 	found, isLeft, err := s.lookFor(s.ctx, r, copied)
 	if err == nil && !isLeft { // without its folder, it is on a disk that is away, and has time
 		if _, folderErr := s.folder(s.ctx, r, above(copied)); isMissing(folderErr) || saysNothing(folderErr) {
@@ -539,7 +574,7 @@ func (s *Service) nameOver(r *run, t transfer, it *item, u *upload) (isOver bool
 			settled = append(row.unclear(), sqlf("UPDATE items SET replaced = 1 WHERE n = ?", u.item))
 			kept.Warning = cmp.Or(kept.Warning, unseenOld(*u, row))
 		}
-		if old := kept.Old; old != nil && kept.Warning == "" && (old.Kind != wire.File || old.Size != nil && it.seen.Size != nil && *old.Size != *it.seen.Size) {
+		if old := kept.Old; old != nil && kept.Warning == "" && (old.Kind != wire.File || old.Size != nil && (it.seen.Size == nil || *old.Size != *it.seen.Size)) {
 			// No server compares and renames in one step. The time says nothing, because some change it with a rename.
 			kept.Warning = fmt.Sprintf("Somebody else has changed %q in the moment in which it was replaced. Their version is in the trash, at %q.",
 				shown(u.Target), shown(wire.Location{Connection: row.connection, Path: row.place}))
@@ -604,7 +639,7 @@ func (s *Service) nameOver(r *run, t transfer, it *item, u *upload) (isOver bool
 			continue
 		}
 		copied := s.restOf(r, now, *u)
-		if what := s.waitsFor(r, replacement{*u, row}, copied); what != "" {
+		if what := s.waitsFor(r, s.replacementOf(*u, row), copied); what != "" {
 			s.holdOn(r, *u, what, err)
 			return true
 		}
@@ -671,6 +706,8 @@ func (s *Service) sent(r *run, it item, u upload, is Receipt, warning string, mo
 		}
 	}
 	news := changes.News{Changes: []int64{it.change}, Came: map[wire.Location]wire.Entry{u.Target: came}, When: time.Now()}
+	var seenElsewhere changes.News
+	everywhere := s.seenAt(file, u.Target)
 	err := s.write(r, func(tx *sql.Tx) (err error) {
 		if warning != "" {
 			if err := warn(tx, u.transfer, mostWarnings, warning); err != nil {
@@ -687,11 +724,15 @@ func (s *Service) sent(r *run, it item, u upload, is Receipt, warning string, mo
 		if err := exec(tx, append(more, sqlf("UPDATE items SET state = 'done', verified = ?, size = ?, error = NULL, not_before = 0, starts = 0 WHERE n = ?", is.Verified, is.Size, u.item))...); err != nil {
 			return err
 		}
-		news.Files, err = changes.Sent(tx, it.change, u.version, changes.Base{Size: is.Size, MTime: mtime, SHA256: is.SHA256, Mode: fs.FileMode(came.Mode)}, time.Now())
-		return ignoreGone(err)
+		news.Files, err = changes.Sent(tx, it.change, u.version, changes.Base{Size: is.Size, MTime: mtime, SHA256: is.Content(), Mode: fs.FileMode(came.Mode)}, time.Now())
+		if err = ignoreGone(err); err == nil {
+			seenElsewhere, err = elsewhere(tx, everywhere, u.Target)
+			seenElsewhere.IsNew = !it.overOld()
+		}
+		return err
 	})
 	if err == nil {
-		s.report(news)
+		s.report(news, seenElsewhere)
 	}
 }
 
@@ -731,11 +772,11 @@ func (s *Service) isNamedAlready(r *run, u upload) (*Receipt, error) {
 	if err != nil || !isTaken {
 		return nil, err
 	}
-	isSame, err := s.hasContent(s.ctx, r, u.Target, found, u.receipt.Size, u.receipt.SHA256)
+	isSame, err := s.hasContent(s.ctx, r, u.Target, found, u.receipt.Size, u.receipt.Content())
 	if err != nil || !isSame {
 		return nil, err
 	}
-	return &Receipt{Verified: "readback", Size: u.receipt.Size, SHA256: u.receipt.SHA256, MTime: timeOf(found)}, nil
+	return &Receipt{Verified: "readback", Size: u.receipt.Size, SHA256: u.receipt.Content(), MTime: timeOf(found)}, nil
 }
 
 // sentAlready is sent for that. The copy is deleted next, and has no item any more: with one, it would look as if the file was still being sent.

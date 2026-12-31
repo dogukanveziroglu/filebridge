@@ -15,6 +15,7 @@ const entry: ImportEntry = {
   same_as: '',
   leads_to: [],
   way: '',
+  builds_on: [],
   server_key: null,
   notes: [],
 }

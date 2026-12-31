@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -30,7 +29,7 @@ func (s *Service) folder(ctx context.Context, r *run, at wire.Location) (mount s
 	err = s.ask(ctx, r, func() (err error) {
 		mount, err = s.files.Folder(ctx, at)
 		return err
-	}, at.Connection)
+	}, at)
 	return mount, err
 }
 
@@ -203,7 +202,7 @@ func (s *Service) trace(ctx context.Context, r *run, t transfer) (finding, error
 		if err != nil || len(paths) == 0 {
 			return noTrace, err
 		}
-		if rules, err := s.rules(ctx, r, t.target.Connection); err != nil || rules.VirtualFolders {
+		if rules, err := s.rules(ctx, r, t.target); err != nil || rules.VirtualFolders {
 			return noTrace, err // an object store has no disk that somebody could unmount
 		}
 	}
@@ -211,7 +210,7 @@ func (s *Service) trace(ctx context.Context, r *run, t transfer) (finding, error
 		// Nobody can say any more that the marker was deleted on purpose. A replacement that has begun can do
 		// without it: only its own disk has one of its two files.
 		err := s.read(r, func(tx *sql.Tx) error {
-			open, err := replacements(tx, "n = ?", r.upload)
+			open, err := s.replacements(tx, "n = ?", r.upload)
 			for _, one := range open {
 				old, temporary := one.places()
 				paths = append(paths, temporary.Path, old.Path)
@@ -251,7 +250,7 @@ func (s *Service) has(ctx context.Context, r *run, at wire.Location) (found bool
 			found, err = s.isListed(ctx, at)
 		}
 		return err
-	}, at.Connection)
+	}, at)
 	return found, err
 }
 
@@ -358,7 +357,7 @@ func (s *Service) lookFirst(transfer int64) {
 func (s *Service) look(ctx context.Context, r *run, t transfer, m *memory) {
 	err := s.needTarget(ctx, r, t)
 	if err == nil {
-		err = s.mark(ctx, r, t)
+		err = s.mark(ctx, r, t, m)
 	}
 	if err == nil && t.asksForTimes() {
 		err = s.findTimeStep(ctx, r, t)
@@ -375,11 +374,12 @@ func (s *Service) look(ctx context.Context, r *run, t transfer, m *memory) {
 
 // mark puts the marker of a transfer into its target folder, if it has none there. A target that
 // refuses it can have the files all the same, so that is no error.
-func (s *Service) mark(ctx context.Context, r *run, t transfer) error {
-	if rules, err := s.rules(ctx, r, t.target.Connection); err != nil || rules.VirtualFolders {
+func (s *Service) mark(ctx context.Context, r *run, t transfer, m *memory) error {
+	if rules, err := s.rules(ctx, r, t.target); err != nil || rules.VirtualFolders {
 		return err
 	}
 	var u upload
+	mayBeThere := true
 	err := s.write(r, func(tx *sql.Tx) (err error) {
 		if t, err = transferByNumber(tx, t.n); err != nil {
 			return err
@@ -392,6 +392,7 @@ func (s *Service) mark(ctx context.Context, r *run, t transfer) error {
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
+		mayBeThere = false
 		id := strings.ToLower(rand.Text())
 		path := join(t.target.Path, "fb-"+id+".partial")
 		u, err = scanUpload(tx.QueryRow(`INSERT INTO uploads (id, transfer, item, source_connection, source_path, target_connection, target_path, target_key)
@@ -402,7 +403,11 @@ func (s *Service) mark(ctx context.Context, r *run, t transfer) error {
 		return err
 	}
 	found := false
-	err = s.ask(ctx, r, func() error { return s.files.Mark(ctx, u.Upload) }, u.Target.Connection)
+	err = s.ask(ctx, r, func() error {
+		err := s.files.Mark(ctx, u.Upload)
+		mayBeThere = mayBeThere || !errors.As(err, new(*Refused))
+		return err
+	}, u.Target)
 	if err == nil {
 		// The disk may have gone just before. The next look puts the marker on the right one.
 		if err = s.sameDisk(ctx, r, t); errors.As(err, new(held)) && wire.CodeOf(err) == wire.CodePathNotFound {
@@ -412,17 +417,20 @@ func (s *Service) mark(ctx context.Context, r *run, t transfer) error {
 	if err == nil {
 		found, err = s.has(ctx, r, u.Target)
 	}
+	if !mayBeThere { // or it would keep its connection as long as a gate is closed, because nobody could look for it
+		if err := s.write(r, func(tx *sql.Tx) error { return exec(tx, sqlf("DELETE FROM uploads WHERE n = ?", u.n)) }); err != nil {
+			return err
+		}
+	}
 	switch {
 	case noAnswer(err):
 		return err
 	case wire.CodeOf(err) == wire.CodePathNotFound:
 		return s.waitForTarget(r, t, aboutTarget(err))
-	case wire.CodeOf(err) == wire.CodeRemoteError && !errors.Is(err, errors.ErrUnsupported) && u.tries < len(retryPauses):
+	case wire.CodeOf(err) == wire.CodeRemoteError && !errors.Is(err, errors.ErrUnsupported) && m.marks < len(retryPauses):
 		// It can be bad luck, and the marker may be needed for hours.
-		err = s.waitForTarget(r, t, aboutTarget(err))
-		return cmp.Or(s.write(r, func(tx *sql.Tx) error {
-			return exec(tx, sqlf("UPDATE uploads SET tries = tries + 1 WHERE n = ?", u.n))
-		}), err)
+		m.marks++
+		return s.waitForTarget(r, t, aboutTarget(err))
 	case err != nil:
 		s.log.Warn("the target folder takes no marker, so the transfer has only its files to know it by", "transfer", t.id, "error", err)
 		return nil
@@ -431,6 +439,7 @@ func (s *Service) mark(ctx context.Context, r *run, t transfer) error {
 	case !found:
 		return s.waitForMarker(r, t, u.Target.Path)
 	}
+	m.marks = 0
 	return s.write(r, func(tx *sql.Tx) error {
 		return exec(tx, sqlf("UPDATE uploads SET receipt = '{}', tries = 0, not_before = 0, starts = 0 WHERE n = ?", u.n))
 	})
@@ -453,7 +462,7 @@ func (s *Service) unmark(r *run, t transfer, u upload) {
 			return exec(tx, sqlf("UPDATE uploads SET receipt = NULL WHERE n = ?", u.n))
 		})
 		if err == nil {
-			err = s.ask(s.ctx, r, func() error { return s.files.Discard(s.ctx, u.Upload) }, u.Target.Connection)
+			err = s.ask(s.ctx, r, func() error { return s.files.Discard(s.ctx, u.Upload) }, u.Target)
 		}
 		if err == nil {
 			_, err = s.sameMount(s.ctx, r, t) // otherwise there was nothing to delete

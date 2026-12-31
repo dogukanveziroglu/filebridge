@@ -113,9 +113,32 @@ func (m *Memory) Edit(id string, keys []TrustedKey, change func(*Connection) err
 	if err := change(&c); err != nil {
 		return err
 	}
-	c.ID = id
+	c.ID, c.BuildsOn, c.Settled = id, old.BuildsOn, old.Settled
+	if c.Settled && !maps.Equal(c.Options, old.Options) {
+		return errSettled(old)
+	}
 	m.connections[id] = copyConnection(c)
 	m.trustNew(keys)
+	return nil
+}
+
+func errSettled(c Connection) error {
+	return wire.Errorf(wire.CodeOptionDenied, "The password of “%s” stays, because files were written or opened with it, or filebridge has made it. If the folder looks empty, its disk may not be there. For files with another password, add the folder once more.", c.Label)
+}
+
+// Settle implements Store.
+func (m *Memory) Settle(c Connection) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now, ok := m.connections[c.ID]
+	switch {
+	case !ok:
+		return notFound(c.ID)
+	case !maps.Equal(now.Options, c.Options):
+		return wire.Errorf(wire.CodeChanged, "“%s” has another password by now", now.Label)
+	}
+	now.Settled = true
+	m.connections[c.ID] = now
 	return nil
 }
 
@@ -134,6 +157,9 @@ func (m *Memory) DeleteOption(id, name string) error {
 	c, ok := m.connections[id]
 	if !ok {
 		return notFound(id)
+	}
+	if _, isSet := c.Options[name]; isSet && c.Settled {
+		return errSettled(c)
 	}
 	delete(c.Options, name)
 	return nil
@@ -183,10 +209,12 @@ func (m *Memory) version() int {
 	version := withoutJumps
 	for _, c := range m.connections {
 		switch {
+		case len(c.BuildsOn) > 0 || c.Settled:
+			return withLenses
 		case !c.Details.isEmpty():
-			return withDetails
+			version = withDetails
 		case c.Jump() != "":
-			version = withJumps
+			version = max(version, withJumps)
 		}
 	}
 	return version
@@ -194,11 +222,14 @@ func (m *Memory) version() int {
 
 func (m *Memory) clone() *Memory { return newContent(m.payload()) }
 
-// copyConnection returns c with its own details and its own option map, which is never nil.
+// copyConnection returns c with its own details, its own references and its own option map, which is never nil.
 func copyConnection(c Connection) Connection {
 	options := make(map[string]string, len(c.Options))
 	maps.Copy(options, c.Options)
 	c.Options, c.Details = options, copyDetails(c.Details)
+	if c.BuildsOn = slices.Clone(c.BuildsOn); len(c.BuildsOn) == 0 {
+		c.BuildsOn = nil // as in copyDetails
+	}
 	return c
 }
 

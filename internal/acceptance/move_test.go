@@ -7,12 +7,10 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -49,16 +47,16 @@ func (p *place) makeThings() {
 		put(p.t, things, map[string]string{name: fmt.Sprintf("this is %q", name)})
 	}
 	if err := errors.Join(
-		os.Chmod(filepath.Join(things, "tool.sh"), 0o755),
-		os.Chmod(filepath.Join(things, "only to read.txt"), 0o400),
-		syscall.Mkfifo(filepath.Join(things, "odd", "pipe"), 0o600),
-		os.Chtimes(filepath.Join(things, "odd"), past, past),
-		os.Chtimes(filepath.Join(things, "odd", "sub"), past, past),
+		plain.Chmod(filepath.Join(things, "tool.sh"), 0o755),
+		plain.Chmod(filepath.Join(things, "only to read.txt"), 0o400),
+		plain.Mkfifo(filepath.Join(things, "odd", "pipe"), 0o600),
+		plain.Chtimes(filepath.Join(things, "odd"), past, past),
+		plain.Chtimes(filepath.Join(things, "odd", "sub"), past, past),
 	); err != nil {
 		p.t.Fatal(err)
 	}
 	// It has no path in the API, but it goes along with its folder.
-	if err := os.WriteFile(filepath.Join(things, "odd", "not \xff UTF-8"), []byte("raw"), 0o600); err != nil {
+	if err := plain.WriteFile(filepath.Join(things, "odd", "not \xff UTF-8"), []byte("raw"), 0o600); err != nil {
 		p.t.Logf("this disk refuses names that are not UTF-8: %v", err)
 	}
 }
@@ -66,7 +64,7 @@ func (p *place) makeThings() {
 // everything returns what happens to all things in a folder that go to another one.
 func (p *place) everything(from, to string) (all []rename) {
 	p.t.Helper()
-	entries, err := os.ReadDir(p.disk(from))
+	entries, err := plain.ReadDir(p.disk(from))
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -228,6 +226,9 @@ func TestCommandsMoveRenameDeleteAndPutBack(t *testing.T) {
 	now = p.want(now.after(t, nil, append(gone, p.everythingBack(gone)...)...))
 
 	for i, name := range []string{"two\nlines", "a‛b", "a‛‛b", "／", "‛／", "␊", "．．", " space at both ends ", "-rf", "x\x1b␛", "odd"} {
+		if name == "．．" && !slices.Contains(strangeNames, name) {
+			continue
+		}
 		plain := fmt.Sprintf("renamed %d", i)
 		run(0, "rename", "--", "./"+name, plain)
 		now = p.want(now.after(t, nil, rename{"things/" + name, "things/" + plain}))
@@ -361,20 +362,20 @@ func TestLinkGoesWithWhatItLeadsTo(t *testing.T) {
 		}
 		put(t, p.root, things)
 		p.whole(p.move("new", p.shown("old")...), 42)
-		left, err := os.ReadDir(p.disk("old"))
+		left, err := plain.ReadDir(p.disk("old"))
 		if err != nil || len(left) != 0 {
 			t.Errorf("still at the old place: %v, %v", left, err)
 		}
 		id := p.remove(p.shown("new")...)
 		p.whole(id, 42)
 		for _, name := range []string{"zz folder", "zz file"} {
-			if _, err := os.Readlink(p.disk(p.trashOf("new", id) + "/" + name)); err != nil {
+			if _, err := plain.Readlink(p.disk(p.trashOf("new", id) + "/" + name)); err != nil {
 				t.Error(err)
 			}
 		}
 		p.whole(p.restore(id), 42)
 		for name, target := range map[string]string{"zz folder": "r00", "zz file": "f00"} {
-			if got, err := os.Readlink(p.disk("new/" + name)); err != nil || got != target {
+			if got, err := plain.Readlink(p.disk("new/" + name)); err != nil || got != target {
 				t.Errorf("%s leads to %q, %v", name, got, err)
 			}
 		}
@@ -496,7 +497,7 @@ func TestNameThatIsTakenRightBeforeTheRename(t *testing.T) {
 		appear := map[string]string{"there/a.txt": "of somebody else", "c.txt": "of somebody else", "gone.txt": "of somebody else"}
 		p.server.watch(func(r request, do func()) bool {
 			if content, ok := appear[r.target]; ok && r.isRename() {
-				if f, err := os.OpenFile(p.disk(r.target), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+				if f, err := plain.Create(p.disk(r.target), 0o600); err == nil {
 					f.WriteString(content)
 					f.Close()
 				}
@@ -581,11 +582,11 @@ func TestThingThatHasChangedSinceItWasShown(t *testing.T) {
 					continue
 				}
 				folder := p.disk(operation + "/" + c.change)
-				if err := os.Remove(filepath.Join(folder, "thing")); err != nil {
+				if err := plain.Remove(filepath.Join(folder, "thing")); err != nil {
 					t.Fatal(err)
 				}
 				put(t, folder, c.after)
-				if err := os.Chtimes(filepath.Join(folder, "thing"), c.time, c.time); err != nil {
+				if err := plain.Chtimes(filepath.Join(folder, "thing"), c.time, c.time); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -664,7 +665,7 @@ func TestTransfersInEachOthersWay(t *testing.T) {
 		{"a move that goes there", remove("target"), move("docs/a", "target"), false},
 		{"a new name for the folder above", renames("docs", "papers"), move("docs/a/x.txt", "other"), false},
 		{"one of many", remove("other/z.txt", "docs/a/y.txt"), copies("docs/a/y.txt", "target"), false},
-		{"other letters", remove("Docs/A"), copies("docs/a", "target"), false},
+		{"other letters", remove("Docs/A"), copies("docs/a", "target"), hidesNames()},
 		{"a name that only begins in the same way", remove("docs/a"), remove("docs/ab"), true},
 		{"other folders", remove("docs/a"), copies("other", "target"), true},
 		{"two copies", copies("docs/a", "target"), copies("docs/a", "other"), true},

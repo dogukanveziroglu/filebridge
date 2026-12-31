@@ -5,11 +5,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -137,6 +139,10 @@ func (a *app) explain(ctx context.Context, err error) {
 		a.sayHowToSignIn(ctx, err)
 	case id != "" && (code == wire.CodeRemoteUnreachable || code == wire.CodeRemoteTimeout):
 		say(a.errOut, "To test \"%s\" alone, use: %s\n", a.labelOf(ctx, id), a.command("connections", "check", id))
+	case code == wire.CodeWrongPassword && fieldOf(err) != password && fieldOf(err) != "options": // these are about one that was just typed
+		a.sayHowToEnterPassword(ctx, cmp.Or(id, a.about))
+	case id != "" && code == wire.CodeBadRequest && fieldOf(err) == "target": // the folder of an encrypted one, see wire.NewTransfer.Unencrypted
+		say(a.errOut, "To copy into the encrypted folder, use %s: as the target. To put the files there as they are, so that everybody who can\nread that folder can read them, add: --unencrypted\n", id)
 	}
 	c := challenge(err)
 	if c == nil {
@@ -148,6 +154,26 @@ func (a *app) explain(ctx context.Context, err error) {
 		args = append(args, "--replace")
 	}
 	say(a.errOut, "If the fingerprint is right, trust the server with: %s\n", a.command(args...))
+}
+
+func fieldOf(err error) string {
+	if e, ok := errors.AsType[*wire.Error](err); ok && e.Details != nil {
+		return e.Details.Field
+	}
+	return ""
+}
+
+// sayHowToEnterPassword is for an encrypted folder that is a connection already.
+func (a *app) sayHowToEnterPassword(ctx context.Context, id string) {
+	var c wire.Connection
+	if id == "" {
+		return
+	}
+	if _, err := a.call(ctx, http.MethodGet, connectionPath(id, ""), nil, &c); err != nil || c.Type != encrypted {
+		return
+	}
+	change := []string{"connections", "change", id, "--secret", password}
+	say(a.errOut, "To enter the password of \"%s\", use: %s\nIf it has a second one, add: --secret %s\n", c.Label, a.command(change...), password2)
 }
 
 // sayHowToSignIn names the commands that help after a server or a service has refused a sign-in.
@@ -224,6 +250,22 @@ func (a *app) askSecret(ctx context.Context, name string) (string, error) {
 
 // readSecret is askSecret for a value that can be empty. It returns io.EOF if there is no line any more.
 func (a *app) readSecret(ctx context.Context, question string) (string, error) {
+	value, err := a.readHidden(ctx, question)
+	if err == nil {
+		err = checkText(question, value)
+	}
+	return value, err
+}
+
+// checkText refuses a secret that no request can have in it. For people, it says what to do. what names the secret.
+func checkText(what, value string) error {
+	if utf8.ValidString(value) {
+		return nil
+	}
+	return fmt.Errorf("%s: this is no text in UTF-8, so filebridge cannot take it; if it comes from a file, save that file in UTF-8", what)
+}
+
+func (a *app) readHidden(ctx context.Context, question string) (string, error) {
 	if !a.atTerminal() {
 		return a.readLine(ctx)
 	}

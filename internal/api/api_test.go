@@ -68,12 +68,12 @@ func (f *fake) Stop()                             { f.stopped = true }
 func (f *fake) Providers() []wire.ProviderSummary { return nil }
 func (f *fake) List() ([]wire.Connection, error)  { return nil, f.err }
 func (f *fake) Delete(_ string, force bool) error { f.forced = force; return f.err }
-func (f *fake) Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error) {
+func (f *fake) Create(ctx context.Context, n wire.NewConnection) (wire.Created, error) {
 	f.created = n
 	if err := f.wait(ctx); err != nil {
-		return wire.Connection{}, err
+		return wire.Created{}, err
 	}
-	return wire.Connection{ID: "c_new", Label: n.Label}, f.err
+	return wire.Created{Connection: wire.Connection{ID: "c_new", Label: n.Label}}, f.err
 }
 func (f *fake) Update(_ context.Context, id string, c wire.ConnectionChange) (wire.Connection, error) {
 	f.changed = c
@@ -275,7 +275,7 @@ func TestChecks(t *testing.T) {
 // TestChecks has every case for one route, and this one a few cases for every route.
 func TestStrangersAtEveryRoute(t *testing.T) {
 	routes := newFixture().handler.(*server).allRoutes()
-	if len(routes) < 41 {
+	if len(routes) < 43 {
 		t.Fatalf("only %d routes", len(routes))
 	}
 	for _, rt := range routes {
@@ -654,7 +654,7 @@ func TestEmptyListsAreNotNull(t *testing.T) {
 		"GET /v1/providers":              `[]`,
 		"GET /v1/connections":            `[]`,
 		"GET /v1/connections/c/files":    `{"entries":[],"complete":true,"warnings":[],"next":null}`,
-		"POST /v1/connections/c_1/check": `{"complete":true,"warnings":[],"trash":"","days":null,"conditions":null}`,
+		"POST /v1/connections/c_1/check": `{"complete":true,"warnings":[],"trash":"","days":null,"conditions":null,"encryption":""}`,
 		"GET /v1/transfers":              `[]`,
 		"GET /v1/transfers/t_1/items":    `{"items":[],"next":null}`,
 		"GET /v1/trash":                  `{"entries":[],"next":null,"totals":null}`,

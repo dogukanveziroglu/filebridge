@@ -2,6 +2,7 @@ package imports
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/found"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -48,6 +50,13 @@ const (
 	sameEntry     = "same_entry"        // the file has the same connection above
 	gitServer     = "git_server"        // a server for source code, which lists no files
 	hasVariable   = "path_has_variable" // the path can lead to another place here
+
+	onThisComputer = "this_computer"  // a file from somewhere else leads to a folder here
+	knownPassword  = "known_password" // the password of an encrypted folder is in a file from somewhere else
+	onlyNames      = "only_names"     // only the names are encrypted there
+	weakNames      = "weak_names"     // the names are not really encrypted
+	noChecksums    = "no_checksums"   // the other program remembers some, and filebridge does not use them
+	sourceOnly     = "source_only"    // filebridge only reads there
 )
 
 const (
@@ -79,29 +88,34 @@ type entry struct {
 	leads   string // the id of a saved connection that leads to the servers behind this one, or ""
 	twin    *entry // the same connection above in the file, or nil
 	at      place  // for SSH
+	bases   []base // the folders on which it is built
+	on      string // where those are, see placesOf
 }
 
 // place is where an SSH server is.
 type place struct {
 	address string // as the store has it with the key of the server
-	account string // the same with the names of the users, also on the way there
+	account string // the same with the names of the users, also on the way there; for a way, it can also be where folders are, see placesOf
 }
 
 // nowhere is the way over a connection that is not there. No other one is the same.
 var nowhere = place{account: "?"}
 
-// way returns the place over which an entry is reached.
+// way returns the place over which an entry is reached, or on which it is built.
 func (e *entry) way() place {
 	if e.through == nil {
-		return place{}
+		return place{account: e.on}
 	}
 	return e.through.at
 }
 
 // comes reports whether everything on the way to an entry is there or can be taken over as it is.
 func (e *entry) comes() bool {
-	way := e.through
-	return way == nil || way.leads != "" || way.view.State == wire.ImportReady && way.comes()
+	isMissing := func(way *entry, saved string) bool {
+		return saved == "" && (way.view.State != wire.ImportReady || !way.comes())
+	}
+	return (e.through == nil || !isMissing(e.through, e.through.leads)) &&
+		!slices.ContainsFunc(e.bases, func(b base) bool { return b.entry != nil && isMissing(b.entry, b.entry.saved()) })
 }
 
 func (e *entry) note(code, field, format string, args ...any) {
@@ -139,6 +153,10 @@ type builder struct {
 	made     map[string]*entry // the same, with nil for one that is not ready yet
 	entries  []*entry          // so far, in the order of the file, but each one behind those over which it is reached
 	ways     map[string]place  // of saved connections, by their ids
+
+	ctx    context.Context
+	coming []store.Connection // the entries so far, as they could be saved
+	silent map[string]error   // the servers that have not said where a folder is, by the ids of their connections
 }
 
 // form is what the rules need to know about the options of a provider.
@@ -208,6 +226,11 @@ func (b *builder) raw(c found.Connection, secrets *redact.Redactor) raw {
 		if typ == "koofr" && r.options["provider"] == "" && r.options["endpoint"] == "" {
 			r.options["provider"] = "koofr" // as rclone reads an entry from before it had the option
 		}
+		if typ == crypt {
+			for name, value := range r.options {
+				r.options[name] = lens.Setting(name, value)
+			}
+		}
 		r.unreadable = b.Runtime.Adopt(typ, r.options, secrets)
 	}
 	return r
@@ -230,17 +253,34 @@ func (b *builder) add(key string) (*entry, error) {
 		if through, err = b.add(c.Through); err != nil {
 			return nil, err
 		}
-		for through != nil && through.twin != nil {
-			through = through.twin
-		}
+		through = through.first()
 	}
-	e, err := b.entry(c, through)
+	below := make([]*entry, len(c.BuiltOn))
+	for i, folder := range c.BuiltOn {
+		if folder.Key == "" {
+			continue
+		}
+		one, err := b.add(folder.Key)
+		if err != nil {
+			return nil, err
+		}
+		below[i] = one.first()
+	}
+	e, err := b.entry(c, through, below)
 	b.made[key] = e
 	return e, err
 }
 
+// first returns the first entry of the file for the same connection.
+func (e *entry) first() *entry {
+	for e != nil && e.twin != nil {
+		e = e.twin
+	}
+	return e
+}
+
 // entry decides what becomes of a connection of the other program.
-func (b *builder) entry(c raw, through *entry) (*entry, error) {
+func (b *builder) entry(c raw, through *entry, below []*entry) (*entry, error) {
 	e := &entry{options: map[string]string{}, clean: b.clean, through: through, view: wire.ImportEntry{
 		Key:     c.Key,
 		Type:    c.typ,
@@ -260,13 +300,14 @@ func (b *builder) entry(c raw, through *entry) (*entry, error) {
 	if through != nil && (through.leads == "" || through.view.State == wire.ImportKnown) {
 		e.view.LeadsTo = append(e.view.LeadsTo, through.view.Key)
 	}
-	if err := b.fill(e, c); err != nil {
+	if err := b.fill(e, c, below); err != nil {
 		return nil, err
 	}
 	if e.blocked() {
 		// Nothing of it comes, so only the reason matters, and nobody has to keep its secrets.
 		e.view.Notes, e.view.Needs, e.view.ServerKey, e.key, e.options = e.why, nil, nil, nil, nil
-	} else if len(e.view.Needs) > 0 && e.view.State == wire.ImportReady {
+		e.view.LeadsTo, e.view.BuildsOn, e.bases = slices.Clone(c.LeadsTo), nil, nil
+	} else if b.coming = append(b.coming, e.coming()); len(e.view.Needs) > 0 && e.view.State == wire.ImportReady {
 		e.view.State = wire.ImportNeeds
 	}
 	e.view.Suggested = e.view.State == wire.ImportReady && !e.has(sameEntry) && !e.has(otherSettings) && !e.has(gitServer) && e.comes()
@@ -278,7 +319,7 @@ func (e *entry) has(code string) bool {
 	return slices.ContainsFunc(e.view.Notes, func(n wire.ImportNote) bool { return n.Code == code })
 }
 
-func (b *builder) fill(e *entry, c raw) error {
+func (b *builder) fill(e *entry, c raw, below []*entry) error {
 	for _, n := range c.Notes {
 		if n.Blocks {
 			e.block(n.Code, n.Field, "%s", n.Message)
@@ -305,6 +346,8 @@ func (b *builder) fill(e *entry, c raw) error {
 	}
 
 	pinned := b.keep(e, c)
+	b.checkPassword(e)
+	b.buildOn(e, c, below)
 	b.checkSignIn(e)
 	if isSSH(c.typ) {
 		e.at = b.placeOf(c.typ, e.options, e.way())
@@ -320,6 +363,7 @@ func (b *builder) fill(e *entry, c raw) error {
 	}
 	b.checkRest(e)
 	b.checkAddresses(e)
+	b.about(e)
 	if !e.blocked() {
 		b.compare(e)
 	}
@@ -356,18 +400,18 @@ func (b *builder) placeOf(typ string, options map[string]string, way place) plac
 	return at
 }
 
-// savedWay returns the place over which a saved connection goes.
-func (b *builder) savedWay(options map[string]string) place {
-	id := options[jumpOption]
+// savedWay returns the place over which a saved connection goes, or on which it is built.
+func (b *builder) savedWay(c store.Connection) place {
+	id := c.Jump()
 	if id == "" {
-		return place{}
+		return place{account: b.placesOf(savedBases(c))}
 	}
 	way, ok := b.ways[id]
 	if !ok {
 		way = nowhere // also if it leads in a circle
 		b.ways[id] = way
 		if i := slices.IndexFunc(b.saved, func(c store.Connection) bool { return c.ID == id }); i >= 0 {
-			way = b.placeOf(b.saved[i].Type, b.saved[i].Options, b.savedWay(b.saved[i].Options))
+			way = b.placeOf(b.saved[i].Type, b.saved[i].Options, b.savedWay(b.saved[i]))
 			b.ways[id] = way
 		}
 	}
@@ -440,8 +484,8 @@ func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
 			}
 			e.note(found.LeftOut, name, "%s", whyLeftOut(class, name, value))
 		case policy.Block:
-			if class == policy.Reference {
-				e.block(found.BuiltOn, name, "It is built on another connection, which filebridge cannot do yet.")
+			if class == policy.Reference { // the reader has taken out those that filebridge can follow
+				e.block(found.BuiltOn, name, "It is built on another connection in a way that filebridge does not know.")
 			} else {
 				e.block(runsProgram, name, "It can start a program on this computer (%s). filebridge does not do that.", name)
 			}
@@ -590,8 +634,11 @@ type alike struct {
 func (b *builder) lookUp(e *entry) (a alike) {
 	for i := range b.saved {
 		c := &b.saved[i]
-		differ, elsewhere := b.difference(e, c.Type, c.Root, c.Options, b.savedWay(c.Options))
+		way := b.savedWay(*c)
+		differ, elsewhere := b.difference(e, c.Type, c.Root, c.Options, way)
 		switch {
+		case elsewhere && policy.Bases(c.Type) != nil && c.Type == e.view.Type && way == e.way(): // only read in another way
+			a.similar = c
 		case elsewhere:
 		case len(differ) > 0:
 			if hasName(c.Label, e.name) {
@@ -601,7 +648,7 @@ func (b *builder) lookUp(e *entry) (a alike) {
 			if a.same == nil {
 				a.same = c
 			}
-		case hasName(c.Label, e.name):
+		case hasName(c.Label, e.name) && e.view.Type != crypt: // with another password, that would be another one
 			a.named = c
 		default:
 			a.similar = c
@@ -654,6 +701,10 @@ func (b *builder) compare(e *entry) {
 			e.note(otherSignIn, "", "“%s” leads to the same place and has another sign-in, because the service has renewed it or somebody has signed in again.", a.named.Label)
 		}
 		return
+	case a.similar != nil && e.view.Type == crypt:
+		e.note(looksLike, "", "“%s” is the same folder with another password or other settings. At most one of the two opens all files there.", a.similar.Label)
+	case a.similar != nil && policy.Bases(e.view.Type) != nil:
+		e.note(looksLike, "", "“%s” is the same folder with other settings, so it shows other files.", a.similar.Label)
 	case a.similar != nil:
 		e.note(looksLike, "", "“%s” is the same but for the sign-in, so this can be another account.", a.similar.Label)
 	}
@@ -675,7 +726,7 @@ func (b *builder) compare(e *entry) {
 			text += " Its password or key is another one too."
 		}
 		e.note(otherSettings, "", text, a.changed.Label, strings.Join(a.settings, ", "))
-	} else if slices.ContainsFunc(b.saved, func(c store.Connection) bool { return c.Label == e.name }) {
+	} else if i := slices.IndexFunc(b.saved, func(c store.Connection) bool { return c.Label == e.name }); i >= 0 && a.similar != &b.saved[i] {
 		e.note(nameTaken, "", "Another connection has the name “%s” and leads elsewhere.", e.name)
 	}
 }
@@ -699,6 +750,14 @@ func (b *builder) sameAccount(e *entry, options map[string]string) bool {
 func (b *builder) otherSecrets(e *entry, options map[string]string) []string {
 	typ, whole := e.view.Type, e.whole()
 	differ := b.Runtime.OtherSecrets(typ, e.options, options)
+	if typ == crypt { // without the second password, the first one is another key
+		for _, name := range []string{"password", "password2"} {
+			if (whole[name] == "") != (options[name] == "") {
+				differ = append(differ, name)
+			}
+		}
+		return differ
+	}
 	for _, name := range b.form(typ).urls {
 		_, one := policy.SplitURL(e.options[name])
 		if _, other := policy.SplitURL(options[name]); one != other {
@@ -761,6 +820,7 @@ func (b *builder) difference(e *entry, typ, root string, options map[string]stri
 	for _, some := range []map[string]string{e.options, options} {
 		for name := range some {
 			switch one := e.options[name]; {
+			case typ == crypt && !b.counts(name, e.options["filename_encryption"]):
 			case name == "client_id" && one != options[name] && (isOn(e.options["client_credentials"]) || isOn(options["client_credentials"])):
 				return nil, true // it says who signs in, and not only which program asks
 			case b.sameValue(typ, name, one, options[name]), open && one == "" && policy.TellsApart(name):
@@ -774,6 +834,20 @@ func (b *builder) difference(e *entry, typ, root string, options map[string]stri
 	}
 	slices.Sort(settings)
 	return settings, false
+}
+
+// counts reports whether a setting of an encrypted folder changes anything if its names are written in a certain way.
+func (b *builder) counts(name, names string) bool {
+	names = cmp.Or(names, b.form(crypt).defaults["filename_encryption"])
+	switch name {
+	case "suffix":
+		return names == "off"
+	case "directory_name_encryption":
+		return names != "off"
+	case "filename_encoding":
+		return names == "standard"
+	}
+	return true
 }
 
 func (b *builder) sameValue(typ, name, one, other string) bool {

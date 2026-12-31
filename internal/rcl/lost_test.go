@@ -314,7 +314,7 @@ func serveFTPLists(c net.Conn, send func(list net.Conn, folder string)) {
 			folder = argument
 			say("250 ok")
 		case "PWD":
-			say("257 %q", folder)
+			say("257 \"%s\" is where you are", strings.ReplaceAll(folder, `"`, `""`))
 		case "EPSV":
 			say("229 (|||%d|)", data.Addr().(*net.TCPAddr).Port)
 		case "LIST":

@@ -38,6 +38,9 @@ type idleSteps struct{ volume.Steps }
 
 func (idleSteps) Wake()                   {}
 func (idleSteps) Tell(func(changes.News)) {}
+func (idleSteps) IgnoresCase(context.Context, wire.Location) (bool, error) {
+	return false, nil
+}
 
 // quietFront is one that nobody asks for a mount.
 type quietFront struct{ volume.Front }
@@ -338,6 +341,18 @@ func TestRetryUnsentFile(t *testing.T) {
 	}
 	if one, err := retry(wire.RetryChange{Path: "docs/b"}); err != nil || one.Path != "docs/b" {
 		t.Errorf("at another place: %+v, %v", one, err)
+	}
+	w.disk.withLenses(t)
+	_, err := retry(wire.RetryChange{Path: "backup/vault/a"})
+	wantField(t, "into an encrypted folder", err, wire.CodeBadRequest, "path", "Use “Vault”")
+	// Where several folders are side by side, nothing can be beside them or in the place of one.
+	c = w.saves("c_side", "mine/a", "a", time.Now())
+	for path, text := range map[string]string{"beside": "choose one of them", "no/one": "choose one of them", "no/one/a": "choose one of them", "music": "stays as it is"} {
+		_, err := retry(wire.RetryChange{Path: path})
+		wantField(t, path, err, wire.CodeBadRequest, "path", text)
+	}
+	if one, err := retry(wire.RetryChange{Path: "music/a"}); err != nil || one.Path != "music/a" {
+		t.Errorf("in another part: %+v, %v", one, err)
 	}
 	c = w.saves("c_gone", "x", "x", time.Now())
 	if _, err := retry(wire.RetryChange{}); wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), "save a copy") {

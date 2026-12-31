@@ -12,6 +12,7 @@ import { Loading } from '../../components/States'
 import { toast, toastError } from '../../components/Toast'
 import { type EngineError, toEngineError } from '../../engine/errors'
 import { useChanges, useConnections, useEngine, useVolumes } from '../../engine/hooks'
+import { hasSealed } from '../../engine/lens'
 import type { Change, Connection, Volume } from '../../engine/types'
 import { Icon, type IconName } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
@@ -27,11 +28,10 @@ import styles from './Volumes.module.css'
 export function Volumes({ label, volumes, connections }: { label: string; volumes: readonly Volume[]; connections: readonly Connection[] }) {
   const { data } = useConnections()
   if (volumes.length === 0) return null
-  const isEncrypted = (id: string) => data?.find((each) => each.id === id)?.type === 'crypt'
   return (
     <ul aria-label={`Folders of ${visibleText(label)}`} className={styles['volumes']}>
       {volumes.map((volume) => (
-        <Line key={volume.id} volume={volume} connections={connections} isEncrypted={isEncrypted(volume.connection)} />
+        <Line key={volume.id} volume={volume} connections={connections} isEncrypted={hasSealed(volume, data ?? [])} />
       ))}
     </ul>
   )

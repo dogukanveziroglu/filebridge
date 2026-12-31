@@ -599,7 +599,7 @@ func TestNameIsTakenDuringUpload(t *testing.T) {
 				maps.Copy(options, test.options)
 				id = connect(t, test.wrapper, "", options)
 			}
-			_, err := files.Names(t.Context(), id) // a wrapper opens the store again
+			_, err := files.Names(t.Context(), wire.Location{Connection: id}) // a wrapper opens the store again
 			if test.wrapper == "compress" {
 				// It would delete the other file, whatever the engine does.
 				wantCode(t, err, wire.CodeOptionDenied)

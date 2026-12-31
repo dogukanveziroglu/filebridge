@@ -252,7 +252,7 @@ func openQueueWith(t *testing.T, files queue.Files) real {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	q, err := queue.Open(db, files, slog.New(slog.DiscardHandler))
+	q, err := queue.Open(db, files, queue.OnePlace{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

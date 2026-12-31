@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"strings"
@@ -19,9 +20,16 @@ type folder struct {
 	// caseUnknown says that ignoring case is only a guess, see Names.
 	caseUnknown bool
 	slash       string             // see Names
+	longest     int                // the same
+	places      Places             // for placeOver
 	taken       map[string][]taken // by key
 	// step is how exactly the folder keeps the times of files, for an update; see judge.
 	step time.Duration
+}
+
+// folderAt returns an empty folder of a target with these rules.
+func (s *Service) folderAt(n Names) *folder {
+	return &folder{ignoreCase: n.IgnoreCase, caseUnknown: n.CaseUnknown, slash: n.Slash, longest: n.Longest, places: s.places}
 }
 
 type taken struct {
@@ -44,10 +52,13 @@ const slackTime = time.Minute
 // differsFrom says what tells a file at the target from the file that was to be copied there, or
 // nothing. Many targets do not keep the time of a file, but have that of its copy. So the time proves
 // something only if the source is newer.
-func (t taken) differsFrom(it item) string {
+func (t taken) differsFrom(it item, longest int) string {
 	switch {
 	case t.kind != file || it.kind != file || !t.existed:
-	case t.size != nil && it.size != nil && *t.size != *it.size:
+	case isOtherSize(it.size, t.size, longest):
+		if t.size == nil {
+			return ", " + whyDamaged
+		}
 		return fmt.Sprintf(", but with another size (%d bytes there, %d here)", *t.size, *it.size)
 	case t.mtime != nil && it.mtime != nil && it.mtime.Sub(*t.mtime) > slackTime:
 		const format = "2006-01-02 15:04"
@@ -125,19 +136,42 @@ func (f *folder) free(name, kind string) string {
 		if _, found := f.find(result); !found {
 			return result
 		}
-		result = Numbered(name, kind == file, i)
+		result = withNumber(name, kind == file, i, f.longest)
 	}
 }
 
 // Numbered returns "name (2).ext" for the number 2, as free does.
 func Numbered(name string, isFile bool, number int) string {
-	stem, ext := name, ""
+	return withNumber(name, isFile, number, 0)
+}
+
+// NumberedToFit is Numbered for a file where a name can have at most so many bytes, as in an encrypted folder. It gets still shorter until
+// fits takes it, or until nothing is left in front of the number.
+func NumberedToFit(name string, number, longest int, fits func(name string) bool) string {
+	for stem, ext := stemOf(name, true); ; stem = withoutLast(stem) {
+		if name = numbered(stem, ext, number, cmp.Or(longest, longestName)); fits(name) || stem == "" {
+			return name
+		}
+	}
+}
+
+func withNumber(name string, isFile bool, number, longest int) string {
+	stem, ext := stemOf(name, isFile)
+	return numbered(stem, ext, number, cmp.Or(longest, longestName))
+}
+
+func stemOf(name string, isFile bool) (stem, ext string) {
 	// What follows the last dot of a folder, of a hidden file or of "Dr. Smith" is no
 	// extension, nor is half a sentence.
 	if e := path.Ext(name); isFile && e != name && !strings.Contains(e, " ") && len(e) < longestName/2 {
-		stem, ext = strings.TrimSuffix(name, e), e
+		return strings.TrimSuffix(name, e), e
 	}
-	return numbered(stem, ext, number)
+	return name, ""
+}
+
+func withoutLast(text string) string {
+	_, last := utf8.DecodeLastRuneInString(text)
+	return text[:len(text)-last]
 }
 
 // longestName is how many bytes a name can have on most disks and servers. Some count characters instead, in the way of
@@ -146,16 +180,15 @@ const longestName = 255
 
 // numbered returns "stem (2).ext". It takes so much off the stem that this is no longer than names can be, or than the
 // one without a number was.
-func numbered(stem, ext string, number int) string {
+func numbered(stem, ext string, number, longest int) string {
 	characters := func(text string) int { return len(utf16.Encode([]rune(text))) }
-	mostBytes, mostCharacters := max(longestName, len(stem+ext)), max(longestName, characters(stem+ext))
+	mostBytes, mostCharacters := max(longest, len(stem+ext)), max(longest, characters(stem+ext))
 	for {
 		name := fmt.Sprintf("%s (%d)%s", stem, number, ext)
 		if stem == "" || len(name) <= mostBytes && characters(name) <= mostCharacters {
 			return name
 		}
-		_, last := utf8.DecodeLastRuneInString(stem)
-		stem = stem[:len(stem)-last]
+		stem = withoutLast(stem)
 	}
 }
 

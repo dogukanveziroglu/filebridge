@@ -23,6 +23,8 @@ type modelVisit struct {
 	isThere bool
 	// count is how often programs had changed the file by then: what they save later can have the same content.
 	count int
+	// whole is the last whole version of the programs, if the server had just that, or nil if it was still waiting. With the same content, these are two.
+	whole *modelVersion
 	// isSending says that the queue did not know at that moment how the sending of a version had ended.
 	isSending bool
 	// mayGo says that what programs have saved can also replace it: its program has seen it, or it has come in the moment between the last
@@ -43,7 +45,7 @@ func (v *modelVisit) replaces(t *modelThing) bool {
 func isBeside(path, place string) bool {
 	folder, name := split(path)
 	above, of := split(place)
-	return path != place && folder == above && changes.IsConflict(name, of)
+	return path != place && folder == above && changes.IsConflict(longestName, name, of)
 }
 
 // canVisit reports whether somebody else can save something at a path while programs are at work there. It cannot be if nobody could say which of
@@ -78,10 +80,14 @@ func (m *volumeModel) visits() {
 		s := &modelVisit{is: &modelThing{kind: wire.File, text: fmt.Sprintf("{%d of somebody}", m.texts), noSize: m.hidesSizes, writers: map[*modelHandle]bool{}}}
 		s.isSending = m.isSending(path)
 		m.meets("a visit", path)
-		if _, isWaiting := m.changeAt(path); t != nil && !isWaiting {
+		c, isWaiting := m.changeAt(path)
+		if t != nil && !isWaiting {
 			s.count = t.count
 		} else {
 			s.count = -1
+		}
+		if t != nil && c.Whole == 0 {
+			s.whole = t.whole
 		}
 		hidden := 0
 		if m.hidesSizes { // then only the time tells two versions from each other
@@ -89,22 +95,23 @@ func (m *volumeModel) visits() {
 		}
 		m.files.set(func() {
 			s.mayGo = m.paused["first "+there+":"+path] > 0
-			v := m.files.servers[there]
+			v := m.server()
 			d := v.files[path]
+			m.damages(s.is, t, d)
 			// With the same size and the same time, nobody can tell two versions from each other.
-			for t != nil && (len(s.is.text) == len(t.text) || t.whole != nil && len(s.is.text) == len(t.whole.text)) || d != nil && len(s.is.text) == len(d.text) {
-				s.is.text = "{" + s.is.text
+			for size := plainSize(s.is.text); t != nil && (size == plainSize(t.text) || t.whole != nil && size == plainSize(t.whole.text)) || d != nil && size == plainSize(d.text); size++ {
+				s.is.text = s.is.text[:1] + s.is.text
 			}
 			if m.remembers(); d != nil {
 				if s.had, s.isThere = d.text, true; t != nil && d.upload != "" && s.isSending { // the queue has sent it and has not said so yet
-					s.count = t.count
+					s.count, s.whole = t.count, t.whole
 				}
 				delete(m.hasHad, d.text)
 				m.spoiled[d.text] = true
 			}
 			s.is.time = time.Now().Add(-time.Duration(max(m.random.IntN(2), hidden)*(2000+m.texts)) * time.Hour).Truncate(v.timeStep)
 			s.is.mode = []fs.FileMode{newMode, newMode, secret}[m.random.IntN(3)]
-			v.files[path] = &data{text: s.is.text, mtime: s.is.time, mode: s.is.mode}
+			m.puts(path, &data{text: s.is.text, mtime: s.is.time, mode: s.is.mode})
 			m.remembers()
 		})
 		for _, other := range m.inFlux(path) { // a rename can have happened already, and its program has not heard of it
@@ -201,9 +208,17 @@ func (v *modelVisit) allows(m *volumeModel, nodes map[string]volume.Node, path, 
 	}
 	other := m.other(nodes, place, t)
 	n, isThere := nodes[path]
+	if with := n; path == place && isThere && t != nil && n.Mode == v.is.mode {
+		// A list that was on its way has the permissions of theirs already, and all else is what a step of ours has left there meanwhile.
+		if with.Mode = t.mode; m.isAt(map[string]volume.Node{path: with}, path, t) {
+			return true
+		}
+	}
 	// Between the two renames of a sending, and after a deletion, nothing is there.
 	canBeEmpty := !v.isThere || v.isSending || v.mayBeGone
 	switch isWaiting := t != nil && !v.mayBeGone && !v.replaces(t); {
+	case path != place && isWaiting && other == "" && m.isAt(nodes, place, t) && m.isEarlier(path, n, t): // and the newest one goes there as soon as the queue tells of it
+		return true
 	case path != place && path != other: // two versions cannot have got the name of a conflict
 		return false
 	case path != place && m.disk[path] != nil:
@@ -215,6 +230,20 @@ func (v *modelVisit) allows(m *volumeModel, nodes map[string]volume.Node, path, 
 	default: // the last list of the folder still has what was there before
 		return (other != "" || v.mayBeGone) && (!isThere && canBeEmpty || isThere && m.isOld(place, n.Size))
 	}
+}
+
+// isEarlier reports whether the server has given a version that a program had closed before the newest one the name of a conflict: somebody has written on
+// while it was sent, and an upload ends only the version that it has sent, see "Sending" in docs/design/volumes.md.
+func (m *volumeModel) isEarlier(path string, n volume.Node, t *modelThing) (is bool) {
+	texts := t.earlier
+	if t.whole != nil && t.whole.text != t.text { // the newest one is being written
+		texts = append(slices.Clone(texts), t.whole.text)
+	}
+	m.files.set(func() {
+		d := m.server().files[path]
+		is = d != nil && d.upload != "" && slices.Contains(texts, d.text) && n.Size == int64(len(d.text)) && n.MTime != nil && n.MTime.Equal(d.mtime)
+	})
+	return is
 }
 
 // isOld reports whether the server had a file of some size at a path when it was asked for a list that can still count, see "What is remembered" in
@@ -242,7 +271,7 @@ func (m *volumeModel) isOver(s *modelStep) bool {
 	defer m.isChecking.Store(false)
 	isSeen, isOurs, isAway, other := true, v.mayGo, (v.mayVanish || v.mayGo) && (t == nil || v.mayBeGone), ""
 	m.files.set(func() { // what programs see can be older
-		d := m.files.servers[there].files[place]
+		d := m.server().files[place]
 		isOurs, isAway = isOurs && d != nil && t != nil && d.text == t.text, isAway && d == nil
 	})
 	var why string

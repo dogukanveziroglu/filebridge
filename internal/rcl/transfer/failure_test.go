@@ -311,9 +311,7 @@ func TestCancelledUpload(t *testing.T) {
 	}
 	time.Sleep(100 * time.Millisecond)
 	to.wantNames(t)
-	if len(files.items) != 0 {
-		t.Errorf("%d uploads are remembered", len(files.items))
-	}
+	givesAllBack(t, files)
 	if reports.Load() == 0 {
 		t.Error("no progress was reported")
 	}

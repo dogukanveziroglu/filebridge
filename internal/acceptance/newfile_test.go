@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"strings"
 	"sync/atomic"
@@ -137,7 +136,7 @@ func TestPasteLate(t *testing.T) {
 			n.Operation = wire.OperationMove
 			return n
 		}
-		if err := os.Remove(p.disk("gone")); err != nil {
+		if err := plain.Remove(p.disk("gone")); err != nil {
 			t.Fatal(err)
 		}
 		all := map[string]string{"in/a.txt": "a", "in/photos/b": "b", "one/": "", "two/": ""}

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -760,5 +761,34 @@ func TestLockAfterAnEngineThatCannotEnd(t *testing.T) {
 	start := time.Now()
 	if _, err := lockSoon(t.Context(), dirs, func() bool { return true }); !errors.Is(err, ErrAlreadyRunning) || time.Since(start) < freeLimit {
 		t.Errorf("one that still does not end: %v after %v", err, time.Since(start))
+	}
+}
+
+// The system can hold the locks of an engine that was killed for a moment longer than its process.
+func TestLockRightAfterAnEngineWasKilled(t *testing.T) {
+	dirs := tempDirs(t)
+	if err := dirs.Create(); err != nil {
+		t.Fatal(err)
+	}
+	last, err := lock(dirs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := exec.Command(os.Args[0], "-test.run", "^$")
+	if err := errors.Join(was.Run(), dirs.WriteRuntime(wire.RuntimeFile{API: 1, PID: was.Process.Pid})); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(100*time.Millisecond, last)
+	unlock, err := lockSoon(t.Context(), dirs, func() bool { return false })
+	if err != nil {
+		t.Fatalf("after one that has gone: %v", err)
+	}
+	defer unlock()
+	if err := dirs.WriteRuntime(wire.RuntimeFile{API: 1, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := lockSoon(t.Context(), dirs, func() bool { return false }); !errors.Is(err, ErrAlreadyRunning) || time.Since(start) > freeLimit/2 {
+		t.Errorf("next to one that lives: %v after %v", err, time.Since(start))
 	}
 }

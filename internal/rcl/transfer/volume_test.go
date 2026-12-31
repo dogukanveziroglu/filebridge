@@ -32,7 +32,7 @@ func openVolume(t *testing.T, at wire.Location) volume.View {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gates, err := queue.Open(db, files, slog.New(slog.DiscardHandler))
+	gates, err := queue.Open(db, files, queue.OnePlace{}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(errors.Join(err, db.Close()))
 	}

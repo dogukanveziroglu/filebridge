@@ -495,7 +495,7 @@ func TestCommitOfAnotherFile(t *testing.T) {
 					if err := withBackend(t, to.id, func(b *rcl.Backend) error {
 						o, err := lookAt(t.Context(), b, partial(u))
 						if err == nil {
-							err = files.items[u.Item].prove(t.Context(), b, o, content{r.Size, map[hash.Type]string{proof: r.SHA256}})
+							err = files.items[u.Item].prove(t.Context(), b, o, content{size: r.Size, sums: map[hash.Type]string{proof: r.SHA256}})
 						}
 						return err
 					}); err != nil {
@@ -573,7 +573,7 @@ func TestNobodyWaitsForAPipe(t *testing.T) {
 				t.Error(err)
 				return nil
 			}
-			if _, err := verify(t.Context(), b, o, content{r.Size, map[hash.Type]string{proof: r.SHA256}}); err == nil {
+			if _, err := verify(t.Context(), b, o, content{size: r.Size, sums: map[hash.Type]string{proof: r.SHA256}}); err == nil {
 				t.Error("a pipe counts as the copy")
 			}
 			if err := b.Flush(partial(u)); err == nil {

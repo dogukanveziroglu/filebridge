@@ -2,7 +2,12 @@
 // docs/design/engine.md, section 5, "Secrets at rest".
 package store
 
-import "time"
+import (
+	"slices"
+	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
+)
 
 // State says whether the store can be used. The values appear in GET /v1/engine.
 type State string
@@ -26,10 +31,30 @@ type Connection struct {
 	Root      string            `json:"root"`
 	Options   map[string]string `json:"options"`
 	CreatedAt time.Time         `json:"created_at"`
+	// BuildsOn are the folders of other connections on which this one is built. Such a connection has no root of its own. They never change,
+	// so a place in it means the same place for ever.
+	BuildsOn []wire.Reference `json:"builds_on,omitzero"`
+	// Settled says that something was written or opened with the password of an encrypted folder, or that the engine has made it. Then the
+	// options never change again, see Store.Settle.
+	Settled bool `json:"settled,omitzero"`
 }
 
 // Jump returns the id of the connection through which the server of this one is reached, or "".
 func (c Connection) Jump() string { return c.Options["jump"] }
+
+// Needs returns the ids of the connections without which this one leads nowhere, each once: that of Jump, and those on which it is built.
+func (c Connection) Needs() []string {
+	var ids []string
+	if c.Jump() != "" {
+		ids = append(ids, c.Jump())
+	}
+	for _, r := range c.BuildsOn {
+		if !slices.Contains(ids, r.Connection) {
+			ids = append(ids, r.Connection)
+		}
+	}
+	return ids
+}
 
 // TrustedKey is an approved SSH server key.
 type TrustedKey struct {
@@ -58,13 +83,17 @@ type Store interface {
 	// AddAll adds connections and trusted keys in one save: all of them are there afterwards, or
 	// none. A key that is trusted for the same address already stays as it is.
 	AddAll([]Connection, []TrustedKey) error
-	// Delete also removes the secrets and the note of the connection from any backup copy. Like all
-	// that follow, it returns not_found for an unknown id.
+	// Delete also removes the secrets and the note of the connection from any backup copy, but not the password of one that is Settled:
+	// perhaps nobody else has it. Like all that follow, it returns not_found for an unknown id.
 	Delete(id string) error
 	// Edit changes a connection as change says, and trusts the keys, all in one save. A key that is trusted for the same
-	// address already stays as it is, and so does the id. If change takes a secret or the text of a note away, the backup copy has
+	// address already stays as it is, and so do the id, BuildsOn and Settled. Another option for a connection that is Settled is
+	// option_denied, and so it is for SetOption and DeleteOption. If change takes a secret or the text of a note away, the backup copy has
 	// the connection as Delete leaves it. An error of change is returned, and nothing is saved. change must not use the store.
 	Edit(id string, keys []TrustedKey, change func(*Connection) error) error
+	// Settle notes for ever that the password of an encrypted folder stays. c is the connection as it was when somebody has tried its
+	// password. If the store has other options by now, the error is changed, and nothing is noted.
+	Settle(c Connection) error
 	// SetOption is for values that rclone changes by itself, such as refreshed
 	// tokens. It never creates a connection.
 	SetOption(id, name, value string) error

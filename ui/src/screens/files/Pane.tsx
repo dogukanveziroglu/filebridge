@@ -1,19 +1,23 @@
-import { type DragEvent, type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type DragEvent, type KeyboardEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { navigate } from '../../app/router'
 import { Button, IconButton, Spinner } from '../../components/Button'
 import { Menu, MenuButton, type MenuItem, type Point } from '../../components/Menu'
 import { Name } from '../../components/Name'
 import { toast } from '../../components/Toast'
 import { type Column, VirtualList } from '../../components/VirtualList'
-import { useConnections } from '../../engine/hooks'
+import { useConnections, useEngine } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
-import type { EntryKind, Location, Operation } from '../../engine/types'
+import { encryptedAround, encryptedIn, encrypts, leavesFiles } from '../../engine/lens'
+import type { Connection, EntryKind, Location, Operation } from '../../engine/types'
 import type { Followed } from '../../engine/walks'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
+import { AddFolder } from '../encrypted/AddFolder'
+import { NewEncrypted } from '../encrypted/NewEncrypted'
+import { OpenEncrypted } from '../encrypted/OpenEncrypted'
 import { type Clip, writeClipboard } from './clipboard'
 import { ListNotes, LostStart, NoRows } from './Contents'
 import { beginDrag, canDrop, canLead, type Drag, dropFor, isDrag, useSpring } from './drag'
@@ -25,7 +29,7 @@ import { NameDialog } from './NameDialog'
 import { PathBar } from './PathBar'
 import { nameOf, parentOf, samePlace, type Side, startOf } from './place'
 import { withoutNested } from './requests'
-import { isTrashFolder, type Row } from './rows'
+import { isTrashFolder, markLocks, type Row } from './rows'
 import { NoHits, SearchBar, WalkNotes } from './SearchNotes'
 import { ShareDialog } from './ShareDialog'
 import type { PaneState } from './usePane'
@@ -35,6 +39,7 @@ import { placeBelow, sizeText, whyNotAll } from './walkWords'
 const problems: Record<NonNullable<Row['problem']>, string> = {
   bytes: 'This name is not valid text. filebridge can show it, but not open or copy it yet.',
   twice: 'Another entry has the same name. filebridge cannot tell them apart, so it leaves both alone.',
+  foreign: 'Not encrypted with the password of this folder',
 }
 
 // What the icon says to those who see it. A file needs no word.
@@ -50,7 +55,7 @@ const columns: readonly Column<Row>[] = [
     title: 'Name',
     width: 'minmax(120px, 1fr)',
     sortable: true,
-    render: ({ entry, problem, leaving, isCut }) => (
+    render: ({ entry, problem, lock, leaving, isCut }) => (
       <>
         <Icon
           name={isTrashFolder(entry) ? 'trash' : entry.kind}
@@ -70,11 +75,21 @@ const columns: readonly Column<Row>[] = [
             <span className="visually-hidden">, cut</span>
           </span>
         )}
-        {problem && (
-          <span className={styles['problem']} data-tip={problems[problem]}>
-            <Icon name="warning" />
-            <span className="visually-hidden">{problems[problem]}</span>
+        {lock !== undefined && (
+          <span className={styles['note']} data-tip={`Encrypted. “${visibleText(lock)}” shows what is in it`}>
+            <Icon name="lock" />
+            <span className="visually-hidden">, encrypted, see “{visibleText(lock)}”</span>
           </span>
+        )}
+        {problem === 'foreign' ? (
+          <span className="visually-hidden">, {problems.foreign.toLowerCase()}</span>
+        ) : (
+          problem && (
+            <span className={styles['problem']} data-tip={problems[problem]}>
+              <Icon name="warning" />
+              <span className="visually-hidden">{problems[problem]}</span>
+            </span>
+          )
         )}
       </>
     ),
@@ -86,7 +101,8 @@ const columns: readonly Column<Row>[] = [
     align: 'end',
     from: 300,
     sortable: true,
-    render: ({ entry, size }) => (entry.kind === 'file' ? formatBytes(entry.size) : size && <FolderSize size={size} path={entry.path} />),
+    render: ({ entry: { kind, size: bytes, path }, size }) =>
+      kind === 'file' || (kind === 'foreign' && bytes !== null) ? formatBytes(bytes) : size && <FolderSize size={size} path={path} />,
   },
   {
     id: 'mtime',
@@ -160,6 +176,8 @@ export interface PaneProps {
   /** Both throw if the name cannot be used. */
   onRename: (row: Row, name: string) => Promise<void>
   onNew: (kind: 'folder' | 'file', name: string) => Promise<void>
+  /** There is a new folder at this place, and no transfer tells it. */
+  onFolder: (at: Location) => void
   onDuplicate: () => void
   /** What can be pasted, from whichever pane it is. */
   clip: Clip | null
@@ -195,6 +213,7 @@ export function Pane({
   onDelete,
   onRename,
   onNew,
+  onFolder,
   onDuplicate,
   clip,
   onTake,
@@ -225,6 +244,20 @@ export function Pane({
   useMoved([asking?.place?.connection], () => setAsking(null))
   const [sharing, setSharing] = useState<Location | null>(null)
   const [versionsOf, setVersionsOf] = useState<Location | null>(null)
+  /** The dialog about a folder on which another connection is to be built. */
+  const [building, setBuilding] = useState<Building | null>(null)
+  /** The same one, for an answer that comes after its dialog was given up. */
+  const built = useRef<Building | null>(null)
+  const build = (next: Building | null) => {
+    built.current = next
+    setBuilding(next)
+  }
+  /** For what comes later than its own render: the address has both panes in it, and the other one can have gone on. */
+  const latest = useRef(pane)
+  useLayoutEffect(() => {
+    latest.current = pane
+  })
+  const connections = useConnections().data
   const spring = useSpring()
   /** The last event of a drag that was about a row. The pane gets it too. */
   const overRow = useRef<Event | null>(null)
@@ -233,10 +266,12 @@ export function Pane({
 
   // Also in the hits of a search, and in the folder of a hit.
   const cut = clip?.operation === 'move' && clip.picked.from.connection === place?.connection ? clip : null
+  const locks = useMemo(() => (place && connections && !search ? encryptedIn(place, connections) : noLocks), [place, connections, search])
   const rows = useMemo(() => {
     const keys = new Set(cut?.picked.rows.map(({ key }) => key))
-    return keys.size === 0 ? list.rows : list.rows.map((row) => (keys.has(row.key) ? { ...row, isCut: true } : row))
-  }, [cut, list.rows])
+    const all = markLocks(list.rows, locks)
+    return keys.size === 0 ? all : all.map((row) => (keys.has(row.key) ? { ...row, isCut: true } : row))
+  }, [cut, list.rows, locks])
 
   const folder = search && place ? place.path : null
   const isWide = list.rows.some(({ size }) => size !== undefined && size.end !== null)
@@ -261,6 +296,9 @@ export function Pane({
     setTyping(false)
     pane.go({ ...place, path }, from)
   }
+  const goToConnection = (connection: Connection) => along(() => latest.current.go(startOf(connection)))
+  const tellOf = (added: Connection) =>
+    toast({ text: `“${visibleText(added.label)}” is in your connections now.`, tone: 'ok', action: { label: 'Open it', onSelect: () => latest.current.go(startOf(added)) } })
   const along = (move: (() => void) | null) => {
     if (!move) return
     follow.current = true
@@ -493,6 +531,7 @@ export function Pane({
         />
       )}
       {!search && <LostStart pane={pane} />}
+      {!search && <Noise pane={pane} onOpen={goToConnection} />}
       <SearchBar pane={pane} onSearch={startSearch} />
       {!search && <ListNotes pane={pane} />}
       <VirtualList
@@ -517,8 +556,9 @@ export function Pane({
         goTo={pane.arrived}
         {...(search && { onHold: keepRows })}
         rowProps={(row) => ({
-          draggable: row.leaving === undefined,
-          className: cx(over === row.key && styles['overRow'], (row.leaving !== undefined || row.isCut) && styles['leaving']),
+          draggable: row.leaving === undefined && row.problem !== 'foreign',
+          className: cx(over === row.key && styles['overRow'], (row.leaving !== undefined || row.isCut) && styles['leaving'], row.problem === 'foreign' && styles['foreign']),
+          ...(row.problem === 'foreign' && { 'aria-disabled': true, 'data-tip': problems.foreign }),
           onDragStart: (event) => pull(event, row),
           onDragOver: (event) => hover(event, row),
           onDrop: (event) => drop(event, row),
@@ -635,6 +675,9 @@ export function Pane({
           onPaste={onPaste}
           onForms={() => setMenu({ ...menu, at: { ...menu.at }, forms: true })}
           onGoToFolder={(row) => along(() => pane.goToFolderOf(row))}
+          locks={locks}
+          onConnection={goToConnection}
+          onBuild={build}
           onClose={() => setMenu(null)}
         />
       )}
@@ -654,7 +697,66 @@ export function Pane({
       {/* It stays when the pane goes to another folder: nobody can show the address of a link again. */}
       {sharing && <ShareDialog at={sharing} onClose={() => setSharing(null)} />}
       {versionsOf && <VersionsDialog at={versionsOf} onSaved={onSaved} onClose={() => setVersionsOf(null)} />}
+      {building?.what === 'new' && (
+        <NewEncrypted
+          {...building}
+          onFolder={() => onFolder(building.at)}
+          onMade={(made) => {
+            build(null)
+            goToConnection(made)
+          }}
+          onClose={() => build(null)}
+        />
+      )}
+      {building?.what === 'open' && (
+        <OpenEncrypted
+          at={building.at}
+          onOpened={(opened, isHere) => {
+            // Another dialog can be open by then, with the only key to a new folder, and the pane belongs to the user again.
+            if (built.current !== building) return tellOf(opened)
+            build(null)
+            if (isHere()) goToConnection(opened)
+            else tellOf(opened)
+          }}
+          onNew={(isItself) => build({ what: 'new', at: isItself ? building.at : { ...building.at, path: parentOf(building.at.path) }, isItself })}
+          onClose={() => build(null)}
+        />
+      )}
+      {building?.what === 'add' && (
+        <AddFolder
+          at={building.at}
+          onAdded={(added) => {
+            if (built.current === building) build(null)
+            tellOf(added)
+          }}
+          onClose={() => build(null)}
+        />
+      )}
     </section>
+  )
+}
+
+/** A connection that is to be built on a folder: a new encrypted one in it or, if it is empty, in its place; one that is there; or the folder as it is. */
+type Building = { what: 'new'; at: Location; isItself?: boolean } | { what: 'open' | 'add'; at: Location }
+
+const noLocks: ReadonlyMap<string, Connection> = new Map()
+
+/** Above the rows of an encrypted folder that somebody has opened at the server itself. */
+function Noise({ pane: { place, view }, onOpen }: { pane: PaneState; onOpen: (connection: Connection) => void }) {
+  const connections = useConnections().data
+  const around = place && connections && encryptedAround(place, connections)
+  if (!around || !view.folder) return null
+  const label = visibleText(around.label)
+  const hasOnlyNames = leavesFiles(around)
+  return (
+    <div role="note" className={styles['found']}>
+      <Icon name="lock" />
+      <p>
+        {hasOnlyNames ? 'Only the names in this folder are encrypted.' : 'This folder is encrypted.'} “{label}” shows what is in it, and encrypts{' '}
+        {hasOnlyNames && 'only the names of '}what you copy there.
+      </p>
+      <Button onClick={() => onOpen(around)}>Open “{label}”</Button>
+    </div>
   )
 }
 
@@ -670,7 +772,8 @@ function AskName({
   onSubmit: (name: string) => Promise<void>
   onClose: (isDone: boolean) => void
 }) {
-  const others = new Set(view.folder?.entries.map(({ name }) => name))
+  // Mostly something foreign has another name as soon as it is encrypted. The engine says it if that is not so.
+  const others = new Set(view.folder?.entries.filter(({ kind }) => kind !== 'foreign').map(({ name }) => name))
   const common = { others, onSubmit, onClose }
   if (typeof what !== 'string') {
     const { name, kind } = what.entry
@@ -712,6 +815,9 @@ function RowMenu({
   onPaste,
   onForms,
   onGoToFolder,
+  locks,
+  onConnection,
+  onBuild,
   onClose,
 }: {
   row: Row | null
@@ -742,8 +848,19 @@ function RowMenu({
   onForms: () => void
   /** Leads from a hit to the folder that it is in. */
   onGoToFolder: (row: Row) => void
+  /** The encrypted folders in this one, by their path here. */
+  locks: ReadonlyMap<string, Connection>
+  onConnection: (connection: Connection) => void
+  /** Asks for what a connection on this folder needs. */
+  onBuild: (building: Building) => void
   onClose: () => void
 }) {
+  // The folder that is meant: that of the row, or beside all rows the one that is open.
+  const isFolder = row?.entry.kind === 'folder' && row.problem === null && chosen.length === 1
+  const here = place && (row ? (isFolder && !isTrashFolder(row.entry) ? { ...place, path: row.entry.path } : null) : view.folder && !search ? place : null)
+  const lock = row ? locks.get(row.entry.path) : undefined
+  // A look can read twenty folders. For the order of a menu, nobody has to pay for that.
+  const isEncrypted = useIsEncrypted(lock || connection?.counts ? null : here)
   const nothing = !row || chosen.length === 0
   const target = visibleText(targetName)
   const share: MenuItem = { label: 'Share…', icon: 'link', disabled: !isOne, onSelect: onShare }
@@ -771,6 +888,13 @@ function RowMenu({
     { label: 'Select all', shortcut: 'Ctrl+A', disabled: list.rows.length === 0, onSelect: onSelectAll },
     { label: 'Reload', icon: 'refresh', disabled: !place, onSelect: search ? searchAgain : view.reload },
   ]
+  if (here) {
+    const make: MenuItem = { label: 'New encrypted folder…', icon: 'lock', onSelect: () => onBuild({ what: 'new', at: here }) }
+    const open: MenuItem = { label: 'Open as encrypted folder…', icon: 'key', onSelect: () => onBuild({ what: 'open', at: here }) }
+    const add: MenuItem = { label: 'Add as a connection…', icon: 'server', onSelect: () => onBuild({ what: 'add', at: here }) }
+    // Nothing new belongs beside what is encrypted, and it would not be.
+    items.push('separator', ...(lock ? [open] : isEncrypted ? [open, make] : [make, open]), add)
+  }
   const folders = chosen.filter(({ entry, problem }) => entry.kind === 'folder' && problem === null).map(({ entry }) => entry.path)
   const open = folders.filter((path) => sizes.all.get(path)?.end === null)
   if (place && row && open.length > 0) {
@@ -782,8 +906,36 @@ function RowMenu({
   if (row && search) items.unshift({ label: 'Go to its folder', icon: 'right', onSelect: () => onGoToFolder(row) })
   if (row?.entry.kind === 'folder' && row.problem !== 'bytes') {
     items.unshift({ label: 'Open', icon: 'folder', shortcut: 'Enter', onSelect: () => onOpen(row) })
+    if (lock) items.unshift({ label: `Open “${visibleText(lock.label)}”`, icon: 'lock', onSelect: () => onConnection(lock) })
   }
   return <Menu label="Files" items={items} at={at} onClose={onClose} />
+}
+
+/**
+ * Whether a folder looks encrypted, as soon as the engine has looked at it. It stays false if the user has done something meanwhile: the items
+ * whose order depends on it must not change places below the pointer, and also not under a hand that is on its way to them.
+ */
+function useIsEncrypted(at: Location | null): boolean {
+  const { client } = useEngine()
+  const [isEncrypted, setIsEncrypted] = useState(false)
+  const { connection, path } = at ?? {}
+  useEffect(() => {
+    if (connection === undefined || path === undefined) return
+    const request = new AbortController()
+    let isMoving = false
+    const move = () => (isMoving = true)
+    // A tap has no move before it.
+    for (const sign of ['pointermove', 'pointerdown', 'keydown']) document.addEventListener(sign, move, { capture: true, signal: request.signal })
+    const look = async () => {
+      // Whoever chooses one of them sees the error there.
+      const found = await client.look({ connection, path }, request.signal).catch(() => null)
+      const isThere = document.activeElement?.textContent.includes('encrypted folder…') ?? false
+      if (found?.state === 'encrypted' && !request.signal.aborted && !isThere && !isMoving) setIsEncrypted(true)
+    }
+    void look()
+    return () => request.abort()
+  }, [client, connection, path])
+  return isEncrypted
 }
 
 function ConnectionPicker({ pane: { place, connection, server, go } }: { pane: PaneState }) {
@@ -802,7 +954,7 @@ function ConnectionPicker({ pane: { place, connection, server, go } }: { pane: P
   return (
     <>
       <Button
-        icon={connection?.type === 'local' ? 'computer' : 'server'}
+        icon={connection?.type === 'local' ? 'computer' : connection && encrypts(connection) ? 'lock' : 'server'}
         aria-haspopup="menu"
         aria-expanded={at !== null}
         className={styles['picker']}

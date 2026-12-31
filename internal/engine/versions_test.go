@@ -260,3 +260,66 @@ func TestVersionsOfTheEngine(t *testing.T) {
 		t.Errorf("the folder of the engine has %v, %v", entries, err)
 	}
 }
+
+// Through a connection that is built on another one, the versions of the service are those of the file below, and what filebridge has replaced
+// is there for the connection through which it was replaced.
+func TestVersionsThroughLenses(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	server := s3test.Start(t)
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	server.Put("docs/a.txt", "one")
+	server.Put("docs/a.txt", "two")
+	connections := store.NewMemory()
+	for _, c := range []store.Connection{
+		{ID: "c_s3", Type: "s3", Root: s3test.Bucket, Options: server.Options()},
+		{ID: "c_cloud", Type: "alias", BuildsOn: []wire.Reference{{Connection: "c_s3", Path: "docs"}}},
+		{ID: "c_here", Type: "alias", BuildsOn: []wire.Reference{{Connection: wire.LocalID, Path: home[1:]}}},
+		{ID: "c_vault", Label: "Vault", Type: "crypt", BuildsOn: []wire.Reference{{Connection: wire.LocalID, Path: home[1:] + "/vault"}}},
+	} {
+		if err := connections.Add(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core, err := startCore(rcl.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: connections, Redactor: redact.New(), Logger: slog.New(slog.DiscardHandler)},
+		"", t.TempDir(), "", func() []string { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := core.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	s := core.Services()
+	if err := errors.Join(os.MkdirAll(home+"/docs", 0o700), os.Mkdir(home+"/in", 0o700), os.Mkdir(home+"/new", 0o700), os.Mkdir(home+"/vault", 0o700),
+		os.WriteFile(home+"/docs/b.txt", []byte("old"), 0o600), os.WriteFile(home+"/new/b.txt", []byte("newer"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	transfer, err := core.Transfers().Create(t.Context(), wire.NewTransfer{OnConflict: wire.Replace, Sources: wire.Sources(wire.Location{Connection: "c_here", Path: "new/b.txt"}),
+		Target: &wire.Location{Connection: "c_here", Path: "docs"}})
+	for end := time.Now().Add(20 * time.Second); err == nil && transfer.State != wire.TransferFinished; transfer, err = core.Transfers().Get(t.Context(), transfer.ID) {
+		if time.Now().After(end) {
+			t.Fatalf("the copy does not end: %+v", transfer)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil || transfer.Files.Replaced != 1 {
+		t.Fatalf("%+v, %v", transfer, err)
+	}
+	for _, test := range []struct{ connection, path, saved, content string }{{"c_cloud", "a.txt", "a.txt", "one"}, {"c_here", "docs/b.txt", "b.txt", "old"}} {
+		found, err := s.Versions(t.Context(), wire.Location{Connection: test.connection, Path: test.path})
+		if err != nil || len(found.Versions) == 0 {
+			t.Fatalf("%s: got %+v, %v", test.connection, found, err)
+		}
+		saved, err := s.SaveVersion(t.Context(), test.connection, wire.SaveVersion{Path: test.path, Version: found.Versions[len(found.Versions)-1].ID, Name: test.saved, Folder: home + "/in"})
+		if content, _ := os.ReadFile(home + "/in/" + test.saved); err != nil || string(content) != test.content {
+			t.Errorf("%s: saved %+v with %q, %v", test.connection, saved, content, err)
+		}
+	}
+	_, err = s.SaveVersion(t.Context(), "c_cloud", wire.SaveVersion{Path: "a.txt", Version: "x", Folder: home + "/vault"})
+	wantField(t, "past an encrypted folder", err, wire.CodeBadRequest, "folder", "Use “Vault”")
+	if at, err := s.LinksAt(t.Context(), wire.Location{Connection: "c_cloud", Path: "a.txt"}, wire.File); err != nil || at.Offer.Refused == nil || at.Offer.Refused.Code != wire.CodeNotSupported || !strings.Contains(at.Offer.Refused.Message, "is built on another connection") {
+		t.Errorf("a link: %+v, %v", at, err)
+	}
+}

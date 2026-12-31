@@ -157,6 +157,20 @@ test('a dialog sends its form with Enter and asks to be closed', async () => {
   expect(onClose).toHaveBeenCalledTimes(2)
 })
 
+test('the form of a dialog in the form of another one is sent alone', async () => {
+  const user = userEvent.setup()
+  const sent: string[] = []
+  render(
+    <Dialog title="Choose" onClose={() => {}} onSubmit={() => sent.push('Choose')}>
+      <Dialog title="Trust" onClose={() => {}} onSubmit={() => sent.push('Trust')} footer={<Button submit>Yes</Button>}>
+        content
+      </Dialog>
+    </Dialog>,
+  )
+  await user.click(screen.getByRole('button', { name: 'Yes' }))
+  expect(sent).toEqual(['Trust'])
+})
+
 test('a dialog that the browser closes by force opens again until the parent agrees', () => {
   const onClose = vi.fn<() => void>()
   render(

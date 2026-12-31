@@ -1,4 +1,5 @@
 import { type EngineError, errorTitle, isUnsure } from '../../engine/errors'
+import { isBuilt } from '../../engine/lens'
 import type { Check, Connection, Field, OptionValue, ProviderSummary } from '../../engine/types'
 import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
@@ -16,6 +17,13 @@ export const common: readonly { type: string; name: string; about: string }[] = 
   { type: 'ftp', name: 'FTP', about: 'Older web hosts; only with TLS' },
 ]
 
+/** Connections that are built on folders of others. rclone calls them remotes. */
+export const special: readonly { type: string; name: string; about: string }[] = [
+  { type: 'crypt', name: 'Encrypted folder', about: 'A folder on any server in which others see only noise' },
+  { type: 'combine', name: 'Several folders side by side', about: 'Folders of one or more connections, together in one' },
+  { type: 'alias', name: 'Folder of a connection', about: 'A folder that you need often, under a name of its own' },
+]
+
 // What people type when they look for a provider whose title does not say it.
 const keywords: Record<string, string> = {
   sftp: 'ssh scp linux server nas',
@@ -29,13 +37,17 @@ const keywords: Record<string, string> = {
   onedrive: 'sharepoint office 365 teams',
   azureblob: 'container bucket',
   mailru: 'mail.ru',
-  crypt: 'encryption encrypted',
+  crypt: 'encryption encrypted vault password',
+  alias: 'favourite favorite shortcut',
+  combine: 'join merge together',
   local: 'disk folder this computer',
 }
 
 /** The name of a provider in a list, where rclone's titles are often a whole sentence. */
 export function providerName(type: string, providers: readonly ProviderSummary[] | null): string {
   if (type === 'ssh') return 'SSH'
+  const built = special.find((each) => each.type === type)?.name
+  if (built !== undefined) return built
   return common.find((each) => each.type === type)?.name ?? providers?.find((each) => each.type === type)?.title ?? type
 }
 
@@ -57,7 +69,7 @@ export function searchProviders(providers: readonly ProviderSummary[], search: s
   const begins = ({ type, title }: ProviderSummary) => [type, title.toLowerCase()].some((text) => text.startsWith(start))
   return providers
     .filter(({ type, title }) => {
-      const { name = '', about = '' } = common.find((each) => each.type === type) ?? {}
+      const { name = '', about = '' } = [...common, ...special].find((each) => each.type === type) ?? {}
       const text = [type, title, name, about, keywords[type] ?? ''].join(' ').toLowerCase()
       return words.every((word) => text.includes(word))
     })
@@ -196,6 +208,12 @@ export function leftText({ label }: Pick<Connection, 'label'>, failure: EngineEr
 
 /** What the field for the secret of a client id says as soon as that is another one: the engine drops the old secret with the old id. */
 export const oldSecret = 'The saved one belongs to the old client id and is not used with this one.'
+
+/** The names of connections that need another one: those that are built on its folders, and those that are reached through it. */
+export function usersOf(dependents: readonly Connection[]): { built: string[]; reached: string[] } {
+  const named = (is: boolean) => dependents.filter((each) => isBuilt(each) === is).map((each) => `“${each.label}”`)
+  return { built: named(true), reached: named(false) }
+}
 
 /** What a list shows of a note: its first line, and no more than fits on a wide screen. */
 export function firstLine(note: string): string {

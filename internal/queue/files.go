@@ -4,8 +4,10 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"time"
 
@@ -17,6 +19,11 @@ import (
 // Files is what the queue needs from the backends. internal/rcl/transfer implements it.
 // Every method can be called again after it was interrupted at any point. Errors are
 // wire.Errors; the queue decides from the code whether to wait, to try again or to give up.
+//
+// A place can be in a connection that is built on another one. Then internal/engine is in front of it, and all that comes from here is what
+// the user knows: names, sizes and the content of files as they are without the encryption. Only what belongs to a copy itself says how the
+// server has it, see Receipt. An error is a ConnectionError with the connection whose server has the place, or with the encrypted folder for
+// wrong_password. If the user has not named that one, the details have it too.
 type Files interface {
 	// Stat describes one path. It returns path_not_found only when that is certain.
 	Stat(ctx context.Context, at wire.Location) (wire.Entry, error)
@@ -41,23 +48,29 @@ type Files interface {
 	// NewFile makes an empty file and replaces nothing: ErrExists. The folder has to be there, and the name must not be in its
 	// list, also not in another case if the target ignores that, or as a folder: behind a wrapper, nobody asks for one with the
 	// name. After a Refused error nothing has happened, and after every other one the file can be there.
-	NewFile(ctx context.Context, at wire.Location) (wire.Entry, error)
+	//
+	// content is nil, except from the layer for encrypted folders: there, a file without content has a head. A file with content gets
+	// its name only when it is whole, or nobody could open it.
+	NewFile(ctx context.Context, at wire.Location, content []byte) (wire.Entry, error)
 	// Mark writes a small file under the temporary name of an upload, so that Has can tell later
 	// whether the folder is still the same. It makes no folder. Discard deletes the file. The error
-	// is errors.ErrUnsupported if the target has no temporary names.
+	// is errors.ErrUnsupported if the target has no temporary names. After a Refused error, this call has written nothing.
 	Mark(ctx context.Context, u Upload) error
-	// Names says how the target compares names.
-	Names(ctx context.Context, connection string) (Names, error)
-	// IsLocal reports whether a connection leads to a disk of this computer: the built-in one, or one that the user has
-	// made for a folder. It asks nobody, so the answer is there also if a disk is gone or a server is offline.
-	IsLocal(connection string) bool
+	// Names says how the target compares names. Only two parts of a combine can have different rules in one connection: whatever is in one
+	// of them has those of its root.
+	Names(ctx context.Context, at wire.Location) (Names, error)
+	// IsLocal reports whether a place is on a disk of this computer: in the built-in connection, in one that the user has
+	// made for a folder, or in one that is built on such a one. It asks nobody, so the answer is there also if a disk is gone or a
+	// server is offline.
+	IsLocal(at wire.Location) bool
 
 	// Upload copies a file and verifies it. Afterwards the data is either under the
 	// temporary name of the upload or, if the target shows no half-written files, already
 	// under its final name; Receipt.Committed says which. It never replaces a file, and
 	// returns ErrExists if the final name is taken, and for one that Replaces also if a server that
-	// ignores case has the name in two spellings. Discard comes after every other error. The
-	// error is a ConnectionError if it is certain which of the two connections it is about.
+	// ignores case has the name in two spellings. Discard comes after every other error, except for a
+	// Refused one: then nothing was sent. The error is a ConnectionError if it is certain which of the
+	// two connections it is about.
 	Upload(ctx context.Context, u Upload, progress func(Progress)) (Receipt, error)
 	// Commit gives an upload its final name. It returns ErrExists if the name is taken, and
 	// nil if an interrupted Commit had already done it. After ErrExists it can be called
@@ -114,8 +127,8 @@ type Files interface {
 	// be proven; the next Upload recognises it by its content.
 	Discard(ctx context.Context, u Upload) error
 
-	// SHA256 reads a file and returns the hash of its content. The error is changed if it is another one than seen, or if it changes
-	// meanwhile.
+	// SHA256 reads a file and returns the hash of its content, which is the plain one, see Receipt.Content. The error is changed if it is
+	// another one than seen, or if it changes meanwhile, and Unreadable if it is damaged.
 	SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (string, error)
 
 	// Look describes one thing without reading the folder that it is in, where the server can say
@@ -224,6 +237,82 @@ type Files interface {
 	Relocate(ctx context.Context, r Relocation, on Relocating) error
 }
 
+// Places says how the places of different connections belong together. The queue has it beside Files, and internal/engine implements both.
+// Depends, Covers and Meet ask nobody, so they can be called in a transaction and with a lock. As long as the store of the connections is
+// not open, or if a connection is gone, they know only the place itself.
+type Places interface {
+	// Depends returns the connections that a step at a place needs: those on the way, beginning with the one of the place, and at the end
+	// the one whose server has it. A server that is only on the way to that one is not among them.
+	Depends(at wire.Location) []string
+	// Covers returns where something is at the servers, together with all that is in it. That can be too much, and never too little: two places
+	// if its name can be written in two ways, one for each part of a combine or a union, and the folder around a file that is stored in
+	// parts. If only one form of a name leads somewhere, that is it. kind can be empty. They are only for comparing: no call of Files gets one.
+	// Whoever compares them has to ignore the case of names, because nobody has asked the server.
+	Covers(at wire.Location, kind wire.EntryKind) []wire.Location
+	// SeenAt returns all places at which people or programs can see something, through whichever connection: first the one that it gets, and then
+	// the others, in no order. In an encrypted folder that has the name which its connection shows, and at its server the one that the server has. If
+	// the thing is around the folder on which a connection is built, all of that connection is one of them. Like Covers, it asks nobody, and can
+	// return too much. It leaves out only a file that is stored in parts, which nobody can write to there.
+	SeenAt(at wire.Location, kind wire.EntryKind) []wire.Location
+	// Meet gets a thing and the folder where it shall go, and returns the same two in the first connection from which on both ways are the
+	// same, if one rename can bring it there: then they have the same server and the same keys, and there was no key before. Files takes these
+	// places like all others. It is false for the root of a connection and for a part of a combine.
+	Meet(thing, folder wire.Location) (one, other wire.Location, ok bool)
+	// BuiltOn returns the ids of the connections whose folder is one of these places or in one, also through others in between. It reads the
+	// store, which can take seconds, so nobody may call it in a transaction or with a lock. If the store cannot be read, nobody knows, and
+	// that is the error. If there is no store yet, there are none.
+	BuiltOn(places ...wire.Location) ([]string, error)
+	// Paths returns for each of some things the other paths of those that are on this computer: in the built-in connection, with the links on
+	// the way and without. A thing can be a link itself, and goes as one, so that one is not followed. It asks the disks, and waits for some
+	// seconds if one does not answer, so nobody may call it in a transaction. They are only for comparing, like those of Covers.
+	Paths(things ...wire.Location) map[wire.Location][]wire.Location
+	// Exposes returns bad_request if something at a place would be in an encrypted folder as it is, so that everybody can read it who can read
+	// that folder. Only those folders count that were made encrypted ones after a time. Like BuiltOn, it reads the store. As long as nobody can
+	// do that, nobody notices it.
+	Exposes(at wire.Location, kind wire.EntryKind, since time.Time) error
+	// Holds returns the encrypted folders that are in another one at its server, in the way of Exposes. It does not matter whether something
+	// is there: in a bucket, and after a deletion, an encrypted folder can be only a name.
+	Holds(folder wire.Location, since time.Time) (connections []string, err error)
+	// Label returns the name of a connection for a text, or its id if nobody knows it. It asks nobody.
+	Label(connection string) string
+}
+
+// OnePlace takes each connection for a server of its own. It is for tests, and for whoever has no connection that is built on another one.
+type OnePlace struct{}
+
+// Depends implements Places.
+func (OnePlace) Depends(at wire.Location) []string { return []string{at.Connection} }
+
+// Covers implements Places.
+func (OnePlace) Covers(at wire.Location, _ wire.EntryKind) []wire.Location {
+	return []wire.Location{at}
+}
+
+// SeenAt implements Places.
+func (OnePlace) SeenAt(at wire.Location, _ wire.EntryKind) []wire.Location {
+	return []wire.Location{at}
+}
+
+// Meet implements Places.
+func (OnePlace) Meet(thing, folder wire.Location) (one, other wire.Location, ok bool) {
+	return thing, folder, thing.Connection == folder.Connection && thing.Path != ""
+}
+
+// BuiltOn implements Places.
+func (OnePlace) BuiltOn(...wire.Location) ([]string, error) { return nil, nil }
+
+// Paths implements Places.
+func (OnePlace) Paths(...wire.Location) map[wire.Location][]wire.Location { return nil }
+
+// Exposes implements Places.
+func (OnePlace) Exposes(wire.Location, wire.EntryKind, time.Time) error { return nil }
+
+// Holds implements Places.
+func (OnePlace) Holds(wire.Location, time.Time) ([]string, error) { return nil, nil }
+
+// Label implements Places.
+func (OnePlace) Label(connection string) string { return connection }
+
 // Erase says what to delete for good.
 type Erase struct {
 	// Folder is the one in the trash that belongs to one operation, and Operation the name of that,
@@ -281,11 +370,10 @@ type Erasing struct {
 	// everything seems to be gone. Otherwise err says why the thing is there. partly says that a part of
 	// it can be gone.
 	//
-	// If the call was only interrupted, because ctx has ended, the connection was lost or an earlier call is
-	// still at work, Ended is also called with that error for each thing that this call has certainly not
-	// touched, and will not touch any more. What an earlier one has begun with is another matter. And if the
-	// server has only hidden a thing, or a part of it, that gets cannot_erase and partly then too, because no
-	// later call could find it out.
+	// If the call WasInterrupted, Ended is also called with that error for each thing that this call has
+	// certainly not touched, and will not touch any more. What an earlier one has begun with is another matter.
+	// And if the server has only hidden a thing, or a part of it, that gets cannot_erase and partly then too,
+	// because no later call could find it out.
 	Ended func(name string, partly bool, err error)
 	// Link is called for each symbolic link on the way to one of the Holds of a thing, before anything of
 	// the thing is deleted or gets another name. path is that of the link from the thing, and "" if the
@@ -293,6 +381,13 @@ type Erasing struct {
 	// to, and stays, and so do the entries of that. After an error nothing is done with the thing, and Erase
 	// ends with that error.
 	Link func(name, path string) error
+}
+
+// WasInterrupted reports whether the error of an Erase says nothing about its things: ctx has ended, nobody can
+// reach the server or sign in there, a password is wrong, the store of the connections is not open, or an earlier
+// call is still at work.
+func WasInterrupted(ctx context.Context, err error) bool {
+	return ctx.Err() != nil || saysNothing(err) || errors.Is(err, ErrAtWork)
 }
 
 // Move is one thing that gets another place in its connection.
@@ -321,10 +416,12 @@ var (
 )
 
 // Refused marks an error of Move after which nothing has happened for certain. If it is lasting, the
-// next try gets the same answer, unless the user does something about it.
+// next try gets the same answer, unless the user does something about it. If it is unsent, the server
+// was not even asked for the change, and what went wrong before that can be bad luck.
 type Refused struct {
 	Err     error
 	Lasting bool
+	Unsent  bool
 }
 
 func (r *Refused) Error() string { return r.Err.Error() }
@@ -349,8 +446,8 @@ func IsTrash(name string) bool { return names.IsTrash(name) }
 // ErrExists means that the final name is taken by something else.
 var ErrExists = errors.New("the name exists already")
 
-// ConnectionError says which connection an error is about. Without it, the queue has to ask both
-// connections of an upload, and that would send a wrong password once more.
+// ConnectionError says which connection an error is about: one that Depends has for one of the places. Without it, the queue has to ask
+// both connections of an upload, and that would send a wrong password once more.
 type ConnectionError struct {
 	Connection string
 	Err        error
@@ -369,6 +466,13 @@ type Unproven struct{ Err error }
 
 func (u Unproven) Error() string { return u.Err.Error() }
 func (u Unproven) Unwrap() error { return u.Err }
+
+// Unreadable is the cause of an error of SHA256 for a file in an encrypted folder that does not open, although the password is right. So it
+// certainly does not have the content that somebody looks for.
+type Unreadable struct{ Err error }
+
+func (u Unreadable) Error() string { return u.Err.Error() }
+func (u Unreadable) Unwrap() error { return u.Err }
 
 // Upload is one attempt to copy one file.
 type Upload struct {
@@ -390,6 +494,27 @@ type Upload struct {
 	// anything of it, also not under its temporary name. If that cannot be, nothing is sent, and the error is remote_denied. It
 	// means nothing where the target knows no permissions, or says yes to a change and does nothing. The queue has it from the change, so every call needs it anew.
 	Mode *changes.Mode
+	// Turn is only set by the layer for encrypted folders, right before a call. Then Source and Target are the places at the servers, and all
+	// sizes and Receipt.SHA256 are those of what is stored there.
+	Turn *Turn
+}
+
+// Turn changes the bytes on their way from a source to a target. The backend of the target must not hear anything about the file that it
+// does not get itself: no hash, no type and no range of it.
+type Turn struct {
+	// Open turns what the source has stored into the plain content. nil: it is stored as it is.
+	Open func(stored io.Reader) (io.Reader, error)
+	// NewSeal returns a function that seals for the target, always with the same random number. So everything that is read for one attempt
+	// goes through one, also if a backend opens the source twice, and each attempt gets a new one. nil: the target gets the plain content.
+	//
+	// begin is nil for a new number. Otherwise it is the beginning of a file that the target has, of Head bytes, and the number is that of
+	// this file. Then what comes out may only be compared with it, and never be sent. The error is ErrExists if the file does not begin like
+	// an encrypted one.
+	NewSeal func(begin []byte) (func(plain io.Reader) io.Reader, error)
+	Head    int64
+	// Size returns the size at the target of a file that has this size at the source, both as they are stored. The error is remote_error
+	// for a size that no encrypted file has: the source is damaged.
+	Size func(stored int64) (int64, error)
 }
 
 // Old is the file whose name an upload gets.
@@ -397,8 +522,8 @@ type Old struct {
 	// Place is where it goes: a name in a folder that TrashFolder has made, which nothing else has
 	// ever had.
 	Place string
-	// Seen has the size and the time of the only file that may be replaced. If it is nil, that is any
-	// file that has the name.
+	// Seen has the size and the time of the only file that may be replaced, but no size if nobody knows it, as that of a damaged file in
+	// an encrypted folder. If it is nil, that is any file that has the name.
 	Seen *wire.Entry
 	// Ask only finishes what has begun.
 	Ask bool
@@ -426,17 +551,25 @@ type Progress struct {
 type Receipt struct {
 	Verified  string `json:"verified"` // as in wire.TransferItem
 	Committed bool   `json:"committed"`
-	Size      int64  `json:"size"`
-	// SHA256 is the hash of the content. Commit needs it after an interruption, to tell
+	Size      int64  `json:"size"` // as the user sees it
+	// SHA256 is the hash of what the server has stored. Commit needs it after an interruption, to tell
 	// whether the file with the final name is the one that was uploaded.
 	SHA256 string `json:"sha256"`
+	// Plain is the hash of the content before it was encrypted, for an Upload with Turn.NewSeal, and otherwise empty.
+	Plain string `json:"plain,omitempty"`
 	// MTime is the time that the server has shown for the copy under its temporary name, as in packTime. Only the queue sets it, for
 	// what a program has written in a volume.
 	MTime string `json:"mtime,omitempty"`
 }
 
+// Content returns the hash that Files.SHA256 has for the file.
+func (r Receipt) Content() string { return cmp.Or(r.Plain, r.SHA256) }
+
 // Names are the rules for names at a target.
 type Names struct {
+	// Longest is how many bytes a name can have, or 0 for longestName. Only an encrypted folder says that, because names are longer there
+	// than what the user sees.
+	Longest    int
 	IgnoreCase bool
 	// CaseUnknown is true if IgnoreCase is only a guess, because nobody can ask the server, as over FTP.
 	// Then two names that differ only in case can be one file or two.

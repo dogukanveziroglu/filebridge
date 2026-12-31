@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -233,11 +234,14 @@ func (s *Sealed) Delete(id string) error {
 	return s.change(func(m *Memory) error { return m.Delete(id) }, func(old *Memory) *Memory { return s.without(old, id) })
 }
 
-// without returns a copy of old in which one connection has no secrets and no note. People write secrets into notes too.
+// without returns a copy of old in which one connection has no secrets and no note. People write secrets into notes too. A settled password
+// stays, see Store.Delete.
 func (s *Sealed) without(old *Memory, id string) *Memory {
 	stripped := old.clone()
 	c := stripped.connections[id]
-	c.Options, c.Note = s.withoutSecrets(c), ""
+	if c.Note = ""; !c.Settled {
+		c.Options = s.withoutSecrets(c)
+	}
 	stripped.connections[id] = copyConnection(c)
 	return stripped
 }
@@ -285,6 +289,15 @@ func (s *Sealed) loses(old, now Connection) bool {
 		}
 	}
 	return false
+}
+
+// Settle implements Store. Like SetOption, it is no change by the user.
+func (s *Sealed) Settle(c Connection) error {
+	now, err := s.Connection(c.ID)
+	if err == nil && now.Settled && maps.Equal(now.Options, c.Options) {
+		return nil // or every engine would write the file once more
+	}
+	return s.change(func(m *Memory) error { return m.Settle(c) }, nil)
 }
 
 // SetOption implements Store. It is no change by the user, so it leaves the copy alone: a

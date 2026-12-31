@@ -55,6 +55,22 @@ type Provider struct {
 	Type   string  `json:"type"`
 	Title  string  `json:"title"`
 	Fields []Field `json:"fields"`
+	// BuildsOn says on how many folders of other connections one of this type is built. It is missing if the type has a server of its own.
+	BuildsOn *Bases `json:"builds_on,omitempty"`
+}
+
+// Bases say on how many folders of other connections one can be built.
+type Bases struct {
+	Least int  `json:"least"`
+	Most  int  `json:"most"`  // 0 for no limit
+	Named bool `json:"named"` // each of them needs a Reference.Name
+}
+
+// Reference is a folder of another connection, on which one is built.
+type Reference struct {
+	Connection string `json:"connection"`
+	Path       string `json:"path"`           // "" for all of it
+	Name       string `json:"name,omitempty"` // the name of the folder in a combine
 }
 
 // Kind is the kind of input a form field needs.
@@ -111,6 +127,24 @@ type NewConnection struct {
 	Options map[string]string `json:"options"`
 	// MakePublic says that everybody may read what is uploaded, if the options say so.
 	MakePublic bool `json:"make_public,omitzero"`
+	// BuildsOn are the folders on which the connection is built. It can never have others.
+	BuildsOn []Reference `json:"builds_on,omitzero"`
+	// MakePassword asks for a password that nobody can guess, for crypt; not together with one in Options.
+	MakePassword bool `json:"make_password,omitzero"`
+}
+
+// Created answers POST /v1/connections. Only here, and in the answer to POST /v1/connections/{id}/recovery, does a password leave the
+// engine.
+type Created struct {
+	Connection
+	Recovery *Recovery `json:"recovery,omitempty"` // of an encrypted folder
+}
+
+// Recovery is what somebody needs to read the files of an encrypted folder without filebridge.
+type Recovery struct {
+	Password  string `json:"password"`
+	Password2 string `json:"password2,omitempty"`
+	Sheet     string `json:"sheet"` // a text file with both, and with everything else that rclone has to know
 }
 
 // ConnectionChange is the body of PATCH /v1/connections/{id}. What is missing stays as it is. If two windows change the same field, the
@@ -179,6 +213,12 @@ type Connection struct {
 	// built-in connection has one.
 	Home      string     `json:"home,omitempty"`
 	CreatedAt *time.Time `json:"created_at"`
+	// BuildsOn are the folders of other connections on which this one is built. UsedBy are the ids of all connections that need this one,
+	// directly or through others: they are built on it, or their servers are reached through it. Servers are the ids of the connections that
+	// have its files: itself, or what is below.
+	BuildsOn []Reference `json:"builds_on"`
+	UsedBy   []string    `json:"used_by"`
+	Servers  []string    `json:"servers"`
 	// UsedAt is when somebody has opened a folder of the connection, made a transfer with it or mounted it for the last time, or null.
 	// It can be a minute old, and it gets lost with the list of transfers.
 	UsedAt *time.Time `json:"used_at"`
@@ -195,13 +235,16 @@ type OptionValue struct {
 // EntryKind tells files and folders apart.
 type EntryKind string
 
-// The entry kinds. The last two are there, but can neither be read nor copied. Only the local
-// disk shows them.
+// The entry kinds. The last three are there, but can neither be read nor copied. Only the local
+// disk shows links and what is special.
 const (
 	File    EntryKind = "file"
 	Folder  EntryKind = "folder"
 	Link    EntryKind = "link"    // a symbolic link that is not followed
 	Special EntryKind = "special" // a pipe, a socket or a device
+	// Foreign is for what is in an encrypted folder and not encrypted with its password. Name is the one at the server, and no path leads to
+	// it. One of our own can have the same path, so clients tell entries apart by path and kind.
+	Foreign EntryKind = "foreign"
 )
 
 // Entry is one name in a listing. Size and MTime are nil when unknown.
@@ -253,6 +296,8 @@ type Check struct {
 	// Conditions is false if the server ignores one of the conditions that keep it from replacing files. It is null as long
 	// as this engine has not moved or deleted anything there, because a check changes nothing at the server.
 	Conditions *bool `json:"conditions"`
+	// Encryption is what a new look at an encrypted folder has found, and "" for all other connections.
+	Encryption LookState `json:"encryption"`
 }
 
 // Challenge asks the user to approve an SSH server key.

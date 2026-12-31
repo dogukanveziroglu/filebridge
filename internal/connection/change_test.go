@@ -268,7 +268,7 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 		"an old copy":    {uses: wire.Uses{Unfinished: 1}, text: "1 unfinished copy,"},
 		"unsent files":   {uses: wire.Uses{Unsent: 2, Links: 1}, text: "2 files that programs have saved and the server does not have and 1 link to a file"},
 		"a volume":       {volumes: []string{"v_1"}, text: "1 folder of this computer"},
-		"a server on it": {behind: true, text: "1 connection that leads through it"},
+		"a server on it": {behind: true, text: "1 connection that needs it"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			begin := func() (*Service, *fake) {
@@ -303,7 +303,7 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 				if err != nil {
 					t.Errorf("%d: %v", i, err)
 				}
-				if last := f.calls[len(f.calls)-1]; last != "changed c_1" { // what waits goes on
+				if last := f.calls[len(f.calls)-1]; !strings.HasPrefix(last+" ", "changed c_1 ") { // what waits goes on
 					t.Errorf("%d: the last call was %q", i, last)
 				}
 			}

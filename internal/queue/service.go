@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,9 +25,10 @@ const pageSize = 500
 
 // Service is the queue. It works from Open to Close.
 type Service struct {
-	db    *state.DB
-	files Files
-	log   *slog.Logger
+	db     *state.DB
+	files  Files
+	places Places
+	log    *slog.Logger
 
 	ctx     context.Context // ends with Close
 	stop    context.CancelFunc
@@ -38,7 +38,7 @@ type Service struct {
 	mu      sync.Mutex
 	runs    map[*run]bool
 	gates   map[string]*gate  // only the closed ones
-	names   map[string]Names  // what the targets have said, by connection
+	names   map[string]Names  // what the targets have said, by the way to them, see wayTo
 	memory  map[int64]*memory // by the number of the transfer
 	stale   map[int64]int     // how often in a row a step for an item could not begin
 	readers []*reader
@@ -54,10 +54,10 @@ type Service struct {
 	// answered has the connections that have worked since the engine was started, and heard when they have last done so.
 	answered map[string]bool
 	heard    map[string]time.Time
-	// visited is when a program has last had something of a connection, through a volume.
+	// visited is when a program has last had something of a server, through a volume. It goes by the connection that has the files.
 	visited map[string]time.Time
-	// kept counts the volumes whose gates the queue tries by itself, by connection.
-	kept map[string]int
+	// kept counts the volumes whose gates the queue tries by itself, by the places that they show.
+	kept map[wire.Location]int
 	// turned rings when a call for a program that waits at a gate has to look again, and changes when a gate was shut or opened.
 	turned, changes bell
 	// rechecks counts how often the user has done something that can open a gate. rechecked has its
@@ -81,42 +81,43 @@ type memory struct {
 	top       *folder // the names in the target folder, while the planner needs them
 	chosen    *chosen // what the user has chosen, just as long
 	nearby    *nearby // the names in a folder of the target, after one was taken
+	marks     int     // how often the target has failed to take a marker, see mark
 	served    uint64  // when its last file was started
 	meter     meter
 	// Only for moves: the folders that were made for them, and which thing in the trash is inside of
 	// which other one, both by their items. See folderFor and outerItems.
 	made  map[wire.Location]*madeFolder
 	outer map[int64]int64
-	// isStore has the connections that lead to an object store. That is all that a move has to know from Files.Store.
+	// isStore has the ways that lead to an object store, see wayTo. That is all that a move has to know from Files.Store.
 	isStore map[string]bool
 	// gone is how many files and folders an erase has deleted since it has begun or gone on.
 	gone int64
 	// Only for copies that replace files: whether two folders are the same one, see proveApart; how exactly the
 	// disks in the target folder keep the times of files, by the places where they are mounted, see stepIn; for an
-	// item that waits for another one, the connection of that, see comesAfter; and how often an item was copied once
+	// item that waits for another one, the place of that, see comesAfter; and how often an item was copied once
 	// more, see outlast.
 	sides  map[sides]bool
 	steps  map[string]time.Duration
-	behind map[int64]string
+	behind map[int64]wire.Location
 	again  map[int64]int
 }
 
 // Open goes on with everything that the database holds. An interrupted step is not special:
 // the state of its item says what comes next.
-func Open(db *state.DB, files Files, logger *slog.Logger) (*Service, error) {
-	return open(db, files, logger, MostObjects)
+func Open(db *state.DB, files Files, places Places, logger *slog.Logger) (*Service, error) {
+	return open(db, files, places, logger, MostObjects)
 }
 
 // open is Open with another room, for the tests.
-func open(db *state.DB, files Files, logger *slog.Logger, room int64) (*Service, error) {
+func open(db *state.DB, files Files, places Places, logger *slog.Logger, room int64) (*Service, error) {
 	ctx, stop := context.WithCancel(context.Background())
 	s := &Service{
-		db: db, files: files, log: logger, ctx: ctx, stop: stop,
+		db: db, files: files, places: places, log: logger, ctx: ctx, stop: stop,
 		wake: make(chan struct{}, 1),
 		runs: map[*run]bool{}, gates: map[string]*gate{}, names: map[string]Names{}, memory: map[int64]*memory{},
 		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, renewed: map[string]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
 		room: room, tooLarge: map[int64]need{},
-		heard: map[string]time.Time{}, visited: map[string]time.Time{}, kept: map[string]int{}, turned: newBell(), changes: newBell(), volumes: newForVolumes(),
+		heard: map[string]time.Time{}, visited: map[string]time.Time{}, kept: map[wire.Location]int{}, turned: newBell(), changes: newBell(), volumes: newForVolumes(),
 	}
 	// After two crashes in the same step it may be the step that ends the engine. Then it has
 	// to wait, for longer each time, so that the engine can be used and the rest goes on.
@@ -168,16 +169,25 @@ func (s *Service) nudge() { poke(s.wake) }
 // Create adds a transfer. Whether its sources and its target exist turns out later, because
 // a connection can be offline now.
 func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error) {
-	if err := check(&n); err != nil {
+	isApart, err := s.isApart(n)
+	if err == nil {
+		err = s.check(&n, isApart)
+	}
+	if err != nil {
 		return wire.Transfer{}, err
 	}
-	q := request{operation: n.Operation, name: n.Name, targetHas: n.TargetHas, onConflict: n.OnConflict, origin: n.Origin}
-	if n.Target != nil {
-		q.target = *n.Target
-	}
+	q := request{transfer: transfer{operation: n.Operation, name: n.Name, targetHas: n.TargetHas, onConflict: n.OnConflict, origin: n.Origin, apart: isApart, unencrypted: n.Unencrypted}}
 	for _, source := range n.Sources {
 		q.chosen = append(q.chosen, source.Location)
-		q.connections = appendNew(q.connections, source.Connection) // which tell the two kinds of moves apart
+	}
+	if n.Target != nil {
+		q.target = *n.Target
+		if n.Operation == wire.OperationMove && !isApart { // a rename needs both places in one connection
+			n.Sources, q.target = s.together(n.Sources, *n.Target)
+			if q.target != *n.Target || !slices.EqualFunc(n.Sources, q.chosen, func(a wire.Source, b wire.Location) bool { return a.Location == b }) {
+				q.asked = n.Target
+			}
+		}
 	}
 	if n.Origin != "" { // nobody has chosen these places, and each event has all of them
 		q.chosen = q.chosen[:min(len(q.chosen), mostSources)]
@@ -203,6 +213,9 @@ func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer
 			return wire.Transfer{}, err
 		}
 	}
+	if err := s.refuseBuiltOn(q); err != nil {
+		return wire.Transfer{}, err
+	}
 	return orNoRoom(s.add(ctx, func(*sql.Tx) (request, error) { return q, nil }))
 }
 
@@ -222,16 +235,23 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 		if q, err = prepare(tx); err != nil {
 			return err
 		}
+		q.of = s.covering()
 		q.use()
 		if err := q.refuse(tx); err != nil {
 			return err
 		}
+		places := []wire.Location{q.target}
 		for _, it := range q.items {
 			q.connections = appendNew(q.connections, it.source.Connection)
+			places = append(places, it.source)
 		}
-		err = tx.QueryRow(`INSERT INTO transfers (id, operation, connections, target_connection, target_path, target_mount, name, target_has, on_conflict, origin, state, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?) RETURNING n`,
-			id, q.operation, packJSON(q.connections), q.target.Connection, q.target.Path, q.mount, q.name, q.targetHas, q.onConflict, q.origin, time.Now().UnixMilli()).Scan(&q.n)
+		var asked any
+		if q.asked != nil {
+			asked = packJSON(q.asked)
+		}
+		err = tx.QueryRow(`INSERT INTO transfers (id, operation, connections, target_connection, target_path, target_mount, name, target_has, on_conflict, origin, state, created_at, apart, asked, unencrypted)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?) RETURNING n`,
+			id, q.operation, packJSON(q.connections), q.target.Connection, q.target.Path, q.mount, q.name, q.targetHas, q.onConflict, q.origin, time.Now().UnixMilli(), q.apart, asked, q.unencrypted).Scan(&q.n)
 		if err == nil {
 			err = exec(tx, sqlf("INSERT INTO sources (transfer, list) VALUES (?, ?)", q.n, packJSON(q.chosen)))
 		}
@@ -244,7 +264,7 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 		}
 		defer insert.Close()
 		for i, it := range q.items {
-			it.transfer = q.n
+			it.transfer, it.server = q.n, s.serverOf(it.source)
 			if err := insert.QueryRow(it.values()...).Scan(&it.n); err != nil {
 				return err
 			}
@@ -252,12 +272,12 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 				continue
 			}
 			original := q.originals[i]
-			original.transfer, original.parent = q.n, it.n
+			original.transfer, original.parent, original.server = q.n, it.n, it.server
 			if err := insert.QueryRow(original.values()...).Scan(&original.n); err != nil {
 				return err
 			}
 		}
-		if err := exec(tx, append(q.takesAlong(), asked(q.n, ""))...); err != nil {
+		if err := exec(tx, append(q.takesAlong(), askedFor(q.n, ""))...); err != nil {
 			return err
 		}
 		if q.also != nil {
@@ -267,9 +287,10 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 		}
 		// The user expects a try now, also if the last one has failed. Nobody else can see the transfer
 		// yet: if a step of it began before this, there would be two tries.
+		needed := s.needsOfAll(places)
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.recheck(withStore(q.allConnections())...)
+		s.recheck(withStore(needed)...)
 		return nil
 	})
 	if err != nil {
@@ -280,26 +301,24 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 	return s.Get(ctx, id)
 }
 
-// check refuses what can never work, and fills in the default.
-func check(n *wire.NewTransfer) error {
+// check refuses what can never work, and fills in the default. isApart is that of the function of this name.
+func (s *Service) check(n *wire.NewTransfer, isApart bool) error {
 	refuse := func(field, format string, args ...any) error {
 		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField(field)
 	}
 	usable := func(at wire.Location) bool {
-		return at.Connection != "" && at.Connection != wire.SpoolID && !strings.HasPrefix(at.Path, "/") && !strings.HasSuffix(at.Path, "/")
+		return at.Connection != "" && at.Connection != wire.SpoolID && (at.Path == "" || !strings.Contains("/"+at.Path+"/", "//"))
 	}
 	if n.Operation == "" {
 		n.Operation = wire.OperationCopy
 	}
 	conflicts := []string{wire.KeepBoth, wire.Skip}
-	isBetween := n.Operation == wire.OperationMove && n.Target != nil &&
-		slices.ContainsFunc(n.Sources, func(source wire.Source) bool { return source.Connection != n.Target.Connection })
 	switch n.Operation {
 	case wire.OperationCopy:
 		conflicts = append(conflicts, wire.Replace, wire.Update)
 	case wire.OperationMove:
 		switch {
-		case !isBetween:
+		case !isApart:
 			conflicts = append(conflicts, wire.Fail)
 		case n.Name != "":
 			return refuse("name", "a move to another connection cannot give a new name; move it first, and then rename it")
@@ -332,7 +351,7 @@ func check(n *wire.NewTransfer) error {
 		return refuse("sources", "a transfer needs at least one source")
 	}
 	if n.Operation != wire.OperationDelete && (n.Target == nil || !usable(*n.Target)) {
-		return refuse("target", "the target needs a connection, and a path that neither begins nor ends with /")
+		return refuse("target", "the target needs a connection, and a path without empty names that neither begins nor ends with /")
 	}
 	if n.Target != nil && isInTrash(n.Target.Path) {
 		return refuse("target", "%q is in a trash; only what is deleted goes there, or nobody could put it back", shown(*n.Target))
@@ -340,17 +359,18 @@ func check(n *wire.NewTransfer) error {
 	if strings.Contains(n.TargetHas, "/") {
 		return refuse("target_has", "target_has must be the name of something in the target folder")
 	}
-	if isBetween && slices.ContainsFunc(n.Sources, func(source wire.Source) bool { return source.Connection != n.Sources[0].Connection }) {
-		return refuse("sources", "everything that goes to another connection has to come from one connection; use one transfer for each")
+	if isApart && slices.ContainsFunc(n.Sources, func(source wire.Source) bool { return source.Connection != n.Sources[0].Connection }) {
+		return errManyConnections
 	}
+	of := s.covering()
 	var sources []wire.Source
 	seen, kinds := map[wire.Location]bool{}, map[wire.Location]wire.EntryKind{}
 	for _, source := range n.Sources {
 		if !usable(source.Location) {
-			return refuse("sources", "a source needs a connection, and a path that neither begins nor ends with /")
+			return refuse("sources", "a source needs a connection, and a path without empty names that neither begins nor ends with /")
 		}
 		if n.Operation != wire.OperationCopy {
-			if err := checkMove(n, source); err != nil {
+			if err := checkMove(n, source, isApart); err != nil {
 				return err
 			}
 			// An object store can have both.
@@ -360,8 +380,11 @@ func check(n *wire.NewTransfer) error {
 			kinds[source.Location] = cmp.Or(source.Kind, kinds[source.Location])
 		}
 		// The planner asks again with the rules of the target for names.
-		if n.Target != nil && source.Connection == n.Target.Connection && within(n.Target.Path, source.Path, false) {
+		if n.Target != nil && of.holds(source.Location, *n.Target, wire.Folder, false) {
 			return refuse("target", "%s", intoItself(source.Location, n.Operation))
+		}
+		if isApart && source.Path != "" && of.isSame(above(source.Location), *n.Target, wire.Folder, false) {
+			return refuse("target", "%q is in this folder already", shown(source.Location))
 		}
 		if !seen[source.Location] {
 			seen[source.Location] = true
@@ -380,15 +403,22 @@ func check(n *wire.NewTransfer) error {
 		})
 	}
 	n.Sources = sources
+	if n.Operation != wire.OperationCopy {
+		if err := s.refuseTwice(of, sources); err != nil {
+			return err
+		}
+	}
 	// The folder of a drop has a new name each time, so nothing in it has a path that leads there and could replace a part of the same drop.
 	isDropped := strings.HasPrefix(n.Origin, wire.DropOrigin)
 	if !isDropped && (n.OnConflict == wire.Replace || n.OnConflict == wire.Update) {
-		if err := checkGoals(*n); err != nil {
+		if err := of.checkGoals(*n); err != nil {
 			return err
 		}
 	}
 	return checkName(*n)
 }
+
+var errManyConnections = wire.Errorf(wire.CodeBadRequest, "everything that goes to another connection has to come from one connection; use one transfer for each").WithField("sources")
 
 func intoItself(source wire.Location, operation wire.Operation) string {
 	what := "copied"
@@ -470,12 +500,8 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 			if t.state != finished { // the last step can have ended since
 				v.Objects = objects[t.id]
 			}
-			var sources string
-			if err := tx.QueryRow("SELECT list FROM sources WHERE transfer = ?", t.n).Scan(&sources); err != nil {
+			if v.Sources, err = t.sources(tx); err != nil {
 				return err
-			}
-			if err := json.Unmarshal([]byte(sources), &v.Sources); err != nil {
-				return damaged(err)
 			}
 			v.Folders = foldersOf(t, v.Sources)
 			if t.takesAway() {
@@ -527,7 +553,7 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 						continue
 					}
 					if u.item != 0 || i == 0 { // the marker is only worth a word if nothing else is left
-						pending, err := u.pendingIn(tx)
+						pending, err := s.pendingIn(tx, u)
 						if err != nil {
 							return err
 						}
@@ -582,7 +608,7 @@ func (s *Service) view(t transfer, scanned bool) wire.Transfer {
 		Warnings: t.warnings, CreatedAt: t.createdAt, FinishedAt: t.finishedAt,
 	}
 	if t.target.Connection != "" {
-		v.Target, v.OnConflict = &t.target, t.onConflict
+		v.Target, v.OnConflict = new(t.askedTarget()), t.onConflict
 	}
 	if t.copies() { // the others send no bytes
 		v.Bytes = t.bytes
@@ -655,6 +681,8 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 	var t transfer
 	var rows []item
 	trashed := map[int64]string{} // by the number of the item
+	var chosen []wire.Location    // if the steps of a move have other places than the user
+	before := map[int64]int{}     // how many items of the transfer come before one, for that
 	err := s.db.Read(ctx, func(tx *sql.Tx) error {
 		var err error
 		t, err = scanTransfer(tx.QueryRow("SELECT "+transferColumns+" FROM transfers WHERE id = ?", id))
@@ -674,6 +702,15 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 			args = append(args, stored)
 		}
 		rows, err = list(tx, scanItem, query+" ORDER BY n LIMIT ?", append(args, pageSize+1)...)
+		if err == nil && t.asked != nil {
+			if chosen, err = t.sources(tx); err == nil { // each of them has one item, in the same order
+				_, err = list(tx, func(row scanner) (n int64, err error) {
+					err = row.Scan(&n)
+					before[n] = len(before)
+					return n, err
+				}, "SELECT n FROM items WHERE transfer = ? ORDER BY n", t.n)
+			}
+		}
 		if err != nil || len(rows) == 0 || t.operation != wire.OperationDelete && !t.takesAway() && !t.isVolume() {
 			return err
 		}
@@ -697,6 +734,10 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 	defer s.mu.Unlock()
 	for _, it := range rows {
 		v := s.viewItem(t, it)
+		if i := before[it.n]; i < len(chosen) {
+			_, name := split(it.targetPath)
+			v.Source, v.Target = chosen[i], &wire.Location{Connection: t.asked.Connection, Path: join(t.asked.Path, name)}
+		}
 		switch place := trashed[it.n]; {
 		case place != "":
 			v.Trashed = &wire.Location{Connection: it.source.Connection, Path: place}
@@ -850,11 +891,6 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		if t.state == cancelled {
 			return nil
 		}
-		which := "(" + failedAgain + " OR how = 'copy' AND kind = 'folder')"
-		if t.takesAway() {
-			// All that it still wants to take away, also if its copy is good.
-			which = "state <> 'skipped' AND n NOT IN (SELECT parent FROM items AS original WHERE transfer = ?1 AND place = -1 AND (state = 'done' OR " + isSettled + "))"
-		}
 		hasFailed, err := has(tx, "SELECT 1 FROM items INDEXED BY items_by_state WHERE transfer = ? AND state = 'failed'", t.n)
 		if err != nil || !hasFailed {
 			return err
@@ -873,7 +909,7 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 		}
 		// Another transfer can have been made for the same things meanwhile. What has failed inside of
 		// a folder counts with the folder.
-		again, err := list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ?1 AND place = 0 AND parent = 0 AND "+which, t.n)
+		again, err := t.chosenAgain(tx)
 		if err != nil {
 			return err
 		}
@@ -902,7 +938,7 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 				return err
 			}
 		}
-		q := request{transfer: t, items: again}
+		q := request{transfer: t, items: again, of: s.covering()}
 		q.use()
 		if err := q.refuse(tx); err != nil {
 			return err
@@ -916,7 +952,20 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 			}
 		}
 		q.items = slices.DeleteFunc(q.items, func(it item) bool { return it.state != failed })
-		return exec(tx, append(q.takesAlong(), asked(t.n, " AND "+failedAgain))...)
+		return exec(tx, append(q.takesAlong(), askedFor(t.n, " AND "+failedAgain))...)
+	}
+	err := s.mayGo(ctx, func(tx *sql.Tx) (q request, err error) {
+		q.transfer, err = scanTransfer(tx.QueryRow("SELECT "+transferColumns+" FROM transfers WHERE id = ?", id))
+		if errors.Is(err, sql.ErrNoRows) || err == nil && (q.state == cancelled || q.isVolume()) {
+			return request{}, nil // goOn says why not
+		}
+		if err == nil {
+			q.items, err = q.chosenAgain(tx)
+		}
+		return q, err
+	})
+	if err != nil {
+		return wire.Transfer{}, err
 	}
 	return s.goOn(ctx, id, check,
 		// If something is to be copied again, all originals wait for that.
@@ -932,6 +981,16 @@ func (s *Service) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 			WHERE `+failedAgain+` AND transfer = (SELECT n FROM transfers WHERE id = ? AND state <> 'cancelled') AND NOT (place = -1 AND `+isSettled+`)`, id),
 		sqlf(`UPDATE transfers SET state = 'active', finished_at = NULL WHERE id = ? AND state = 'finished'
 			AND (EXISTS (SELECT 1 FROM items WHERE transfer = transfers.n AND state IN ('scan', 'make', 'queued')) OR EXISTS (`+readyOriginals+` = transfers.n))`, id))
+}
+
+// chosenAgain returns the items of what the user has chosen as far as another try is about them.
+func (t transfer) chosenAgain(tx *sql.Tx) ([]item, error) {
+	which := "(" + failedAgain + " OR how = 'copy' AND kind = 'folder')"
+	if t.takesAway() {
+		// All that it still wants to take away, also if its copy is good.
+		which = "state <> 'skipped' AND n NOT IN (SELECT parent FROM items AS original WHERE transfer = ?1 AND place = -1 AND (state = 'done' OR " + isSettled + "))"
+	}
+	return list(tx, scanItem, "SELECT "+itemColumns+" FROM items WHERE transfer = ?1 AND place = 0 AND parent = 0 AND "+which, t.n)
 }
 
 // failedAgain are the items that another try is for. If something in the trash is not what the user has chosen to delete
@@ -950,9 +1009,9 @@ const waitAgain = `UPDATE items SET state = 'waits' WHERE place = -1 AND state =
 // part of an earlier try is there, see goesOn, the original can still go.
 const isSettled = `coalesce(original.seen ->> '$.trashed', 0) AND coalesce(original.seen ->> '$.tried', '') = '' AND EXISTS (SELECT 1 FROM trash WHERE trash.transfer = original.transfer AND trash.item = original.n AND trash.upload = 0)`
 
-// asked writes a transfer down as the last one that was asked to bring back what is in the trash, or to
+// askedFor writes a transfer down as the last one that was asked to bring back what is in the trash, or to
 // delete it for good. Its items can be limited to some of them.
-func asked(transfer int64, some string) statement {
+func askedFor(transfer int64, some string) statement {
 	return sqlf("UPDATE trash SET restore = ?, problem = "+lastingProblem+" WHERE n IN (SELECT trash FROM items WHERE transfer = ?"+some+")", transfer, transfer)
 }
 
@@ -1065,6 +1124,10 @@ func (s *Service) goOn(ctx context.Context, id string, check func(*sql.Tx, trans
 		if t.isVolume() {
 			return nil, errOfPrograms(t.name)
 		}
+		needed, err := s.neededBy(tx, t)
+		if err != nil {
+			return nil, err
+		}
 		if check != nil {
 			if err := check(tx, t); err != nil {
 				return nil, err
@@ -1075,7 +1138,7 @@ func (s *Service) goOn(ctx context.Context, id string, check func(*sql.Tx, trans
 			s.lookFirst(t.n)
 			s.mu.Lock()
 			defer s.mu.Unlock()
-			s.recheck(append(withStore(t.allConnections()), database, t.id)...)
+			s.recheck(append(withStore(needed), database, t.id)...)
 		}
 		return append(changes, sqlf("UPDATE items SET not_before = 0 WHERE transfer = ? AND state IN ('scan', 'make', 'queued') AND not_before > 0", t.n),
 			sqlf("UPDATE uploads SET not_before = 0 WHERE transfer = ? AND not_before > 0", t.n)), nil
@@ -1134,7 +1197,7 @@ func (s *Service) Unfinished(ctx context.Context, connection string) (what strin
 			return nil
 		}
 		if err == nil {
-			what, err = u.pendingIn(tx)
+			what, err = s.pendingIn(tx, u)
 		}
 		return err
 	})

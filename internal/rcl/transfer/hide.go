@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -36,6 +37,7 @@ type versioned interface {
 	putFolder(ctx context.Context, key string) error
 	lockedUntil(ctx context.Context, v stored) (time.Time, error)
 	shown(key string) string
+	written(name string) string
 	step(first stored) int
 	hidesOthers() bool
 }
@@ -69,7 +71,7 @@ func (t *Files) hideIn(ctx context.Context, s versioned, key, path string, r que
 		return err
 	}
 	defer leave()
-	h := &hiding{files: t, s: s, r: r, on: on, item: item, key: key, path: path, at: map[string]*hidden{}, over: newCover(key, path), changed: map[int]bool{}, refused: map[string]error{}, told: wire.ObjectProgress{Phase: wire.ObjectsCounting}}
+	h := &hiding{files: t, s: s, r: r, on: on, item: item, key: key, path: path, at: map[string]*hidden{}, folders: map[string]*hidden{}, over: newCover(key, path), changed: map[int]bool{}, refused: map[string]error{}, told: wire.ObjectProgress{Phase: wire.ObjectsCounting}}
 	if r.Begun { // what the calls before have done is known only after a list, and until then it must not look like nothing
 		h.told.Phase = wire.ObjectsChecking
 	}
@@ -103,6 +105,7 @@ type hiding struct {
 	kind    wire.EntryKind
 	all     []*hidden          // in the order of the parts
 	at      map[string]*hidden // by the name
+	folders map[string]*hidden // files that come back, by the name of a folder that the user sees with theirs; only if that is another one
 	over    *cover
 	bytes   int64
 	changed map[int]bool // the parts that have to be written down
@@ -113,6 +116,9 @@ type hiding struct {
 	refused map[string]error
 	// keeps says that the bucket keeps versions, as the way back has last heard. See replaces.
 	keeps bool
+
+	mu      sync.Mutex
+	numbers map[string]int // the last one that nextNumber has given for a name
 }
 
 // hidden is one object of a hiding.
@@ -130,20 +136,25 @@ type hidden struct {
 
 	// For the way back: the markers to take away, or if that does not show it, the version to copy and what has its old
 	// name, or is above it there. isCopied says that this call has made that copy, and newName that it is beside the old name.
-	// isSeen says that it was there to see again in a list of this call. For canGo see canHide. instead is what comes back in the
-	// place of its version, see behind, and isOther says that its version is gone and had another content.
+	// isTried says that this call or the last one has perhaps made one there. isSeen says that it was there to see again in a
+	// list of this call. For canGo see canHide. instead is what comes back in the place of its version, see behind, and isOther
+	// says that its version is gone and had another content.
 	markers  []stored
 	from     stored
 	top      stored
 	isCopied bool
 	newName  string
+	isTried  bool
 	isSeen   bool
 	canGo    bool
 	instead  stored
 	isOther  bool
 	missing  string // the version that a copy has not found
-	// isTaken says that a folder has its name, and hadFolder that the deletion has found both, so they belong together.
-	isTaken, hadFolder bool
+	// folder is the key of a folder that the user sees with the name of this file, or "" if that is the key of the file, see
+	// queue.Relocating.FolderOf. isTaken says that a folder has its name, for the user or at the server, and isTwin that it is so for the
+	// user. hadFolder says that the deletion has found both, so they belong together.
+	folder                     string
+	isTaken, isTwin, hadFolder bool
 }
 
 type hiddenState int
@@ -747,9 +758,10 @@ func (h *hiding) look(ctx context.Context) error {
 	}
 	if h.kind = wire.Folder; isFile {
 		h.kind = wire.File
-		if err := h.s.list(ctx, h.key+"/", 1, func(stored) error { h.all[0].Beside = true; return nil }); err != nil {
+		if err := h.findFolder(ctx, h.all[0]); err != nil {
 			return err
 		}
+		h.all[0].Beside = h.all[0].isTaken
 	}
 	if err := h.halted(ctx); err != nil {
 		return err
@@ -816,6 +828,9 @@ func (h *hiding) read(ctx context.Context, kind wire.EntryKind, after string, ea
 func (h *hiding) classify(ctx context.Context, look func(o *hidden, all []stored)) (left int, first string, err error) {
 	for _, o := range h.all {
 		o.state = stateUnseen
+		if o.Name != "" { // for a single file, show finds it out
+			o.isTaken, o.isTwin = false, false
+		}
 	}
 	h.over.begins()
 	err = h.read(ctx, h.kind, "", func(all []stored) error {
@@ -825,7 +840,7 @@ func (h *hiding) classify(ctx context.Context, look func(o *hidden, all []stored
 		if o != nil {
 			h.note(o, all, look)
 		} else if !all[0].isMarker {
-			h.above(name, func(o *hidden) { o.isTaken = !o.hadFolder })
+			h.above(name, func(o *hidden, isTwin bool) { o.isTaken, o.isTwin = !o.hadFolder, o.isTwin || isTwin })
 		}
 		if !all[0].isMarker && (o == nil || o.state != stateTodo) {
 			if left++; left == 1 {
@@ -895,6 +910,7 @@ func (h *hiding) note(o *hidden, all []stored, look func(o *hidden, all []stored
 // load reads what the deletion has written down.
 func (h *hiding) load() error {
 	h.kind = wire.Folder
+	var names []string
 	for i := 0; ; i++ {
 		part, err := h.on.Known(i)
 		if err != nil {
@@ -904,7 +920,7 @@ func (h *hiding) load() error {
 			return wire.Errorf(wire.CodeInternal, "nobody has written down what the deletion of %q has hidden", h.path)
 		}
 		if len(part) == 0 {
-			return nil
+			break
 		}
 		for _, o := range part {
 			if o.Name == "" {
@@ -913,22 +929,67 @@ func (h *hiding) load() error {
 			if h.r.To == "" || !isNothing(o) || isFolderMark(o) { // what was not hidden cannot come back
 				h.add(o)
 			}
-			h.above(o.Name, func(o *hidden) { o.hadFolder = true })
+			names = append(names, o.Name)
+		}
+	}
+	for _, name := range names { // after all of them, because in an encrypted folder a file can come after what is in the folder with its name
+		h.above(name, func(o *hidden, _ bool) { o.hadFolder = true })
+	}
+	return nil
+}
+
+// above calls each for the files of the thing that have the name of a folder in which something is. isTwin says that they have it for the
+// user, and not only at the server.
+func (h *hiding) above(name string, each func(o *hidden, isTwin bool)) {
+	for dir := folderOf(name); dir != ""; dir = folderOf(dir) {
+		if o := h.at[dir]; o != nil && !strings.HasSuffix(dir, "/") {
+			each(o, o.folder == "")
+		}
+		if o := h.folders[dir]; o != nil {
+			each(o, true)
 		}
 	}
 }
 
-// above calls each for the files of the thing that have the name of a folder in which something is. They come first in a list.
-func (h *hiding) above(name string, each func(o *hidden)) {
-	for dir := folderOf(name); dir != ""; dir = folderOf(dir) {
-		if o := h.at[dir]; o != nil && !strings.HasSuffix(dir, "/") {
-			each(o)
+// findFolder asks whether a folder has the name of a single file. That of the user comes first, because people can find it.
+func (h *hiding) findFolder(ctx context.Context, o *hidden) error {
+	o.isTaken, o.isTwin = false, false
+	for _, folder := range []string{o.folder, h.key} {
+		if folder == "" || o.isTaken {
+			continue
+		}
+		err := h.s.list(ctx, folder+"/", 1, func(stored) error {
+			o.isTaken, o.isTwin = true, folder == o.folder || o.folder == ""
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
+	return nil
+}
+
+// folderKey returns the key of a folder that the user sees with the name of a file, or "" if that is the key of the file.
+func (h *hiding) folderKey(key string) string {
+	if h.on.FolderOf == nil || strings.HasSuffix(key, "/") {
+		return ""
+	}
+	name := nameOf(key)
+	folder := h.on.FolderOf(h.s.shown(name))
+	if folder == "" {
+		return ""
+	}
+	return key[:len(key)-len(name)] + h.s.written(folder)
 }
 
 func (h *hiding) add(o queue.Object) {
 	one := &hidden{Object: o, number: len(h.all), hadFolder: o.Beside}
+	if h.r.To != "" || o.Name == "" { // a deletion only asks for it if it is about a single file
+		one.folder = h.folderKey(h.key + o.Name)
+	}
+	if one.folder != "" && o.Name != "" {
+		h.folders[one.folder[len(h.key):]] = one
+	}
 	h.all, h.at[o.Name], h.bytes = append(h.all, one), one, h.bytes+o.Size
 	h.over.has(o.Name)
 }
@@ -1039,6 +1100,9 @@ func (h *hiding) back(ctx context.Context) error {
 	}
 	if len(h.all) == 0 {
 		return refuseForGood(wire.CodePathNotFound, "%q is not in the trash, because its deletion has hidden nothing; you can take it off the list", h.path)
+	}
+	for _, o := range h.all {
+		o.isTried = h.r.Begun
 	}
 	isOver := false // whether the deletion can hide nothing more
 	for round, last := 0, len(h.all)+1; ; round++ {
@@ -1166,7 +1230,11 @@ func (h *hiding) isShown(gone int, firstGone string) error {
 			code = wire.CodeCannotMove
 		}
 		if o.isTaken && o.top.isMarker {
-			text += "; a folder has this name by now, so it needs a copy; give that folder another name, and it comes back without one"
+			has := "a folder has this name by now"
+			if !o.isTwin {
+				has = "at the server, a folder has the name of this file by now"
+			}
+			text += "; " + has + ", so it needs a copy; give that folder another name, and it comes back without one"
 		}
 		if there == 0 && !errors.Is(why, errNoCopy) {
 			return refuseForGood(code, "%s: %s", text, h.files.plain(why))
@@ -1199,7 +1267,6 @@ func (h *hiding) isBack(o *hidden, all []stored) {
 		o.isSeen = true
 	}
 	o.markers, o.from, o.top = nil, stored{}, stored{}
-	o.isTaken = o.isTaken && o.Name == "" // which show finds out
 	o.canGo = canHide(o.Object, all)
 	switch {
 	case o.newName != "", canBeSeen && (o.isCopied || isFolderMark(o.Object)):
@@ -1254,8 +1321,7 @@ func (h *hiding) show(ctx context.Context, ready []*hidden) error {
 	var old, others []*hidden    // those that get their old name back, and those whose name is taken
 	for _, o := range ready {
 		if o.Name == "" && o.top.isMarker && !o.hadFolder { // the list was only about the file
-			o.isTaken = false
-			if err := h.s.list(ctx, h.key+"/", 1, func(stored) error { o.isTaken = true; return nil }); err != nil {
+			if err := h.findFolder(ctx, o); err != nil {
 				return err
 			}
 		}
@@ -1315,6 +1381,8 @@ func (h *hiding) show(ctx context.Context, ready []*hidden) error {
 				} else if errs[i] == nil {
 					switch h.markDone(o); {
 					case o.newName == "":
+					case o.top.isMarker && !o.isTwin: // the user sees that folder with another name
+						h.on.Warn(fmt.Sprintf("At the server, a folder has the name of %q, so the file came back as %q.", h.shown(o.Name), o.newName))
 					case o.top.isMarker:
 						h.on.Warn(fmt.Sprintf("A folder has the name %q, so the file came back as %q.", h.shown(o.Name), o.newName))
 					default:
@@ -1362,46 +1430,112 @@ func (h *hiding) bring(ctx context.Context, o *hidden) error {
 			return err
 		}
 	}
+	return h.bringBeside(ctx, o, key)
+}
+
+// bringBeside gives an object a name beside its old one. Two names that are too long can become the same one there: the number takes the place
+// of their ends, and only these can be different. So each object of this call begins behind the numbers of the others, and does not look at all
+// of those again. One that can have its copy already looks at every number, because nobody has written down which one it got.
+func (h *hiding) bringBeside(ctx context.Context, o *hidden, key string) error {
+	alike, _, err := h.beside(key, 2)
+	if err != nil {
+		return err
+	}
+	isFirst := !o.isTried
+	o.isTried = true
 	for n := 2; ; n++ {
-		name, made := numberedKey(key, n), stored{}
-		there, err := h.has(ctx, name)
-		if err != nil {
+		if isFirst {
+			n = h.nextNumber(alike)
+		}
+		if isDone, err := h.bringTo(ctx, o, key, n); isDone || err != nil {
 			return err
 		}
-		if there == nil {
-			replaces, err := h.replaces(ctx, name, o.from)
-			if err != nil {
-				return err
-			}
-			if replaces {
-				continue
-			}
-			// The answer that something has the name can also be about our version, if that has just gone. So the next look comes
-			// first, and not the next name.
-			if made, err = h.copy(ctx, o, name); err != nil {
-				return err
-			}
-			if there, err = h.has(ctx, name); err != nil { // because the answer alone proves nothing
-				return err
-			}
-			if there == nil {
-				return errNoCopy
-			}
-		}
-		if there.key != name { // a folder
-			continue
-		}
-		isSame := isTag(made.etag, there.etag)
-		if !isSame {
-			if isSame, err = h.isSame(ctx, o, *there); err != nil {
-				return err
-			}
-		}
-		if isSame {
-			o.newName = below(folderOf(h.shown(o.Name)), h.s.shown(nameOf(name)))
-			return nil
+	}
+}
+
+// nextNumber returns a number that no other object of this call has got from it for the same name.
+func (h *hiding) nextNumber(name string) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.numbers == nil {
+		h.numbers = map[string]int{}
+	}
+	h.numbers[name] = max(h.numbers[name]+1, 2)
+	return h.numbers[name]
+}
+
+// bringTo gives an object the name with a number. isDone is false if something else has that.
+func (h *hiding) bringTo(ctx context.Context, o *hidden, key string, n int) (isDone bool, err error) {
+	name, folder, err := h.beside(key, n)
+	if err != nil {
+		return false, err
+	}
+	newName := below(folderOf(h.shown(o.Name)), h.s.shown(nameOf(name)))
+	leave, err := h.files.reserve(ctx, h.r.Connection, newName) // before the look, because not every store refuses a name in use
+	if err != nil {
+		return false, err
+	}
+	defer leave()
+	made := stored{}
+	there, err := h.has(ctx, name)
+	if err != nil {
+		return false, err
+	}
+	if there == nil && folder != "" { // only what is in it counts: a file with this key is one of somebody else, whose name the user does not know
+		isTaken := false
+		if err := h.s.list(ctx, folder+"/", 1, func(stored) error { isTaken = true; return nil }); err != nil || isTaken {
+			return false, err
 		}
 	}
+	if there == nil {
+		if replaces, err := h.replaces(ctx, name, o.from); err != nil || replaces {
+			return false, err
+		}
+		// The answer that something has the name can also be about our version, if that has just gone. So the next look comes
+		// first, and not the next name.
+		if made, err = h.copy(ctx, o, name); err != nil {
+			return false, err
+		}
+		if there, err = h.has(ctx, name); err != nil { // because the answer alone proves nothing
+			return false, err
+		}
+		if there == nil {
+			return false, errNoCopy
+		}
+	}
+	if there.key != name { // a folder
+		return false, nil
+	}
+	isSame := isTag(made.etag, there.etag)
+	if !isSame {
+		if isSame, err = h.isSame(ctx, o, *there); err != nil {
+			return false, err
+		}
+	}
+	if isSame {
+		o.newName = newName
+	}
+	return isSame, nil
+}
+
+// beside returns the key with a number in its name, and that of a folder which the user would see with the same name, or "". See
+// queue.Relocating.
+func (h *hiding) beside(key string, n int) (file, folder string, err error) {
+	if h.on.Beside == nil {
+		return numberedKey(key, n), "", nil
+	}
+	name := nameOf(key)
+	above := key[:len(key)-len(name)]
+	file, folder, err = h.on.Beside(h.s.shown(name), n, func(name string) bool { return len(above)+len(h.s.written(name)) <= longestKey })
+	switch {
+	case err != nil:
+		return "", "", err
+	case file == "":
+		return numberedKey(key, n), "", nil
+	case folder != "":
+		folder = above + h.s.written(folder)
+	}
+	return above + h.s.written(file), folder, nil
 }
 
 // replaces reports whether a new object would take the place of one that is hidden, for good. In a bucket that has stopped to

@@ -80,6 +80,7 @@ func TestImportFromTheFilesOfRcloneAndSSH(t *testing.T) {
 	host := testssh.NewKey(t, ssh.KeyAlgoED25519)
 	server := testssh.Start(t, testssh.Config{HostKeys: []ssh.Signer{host}, AuthorizedKey: signer.PublicKey()})
 	server.Mkdir("/folder")
+	server.Mkdir("/enc")
 	address, port, _ := net.SplitHostPort(server.Addr())
 	marker := filepath.Join(home, "started")
 	write(".ssh/id", string(pem.EncodeToMemory(block)))
@@ -115,12 +116,12 @@ func TestImportFromTheFilesOfRcloneAndSSH(t *testing.T) {
 	state := map[string]wire.ImportState{}
 	for _, e := range append(fromSSH.Entries, fromRclone.Entries...) {
 		state[e.Key] = e.State
-		if (e.State != wire.ImportBlocked) != (e.ServerKey != nil) {
+		if (e.State != wire.ImportBlocked && len(e.BuildsOn) == 0) != (e.ServerKey != nil) {
 			t.Errorf("%s: %s with the key %+v", e.Key, e.State, e.ServerKey)
 		}
 	}
 	for key, want := range map[string]wire.ImportState{
-		"nas": wire.ImportNeeds, "hop": wire.ImportBlocked, "box": wire.ImportReady, "hand": wire.ImportNeeds, "start": wire.ImportBlocked, "secret": wire.ImportBlocked,
+		"nas": wire.ImportNeeds, "hop": wire.ImportBlocked, "box": wire.ImportReady, "hand": wire.ImportNeeds, "start": wire.ImportBlocked, "secret": wire.ImportReady,
 	} {
 		if state[key] != want {
 			t.Errorf("%s: %q, want %s; %+v %+v", key, state[key], want, fromSSH, fromRclone)
@@ -163,7 +164,7 @@ func TestImportFromTheFilesOfRcloneAndSSH(t *testing.T) {
 	until("the end", func(now wire.Transfer) bool { return now.State == wire.TransferFinished })
 	// The one that waits leads to the same server and has come since the file was read. The user hears that before a second one is saved.
 	choice := wire.ImportChoice{Entries: []wire.ChosenEntry{
-		{Key: "box", Trust: true}, {Key: "hand", Secrets: map[string]string{"pass": testssh.Password}, Trust: true}}}
+		{Key: "box", Trust: true}, {Key: "hand", Secrets: map[string]string{"pass": testssh.Password}, Trust: true}, {Key: "secret"}}}
 	if _, err := c.TakeOver(t.Context(), fromRclone.ID, choice); wire.CodeOf(err) != wire.CodeChanged {
 		t.Errorf("the second one: %v", err)
 	}
@@ -176,7 +177,7 @@ func TestImportFromTheFilesOfRcloneAndSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, one := range append(done.Connections, more.Connections...) {
-		if list, err := c.Files(t.Context(), one.ID, ""); err != nil || len(list.Entries) == 0 {
+		if list, err := c.Files(t.Context(), one.ID, ""); err != nil || (len(list.Entries) == 0) != (one.Type == "crypt") {
 			t.Errorf("%s: %+v, %v", one.Label, list, err)
 		}
 	}

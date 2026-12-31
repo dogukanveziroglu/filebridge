@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -438,6 +439,16 @@ func TestWriteOnFTP(t *testing.T) {
 		// Such a server does not show a name either that is too long for it.
 		_, err := b.Create(t.Context(), docs, strings.Repeat("x", LongestName+1), toSave, p)
 		b.fails("this", err, wire.CodeRemoteError)
+		// In an encrypted folder it is longer there, and only the layer knows that.
+		// Without one, the disk of this computer says of such a name only that it is not there.
+		b.saves(p, "docs/not sent", "text")
+		for code, cause := range map[wire.Code]error{wire.CodeBadRequest: errors.Join(wire.Unseen("nobody can tell"), syscall.ENAMETOOLONG), wire.CodePathNotFound: syscall.ENAMETOOLONG} {
+			name := "long " + string(code)
+			b.set(func() { b.coreServer.fails["docs/"+name] = wire.Errorf(code, "%w", cause) })
+			_, err := b.Create(t.Context(), docs, name, toSave, p)
+			b.fails("a name that is too long only at the server", err, code)
+			b.fails("a rename to it", b.Rename(t.Context(), docs, "not sent", docs, name, false, p), code)
+		}
 	})
 }
 

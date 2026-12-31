@@ -119,8 +119,8 @@ func TestDeletionsBesideMany(test *testing.T) {
 		}
 		return nil
 	})
-	if is := t.get(beside); len(is.Neighbours) != 0 {
-		t.Errorf("what was deleted is still beside it: %q", is.Neighbours)
+	if is := t.get(beside); !slices.Equal(is.Neighbours, []string{WasTaken + "a", WasTaken + "\"c\" ü"}) {
+		t.Errorf("both were deleted here, and beside it are: %q", is.Neighbours)
 	}
 }
 

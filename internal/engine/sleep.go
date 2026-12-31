@@ -60,8 +60,8 @@ func (c *realCore) sleep(isAsleep bool) {
 		c.volumes.Sleep(true)
 		return
 	}
-	if c.files.store.State() == store.Ready {
-		all, _ := c.files.store.Connections()
+	if c.files.own.store.State() == store.Ready {
+		all, _ := c.files.own.store.Connections()
 		for _, one := range all {
 			c.runtime.Invalidate(one.ID)
 		}

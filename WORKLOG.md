@@ -529,6 +529,15 @@
 - **Open:** over SFTP, a private new file and its folder are closed by their names, so a link that somebody puts there in that moment is followed. That waits for a branch that replaces this code.
 - **Files:** `internal/rcl/transfer/{upload,verify,replace}.go`, `internal/queue/{copy,erase,replace,service,trash}.go`, `internal/state/schema.go`, `internal/home/home.go`, `cmd/filebridge/erase.go`, `ui/src/screens/trash/news.ts`, `ui/src/lib/focus.ts`
 
+## 2026-12-28 13:20 — Connections that are built on another one: the contract, with alias and combine
+- **Done:** one layer in the engine leads every call to the connection whose server has a place, and turns names, paths, sizes and errors back. Volumes, walks, old versions, new files and the queue all go through it. Folders of other connections, and several folders side by side, can be made with `POST /v1/connections`; encrypted folders cannot yet.
+- **Decided:** what each thing that was built after the design does with such a connection, in `docs/design/lenses.md`, "What came after this design".
+- **Found:** a hash of what the server has stored would have been compared with one of the plain file for everything that programs save, so a receipt has both; half a head of a new, empty encrypted file could never be opened, so such a file gets its name only when it is whole; and a copy on this computer must not wait for a locked store only to ask whether it goes past an encrypted folder.
+- **Versions:** the file of the connections has 4, the database 11.
+- **Result:** the whole suite in `internal/acceptance` passes through an alias and through a part of a combine (`FILEBRIDGE_LENS`), also with mounted folders.
+- **Next:** five parts side by side: names and bytes, the layer, the queue, connections and commands, screens.
+- **Files:** `internal/rcl/lens/`, `internal/rcl/look.go`, `internal/engine/{through,sealed}.go`, `internal/connection/bases.go`, `internal/queue/files.go`, `internal/{store,state,wire,policy,names}/`, `docs/design/lenses.md`
+
 ## 2026-12-28 14:45 — Servers behind another SSH server: the engine and the commands
 - **Done:** an SSH connection can name another one in `jump`, as with `ProxyJump` in SSH, also several in a row. The engine signs in to each server on the way itself and gives rclone a SOCKS server on this computer. A server that only leads to others is of the new type `ssh`.
 - **Rules:** the key of each server is asked for, from the outside in, and no server gets a password before. An error names the server that it is about. A server that others need cannot be deleted before them.
@@ -549,12 +558,43 @@
 - **Also:** a password that is wrong at a server on the way is corrected there, and not at the connection that somebody has just opened.
 - **Files:** `ui/src/screens/connections/Through.tsx`, `ui/src/engine/jump.ts`, `ui/e2e/fake.jump.spec.ts`
 
+## 2026-12-28 14:50 — Encrypted folders: the layer, and uploads that are sealed on their way
+- **Done:** a copy into an encrypted folder is sealed while it is read, and the backend of the target gets no hash, no type and no range of the plain file. After a lost answer from an object store, the copy that is there is found again. Volumes read an encrypted file from every position, also through two passwords, and a new empty file has its head.
+- **Found:** between the look at a password and the first file somebody could enter another one, and the file was sealed with the one before; a name that can be read has two forms at the server, which sees no reason to refuse a file beside a folder with the same name; `Has` said that something is not there although the password was wrong.
+- **Result:** programs that save in a volume of an encrypted folder, and transfers with the trash over SFTP and S3 in `internal/engine/sealed_front_test.go`. With a wrong password, nothing at the server changes.
+- **Files:** `internal/engine/{through,sealed,volumes}.go`, `internal/rcl/transfer/{source,upload,newfile,writable}.go`, `docs/design/lenses.md`
+
+## 2026-12-28 14:52 — Encrypted folders: making and opening them, their passwords and the commands
+- **Done:** an encrypted folder is made with a password that filebridge makes and shows once, or opened with the one that belongs to its files. A look decides before anything is saved: a new one has to be empty, a wrong password is refused, and one with which something was written never becomes another one. There is a recovery sheet, which rclone takes as its configuration as it is. What rclone keeps in a `union`, a `chunker` or a `compress` can be added too, to read from it.
+- **Commands:** `encrypt`, `connections recovery`, `connections add alias|combine --on`, `--unencrypted` for `cp` and `mv`. `connections` shows below each server what is built on it, and `connections rm` asks whether somebody has the password.
+- **Decided:** a new encrypted folder in another one, or around it, is refused, because one of the two could not be written to; the web screens never get a password again; after an import whose folder has a name that rclone cannot write down, the password comes without a sheet.
+- **Found:** the advice after `in_use` was to remove the connections that are named there. For things in the trash of an encrypted folder that would have taken its password away, so only `connections rm` gives this advice.
+- **Result:** rclone itself reads a folder of ours with the sheet, also one in another encrypted folder (`TestRecoveryWithoutFilebridge`); with the layer in place, the built program has copied into such a folder, moved, deleted, lost the connection and opened it again.
+- **Files:** `internal/connection/encrypted.go`, `internal/rcl/recovery.go`, `internal/api/routes.go`, `cmd/filebridge/encrypt.go`, `README.md`, `docs/design/lenses.md`
+
+## 2026-12-28 15:21 — Encrypted folders and folders of other connections: the screens and their fake engine
+- **Files:** the menu of a folder makes an encrypted one, opens one with its password, or adds it as a connection. The new password is shown once, must be saved before the dialog closes, and is in no storage of the browser. What is not encrypted is grey and cannot be chosen, a lock marks the folder at its server, and whoever copies plain files into it is asked.
+- **Connections:** what is built on another one stands below it, with "Enter another password…", its own question before it is removed, and what a check has found about its password. "Several folders side by side" has a form.
+- **Fake engine:** all four kinds, with names and sizes that are really sealed, so the same folder is noise at its server and readable through its connection.
+- **One table** for the names that belong to filebridge itself, which the tests of the engine and of the screens read.
+- **Tried together** in a copy with the engine parts that were ready: an encrypted folder was made at an SSH server, one of rclone's cipher was opened, and rclone read the files (`TestEncryptedInBrowser`, which is skipped as long as the engine cannot do it).
+- **Next:** the same with the queue, and the CI has to name the new browser test.
+- **Files:** `ui/src/screens/encrypted/`, `ui/src/engine/lens.ts`, `ui/src/fake/{lenses,sealed}.ts`, `ui/src/screens/{files,connections}/`, `ui/e2e/{encrypted,fake.encrypted}.spec.ts`, `internal/{names,acceptance}/`
+
 ## 2026-12-28 15:42 — What the reviewers of the screens for replacing files found
 - **Found:** thirteen points of CodeRabbit and five of Kody on #21, all of them small. While a copy replaced files, the page Trash read both of its lists again every second. An old version that was selected went out of the list when more than a thousand new ones came between two readings. *Open the trash* could lead to the list that did not have what an erase had left.
 - **Done:** each list is read again only for what concerns it, and a held row is looked for in the next 10,000. What an erase has left is looked for in both lists. An update whose folders were not all read is not called up to date. The same message is there once and keeps the focus, but two with different buttons are both there.
 - **Left on purpose:** a choice to replace that was made with nothing selected holds in both open folders until the first copy. README.md says so now.
 - **Result:** 781 tests of the screens and 22 in a real browser pass; each correction has a test that fails without it.
 - **Files:** `ui/src/engine/pages.ts`, `ui/src/components/Toast.tsx`, `ui/src/app/router.ts`, `ui/src/screens/transfers/{Actions.tsx,words.ts,filters.ts}`, `ui/src/screens/trash/useTrash.ts`
+
+## 2026-12-28 16:16 — Connections that are built on another one: the queue
+- **Done:** gates, reservations of names, what is in the way of a request, the trash and the steps of volumes go by the places at the servers. A move renames or copies by where its two ends meet, and not by the ids of the connections. Each step is found by the server of its source, so a part that is off hides no other one.
+- **Refused:** a folder does not go away with what others have deleted or built on in it, also not by a program or when a failed delete is tried again.
+- **Found:** a locked store was asked for its password in every pass of the queue; a step with things of a plain and of an encrypted part on one server began again for ever; and, older than this work, each question about a rename whose transfer was taken off the list shut the gate of a healthy server for five seconds, which let a test fail now and then.
+- **Result:** all 726 tests of the queue; its random models also through lenses, and a new one with an encrypted folder, with 400 to 800 seeds each; the tests in `internal/acceptance` about transfers through an alias and a combine. Of 29 rules, each was taken away once, and a test fails without it.
+- **Open:** in a combine, things that wait for the password of an encrypted part can hide those of a plain part on the same server until it is entered.
+- **Files:** `internal/queue/` (new: `ways.go`, `lens_test.go`, `lens_model_test.go`), `internal/rcl/lens/lens.go`, `docs/design/lenses.md`
 
 ## 2026-12-28 16:30 — Moves between two connections on top of the last corrections of the trash
 - **Done:** the moves and the corrections of #22 answer the same question in two ways: what does somebody have to read before a thing goes for good? Now one place says it (`toRead` in `internal/queue/trash.go`): what an erase has found, an original that nobody has compared with its copy, and one that was taken off the list. Each of them has a mark, and the clients send the marks back. If something writes into an original once more, that is another mark, also if the words are the same.
@@ -589,6 +629,14 @@
 - **Result:** the first three have tests that fail without the correction. The last one is for a system on which no test runs yet.
 - **Files:** `cmd/filebridge/{signin,connections,trust,longlines_other}.go`
 
+## 2026-12-28 19:31 — Encrypted folders and folders of others: the five parts joined, with the import and the whole program
+- **Done:** all five parts are together, and the gate that waited for the queue is open. An `rclone.conf` brings `crypt`, `alias`, `combine`, `hasher`, `union`, `chunker` and `compress` along with what they are built on; for a path from the top of an SFTP or FTP server the engine asks where the connection begins, so that no second one shows the same files.
+- **Tests:** everything in `internal/acceptance` about files also runs through an alias and through encrypted folders with hidden and with readable names (`FILEBRIDGE_LENS`, in the CI on Linux), and looks at the disk with rclone's own cipher. New ones follow an encrypted folder through its life on this computer, over SFTP, on Samba, two FTP servers, WebDAV and in a bucket, with kills at any moment, a wrong password, and programs that save in a mounted one.
+- **Found and corrected:** a single file that was deleted in an encrypted folder of an object store could not be put back, because the queue kept its stored size; with readable names, an erase said that a thing had gone although somebody had put another one there, nothing worked over FTP, and a dead link could not get a name that was taken without a wrong reason; two file names came back as others; a file with a few connections of many folders each, one on the other, would have kept the engine at work for years.
+- **Result:** all parts of `scripts/test.sh` with the race detector, the suite through `alias`, `combine`, `crypt` and `readable`, 116 browser tests with the fake engine and eleven with the real one, and 60 runs of the new test with kills. The parts for the lenses need five minutes on four processors.
+- **Open:** Cryptomator, writing through `union`, `chunker` and `compress`, `cache` and `archive`; no real service was tried, and nothing by hand on macOS or Windows.
+- **Files:** `internal/imports/lenses.go`, `internal/rcl/begins.go`, `internal/rcl/testvault/`, `internal/engine/through.go`, `internal/acceptance/{encrypted,vault}_test.go`, `scripts/test.sh`, `docs/design/`
+
 ## 2026-12-28 20:14 — A server that is still at work, and Ctrl+D after a sign-in
 - **Found:** a test that failed in 3 of 138 runs was right. If a transfer was taken off the list while the server still moves a folder, the engine asks every 30 seconds how that has ended. The answer "still at it" was taken for an outage, so nothing new began at that connection for a moment, or for up to five seconds if nothing else was going on.
 - **Done:** such an answer to a question says nothing about the connection, for every move and not only for those that were given up. The test looks at the gate of the connection itself now, so it does not depend on luck any more.
@@ -600,6 +648,16 @@
 - **In the web screens:** a warning about a cancellation stays until the engine has heard all of them; going back to the settings gives up a sign-in that is just beginning; a deleted connection does not come back; an error in closed fields opens them; a move whose list was not read yet does not say that nothing was moved.
 - **Not taken:** old backends still get the new sign-in of Seafile. Nobody can use it up, and without it they would send the password.
 - **Files:** `cmd/filebridge/signin.go`, `internal/connection/drafts.go`, `internal/rcl/signin/refused.go`, `ui/src/screens/{connections,files}`, `ui/src/lib/paths.ts`
+
+## 2026-12-28 23:08 — Encrypted folders: what five reviews have found that tried to break them
+- **Safety:** through a `union`, a `chunker` or a `compress`, the engine reached its own files and its own mounted folders. References in a circle ended it, chains through these three were not counted, a program could rename a file out of an encrypted folder that refuses changes, and rclone opens no `union` of one folder.
+- **Leaks:** each step asks again before it writes. A copy that is tried again, a file that a program has saved before, and what comes back from the trash got into a folder in plain that has become an encrypted one since.
+- **Lost files:** thirty plain photos kept a look from the one file that says whether a password is right. An encrypted folder whose disk was away settled a password that nobody had tried. A damaged file in a bucket could not be deleted.
+- **Names:** with `base32768` and with obfuscated names, some came as files of others, or a folder got a name that nobody finds again; the recovery sheet leaves the encoding of the server out for them.
+- **People:** a folder with files of one's own was called encrypted already, and now the texts say what to do. A password that nothing can prove is typed twice; one that filebridge has made can be typed in small letters; whoever chooses the folder above the encrypted one is told which one it is; no way leads the recovery sheet into the folder that it opens. A folder with a file of somebody else in it stays in the trash.
+- **Result:** each finding has a test that fails without its correction.
+- **Open:** a link at a server and a second connection to it that is not built on the first one are not noticed; two computers that begin with two passwords in one empty folder at the same moment.
+- **Files:** `internal/engine/{own,through,changes}.go`, `internal/rcl/{search,look,trypassword,recovery}.go`, `internal/rcl/lens/crypt.go`, `internal/connection/{bases,encrypted}.go`, `internal/queue/{ways,copy,move,relocate}.go`, `cmd/filebridge/encrypt.go`, `ui/src/screens/encrypted/`, `docs/design/lenses.md`
 
 ## 2026-12-28 23:57 — After the merge of the sign-in and of the new files
 - **New files:** the last review of #25 is in too. A copy that has failed goes only if its name still belongs to it, and a version that gets another group than new files have there is open to nobody in that group.
@@ -641,6 +699,14 @@
 - **Found:** one point, and it is right. A server on the way that has got the password can repeat it in its next question. The text of the error was filtered, but not the question beside it (`details.asked`), which clients show and the queue writes down.
 - **Done:** the engine and the API filter that one too, and shorten it only afterwards, because half a password would not be found any more.
 - **Files:** `internal/wire/error.go`, `internal/rcl/{do,jump}.go`, `internal/api/{server,routes}.go`
+
+## 2026-12-29 04:06 — Encrypted folders: 62 points of ten more reviews, and what came of correcting them
+- **Found:** ten reviews went through all of it line by line and found 62 points, each with a proof and each looked at a second time. The heaviest: through a `chunker` with changed settings, a client could copy the key file of the engine. One wrong byte in a file of a `compress` ended the whole engine. One plain folder of a NAS was enough for new folder names to be readable at the server without a question. A look that went on later settled a wrong password for good. Emptying the trash could delete a file that somebody was moving out of it through another connection. The dialog with the only password could vanish.
+- **Done:** all of them are corrected, or it is written down why not. Then each of the eight groups of corrections had one more reader who tried to break it, and that found 38 more points, some of them new faults of the corrections. They are corrected too.
+- **While joining:** settings in capital letters are saved in small ones, as rclone reads both; and three sentences were not true for a folder in which only the names are encrypted.
+- **Left on purpose:** no limit of Samba for the names of folders is known exactly; a file in parts without a noted checksum on a `compress` is not compared; an encrypted folder whose only encrypted file has a name of somebody's own can still lead to a wrong proposal.
+- **Result:** all parts of `scripts/test.sh` pass with real servers, also those in which every test about files goes through an encrypted folder; 1,807 tests of the screens and 128 in a browser. An encrypted folder in another one is refused by every path on this computer now, so three tests had to reach it as a user would.
+- **Files:** `internal/rcl/{look,search,trypassword,overlay,door,names,guard}.go`, `internal/rcl/lens`, `internal/rcl/transfer/{hide,source,newfile,upload}.go`, `internal/queue`, `internal/engine/{own,through,drops,folder}.go`, `internal/volume`, `internal/connection/encrypted.go`, `internal/imports/lenses.go`, `cmd/filebridge/encrypt.go`, `ui/src/screens/encrypted`
 
 ## 2026-12-29 05:57 — The requests to an object store, read once more before the review
 - **Found:** three readers went through this part line by line, and hostile ones through the corrections: 28 points and 15 doubts, most of them right. Five could lose files:
@@ -1349,3 +1415,84 @@
 - **Done:** each file that people copy makes the volumes look whether programs know its place. That went through all lists and all pairs of program and file in memory, with the lock that every call of a program needs. Both are found by their places now, and open files are looked through without a copy.
 - **Result:** with 20,000 lists and 10,000 pairs, 0.5 ms for each copied file before, 0.0001 ms now. Each test of the volumes checks at its end that both ways lead to the same. 1,740 random scenarios pass.
 - **Files:** `internal/volume/pairs.go`, `internal/volume/list.go`, `internal/volume/numbers.go`
+## 2026-12-29 22:56 — Encrypted folders on the newest state of all other work
+- **Done:** the ten commits stand on the files, links, versions and mounted folders as they are now. Where both sides had changed the same logic: a step waits for its turn at every connection on the way to a place, and is the first one only at the servers. A copy opens the gates on the way to its source as soon as that has answered. A late answer about a file counts only if nothing on its way was changed since.
+- **Corrected,** all found by reading the join:
+  - A new password for one part of a joined connection sent the refused password of another part again, each time.
+  - A check of an encrypted folder at the server on the way, or of a union right after its server, sent a wrong password a second time.
+  - A mounted folder of one part waited 30 seconds again for a dead folder, and forgot how much room its server has, because another part was changed.
+  - A search did not end if the folder on which a connection is built refused it while its server worked.
+  - A check of an encrypted folder ended early and said nothing about the trash if its server was checked at the same time.
+- **How:** the engine now tells three things apart: a connection was changed, another one needs that one, and somebody has seen that it works.
+- **Result:** each correction has a test that fails without it. All tests of the queue, the volumes, the engine, the connections and the search pass.
+- **Files:** `internal/queue/{gate,visit,copy}.go`, `internal/volume/{common,list,service}.go`, `internal/engine/{size,core}.go`, `internal/walk/walk.go`, `docs/design/lenses.md`
+
+## 2026-12-29 23:01 — Encrypted folders in a bucket: a file and a folder with one name
+- **Corrected:** a file that came back from the trash got the name of a folder that is there by now, if the server has the two under different names (readable names, or only the names of folders readable). Then one of the two could not be deleted. It comes back as "name (2)" with a warning now, as everywhere else. If only the server has the name twice, the warning says so.
+- **Corrected:** a folder that was made with "New folder" lost its size in the trash and in the transfer when it was deleted or renamed in an encrypted folder.
+- **Result:** `TestBackBesideANewFolderInAVault` and `TestSizeOfADeletedFolderInAVault` fail without it. All tests of the engine, the queue and the transfers pass.
+- **Files:** `internal/rcl/transfer/hide.go`, `internal/engine/through.go`, `internal/rcl/lens/place.go`
+
+## 2026-12-30 00:16 — Saving in encrypted folders, step by step at random
+- **Done:** the random test of saving (`TestVolumeModel`) now also runs in an encrypted folder, and in a part of a joined connection whose other part is at another server. Somebody without the password leaves plain files there and damages others.
+- **Found and corrected,** each with a small test of its own. All but the fourth can happen without an encrypted folder too:
+  - If a deletion or a rename got no answer, the next try could take away what somebody else had saved there meanwhile.
+  - A program could be in conflict with itself: its file got the name of a conflict although nobody else had changed anything.
+  - A file that a program had made private looked public again after another program had read it.
+  - One plain file in an encrypted folder could make the whole folder unreadable for programs.
+  - Two different files could have one number, and then programs take them for one file.
+  - After a restart, a version that was sent already could stay on the disk of this computer until the next one.
+- **Result:** 2,016 new scenarios in an encrypted folder are clean, and 2,355 in a row in a joined connection. The 1,000 old ones are clean too, and all tests of the queue, the volumes and the engine pass.
+- **Open:** in scenario 92583 (encrypted), what a program writes after a late deletion gets the name of a conflict; nothing is lost. In 110546 (joined), one row of a table stays until the next start.
+- **Files:** `internal/queue/{move,volumes}.go`, `internal/volume/{list,overlay,writable,writer}.go`, `internal/rcl/sftp.go`, `internal/queue/volume_lens_test.go`
+
+## 2026-12-30 17:18 — Encrypted folders on the newest state, once more
+- **Done:** the branch stands on the file actions, links and addresses with all corrections of 30 December. Its fourteen commits are eleven now, because three only corrected others of the same branch. Each builds for Linux, macOS and Windows.
+- **Corrected:** if the only file in an encrypted folder was damaged, as after a power failure, and the engine was started anew, an update could not replace it: "Nothing in the folder opens with its password any more". A name that opens is enough now to know that a settled password is right. Where the names are readable, the message says to delete the damaged files first.
+- **Tests:** `TestUpdateReplacesADamagedFile` depended on how fast the computer is, and starts the engine anew each time now. One test of the way back in a bucket goes on as people do. The random test of saving took a file that a crash had cut off for one that was renamed.
+- **Result:** 3,690 new random scenarios of saving pass, 2,450 of them in an encrypted folder or a part of a joined connection, and 750 of the queue through such connections.
+- **Files:** `internal/rcl/{look,search}.go`, `internal/queue/volume_model_test.go`, `internal/acceptance/encrypted_test.go`, `internal/rcl/transfer/hide_test.go`
+
+## 2026-12-30 23:10 — Encrypted folders on top of the corrections of saving
+- **Done:** Moved the encrypted folders onto the last commits of the pull request below. A step is now told to every mounted folder that shows the place, through whichever connection, with everything that came new there: whether something is new or back from the trash, and which open files are in doubt.
+- **Fixed:** With an encrypted folder and an alias of it mounted, what a shell added to its open file replaced the other one of two files that had swapped their names. It gets the name of a conflict now. A file waited for ever if people, or a program through another connection, had just taken away the only one beside it, or the file itself, or had replaced it.
+- **Decided:** Programs that work through two connections to one place can still get a conflict with each other. Each connection has a change of its own, and nothing is lost. The design says so now.
+- **Result:** internal/queue 909, internal/volume 354, internal/changes 41 and 28 acceptance tests with mounted folders pass. 600 new random scenarios each pass for a plain server, encrypted folders, a part of a combine, and programs in several connections at once.
+- **Open:** a file can still wait if a program renames it while the file below it is being replaced through another connection.
+- **Files:** `internal/queue/{volumes,move,copy,replace,send}.go`, `internal/changes/queue.go`, `internal/volume/overlay.go`
+
+## 2026-12-30 23:14 — The random scenarios of saving that still failed
+- **Found:** of 20 known scenarios, six still failed, and new ones showed more. In none of them was anything lost. Six faults were in the program:
+  - During a rename, a file with an unsent version was missing under both names for a moment, if older news of the queue came right before that of the rename.
+  - A version could get the name of an earlier conflict and hide that file, if another volume had moved the file out of the folder that its own volume shows.
+  - After a rename, a file could show the permissions of a version that was never sent, and the old name had another number for a moment.
+  - A rename or a deletion while one version gets its name and a newer one waits could end with "it is another file by now" or "not the same any more".
+- **Corrected,** each with a test that fails without it. The random test was wrong in five other cases.
+- **Result:** about 3,000 new scenarios pass, and 900 more on the joined state.
+- **Files:** `internal/volume/{writer,writable,overlay}.go`, `internal/queue/away.go`, `internal/queue/volume_{model,visit,steps}_test.go`
+
+## 2026-12-31 00:13 — A file that is replaced while it is opened
+- **Found** by a random test of programs that read: many SFTP servers look for the name once more when they are asked about an open file. If somebody had replaced it in between, a program got the old content under the new version, without an error, and the cache of the system kept it. That is so on Linux in the main branch too.
+- **Done:** whoever is told of another version than the one that was asked for looks whether the open file really has that size. A name that was away for a moment is "changed" and no input/output error.
+- **Files:** `internal/rcl/transfer/open.go`, `internal/rcl/transfer/open_test.go`
+
+## 2026-12-31 00:38 — What a slow computer shows in mounted folders
+- **Found** in the CI: a new file, or a version with the name of a conflict, was missing for up to two minutes in a folder that shows the same place through another connection. A list that takes a second is good for ten, and news of new files did not count. A program that deleted or renamed its own file got "Input/output error" if a new version was just taking its place: the server said first that nothing is there, and then that it is.
+- **Done:** such news makes the lists of the folder old. A look and an open ask up to three times. With `--debug`, the log says what became an input/output error, and of which step.
+- **Tests:** git works without reflog and hooks, so its lock waits 0.4 to 0.9 s for its rename and not 2 to 5. Two tests looked before a call in the background had ended or the disk was open; both failures were made again and are gone. One test read a file that only root may read.
+- **CI:** `others`, `mounts` and `people` are three jobs on Linux. The 168 required tests are the same.
+- **Result:** rcl 403, volume 359, fusefront 111, queue 911 and 35 acceptance tests of mounted folders pass. 60 slow runs beside a disk had no input/output error, before it was 2 of 16.
+- **Open:** a new folder made through another connection shows only with the next list.
+- **Files:** `internal/volume/{numbers,list}.go`, `internal/rcl/door.go`, `internal/volume/fusefront/`, `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-31 00:56 — A new engine right after the last one was killed
+- **Found** in the CI on macOS, once in 25 runs: the new engine said "another engine is already running", with the number of the process that had just been killed. The system can hold its locks for a moment longer.
+- **Done:** if the process in the runtime file has certainly ended, the new engine waits for the locks for up to 3 seconds. Next to an engine that lives, it still says no at once.
+- **Files:** `internal/engine/engine.go`, `internal/engine/engine_test.go`
+
+## 2026-12-31 02:52 — Two tests that failed now and then
+- **Found** in whole runs on macOS and here: `TestNoConnectionLeftBesideALens` looked in just the moment in which the copy tried again, so it was at work and did not wait. `TestSealedUploadThatArrivesLate` had a race of its own between requests that come at once. A fast computer with macOS had used up its 16,000 network ports.
+- **Done:** the first one looks when nothing is happening any more (3 of 5 runs of a slowed test failed before, none after), the second one counts safely, and the CI gives macOS more ports.
+- **Later (05:26):** `TestManyFilesInAnObjectStore` took three seconds more than its six minutes on a slow computer of the CI, with exactly as many requests as on a fast one. The requests decide now, the time limit only finds a wait that belongs to none, and through another connection 5,000 files do for 20,000.
+- **Later (06:16):** on a Mac of the CI that stood still again and again (a test of 0.06 seconds took 2 to 3), `TestCheckOfWhatIsBuiltOnOneServer` saw a wrong password twice. The queue counts a refusal as news for two seconds, and more had passed between two checks: with a break of 2.1 seconds between them, it fails in the same way each time. A background sign-in as the cause was looked for and ruled out. These tests now say so if more than two seconds have passed.
+- **Files:** `internal/queue/lens_test.go`, `internal/rcl/transfer/turned_test.go`, `internal/engine/{sealed,volumes}_front_test.go`, `internal/acceptance/{objects,transfers}_test.go`, `.github/workflows/ci.yml`

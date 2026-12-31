@@ -479,6 +479,13 @@ func (w *writable) nameIn(folder wire.Location, l *lines, shown string) (name st
 	return quoted, false
 }
 
+// Written implements Writable.
+func (w *writable) Written(folder Node, name string) (string, bool) {
+	w.writes.mu.Lock()
+	defer w.writes.mu.Unlock()
+	return w.nameIn(w.place(folder.Path), nil, name)
+}
+
 // nameOf is nameIn for something that a program does with a name. A new one is written as the server does it.
 func (w *writable) nameOf(ctx context.Context, folder Node, shown string) (string, error) {
 	c, dir := w.writes, w.place(folder.Path)
@@ -623,6 +630,11 @@ func (w *writable) modeAt(at wire.Location, was Node) fs.FileMode {
 // Room implements Writable.
 func (w *writable) Room() int64 { return w.with.Spool.Room() }
 
+// Longest implements Writable.
+func (w *writable) Longest(folder Node) int {
+	return w.common.files.Room(w.place(folder.Path)).longest()
+}
+
 // Open implements View, for a program that nobody can name.
 func (w *writable) Open(ctx context.Context, file Node) (Reader, error) {
 	return w.OpenFor(ctx, file, Access{}, Program{})
@@ -690,6 +702,22 @@ func (w *writable) listedAt(at wire.Location) (is known, isThere bool) {
 	return c.at(folder, l, w.shown(name), name)
 }
 
+// isTaken reports whether the server has something at a place, as far as any volume knows that shows it: another one can have moved a file to where the one
+// through which a program has it open shows nothing. The caller holds the lock.
+func (w *writes) isTaken(at wire.Location) bool {
+	folder, name := folderAndName(at)
+	for l := range w.listed[folder] {
+		if l.key.name != "" {
+			continue
+		}
+		if _, isThere := w.at(folder, l.known(), l.key.view.shown(name), name); isThere {
+			return true
+		}
+	}
+	_, isThere := w.at(folder, nil, name, name)
+	return isThere
+}
+
 // neighbours returns some names that a folder at the server has beside one: if none of them is there later, it is another folder. It is for a
 // transaction: a step that takes one of them away takes it off again too, see changes.Moved, or it has begun already.
 func (w *writable) neighbours(at wire.Location) (some []string) {
@@ -705,16 +733,21 @@ func (w *writable) neighbours(at wire.Location) (some []string) {
 		return nil
 	}
 	l := is.known()
+	var perhaps []string // if one of these is there, it is the same folder, and if not, that says nothing
 	for i, e := range l.entries {
 		place := wire.Location{Connection: at.Connection, Path: join(folder.Path, e.Name)}
 		isLeaving := slices.ContainsFunc(c.leaving, func(step *leaving) bool { return step.isAt(place) }) // perhaps it has gone already
-		if _, isThere := c.at(folder, l, l.shown[i], e.Name); isThere && !isLeaving && e.Name != own {
-			if some = append(some, e.Name); len(some) == most {
-				break
+		if _, isThere := c.at(folder, l, l.shown[i], e.Name); !isThere || isLeaving || e.Name == own {
+			continue
+		} else if _, isOther := is.others[l.shown[i]]; isOther { // people have taken it away since, or have put something there
+			if len(perhaps) < most {
+				perhaps = append(perhaps, changes.WasTaken+e.Name)
 			}
+		} else if some = append(some, e.Name); len(some) == most {
+			return some
 		}
 	}
-	return some
+	return append(some, perhaps[:min(len(perhaps), most-len(some))]...)
 }
 
 // hasChanged reports whether a step of ours has brought something else to a place since the server was asked what it has there, or has taken it
@@ -737,7 +770,7 @@ func (w *writes) baseOf(folder wire.Location, is known) changes.Base {
 	if f, isOurs := w.sent[folder][is.Name]; isOurs && f.isIt(is.Entry) {
 		return f.Base
 	}
-	b := changes.Base{MTime: cmp.Or(is.MTime, is.Listed), IsWeak: is.MTime == nil || nodeOf("", is.Entry, is.said, false).IsWeak}
+	b := changes.Base{Size: changes.NoSize, MTime: cmp.Or(is.MTime, is.Listed), IsWeak: is.MTime == nil || nodeOf("", is.Entry, is.said, false).IsWeak}
 	if is.Size != nil {
 		b.Size = *is.Size
 	}

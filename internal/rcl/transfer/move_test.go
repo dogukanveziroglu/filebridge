@@ -132,6 +132,27 @@ func TestMove(t *testing.T) {
 	})
 }
 
+// What a server refuses, it refuses again. But if it does not even show the thing, nothing was sent, and that can be bad luck.
+func TestMoveThatWasNotSent(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{"PROPFIND", "MOVE"} {
+		to := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+			isBad := r.Method == method && r.URL.Path == "/a"
+			if isBad {
+				w.WriteHeader(http.StatusTeapot)
+			}
+			return isBad
+		})
+		to.write("a", "A")
+		err := New(runtime).Move(t.Context(), newMove(to, "a", "b", wire.File))
+		wantRefused(t, err, wire.CodeRemoteError)
+		if refused, _ := errors.AsType[*queue.Refused](err); refused.Lasting || refused.Unsent != (method == "PROPFIND") {
+			t.Errorf("%s: got %+v", method, refused)
+		}
+		wantTree(t, to.root, map[string]string{"a": "A"})
+	}
+}
+
 func TestMoveReplacesNothing(t *testing.T) {
 	t.Parallel()
 	everyDisk(t, func(t *testing.T, to *target) {
@@ -740,7 +761,7 @@ func TestTheFirstAnswerCounts(t *testing.T) {
 		}
 	})
 	nobody, files := connect(t, "webdav", "", map[string]string{"url": "http://127.0.0.1:1", "vendor": "other"}), New(runtime)
-	_, err := files.Names(t.Context(), nobody) // asks nobody
+	_, err := files.Names(t.Context(), wire.Location{Connection: nobody}) // asks nobody
 	if _, lookErr := files.Look(t.Context(), wire.Location{Connection: nobody, Path: "a"}); err != nil || lookErr == nil || len(files.heard) != 0 {
 		t.Errorf("%v, %v; %v", err, lookErr, files.heard)
 	}

@@ -392,7 +392,11 @@ func (h *handle) isTooLate(err error) bool {
 
 // entryOf is what a server says about a version.
 func entryOf(b changes.Base) wire.Entry {
-	return wire.Entry{Kind: wire.File, Size: new(b.Size), MTime: b.MTime}
+	e := wire.Entry{Kind: wire.File, MTime: b.MTime}
+	if b.Size != changes.NoSize {
+		e.Size = &b.Size
+	}
+	return e
 }
 
 // OpenFor implements Writable.
@@ -608,8 +612,10 @@ func (w *writable) opensToWrite(ctx context.Context, h *handle, file Node) error
 			return missing(file.Path)
 		case n.File != file.File, n.Version != file.Version:
 			return errOtherFile
-		case is.Size == nil:
+		case is.Size == nil && !w.common.files.Room(folderOf(at)).isEncrypted():
 			return wire.Errorf(wire.CodeCannotWrite, "nobody knows the size of %q, so no program can change it here", file.Path)
+		case is.Size == nil && !h.how.Empty:
+			return wire.Errorf(wire.CodeRemoteError, "%q is damaged: no encrypted file has its size, so a program can only write all of it anew", file.Path)
 		}
 		if err := w.mayReplace(ctx, file.Path); err != nil {
 			return err
@@ -1176,6 +1182,9 @@ func (w *writable) thingAt(ctx context.Context, folder Node, name string, by Pro
 				b = f.Base
 			}
 			is.Seen = new(entryOf(b))
+			if at, isThere := c.at(dir, l, name, own); isThere && at.Kind == wire.File { // and not that of the change, which is for what is not there yet
+				is.Seen.Mode = at.Mode
+			}
 			return is, nil
 		}
 	}
@@ -1322,7 +1331,7 @@ func (w *writable) Remove(ctx context.Context, folder Node, name string, by Prog
 
 // isDeleted puts a deletion into memory. Whoever has the file open goes on without a name.
 func (w *writes) isDeleted(is thing, step *leaving) {
-	w.hasGone(is, nil)
+	w.hasGone(is, nil, nil)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if e := is.edit; e != nil {
@@ -1348,8 +1357,8 @@ func (w *writes) deletesOne(e *edit, more int) {
 
 // hasGone puts the result of a step for a program into memory. The queue tells of it too, but perhaps later. That holds also if the program
 // has seen only a change there, because that can have been sent before the step. But for a name that stays on this computer, it says nothing
-// about the server.
-func (w *writes) hasGone(is thing, came map[wire.Location]wire.Entry) {
+// about the server. first is called with the lock of Common in the same moment, and can be nil.
+func (w *writes) hasGone(is thing, came map[wire.Location]wire.Entry, first func()) {
 	news := changes.News{Came: came, When: time.Now()}
 	if _, name := split(is.At.Path); is.Seen != nil || !w.with.IsKept(name) {
 		news.Gone = []wire.Location{is.At}
@@ -1366,7 +1375,7 @@ func (w *writes) hasGone(is thing, came map[wire.Location]wire.Entry) {
 		w.forgetsBelow(is.At, true, time.Now())
 		w.mu.Unlock()
 	}
-	_ = w.follows(&news) // for the program it has happened all the same
+	_ = w.follows(&news, first) // for the program it has happened all the same
 }
 
 // RemoveFolder implements Writable.
@@ -1461,6 +1470,9 @@ func (w *writable) Rename(ctx context.Context, folder Node, name string, to Node
 			return nil
 		}
 		at := w.place(n.Path)
+		if err := w.isRefused(at); err != nil { // to take something away is a change too
+			return err
+		}
 		isKept := w.with.IsKept(newName) && n.Kind == wire.File
 		if isKept && !w.with.IsKept(name) {
 			return ErrElsewhere
@@ -1760,8 +1772,9 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 		if is.Change != 0 {
 			// A version that is just getting its name would go along, and nobody would say so. The next one has to wait until memory knows of the
 			// rename, or that would look newer.
-			free() // of the last try
+			last := free // of the last try: with a moment between the two, the queue would begin with the next version, as in Rename
 			free = w.with.Steps.Hold(is.Change)
+			last()
 			if err := w.with.Steps.Stop(ctx, is.Change); err != nil {
 				return err
 			}
@@ -1785,42 +1798,43 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 		return err
 	}
 	var came map[wire.Location]wire.Entry
-	c.mu.Lock()
 	if is.Seen != nil {
 		now := *is.Seen
 		if now.Kind == wire.Folder && now.MTime == nil {
 			now.MTime = is.node.MTime
 		}
-		now.Mode = cmp.Or(now.Mode, uint32(is.node.Mode))
+		if is.Change == 0 {
+			now.Mode = cmp.Or(now.Mode, uint32(is.node.Mode))
+		}
 		came = map[wire.Location]wire.Entry{to: now}
 	}
-	c.goAlong(is.At, to)
-	if is.node.Kind == wire.Folder {
-		c.carries(is.At, to, step.id, "")
-		c.pairs.follows(is.At, to)
-		c.unmakes(is.At)
-	} else {
-		c.carries(is.At, to, is.node.File, is.node.Version)
-		// Some programs keep the old file under another name while they save, and delete it afterwards. If nobody knows whether this one has
-		// seen what is in it, the deletion must say so.
-		isOwn := is.Seen == nil || isOurs && f.isIt(*is.Seen)
-		if c.pairs.of(by, is.At) == nil && !isOwn && c.pairs.canHaveLost(by, is.At) {
-			c.pairs.sees(by, is.At, pair{base: changes.Base{Unknown: true}})
-		}
-		c.hasMade(by, to, wire.File)
-		delete(c.made, c.madeBy(by, is.At))
-		if is.Seen != nil { // or it is a change, and the queue tells when that is at the server
-			now := pair{base: c.baseOf(folderOf(is.At), known{Entry: *is.Seen, said: began}), seen: *is.Seen}
-			if now.base.IsWeak = now.base.IsWeak || is.node.IsWeak; isOwn {
-				now.base = f.Base
+	c.hasGone(is, came, func() { // all at once, or for a moment the old name would have another number
+		c.goAlong(is.At, to)
+		if is.node.Kind == wire.Folder {
+			c.carries(is.At, to, step.id, "")
+			c.pairs.follows(is.At, to)
+			c.unmakes(is.At)
+		} else {
+			c.carries(is.At, to, is.node.File, is.node.Version)
+			// Some programs keep the old file under another name while they save, and delete it afterwards. If nobody knows whether this one has
+			// seen what is in it, the deletion must say so.
+			isOwn := is.Seen == nil || isOurs && f.isIt(*is.Seen)
+			if c.pairs.of(by, is.At) == nil && !isOwn && c.pairs.canHaveLost(by, is.At) {
+				c.pairs.sees(by, is.At, pair{base: changes.Base{Unknown: true}})
 			}
-			c.pairs.takes(is.At, now)
-			c.pairs.brings(to, now)
+			c.hasMade(by, to, wire.File)
+			delete(c.made, c.madeBy(by, is.At))
+			if is.Seen != nil { // or it is a change, and the queue tells when that is at the server
+				now := pair{base: c.baseOf(folderOf(is.At), known{Entry: *is.Seen, said: began}), seen: *is.Seen}
+				if now.base.IsWeak = now.base.IsWeak || is.node.IsWeak; isOwn {
+					now.base = f.Base
+				}
+				c.pairs.takes(is.At, now)
+				c.pairs.brings(to, now)
+			}
+			c.pairs.goes(by, is.At, to)
 		}
-		c.pairs.goes(by, is.At, to)
-	}
-	c.mu.Unlock()
-	c.hasGone(is, came)
+	})
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	dir, own := folderAndName(to)
@@ -1837,7 +1851,7 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 
 // follow gives a change another place whose file at the server is gone. began is when the program has named that place.
 func (w *writable) follow(ctx context.Context, is thing, to wire.Location, began time.Time) error {
-	ignoreCase, err := w.with.Steps.IgnoresCase(ctx, is.At)
+	ignoreCase, err := w.with.Steps.IgnoresCase(ctx, to) // which can be at another server than the first place
 	if err != nil {
 		return err
 	}

@@ -11,7 +11,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -84,7 +83,7 @@ func folder(t *testing.T, n int) (root string, want map[string]string) {
 	t.Helper()
 	root, want = t.TempDir(), map[string]string{"files/": ""}
 	random := rand.NewChaCha8([32]byte{1})
-	if err := os.Mkdir(filepath.Join(root, "files"), 0o700); err != nil {
+	if err := plain.Mkdir(filepath.Join(root, "files"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for i := range n {
@@ -92,7 +91,7 @@ func folder(t *testing.T, n int) (root string, want map[string]string) {
 		random.Read(data)
 		name := fmt.Sprintf("files/%03d", i)
 		want[name] = string(data)
-		if err := os.WriteFile(filepath.Join(root, name), data, 0o600); err != nil {
+		if err := plain.WriteFile(filepath.Join(root, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -101,7 +100,7 @@ func folder(t *testing.T, n int) (root string, want map[string]string) {
 
 func readFile(t *testing.T, path string) string {
 	t.Helper()
-	data, err := os.ReadFile(path)
+	data, err := plain.ReadFile(path)
 	if err != nil {
 		t.Error(err)
 	}
@@ -439,7 +438,7 @@ func TestSourceChangesDuringTheCopy(t *testing.T) {
 		server, h := hookedServer(t)
 		source := t.TempDir()
 		file := filepath.Join(source, "a.txt")
-		if err := os.WriteFile(file, []byte(older), 0o600); err != nil {
+		if err := plain.WriteFile(file, []byte(older), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		from, to := e.add("local", source, nil), e.addTrusted(server)
@@ -447,7 +446,7 @@ func TestSourceChangesDuringTheCopy(t *testing.T) {
 		h.set(func() {
 			h.write = func(string, int64, []byte) error {
 				once.Do(func() {
-					if err := os.WriteFile(file, []byte(newer), 0o600); err != nil {
+					if err := plain.WriteFile(file, []byte(newer), 0o600); err != nil {
 						t.Error(err)
 					}
 				})
@@ -580,7 +579,7 @@ func TestNameThatAppearsDuringTheCopy(t *testing.T) {
 	content := strings.Repeat("copied ", 50_000)
 	const theirs = "of somebody else"
 	source := t.TempDir()
-	if err := os.WriteFile(filepath.Join(source, "a.txt"), []byte(content), 0o600); err != nil {
+	if err := plain.WriteFile(filepath.Join(source, "a.txt"), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	from := e.add("local", source, nil)
@@ -624,7 +623,7 @@ func TestNameThatAppearsDuringTheCopy(t *testing.T) {
 		h.set(func() {
 			h.read = func(string, int64) error {
 				once.Do(func() {
-					if err := os.WriteFile(filepath.Join(target, "a.txt"), []byte(theirs), 0o600); err != nil {
+					if err := plain.WriteFile(filepath.Join(target, "a.txt"), []byte(theirs), 0o600); err != nil {
 						t.Error(err)
 					}
 				})
@@ -636,7 +635,7 @@ func TestNameThatAppearsDuringTheCopy(t *testing.T) {
 		if got.Files.Done != 1 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], `"a (2).txt"`) {
 			t.Errorf("got %+v", got)
 		}
-		if entries, err := os.ReadDir(target); err != nil || len(entries) != 2 {
+		if entries, err := plain.ReadDir(target); err != nil || len(entries) != 2 {
 			t.Errorf("%v, %v", entries, err)
 		}
 		if got := readFile(t, filepath.Join(target, "a.txt")); got != theirs {
@@ -654,12 +653,12 @@ func TestLinksAndPipesAreNotForgotten(t *testing.T) {
 	e := start(t)
 	source, target := t.TempDir(), t.TempDir()
 	err := errors.Join(
-		os.Mkdir(filepath.Join(source, "docs"), 0o700),
-		os.WriteFile(filepath.Join(source, "docs", "a.txt"), []byte("content"), 0o600),
-		os.Symlink("a.txt", filepath.Join(source, "docs", "link")),
-		os.Symlink("nowhere", filepath.Join(source, "docs", "dead link")),
-		syscall.Mkfifo(filepath.Join(source, "docs", "pipe"), 0o600),
-		os.Symlink("docs", filepath.Join(source, "to docs")),
+		plain.Mkdir(filepath.Join(source, "docs"), 0o700),
+		plain.WriteFile(filepath.Join(source, "docs", "a.txt"), []byte("content"), 0o600),
+		plain.Symlink("a.txt", filepath.Join(source, "docs", "link")),
+		plain.Symlink("nowhere", filepath.Join(source, "docs", "dead link")),
+		plain.Mkfifo(filepath.Join(source, "docs", "pipe"), 0o600),
+		plain.Symlink("docs", filepath.Join(source, "to docs")),
 	)
 	if err != nil {
 		t.Fatal(err)

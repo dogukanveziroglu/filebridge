@@ -60,7 +60,7 @@ func (t *Files) HasFolder(ctx context.Context, at wire.Location) (bool, error) {
 }
 
 // IsLocal implements queue.Files.
-func (t *Files) IsLocal(connection string) bool { return t.runtime.IsLocal(connection) }
+func (t *Files) IsLocal(at wire.Location) bool { return t.runtime.IsLocal(at.Connection) }
 
 // Has implements queue.Files.
 func (t *Files) Has(ctx context.Context, at wire.Location) (bool, error) {

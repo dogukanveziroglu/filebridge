@@ -1,8 +1,11 @@
 package rcl
 
 import (
+	"encoding/binary"
 	"errors"
+	"io/fs"
 	"os"
+	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -45,4 +48,23 @@ func setAccessList(f *os.File, list []byte) error {
 		return os.NewSyscallError("fremovexattr", unix.Fremovexattr(int(f.Fd()), listName))
 	}
 	return os.NewSyscallError("fsetxattr", unix.Fsetxattr(int(f.Fd()), listName, list, 0))
+}
+
+// listWith returns an access list as a chmod changes it: the bits of the group go to its mask. It is a version of four bytes, and then what each
+// entry is for, its bits and a number, see linux/posix_acl_xattr.h.
+func listWith(list []byte, mode fs.FileMode) []byte {
+	const owner, mask, others, size = 0x01, 0x10, 0x20, 8
+	list = slices.Clone(list)
+	for at := 4; at+size <= len(list); at += size {
+		bits := list[at+2:]
+		switch binary.LittleEndian.Uint16(list[at:]) {
+		case owner:
+			binary.LittleEndian.PutUint16(bits, uint16(mode>>6&0o7))
+		case mask:
+			binary.LittleEndian.PutUint16(bits, uint16(mode>>3&0o7))
+		case others:
+			binary.LittleEndian.PutUint16(bits, uint16(mode&0o7))
+		}
+	}
+	return list
 }

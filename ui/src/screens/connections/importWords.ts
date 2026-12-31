@@ -27,6 +27,16 @@ export function someOf(names: readonly string[], most = 3): string {
   return `${shown.slice(0, most).join(', ')} and ${formatCount(shown.length - most)} more`
 }
 
+/** On which folders an entry is built: "in nas: backup/vault". For one that cannot come, only the names in the file are known. */
+export function foldersOf({ type, builds_on: folders, leads_to: leads }: ImportEntry): string {
+  if (folders.length === 0) {
+    // For a server on the way, there is a note.
+    return leads.length > 0 && !['sftp', 'ssh'].includes(type) ? `leads to ${someOf(leads)}` : ''
+  }
+  const all = folders.map(({ entry, path }) => (entry === '' ? `/${path} on this computer` : path === '' ? entry : `${entry}: ${path}`))
+  return `in ${someOf(all)}`
+}
+
 export function joined(names: readonly string[]): string {
   return names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 }

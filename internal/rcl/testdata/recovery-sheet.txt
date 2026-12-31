@@ -1,0 +1,32 @@
+# Recovery sheet for the encrypted folder “Vault”, made with filebridge on 2026-12-28
+#
+# Whoever has this sheet and the files can read them. Without the password nobody can, also not filebridge
+# on another computer. So keep it in a safe place, and not in the folder itself.
+#
+# Folder:           /srv/files/docs/a b/vault
+# Server:           “NAS” (sftp, nas.example, me), reached through “Gate”
+# Password:         K7QM2-an-example-of-one
+# Second password:  a second one
+#
+# In filebridge, open it with “Open as encrypted folder…”, or with: filebridge encrypt ID:PATH
+#
+# The program rclone (https://rclone.org) can read it too. This file is a configuration for it:
+#   rclone --config THIS-FILE ls vault:
+# Before that, enter how you sign in at “server”. It is not on this sheet: rclone --config THIS-FILE config
+
+[vault]
+type = crypt
+remote = server:/srv/files/docs/a b/vault
+filename_encryption = off
+directory_name_encryption = true
+filename_encoding = base32
+suffix = .enc
+no_data_encryption = false
+password = HIDDEN-1
+password2 = HIDDEN-2
+
+[server]
+type = sftp
+encoding = Raw
+host = nas.example
+user = me

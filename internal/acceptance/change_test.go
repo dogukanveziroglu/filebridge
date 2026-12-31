@@ -290,7 +290,7 @@ func TestServerOnTheWayMoves(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("code %d: %s%s", code, out, errOut)
 	}
-	wantTexts(t, "without an answer", errOut, "3 connections that lead through it,", "add: --same-files\n")
+	wantTexts(t, "without an answer", errOut, "3 connections that need it,", "add: --same-files\n")
 	if out, errOut, code := e.run("", append(change, "--same-files")...); code != 0 {
 		t.Fatalf("code %d: %s%s", code, out, errOut)
 	}

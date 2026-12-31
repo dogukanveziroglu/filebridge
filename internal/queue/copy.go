@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,10 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 		return
 	}
 	forget := sqlf("DELETE FROM uploads WHERE n = ?", u.n)
+	if err := s.staysReadable(t, u.Target, file, time.Time{}); err != nil {
+		s.conclude(r, it, queued, err, forget)
+		return
+	}
 	if t.mount.String != "" { // elsewhere the look afterwards has to be enough
 		if err := s.sameDisk(ctx, r, t); err != nil {
 			s.conclude(r, it, queued, err, forget)
@@ -37,13 +42,17 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 	}
 	var receipt Receipt
 	size, began := it.size, time.Now()
+	left := []statement{forget} // as long as a gate is closed, nobody could look for a rest that was never there
 	err = s.ask(ctx, r, func() (err error) {
 		receipt, err = s.files.Upload(ctx, u.Upload, func(p Progress) { s.progress(r, size, p) })
+		if !errors.As(err, new(*Refused)) {
+			left = nil
+		}
 		if err == nil && receipt.Verified == "" {
 			err = wire.Errorf(wire.CodeInternal, "the copy was not verified")
 		}
 		return err
-	}, u.Source.Connection, u.Target.Connection)
+	}, u.Source, u.Target)
 	if err == nil || errors.Is(err, ErrExists) {
 		// The disk may have gone before the first byte was written. A pause does not matter any
 		// more, because the copy is complete. It gets its receipt only on the right disk.
@@ -67,7 +76,7 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 		s.leaveFolder(r, t, it, u, nil)
 	case err != nil:
 		err = s.refresh(ctx, r, t, &it, whyNotReplaced(u, err))
-		s.conclude(r, it, queued, err)
+		s.conclude(r, it, queued, err, left...)
 		s.leaveFolder(r, t, it, u, err)
 	case receipt.Committed:
 		s.done(r, u, receipt)
@@ -89,8 +98,7 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 
 // beginUpload writes down an upload before it begins.
 func (s *Service) beginUpload(ctx context.Context, r *run) (t transfer, it item, u upload, err error) {
-	target := r.connections[len(r.connections)-1]
-	rules, err := s.rules(ctx, r, target)
+	rules, err := s.rules(ctx, r, r.target)
 	if err != nil {
 		readErr := s.read(r, func(tx *sql.Tx) (err error) {
 			it, err = itemByNumber(tx, r.item)
@@ -112,11 +120,11 @@ func (s *Service) beginUpload(ctx context.Context, r *run) (t transfer, it item,
 		}
 		u = upload{transfer: t.n, item: it.n, Upload: Upload{
 			Item: strings.ToLower(rand.Text()), Source: it.source,
-			Target: wire.Location{Connection: t.target.Connection, Path: it.targetPath},
+			Target: it.goal(t),
 			Seen:   entry(it.source.Path, it.size, it.mtime),
 		}}
 		name := key(it.targetPath, rules.IgnoreCase)
-		if first, err = onItsWayTo(tx, u.Target.Connection, name); err != nil || first.n != 0 {
+		if first, err = s.onItsWayTo(tx, u.Target, rules.IgnoreCase, 0); err != nil || first.n != 0 {
 			return err
 		}
 		it.state = copying
@@ -160,15 +168,17 @@ func (s *Service) progress(r *run, size *int64, p Progress) {
 		return
 	}
 	bytes, alive := p.Bytes, r.connections
-	if source := r.connections[0]; s.tries(r, source) {
-		if r.began < s.renewed[source] {
-			s.freed(s.gates[source]) // this call cannot try the new sign-in
-		} else if p.State == wire.ItemCopying {
-			s.worksSince(r.began, source)
+	for _, c := range r.connections[:slices.Index(r.connections, r.servers[0])+1] { // on the way to the source
+		switch {
+		case !s.tries(r, c):
+		case r.began < s.renewed[c]:
+			s.freed(s.gates[c]) // this call cannot try the new sign-in
+		case p.State == wire.ItemCopying:
+			s.worksSince(r.began, c)
 		}
 	}
 	if p.State == wire.ItemVerifying {
-		r.state, alive = p.State, alive[len(alive)-1:] // the final check of the source is still to come
+		r.state, alive = p.State, s.places.Depends(r.target) // the final check of the source is still to come
 		s.showsLife(r, alive...)
 		if size != nil {
 			bytes = *size
@@ -199,7 +209,7 @@ func (s *Service) refresh(ctx context.Context, r *run, t transfer, it *item, cau
 	err := s.ask(ctx, r, func() (err error) {
 		found, err = s.files.Stat(ctx, it.source)
 		return err
-	}, it.source.Connection)
+	}, it.source)
 	switch {
 	case wire.CodeOf(err) == wire.CodePathNotFound:
 		return err
@@ -233,7 +243,7 @@ func (s *Service) refresh(ctx context.Context, r *run, t transfer, it *item, cau
 // gone, the planner makes it again before the next attempt: somebody has deleted it, or it is on the
 // disk below that of a server, because the right one was away for a moment.
 func (s *Service) needFolder(ctx context.Context, r *run, t transfer, it item) error {
-	if rules, err := s.rules(ctx, r, t.target.Connection); err != nil || rules.VirtualFolders || it.place == 0 {
+	if rules, err := s.rules(ctx, r, t.target); err != nil || rules.VirtualFolders || it.place == 0 {
 		return err
 	}
 	folder, _ := split(it.targetPath)
@@ -255,8 +265,9 @@ func (s *Service) needFolder(ctx context.Context, r *run, t transfer, it item) e
 // the same.
 func (s *Service) done(r *run, u upload, receipt Receipt) {
 	var news changes.News
+	everywhere := s.seenAt(file, u.Target)
 	err := s.write(r, func(tx *sql.Tx) (err error) {
-		if news, err = byPeople(tx, false, u.Target); err != nil {
+		if news, err = byPeople(tx, false, everywhere); err != nil {
 			return err
 		}
 		news.IsNew = true
@@ -350,7 +361,7 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 	}
 	var taken []string // the names with which a commit has failed
 	for {
-		err := s.ask(s.ctx, r, func() error { return s.files.Commit(s.ctx, u.Upload, *u.receipt) }, u.Target.Connection)
+		err := s.ask(s.ctx, r, func() error { return s.files.Commit(s.ctx, u.Upload, *u.receipt) }, u.Target)
 		if err == nil {
 			// The disk may have gone in between. If the disk below has the same file from an
 			// earlier copy, Commit takes that one for its own work.
@@ -459,14 +470,14 @@ func takeBack(u upload) statement {
 // discard deletes what an upload has left at the target.
 func (s *Service) discard(r *run, t transfer, it item, u upload) {
 	delete := func() error { return s.files.Discard(s.ctx, u.Upload) }
-	err := s.ask(s.ctx, r, delete, u.Target.Connection)
+	err := s.ask(s.ctx, r, delete, u.Target)
 	if err == nil {
 		err = s.sameDisk(s.ctx, r, t) // otherwise there was nothing to delete, and the rest is still there
 	}
 	if err == nil && t.mount.String == "" {
 		// The disk of a server can have been away just while the first one has looked. If the target
 		// refuses the second one, the first one still counts.
-		if again := s.ask(s.ctx, r, delete, u.Target.Connection); noAnswer(again) {
+		if again := s.ask(s.ctx, r, delete, u.Target); noAnswer(again) {
 			err = again
 		}
 	}
@@ -513,6 +524,9 @@ func (s *Service) postpone(r *run, u upload, err error) bool {
 	case unsettled(err):
 	case errors.As(err, new(held)):
 		notBefore = time.Now()
+		if isOutage(err) && !s.isHeldUp(r) { // or it would begin again at once, and so on until somebody opens that gate
+			notBefore = notBefore.Add(firstPause)
+		}
 	case errors.Is(err, ErrAtWork): // for as long as it takes
 		notBefore = time.Now().Add(retryPauses[len(retryPauses)-1])
 	case wire.CodeOf(err) == wire.CodeNotFound || tries >= len(retryPauses):
@@ -528,6 +542,13 @@ func (s *Service) postpone(r *run, u upload, err error) bool {
 	}
 	_ = s.write(r, func(tx *sql.Tx) error { return exec(tx, changes...) })
 	return true
+}
+
+// isHeldUp reports whether one of the gates of a step is shut, so that it cannot begin again before that opens.
+func (s *Service) isHeldUp(r *run) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(r.gates(), func(name string) bool { return s.gates[name] != nil && s.gates[name].reason != nil })
 }
 
 // renameItem reacts to a name that was taken after the planner had decided it, and before
@@ -607,7 +628,7 @@ func (s *Service) newName(ctx context.Context, r *run, it item, u upload, wanted
 	parent, _ := split(u.Target.Path)
 	if again || near.names == nil || near.path != parent || time.Now().After(near.until) {
 		near.names = nil
-		rules, err := s.rules(ctx, r, u.Target.Connection)
+		rules, err := s.rules(ctx, r, u.Target)
 		if err != nil {
 			return "", err
 		}
@@ -615,7 +636,7 @@ func (s *Service) newName(ctx context.Context, r *run, it item, u upload, wanted
 		if err != nil && !(u.way != "" && isMissing(err)) { // in an object store, an empty folder is none
 			return "", err
 		}
-		names := &folder{ignoreCase: rules.IgnoreCase}
+		names := &folder{ignoreCase: rules.IgnoreCase, longest: rules.Longest}
 		names.addListing(listing)
 		if _, err := s.addOwn(r, names, it.transfer, it.place, 0); err != nil {
 			return "", err
@@ -630,7 +651,7 @@ func (s *Service) newName(ctx context.Context, r *run, it item, u upload, wanted
 		for {
 			path = join(parent, near.names.free(wanted, kind))
 			uploadKey := key(path, near.names.ignoreCase)
-			busy, err := has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", u.Target.Connection, uploadKey)
+			busy, err := s.isReserved(tx, wire.Location{Connection: u.Target.Connection, Path: path}, near.names.ignoreCase, 0)
 			if err == nil && !busy { // no list shows what only has a place there by its name, see relocate.go
 				busy, err = has(tx, "SELECT 1 FROM trash WHERE connection = ? AND place_key = ? AND way = 'versions'", u.Target.Connection, key(path, true))
 			}

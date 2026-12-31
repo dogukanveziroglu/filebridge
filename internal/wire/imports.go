@@ -63,15 +63,24 @@ type ImportEntry struct {
 	Suggested bool     `json:"suggested"`
 	Needs     []string `json:"needs"` // names of options
 	SameAs    string   `json:"same_as"`
-	// LeadsTo are the keys of other entries, or the names that they have in the file, on which this one is built. A server on the way
-	// is missing if a saved connection leads there in its place, and a note names that one.
+	// LeadsTo are the keys of the other entries that come along with this one: a server on the way, and those that have the folders on
+	// which it is built. One is missing if a saved connection stands in for it. For an entry that is blocked, they are the names in the file.
 	LeadsTo []string `json:"leads_to"`
 	// Way stands for the servers over which it is reached and the user at each, or is "". It is the same if a saved connection leads
 	// there. With it, a client that reads a file again finds out whether a password would go to another place.
 	Way string `json:"way"`
 	// ServerKey is the key by which SSH knows the server already.
-	ServerKey *ImportKey   `json:"server_key"`
-	Notes     []ImportNote `json:"notes"`
+	ServerKey *ImportKey `json:"server_key"`
+	// BuildsOn are the folders on which it is built, in their order.
+	BuildsOn []ImportFolder `json:"builds_on"`
+	Notes    []ImportNote   `json:"notes"`
+}
+
+// ImportFolder is a folder on which an entry is built.
+type ImportFolder struct {
+	Entry string `json:"entry"` // the key of the entry that has it, or "" for this computer
+	Path  string `json:"path"`
+	Name  string `json:"name"` // under which a combine shows it
 }
 
 // ImportKey is a server key from a list of known servers.

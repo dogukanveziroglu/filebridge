@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"log/slog"
 	"maps"
 	"os"
 	"sync"
@@ -40,6 +41,7 @@ var keptFor = time.Hour
 type tree struct {
 	view   volume.View
 	volume string
+	log    *slog.Logger
 	owner  fuse.Owner    // of files
 	folder uint32        // the user to whom folders belong
 	weak   atomic.Uint32 // how many files with a weak version were looked up
@@ -57,7 +59,7 @@ type tree struct {
 type opened interface{ mountHasGone(isUnmounted bool) }
 
 func newTree(v volume.View, id string) *tree {
-	t := &tree{view: v, volume: id, owner: fuse.Owner{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}, folder: nobody,
+	t := &tree{view: v, volume: id, log: slog.New(slog.DiscardHandler), owner: fuse.Owner{Uid: uint32(os.Getuid()), Gid: uint32(os.Getgid())}, folder: nobody,
 		open: map[opened]bool{}}
 	if w, ok := v.(volume.Writable); ok {
 		t.writing = &writing{view: w, known: map[string]weak.Pointer[inode]{}}
@@ -218,7 +220,7 @@ func (i *inode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*f
 		q := ask(ctx)
 		defer q.close()
 		if n, err = i.tree.view.Look(q, i.now(), name); err != nil {
-			e = answer(q, err)
+			e = i.tree.answer(q, "look", err)
 		}
 	}
 	if e != 0 {
@@ -328,7 +330,7 @@ func (i *inode) lookAgain(ctx context.Context) syscall.Errno {
 	defer q.close()
 	n, err := i.tree.view.Look(q, above.Operations().(*inode).now(), name)
 	if err != nil {
-		e := answer(q, err)
+		e := i.tree.answer(q, "look", err)
 		if e != syscall.EINTR {
 			i.failed.Store(&failure{e, time.Now()})
 		}
@@ -351,7 +353,7 @@ func (i *inode) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, 
 	n := *i.node.Load()
 	r, err := i.tree.view.Open(q, n)
 	if err != nil {
-		return nil, 0, answer(q, err)
+		return nil, 0, i.tree.answer(q, "open", err)
 	}
 	if v, ok := i.tree.view.(volume.Noter); ok {
 		v.Opened(q, n, r, who(q))
@@ -388,7 +390,7 @@ func (i *inode) Statfs(ctx context.Context, out *fuse.StatfsOut) syscall.Errno {
 	out.Blocks, out.Bfree = uint64(total/block), uint64(min(free, total)/block)
 	out.Bavail = out.Bfree
 	if w := i.tree.writing; w != nil {
-		out.NameLen = volume.LongestName
+		out.NameLen = uint32(w.view.Longest(i.now()))
 		out.Bavail = min(out.Bfree, uint64(max(w.view.Room(), 0)/block)) // programs that ask before they copy believe this one
 	}
 	return 0
@@ -408,7 +410,7 @@ var _ interface {
 
 // Read implements fs.FileReader.
 func (f *file) Read(ctx context.Context, p []byte, off int64) (fuse.ReadResult, syscall.Errno) {
-	return read(ctx, f.reader, p, off, func() int64 { return f.size }, nil)
+	return read(ctx, f.tree, f.reader, p, off, func() int64 { return f.size }, nil)
 }
 
 // mountHasGone implements opened.
@@ -426,12 +428,25 @@ func (f *file) Release(context.Context) syscall.Errno {
 	return 0
 }
 
-// answer is errno for a call that may have been broken off.
-func answer(ctx context.Context, err error) syscall.Errno {
+// answer is errno for a call that may have been broken off. what is the call, for the log.
+func (t *tree) answer(ctx context.Context, what string, err error) syscall.Errno {
 	if ctx.Err() != nil {
 		return syscall.EINTR
 	}
-	return errno(err)
+	return t.errno(what, err)
+}
+
+// errno is the same for a call that has come to its end. EIO is the word for everything that has no better one, so the log says what it was.
+func (t *tree) errno(what string, err error) syscall.Errno {
+	e := errno(err)
+	if e == syscall.EIO {
+		t.notes(what, err)
+	}
+	return e
+}
+
+func (t *tree) notes(what string, err error) {
+	t.log.Debug("a program has got an input/output error", "volume", t.volume, "operation", what, "code", wire.CodeOf(err), "error", err)
 }
 
 // OpendirHandle implements fs.NodeOpendirHandler. The list is read here and not later, because many programs look at the error of an
@@ -473,7 +488,7 @@ func (l *list) read(ctx context.Context) syscall.Errno {
 	}
 	all, err := l.folder.tree.view.List(q, l.folder.now())
 	if err != nil && len(all) == 0 {
-		return answer(q, err)
+		return l.folder.tree.answer(q, "list", err)
 	}
 	l.all, l.isLost, l.next, l.since, l.change = all, err != nil, 0, time.Now(), change
 	return 0

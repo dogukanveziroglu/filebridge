@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/text/unicode/norm"
@@ -19,9 +20,10 @@ const newLimit = time.Minute
 
 // newThing is a folder or a file that somebody wants to make.
 type newThing struct {
-	connection wire.Connection
-	at, above  wire.Location
-	name       string
+	at, above wire.Location
+	name      string
+	isInStore bool // the server is an object store with names of its own for folders, see wire.Connection.Counts
+	inList    bool // the names in the root of the connection at the server are those of buckets
 }
 
 // refuseNew returns an error about the path of the request.
@@ -43,7 +45,6 @@ func (c *realCore) checkNew(ctx context.Context, id, path string, kind wire.Entr
 	if err != nil {
 		return n, err
 	}
-	n.connection = connection
 	switch {
 	case path == "":
 		err = refuseNew(wire.CodeBadRequest, "a new %s needs a name", kind)
@@ -63,10 +64,27 @@ func (c *realCore) checkNew(ctx context.Context, id, path string, kind wire.Entr
 	if err != nil {
 		return n, err
 	}
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		n.above.Path, n.name = path[:i], path[i+1:]
+	}
+	if err := c.files.past("path", n.at, kind); err != nil {
+		return n, err
+	}
+	p, err := c.files.toChange(ctx, n.at, kind, false)
+	if err != nil {
+		return n, wire.AboutField(err, "path")
+	}
+	if p.Parts != nil { // a part of a combine that is one itself, and has no server
+		return n, errTaken(n.name)
+	}
+	if connection, err = c.Get(p.Connection); err != nil {
+		return n, err
+	}
+	n.isInStore, n.inList = connection.Counts, listsBuckets(connection)
 	isTop := false // beside the buckets or the shares
-	err = c.runtime.Use(ctx, []string{id}, func(_ context.Context, b []*rcl.Backend) error {
+	err = c.runtime.Use(ctx, []string{p.Connection}, func(_ context.Context, b []*rcl.Backend) error {
 		f := b[0].Fs
-		isTop = f.Features().BucketBased && !strings.Contains(strings.Trim(f.Root()+"/"+path, "/"), "/")
+		isTop = f.Features().BucketBased && !strings.Contains(strings.Trim(f.Root()+"/"+p.Path, "/"), "/")
 		return nil
 	})
 	switch {
@@ -76,9 +94,6 @@ func (c *realCore) checkNew(ctx context.Context, id, path string, kind wire.Entr
 		err = refuseNew(wire.CodeBadRequest, "a file can only be in a bucket or a share; choose one of them first")
 	case isTop:
 		err = refuseNew(wire.CodeBadRequest, "a bucket or a share can only be made at the server itself")
-	}
-	if i := strings.LastIndex(path, "/"); i >= 0 {
-		n.above.Path, n.name = path[:i], path[i+1:]
 	}
 	return n, err
 }
@@ -91,9 +106,9 @@ func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (
 	if err != nil {
 		return wire.Entry{}, err
 	}
-	connection, at, above, name := it.connection, it.at, it.above, it.name
-	if connection.Counts {
-		switch err := c.newFolderInStore(ctx, at, listsBuckets(connection), n.Parents); {
+	at, above, name := it.at, it.above, it.name
+	if it.isInStore {
+		switch err := c.newFolderInStore(ctx, at, it.inList, n.Parents); {
 		case err == nil:
 			return wire.Entry{Name: name, Path: n.Path, Kind: wire.Folder}, nil
 		case errors.Is(err, queue.ErrExists):
@@ -102,7 +117,7 @@ func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (
 			return wire.Entry{}, err
 		}
 	}
-	names, err := c.files.Names(ctx, id)
+	names, err := c.files.Names(ctx, it.above)
 	if err != nil {
 		return wire.Entry{}, err
 	}
@@ -131,6 +146,8 @@ func (c *realCore) NewFolder(ctx context.Context, id string, n wire.NewFolder) (
 		return made, nil
 	case wire.CodeOf(err) == wire.CodePathNotFound:
 		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "the server has reported no problem, but the folder %q is not there", n.Path)
+	case errors.Is(err, syscall.ENAMETOOLONG): // rclone takes the answer of an FTP server to that for "it exists already"
+		return wire.Entry{}, wire.AboutField(err, "path")
 	}
 	// It is there, but the list of an FTP server, for example, may not show it.
 	return wire.Entry{Name: name, Path: n.Path, Kind: wire.Folder}, nil
@@ -144,16 +161,16 @@ func (c *realCore) NewFile(caller context.Context, id string, n wire.NewFile) (w
 	if err != nil {
 		return wire.Entry{}, err
 	}
-	if it.connection.Counts {
+	if it.isInStore {
 		// It asks for the name itself, with fewer requests than the list of a large folder needs.
-		err = c.foldersInStore(ctx, it.at, listsBuckets(it.connection), false)
+		err = c.foldersInStore(ctx, it.at, it.inList, false)
 	} else {
 		var names queue.Names
 		var listing wire.Listing
-		names, err = c.files.Names(ctx, id)
+		names, err = c.files.Names(ctx, it.above)
 		if err == nil && names.VirtualFolders {
 			// The list of a folder that is further below a file is only empty.
-			err = c.foldersInStore(ctx, it.above, listsBuckets(it.connection), false)
+			err = c.foldersInStore(ctx, it.above, it.inList, false)
 		}
 		if err == nil {
 			listing, err = c.files.List(ctx, it.above)
@@ -165,7 +182,7 @@ func (c *realCore) NewFile(caller context.Context, id string, n wire.NewFile) (w
 	if err != nil {
 		return wire.Entry{}, err
 	}
-	made, err := c.files.NewFile(ctx, it.at)
+	made, err := c.files.NewFile(ctx, it.at, nil)
 	switch {
 	case err == nil:
 		return made, nil
@@ -186,7 +203,7 @@ func (c *realCore) NewFile(caller context.Context, id string, n wire.NewFile) (w
 // namedIn returns what has a name in a folder, or nil.
 func namedIn(listing wire.Listing, name string, names queue.Names) *wire.Entry {
 	for _, entry := range listing.Entries {
-		if isSameName(entry.Name, name, names.IgnoreCase) {
+		if entry.Kind != wire.Foreign && isSameName(entry.Name, name, names.IgnoreCase) { // that one has another name at the server
 			return &entry
 		}
 	}
@@ -195,15 +212,15 @@ func namedIn(listing wire.Listing, name string, names queue.Names) *wire.Entry {
 
 // newFolderInStore is NewFolder for an object store, where a folder is an empty object, or only the beginning of names. So
 // the folder above is never missing. But a file can have its name, and if a folder had it too, nobody could move or delete
-// one of the two with filebridge. inList says that the path begins with the name of a bucket.
+// one of the two with filebridge. For inList, see newThing.
 func (c *realCore) newFolderInStore(ctx context.Context, at wire.Location, inList, parents bool) error {
-	if err := c.objects.CanBeFolder(ctx, at); err != nil { // or those above it would be made for nothing
+	if err := c.files.CanBeFolder(ctx, at); err != nil { // or those above it would be made for nothing
 		return err
 	}
 	if err := c.foldersInStore(ctx, at, inList, parents); err != nil {
 		return err
 	}
-	err := c.objects.NewFolder(ctx, at)
+	err := c.files.NewFolder(ctx, at)
 	if parents && errors.Is(err, queue.ErrExists) {
 		if _, err := c.files.Folder(ctx, at); err == nil {
 			return nil
@@ -216,7 +233,12 @@ func (c *realCore) newFolderInStore(ctx context.Context, at wire.Location, inLis
 func (c *realCore) foldersInStore(ctx context.Context, at wire.Location, inList, parents bool) error {
 	for i, char := range at.Path {
 		above := wire.Location{Connection: at.Connection, Path: at.Path[:i]}
-		if char != '/' || inList && !strings.Contains(above.Path, "/") {
+		if char != '/' {
+			continue
+		}
+		if p, err := c.files.Below(ctx, above, wire.Folder); err != nil {
+			return err
+		} else if inList && !strings.Contains(p.Path, "/") { // a bucket, or a connection with all of them that is a part of a combine
 			continue
 		}
 		if _, err := c.files.Folder(ctx, above); err != nil && wire.CodeOf(err) != wire.CodePathNotFound {
@@ -225,7 +247,7 @@ func (c *realCore) foldersInStore(ctx context.Context, at wire.Location, inList,
 		if !parents {
 			continue
 		}
-		if err := c.objects.NewFolder(ctx, above); err != nil && !errors.Is(err, queue.ErrExists) {
+		if err := c.files.NewFolder(ctx, above); err != nil && !errors.Is(err, queue.ErrExists) {
 			return err
 		}
 	}

@@ -36,9 +36,18 @@ type Connection struct {
 	OwnList bool
 	// LeadsTo are the keys of other connections in the file, or the names in it, on which this one is built.
 	LeadsTo []string
+	// BuiltOn are the folders on which it is built, in their order. There is none if a note says why that is not possible.
+	BuiltOn []Folder
 	// Through is the key of the connection over which the program reaches the server, or "" if it goes there directly.
 	Through string
 	Notes   []Note
+}
+
+// Folder is a folder on which a connection is built.
+type Folder struct {
+	Key  string // of the connection that has it, or "" for this computer
+	Path string // as it stands in the file, for this computer from the root of its disk
+	Name string // under which the program shows it, if it shows several side by side
 }
 
 // Note says what a reader had to leave out, or what is different, and why.

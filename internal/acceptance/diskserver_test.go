@@ -45,7 +45,7 @@ type diskServer struct {
 	seen     []request
 }
 
-// request is one change that a client wants. The paths are relative to the root of the server.
+// request is one change that a client wants. The paths are relative to the root of the server, and tests get them as the user knows them.
 type request struct {
 	method string // Mkdir, Remove, Rmdir, Rename, or PosixRename, which replaces what has the name
 	path   string
@@ -297,10 +297,11 @@ func (s *diskServer) relay(conn net.Conn, client io.ReadWriter) {
 			toProgram(packet)
 			continue
 		}
+		known := s.known(r)
 		s.mu.Lock()
-		s.seen = append(s.seen, r)
+		s.seen = append(s.seen, known)
 		onChange := s.onChange
-		refused := s.refused != nil && s.refused(r)
+		refused := s.refused != nil && s.refused(known)
 		s.mu.Unlock()
 		if refused {
 			toClient(permissionDenied(packet))
@@ -322,7 +323,7 @@ func (s *diskServer) relay(conn net.Conn, client io.ReadWriter) {
 				case <-ended:
 				}
 			})
-			if onChange != nil && !onChange(r, do) {
+			if onChange != nil && !onChange(known, do) {
 				conn.Close()
 				return
 			}
@@ -391,6 +392,20 @@ func (s *diskServer) renameFile(packet []byte, r request) (answer []byte) {
 		return nil
 	}
 	return status(packet, 0, "")
+}
+
+// known returns a request with the names that the user knows, if they are encrypted here.
+func (s *diskServer) known(r request) request {
+	isFolder := r.method == "Mkdir" || r.method == "Rmdir"
+	if r.isRename() {
+		for _, at := range []string{r.path, r.target} { // the first one is not there any more if somebody asks again
+			info, err := os.Lstat(filepath.Join(s.root, at))
+			isFolder = isFolder || err == nil && info.IsDir()
+		}
+		r.target = shownOnServer(s.root, r.target, isFolder)
+	}
+	r.path = shownOnServer(s.root, r.path, isFolder)
+	return r
 }
 
 // permissionDenied is the answer to a request that is refused.

@@ -25,6 +25,19 @@ import (
 // FILEBRIDGE_MODEL_RUNS sets the number of runs, and FILEBRIDGE_MODEL_FIRST the first one.
 func TestDoubtModel(t *testing.T) {
 	t.Parallel()
+	runDoubtModel(t, func(t *testing.T) *bench { return newBench(t) })
+}
+
+// The same, but the user goes to the server through one of two connections.
+func TestDoubtModelThroughLenses(t *testing.T) {
+	t.Parallel()
+	runDoubtModel(t, func(t *testing.T) *bench {
+		b, _ := withLenses(t, []string{here, there}, "twin alias c_1:")
+		return b
+	})
+}
+
+func runDoubtModel(t *testing.T, bench func(t *testing.T) *bench) {
 	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "40"))
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +50,7 @@ func TestDoubtModel(t *testing.T) {
 		seed += first
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newDoubtModel(t, seed).run() })
+			synctest.Test(t, func(t *testing.T) { newDoubtModel(t, bench(t), seed).run() })
 		})
 	}
 }
@@ -67,8 +80,16 @@ type doubtModel struct {
 	err        error
 }
 
-func newDoubtModel(t *testing.T, seed uint64) *doubtModel {
-	m := &doubtModel{bench: newBench(t), random: rand.New(rand.NewPCG(seed, 7)), things: map[*data]bool{}, lost: map[*data]bool{}, missing: map[string]bool{}, agreed: map[string]map[string][]*data{}}
+// server returns the one to which a connection leads.
+func (m *doubtModel) server(connection string) *server {
+	if connection == "twin" {
+		connection = there
+	}
+	return m.files.servers[connection]
+}
+
+func newDoubtModel(t *testing.T, b *bench, seed uint64) *doubtModel {
+	m := &doubtModel{bench: b, random: rand.New(rand.NewPCG(seed, 7)), things: map[*data]bool{}, lost: map[*data]bool{}, missing: map[string]bool{}, agreed: map[string]map[string][]*data{}}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("what has happened:\n%s", strings.Join(m.history, "\n"))
@@ -177,7 +198,7 @@ func (m *doubtModel) trashNow() (rows []trashRow, all doubts, owners map[*data][
 // trash inside of it has an entry of its own. The caller holds the lock.
 func (m *doubtModel) filesOf(e trashRow, all doubts) map[*data]bool {
 	files := map[*data]bool{}
-	for path, d := range m.files.servers[e.connection].files {
+	for path, d := range m.server(e.connection).files {
 		for i, place := range possiblePlaces(all, e) {
 			if within(path, place, true) && operationOn(path, strings.Count(place, "/")+1) == "" {
 				files[d] = files[d] || i == 0
@@ -212,7 +233,7 @@ func (m *doubtModel) look() {
 		which.Connection = new(pick(m, []string{here, there}))
 	}
 	var all selection
-	if err := m.db.Read(m.t.Context(), func(tx *sql.Tx) (err error) { all, err = selectTrash(tx, which, nil); return err }); err != nil {
+	if err := m.db.Read(m.t.Context(), func(tx *sql.Tx) (err error) { all, err = m.selectTrash(tx, which, nil); return err }); err != nil {
 		m.t.Fatal(err)
 	}
 	m.question = wire.EraseTrash{All: &wire.AllTrash{Seen: all.totals.Seen}}
@@ -292,6 +313,9 @@ func (m *doubtModel) step() {
 		connection = here
 	}
 	paths := m.paths(connection)
+	if m.layer != nil && connection == there && m.random.IntN(2) == 0 {
+		connection = "twin"
+	}
 	entries := m.trash("")
 	var some []string
 	for range min(len(entries), 1+m.random.IntN(2)) {
@@ -352,7 +376,7 @@ func (m *doubtModel) step() {
 	case what == "change" && len(entries) > 0: // a program goes on writing into something that was deleted
 		e := pick(m, entries)
 		m.files.set(func() {
-			v := m.files.servers[e.Connection]
+			v := m.server(e.Connection)
 			if old := v.files[e.Place]; old != nil {
 				m.made++
 				now := &data{text: strings.Repeat("changed ", m.made), mtime: time.Now()}
@@ -414,7 +438,7 @@ func (m *doubtModel) forget() {
 			m.t.Error(err)
 		}
 		m.files.set(func() { // and with everything in it
-			for path, d := range m.files.servers[e.connection].files {
+			for path, d := range m.server(e.connection).files {
 				if slices.ContainsFunc(possiblePlaces(all, e), func(place string) bool { return within(path, place, true) }) {
 					m.lost[d] = true
 				}
@@ -439,7 +463,7 @@ func (m *doubtModel) check(when string) {
 			m.t.Errorf("%s: %q", when, m.files.broken)
 		}
 		for _, e := range rows {
-			_, isThere := m.files.servers[e.connection].entry(e.place)
+			_, isThere := m.server(e.connection).entry(e.place)
 			m.missing[e.id] = m.missing[e.id] || e.problem != nil && e.problem.Code == wire.CodePathNotFound
 			if !isThere && !m.missing[e.id] && len(all.about(e)) == 0 {
 				m.t.Errorf("%s: nobody is in doubt about %s, and nothing is there", when, e.place)

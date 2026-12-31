@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -47,6 +48,17 @@ type Runtime interface {
 	// KeysAdded ends open questions about servers whose keys were saved in another way.
 	KeysAdded(addresses []string)
 	Answer(ctx context.Context, challengeID string, replace bool) error
+	// Lenses says where the things of connections are that are built on others. It asks no server.
+	Lenses() *lens.Table
+	// TryPassword looks whether a password opens what is in a folder. It changes nothing there.
+	TryPassword(ctx context.Context, n wire.NewLook) (wire.Look, error)
+	// Encryption looks once more at the folder of a saved connection with its own password. It is "" for all that are not encrypted.
+	Encryption(ctx context.Context, id string) (wire.LookState, error)
+	// Recovery returns the passwords of an encrypted folder and the sheet for rclone. The connection need not be saved. bad_request: rclone
+	// cannot write down the name of its folder. It asks no server.
+	Recovery(c store.Connection) (wire.Recovery, error)
+	// Obscure returns typed options in the form of the store. It asks no server.
+	Obscure(typ string, typed map[string]string) (map[string]string, error)
 }
 
 // Catalog is the part of catalog.Catalog this package uses.
@@ -69,8 +81,14 @@ type Queue interface {
 	ForgetTrash(ctx context.Context, connection string) error
 	// Uses says what names a place in the connection.
 	Uses(ctx context.Context, connection string) (wire.Uses, error)
-	// Changed lets transfers go on that wait for the user to sign in again.
-	Changed(connection string)
+	// Changed lets transfers go on that wait for the user to sign in again. behind are those that need the connection: what is built on it,
+	// and the servers that are reached through it. They come together with it, so that nobody sends a wrong password for each of them.
+	Changed(connection string, behind ...string)
+	// Takes returns the id of a transfer that has not ended and takes one of some folders away, or something around it, or "", and which
+	// folder that is. With orFills, it is also one that writes there or in it. So nobody builds a connection on a folder that is about to go. Its places are compared as those of
+	// all connections that lead to the same server. The error is in_use if something is in the way that has no transfer to name, such as a
+	// file that a program has saved and that was not sent yet.
+	Takes(ctx context.Context, folders []wire.Location, orFills bool) (transfer string, folder wire.Location, err error)
 }
 
 // Service implements the connection routes of the API.
@@ -122,46 +140,89 @@ func (s *Service) List() ([]wire.Connection, error) {
 	for _, c := range stored {
 		list = append(list, s.view(c))
 	}
+	for i := range list {
+		list[i].UsedBy = idsOf(needing(list[i].ID, stored))
+	}
 	return list, nil
 }
 
 // Get returns one connection.
 func (s *Service) Get(id string) (wire.Connection, error) {
 	if s.isLocal(id) {
-		return local(), nil
+		return s.withUsers(local()), nil
 	}
 	c, err := s.store.Connection(id)
 	if err != nil {
 		return wire.Connection{}, err
 	}
-	return s.view(c), nil
+	return s.withUsers(s.view(c)), nil
+}
+
+// withUsers adds the connections that need one. The disk of this computer must not wait for the store, and what needs it is not known then.
+func (s *Service) withUsers(v wire.Connection) wire.Connection {
+	if s.store.State() == store.Ready {
+		if behind, err := s.behind(v.ID); err == nil {
+			v.UsedBy = idsOf(behind)
+		}
+	}
+	return v
 }
 
 // Create validates, prepares and stores a connection. It does not test the
 // connection, but a few providers sign in while they are being prepared.
-func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error) {
+func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Created, error) {
+	if n.MakePassword {
+		if n.Type != encrypted || n.Options[passwordOption] != "" || n.Options[secondOption] != "" {
+			return wire.Created{}, wire.Errorf(wire.CodeBadRequest, "make_password is only for an encrypted folder, and not together with a password").WithField("make_password")
+		}
+		n.Options = passwords{first: makePassword()}.into(n.Options)
+	}
 	c, err := s.checked(n)
 	if err != nil {
-		return wire.Connection{}, err
+		return wire.Created{}, err
 	}
 	c.ID, c.CreatedAt = newID(), time.Now().UTC()
-	if c.Options, err = s.runtime.Prepare(ctx, c); err != nil {
-		return wire.Connection{}, err
+	switch {
+	case c.Type == encrypted:
+		return s.createEncrypted(ctx, c, n.MakePassword)
+	case policy.Bases(c.Type) != nil: // without a password or a sign-in, so its options are saved as they were typed
+	default:
+		c.Options, err = s.runtime.Prepare(ctx, c)
 	}
-	if err := s.add(c); err != nil {
-		return wire.Connection{}, err
+	if err == nil {
+		err = s.add(&c, false)
 	}
-	return s.view(c), nil
+	if err != nil {
+		return wire.Created{}, err
+	}
+	return wire.Created{Connection: s.withUsers(s.view(c))}, nil
 }
 
-// add saves a new connection. Preparing it can have taken minutes, so its way has to be there still.
-func (s *Service) add(c store.Connection) error {
-	s.saving.Lock()
-	defer s.saving.Unlock()
-	if err := s.checkWay(c); err != nil {
-		return err
+// add saves a new connection and notes the time in it. Preparing it can have taken minutes, so its way has to be there still, and what was
+// deleted there meanwhile was not encrypted, see lens.Table.Past. isNew is for an encrypted folder that has to be empty.
+func (s *Service) add(c *store.Connection, isNew bool) error {
+	if isNew { // see saveOn
+		if err := s.isFree(c.BuildsOn[0]); err != nil {
+			return err
+		}
 	}
-	return s.store.Add(c)
+	return s.saveOn(c.BuildsOn, isNew, func() error {
+		s.saving.Lock()
+		defer s.saving.Unlock()
+		if err := s.checkWay(*c); err != nil {
+			return err
+		}
+		if err := s.checkBases(*c); err != nil {
+			return err
+		}
+		if isNew {
+			if err := s.isFree(c.BuildsOn[0]); err != nil {
+				return err
+			}
+		}
+		c.CreatedAt = time.Now().UTC()
+		return s.store.Add(*c)
+	})
 }
 
 // checked returns a new connection without an id, once everything that nobody has to be asked for is right.
@@ -195,7 +256,10 @@ func (s *Service) checked(n wire.NewConnection) (store.Connection, error) {
 	if _, err := s.store.Connections(); err != nil {
 		return store.Connection{}, err
 	}
-	c := store.Connection{Label: label, Type: n.Type, Root: n.Root, Options: n.Options, Details: store.Details{Note: note, Start: n.Start}}
+	c := store.Connection{Label: label, Type: n.Type, Root: n.Root, Options: n.Options, Details: store.Details{Note: note, Start: n.Start}, BuildsOn: n.BuildsOn}
+	if err := s.checkBases(c); err != nil {
+		return store.Connection{}, err
+	}
 	return c, s.checkWay(c)
 }
 
@@ -203,6 +267,9 @@ func (s *Service) checked(n wire.NewConnection) (store.Connection, error) {
 func checkRoot(typ, root string) error {
 	if strings.ContainsRune(root, 0) {
 		return wire.Errorf(wire.CodeBadRequest, "the root path contains a NUL character").WithField("root")
+	}
+	if root != "" && policy.Bases(typ) != nil {
+		return wire.Errorf(wire.CodeOptionInvalid, "this connection begins at the folder on which it is built; leave the root out").WithField("root")
 	}
 	if root != "" && typ == onlyAWay {
 		return wire.Errorf(wire.CodeBadRequest, "this connection has no folders, because it only leads to other servers; leave the root out").WithField("root")
@@ -367,7 +434,11 @@ func (s *Service) Check(ctx context.Context, id string) (wire.Check, error) {
 	if err != nil {
 		return wire.Check{}, err
 	}
-	return wire.Check{Complete: listing.Complete, Warnings: listing.Warnings}, nil
+	state, err := s.runtime.Encryption(ctx, id)
+	if err != nil {
+		return wire.Check{}, err
+	}
+	return wire.Check{Complete: listing.Complete, Warnings: listing.Warnings, Encryption: state}, nil
 }
 
 // Files lists one folder. The runtime checks the path, because the rules depend on
@@ -403,15 +474,18 @@ func (s *Service) isLocal(id string) bool { return s.hasLocal && id == wire.Loca
 // not the home folder of the user, because other disks and shared folders are outside of it.
 func local() wire.Connection {
 	return wire.Connection{
-		ID:      wire.LocalID,
-		Label:   "This computer",
-		Type:    "local",
-		Root:    "/",
-		Options: map[string]wire.OptionValue{},
-		Groups:  []string{},
-		BuiltIn: true,
-		Can:     []string{},
-		Home:    homeFolder(),
+		ID:       wire.LocalID,
+		Label:    lens.LocalLabel,
+		Type:     "local",
+		Root:     "/",
+		Options:  map[string]wire.OptionValue{},
+		Groups:   []string{},
+		BuiltIn:  true,
+		Can:      []string{},
+		Home:     homeFolder(),
+		BuildsOn: []wire.Reference{},
+		UsedBy:   []string{},
+		Servers:  []string{wire.LocalID},
 	}
 }
 
@@ -443,10 +517,16 @@ func (s *Service) view(c store.Connection) wire.Connection {
 		Start:      c.Start,
 		DownloadTo: c.DownloadTo,
 		Where:      s.whereWith(c, classes),
-		Counts:     c.Type == "s3", // not for a wrapper over it, where filebridge cannot delete anything
 		Can:        can(c),
 		Address:    s.addressOf(c),
 		CreatedAt:  &c.CreatedAt,
+		BuildsOn:   append([]wire.Reference{}, c.BuildsOn...),
+		UsedBy:     []string{}, // see withUsers
+		Servers:    []string{},
+	}
+	for _, server := range s.serversOf(c, "", 0) {
+		v.Servers = append(v.Servers, server.ID)
+		v.Counts = v.Counts || server.Type == "s3" // through a union nothing can be deleted, and that has its files itself
 	}
 	if s.LastUsed != nil {
 		v.UsedAt = s.LastUsed(c.ID)

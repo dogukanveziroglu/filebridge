@@ -175,7 +175,7 @@ func (f *fakeFiles) Replace(ctx context.Context, u Upload, r Receipt, old Old) (
 			return Kept{}, ErrNotMoved
 		case !isKept && holder != "":
 			d := v.files[holder]
-			if d == nil || old.Seen != nil && (*old.Seen.Size != int64(len(d.text)) || old.Seen.MTime != nil && !old.Seen.MTime.Equal(d.mtime)) {
+			if d == nil || old.Seen != nil && (old.Seen.Size != nil && *old.Seen.Size != int64(len(d.text)) || old.Seen.MTime != nil && !old.Seen.MTime.Equal(d.mtime)) {
 				return Kept{}, wire.Errorf(wire.CodeChanged, "it is not what was seen")
 			}
 			if !v.folders[folder] {

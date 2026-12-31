@@ -345,8 +345,8 @@ func TestVolumeDeletesWhatWasSentUnheard(t *testing.T) {
 	}
 }
 
-// A program deletes a file while the queue sends one version of it after the other. The deletion waits for the first one, and its next look falls between
-// the two renames with which the second one gets its name. The file is there for all programs, so nobody may hear that it does not exist.
+// A program deletes a file while the queue sends one version of it after the other, and its look falls between the two renames with which the second one
+// gets its name. The file is there for all programs, so nobody may hear that it does not exist.
 func TestVolumeDeletesBetweenTwoVersions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, v := coreBench(t)
@@ -387,6 +387,7 @@ func TestVolumeDeletesBetweenTwoVersions(t *testing.T) {
 		})
 		<-isNamed
 		saves("the second")
+		<-isNamed
 		if err := v.Remove(t.Context(), folder, "a", volume.Program{PID: 9, Start: time.Now()}); err != nil {
 			t.Errorf("the deletion: %v", err)
 		}

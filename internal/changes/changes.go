@@ -52,7 +52,7 @@ type Change struct {
 	// is whole and not sent, and Next the one that is being written. 0 is none.
 	Fetched, Whole, Next int64
 	Since, Due           time.Time // see Began; when Whole can be sent, and zero is at once, also while the next one is being written
-	Neighbours           []string  // up to three other names that its folder at the server had
+	Neighbours           []string  // up to three other names that its folder at the server had; see WasTaken
 	IsForced             bool      // the user says that the folder is the right one
 	IsUntold             bool      // it has got the name of a conflict, and nobody has heard of that, because no version is there yet
 	Item                 int64     // the deletion that has taken it away
@@ -77,12 +77,14 @@ func (c Change) Newest() int64 { return max(c.Whole, c.Next) }
 // Base is the only version of a file that a change may replace. If it is one of ours, what counts is what SentAs says of it, as long as
 // that is known.
 type Base struct {
-	Size    int64
+	Size    int64 // or NoSize
 	MTime   *time.Time
 	SHA256  string // "" if nobody has read it
 	IsWeak  bool   // MTime was so new then that a later version can have the same one, see volume.Node; not for ours
 	Version int64  // of ours, or 0
 	Unknown bool   // nobody can say which version the program has seen, so everything at the server is another one
+	// WasTaken says that we have taken it away ourselves, see TookAway. That it is not there any more says nothing about its folder then.
+	WasTaken bool
 	// Mode is who can use it at the server, if somebody has looked after it was sent. It is only for what programs see, or 0.
 	Mode fs.FileMode
 }
@@ -103,6 +105,9 @@ func (b *Base) InDoubt() *Base {
 }
 
 func (b *Base) isInDoubt() bool { return b != nil && (b.IsWeak || b.Unknown) }
+
+// NoSize is the size of a Base if the server has not said any.
+const NoSize = -1
 
 // Version is a file in the spool.
 type Version struct {
@@ -282,9 +287,9 @@ func Below(tx *sql.Tx, at wire.Location, ignoreCase bool) (all []Change, err err
 }
 
 // Unsent returns the changes that nobody else may work around, for in_use: those that have their place, and something in it that was not
-// sent. Names that stay on this computer do not count.
-func Unsent(tx *sql.Tx) ([]Change, error) {
-	return find(tx, placed+" AND state <> 'kept' AND (whole <> 0 OR next <> 0) ORDER BY n")
+// sent. Names that stay on this computer do not count, and neither does what was saved through the connection but, unless that is empty.
+func Unsent(tx *sql.Tx, but string) ([]Change, error) {
+	return find(tx, placed+" AND connection <> ? AND state <> 'kept' AND (whole <> 0 OR next <> 0) ORDER BY n", but)
 }
 
 // Begin writes down that a program wants to write at a place. The error is exists if a change has it already, also in another spelling.
@@ -446,10 +451,12 @@ func Next(tx *sql.Tx, change int64, how Beginning, now time.Time) (b Begun, err 
 		}
 	}
 	if how.Rebase != nil && c.Whole == 0 && !c.IsSentSince(how.Sent) {
-		isTouched := c.Base.isInDoubt() && !how.Known.isInDoubt()
-		if c.Base = how.Rebase; isTouched {
+		isTouched, wasTaken := c.Base.isInDoubt() && !how.Known.isInDoubt(), c.Base != nil && c.Base.WasTaken
+		is := *how.Rebase
+		if c.Base = &is; isTouched {
 			c.Base = c.Base.InDoubt()
 		}
+		c.Base.WasTaken = wasTaken
 	}
 	unneeded := int64(0)
 	switch {

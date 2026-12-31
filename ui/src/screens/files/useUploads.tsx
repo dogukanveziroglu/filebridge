@@ -9,6 +9,7 @@ import { type EngineError, errorTitle, isAbort, isUnsure, toEngineError } from '
 import { readFolder } from '../../engine/folder'
 import type { HandOver } from '../../engine/handover'
 import { useConnections, useEngine } from '../../engine/hooks'
+import { showsFolderNames } from '../../engine/lens'
 import type { Connection, Entry, Location, OnConflict, Transfer } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { unlessAborted } from '../../lib/abort'
@@ -74,14 +75,23 @@ export function useUploads(onSent: OnSent): {
     const to = placeName(target, connections)
     say(`Looking which names are in use in "${visibleText(to)}"`)
     // The list in the pane can be old, and that of a folder below the pointer is unknown.
-    const { entries, complete: isAll } = await readFolder(engine.client, target.connection, target.path, { signal })
+    const { entries: all, complete: isAll } = await readFolder(engine.client, target.connection, target.path, { signal })
+    const isInStore = connections?.find(({ id }) => id === target.connection)?.counts ?? false
     const names = namesIn(given)
+    const folders = namesIn({ ...given, files: given.files.filter(({ path }) => path.includes('/')) })
+    // Something foreign has another name as soon as it is encrypted, so no file can take its place. A folder can keep its name.
+    const entries = all.filter(({ kind }) => kind !== 'foreign')
+    const inTheWay = all.find(({ kind, name }) => kind === 'foreign' && folders.includes(name))
+    // An object store can have a file and a folder of the same name.
+    if (inTheWay && !isInStore && showsFolderNames(target, connections ?? [])) {
+      const text = `Nothing was copied. “${visibleText(inTheWay.name)}” is a file there that is not encrypted, so no folder can have this name. Give your folder another one.`
+      toast({ text, tone: 'danger' })
+      return
+    }
     const used = takenBy(names, entries)
     setReading(null)
-    const isInStore = connections?.find(({ id }) => id === target.connection)?.counts ?? false
     let rule: OnConflict | null = 'keep_both'
     if (isPasted || used.length > 0) {
-      const folders = namesIn({ ...given, files: given.files.filter(({ path }) => path.includes('/')) })
       const isAboutFolders = used.some(({ kind }) => kind === 'folder') || takenBy(folders, entries).length > 0
       const answered = new Promise<OnConflict | null>((answer) => setQuestion({ names, used, isAll, to, isPasted, isInStore, isAboutFolders, answer }))
       rule = await unlessAborted(answered, signal)
@@ -91,7 +101,7 @@ export function useUploads(onSent: OnSent): {
     mustBeSame(target.connection, before, engine.getState().connections.data)
     // As for a move: the folder can be the empty one below a disk that is not mounted any more when all of it is here.
     // What this copy can replace itself is no proof.
-    const leaving = leavingFrom(target, engine.getState().transfers.data)
+    const leaving = leavingFrom(target, engine.getState().transfers.data, engine.getState().connections.data)
     const replaced = new Set(rule === 'replace' ? used : [])
     const has = isInStore ? undefined : targetHas(entries.filter((entry) => !leaving.has(entry.path) && !replaced.has(entry)))
     const there = entries.map(({ name }) => name)

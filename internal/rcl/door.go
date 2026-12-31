@@ -38,6 +38,9 @@ type Backend struct {
 	locating chan struct{}
 	// Jumps says by the backend of an FTP server whether that begins to send a file where it is told to, once somebody has tried it.
 	Jumps sync.Map
+
+	mu    sync.Mutex
+	whole map[string]version // by path, see isWhole
 }
 
 func newBackend(o *opening, f fs.Fs) *Backend {
@@ -295,6 +298,10 @@ func lstatOnServer(ctx context.Context, f fs.Fs, path string) (os.FileInfo, erro
 	return nil, errors.ErrUnsupported
 }
 
+// mostLooks is how often somebody asks for a file of which the server has just said that it is not there, and then that it is. It can have come between the two
+// answers: while a new version takes the place of an old one, nothing has the name for a moment.
+const mostLooks = 3
+
 // Look describes one file or folder without reading the folder that it is in, if the server can say it
 // in another way. A symbolic link of the local disk is a link, and so is one on an SFTP or SMB server
 // whose target nobody can see. The error is path_not_found only if there is certainly nothing; for
@@ -316,7 +323,7 @@ func (b *Backend) Look(ctx context.Context, path string) (wire.Entry, error) {
 		ask = !isShare(f, path) // see Has
 	}
 	var denied error
-	if ask {
+	for tries := 1; ask; tries++ {
 		o, err := newObject(ctx, b.Fs, path)
 		switch {
 		case err == nil && !o.Storable():
@@ -334,6 +341,7 @@ func (b *Backend) Look(ctx context.Context, path string) (wire.Entry, error) {
 		info, err := lstatOnServer(ctx, b.Fs, path)
 		switch {
 		case errors.Is(err, errors.ErrUnsupported):
+			ask = false
 		case err == nil && info.Mode()&os.ModeSymlink != 0:
 			return withRawPath(wire.Entry{Name: name, Path: path, Kind: wire.Link}), nil
 		case denied != nil:
@@ -342,7 +350,7 @@ func (b *Backend) Look(ctx context.Context, path string) (wire.Entry, error) {
 			return wire.Entry{}, errMissing(b.Fs, path)
 		case err != nil:
 			return wire.Entry{}, err
-		default:
+		case tries == mostLooks:
 			return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q is there but cannot be opened", path)
 		}
 	}
@@ -368,7 +376,9 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 	switch {
 	case errors.Is(err, os.ErrNotExist) && strings.HasSuffix(name, fs.LinkSuffix) && isOn(f, "TranslateSymlinks"):
 		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q stands for a link, which can only be read and copied while the option links of the connection is on", shown(f, path))
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR), errors.Is(err, syscall.ENAMETOOLONG):
+	case errors.Is(err, syscall.ENAMETOOLONG): // nothing new can get that name either, and a volume has to say so
+		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist: %w", shown(f, path), syscall.ENAMETOOLONG)
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist", shown(f, path))
 	case err != nil:
 		return wire.Entry{}, err
@@ -535,25 +545,35 @@ func (b *Backend) Find(ctx context.Context, path string) (fs.Object, wire.Entry,
 		return nil, wire.Entry{}, err
 	}
 	ctx = b.opening.mark(ctx)
-	start := time.Now()
-	o, err := newObject(ctx, b.Fs, path)
-	switch {
-	case err == nil && !o.Storable():
-		// Reading from a pipe, for example, can wait for ever.
-		return nil, wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q is not a regular file", path)
-	case err == nil:
-		return o, newEntry(ctx, b.Fs, o, path[strings.LastIndex(path, "/")+1:], start), nil
-	case !isNotFound(err) && !errors.Is(err, fs.ErrorIsDir) && !errors.Is(err, fs.ErrorNotAFile):
-		return nil, wire.Entry{}, err
-	}
-	progress(ctx) // the server has just answered
-	entry, err := lookUp(ctx, b.Fs, path)
-	switch {
-	case err != nil:
-		return nil, wire.Entry{}, err
-	case entry.Kind == wire.Folder:
-		return nil, wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q is a folder", path)
-	default:
-		return nil, wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q is there but cannot be opened", path)
+	for tries := 1; ; tries++ {
+		start := time.Now()
+		o, err := newObject(ctx, b.Fs, path)
+		switch {
+		case err == nil && !o.Storable():
+			// Reading from a pipe, for example, can wait for ever.
+			return nil, wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q is not a regular file", path)
+		case err == nil:
+			if err := mayRead(o); err != nil {
+				return nil, wire.Entry{}, err
+			}
+			e := newEntry(ctx, b.Fs, o, path[strings.LastIndex(path, "/")+1:], start)
+			if err := b.isWhole(ctx, path, o, e); err != nil {
+				return nil, wire.Entry{}, err
+			}
+			return o, e, nil
+		case !isNotFound(err) && !errors.Is(err, fs.ErrorIsDir) && !errors.Is(err, fs.ErrorNotAFile):
+			return nil, wire.Entry{}, err
+		}
+		wasMissing := isNotFound(err)
+		progress(ctx) // the server has just answered
+		entry, err := lookUp(ctx, b.Fs, path)
+		switch {
+		case err != nil:
+			return nil, wire.Entry{}, err
+		case entry.Kind == wire.Folder:
+			return nil, wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q is a folder", path)
+		case !wasMissing || tries == mostLooks:
+			return nil, wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q is there but cannot be opened", path)
+		}
 	}
 }

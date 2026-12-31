@@ -17,6 +17,8 @@ func rightsOnDisk(string, fs.FileInfo) (*Rights, error) { return nil, nil }
 
 func handleOf(*os.File) string { return "" }
 
+func listWith(list []byte, _ fs.FileMode) []byte { return list }
+
 func rightsOfOpened(*os.File) (*Rights, error) { return nil, nil }
 
 func openOnDisk(context.Context, string, os.FileInfo, func(*os.File) error) (opened, error) {

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 
 	_ "github.com/dogukanveziroglu/filebridge/internal/rcenv"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/signin"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
@@ -29,6 +31,7 @@ import (
 	_ "github.com/rclone/rclone/backend/all" // every provider
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
+	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/fs/fshttp"
 	"github.com/rclone/rclone/fs/rc"
 	"github.com/rclone/rclone/lib/atexit"
@@ -53,6 +56,13 @@ type Config struct {
 // Runtime is rclone inside this process. rclone keeps global state, so there can be
 // only one at a time.
 type Runtime struct {
+	// MayRead, if set before the first call, refuses files of this computer that rclone has found below another connection, by their full
+	// names. A file of a chunker, for example, is read from others whose names nobody else knows.
+	MayRead func(files []string) error
+	// MayEnter, if set before the first call, refuses a place in a connection that has files of its own if nobody may look there. A look at an
+	// encrypted folder also goes into the folders in it, and nobody else knows which.
+	MayEnter func(ctx context.Context, at wire.Location) error
+
 	store    store.Store
 	redactor *redact.Redactor
 	log      slog.Handler
@@ -61,6 +71,8 @@ type Runtime struct {
 	spool    string                  // see Config
 	limits   limits
 	config   *storage
+	lenses   *lens.Table
+	looks    looks
 	keys     *hostKeys
 	ways     *way.Ways // to servers behind others
 	// openings finds the opening a nested backend belongs to: *fs.ConfigInfo to *opening.
@@ -94,6 +106,10 @@ type limits struct {
 	unused    time.Duration // until an unused backend is closed
 	resave    time.Duration // until a failed save is tried again
 	session   time.Duration // how long a new session has to last, see endedSessions
+	growing   time.Duration // between two looks at a file that somebody is perhaps still writing
+	looked    time.Duration // how long the answer counts that a password does not fit, if somebody only reads
+	typed     time.Duration // how long a look goes on if nothing there can say whether a password is right, see search.until
+	changes   time.Duration // how long a change waits for such a look
 	ways      way.Limits
 	// certificate is how long an opening waits for another one that shows the same certificate. That one can hang at a server that
 	// has forgotten it.
@@ -111,6 +127,10 @@ var defaultLimits = limits{
 	unused:    5 * time.Minute,
 	resave:    30 * time.Second,
 	session:   time.Minute,
+	growing:   time.Second,
+	looked:    10 * time.Second,
+	typed:     30 * time.Second,
+	changes:   15 * time.Second, // a program in a volume hears nothing at all after 30 seconds, see volume.answerLimit
 	ways:      way.DefaultLimits,
 
 	certificate: 10 * time.Second,
@@ -135,11 +155,15 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 		limits:      limits,
 		callback:    signin.NewCallback(),
 		generations: make(map[string]*generation),
+		looks:       looks{all: make(map[string]*looked)},
 		ends:        endedSessions{last: make(map[string]time.Time)},
 	}
 	r.running, r.stop = context.WithCancelCause(context.Background())
 	learn := func(typ, name, value string) { r.learn(typ, name, value) }
 	r.config = newStorage(cfg.Store, learn, limits.resave)
+	r.lenses = lens.New(cfg.Store, func(c store.Connection) { r.learnAll(c.Type, c.Options) })
+	r.lenses.RootOf, r.lenses.ReadPath, r.lenses.PlaceOfRead = rootBelow, readPath, placeOfRead
+	r.config.written = r.lenses.Written
 	r.keys = newHostKeys(r.running, cfg.Store, limits)
 	r.ways = way.New(limits.ways, func(secret string) { r.redactor.Add(secret) }, func(text string) { fs.Debugf(nil, "%s", text) })
 	if !active.CompareAndSwap(nil, r) {
@@ -186,6 +210,10 @@ var fixedSettings = sync.OnceValue(func() error {
 	// It has to be us.
 	ci.InsecureSkipVerify = false
 	fshttp.NewTransport(context.Background())
+	// The cipher for hidden passwords is made for the first one of them, without a lock. Two connections can be the first at the same time.
+	if _, err := obscure.Obscure(""); err != nil {
+		return err
+	}
 
 	fs.SetLogger(logHandler{})
 	installJump()
@@ -210,7 +238,41 @@ func (h logHandler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h logHandler) Handle(ctx context.Context, rec slog.Record) error {
+	if hasPlainName(rec) {
+		return nil
+	}
 	return h.active().Handle(ctx, rec)
+}
+
+// hasPlainName reports whether a line of rclone can have a plain name of an encrypted folder with it. Some have it in their text, and some
+// are about a thing that is called so.
+func hasPlainName(rec slog.Record) (has bool) {
+	for _, begin := range []string{"crypt: directory ", "Skipping undecryptable ", "Undecryptable ", "Creating backend with remote ", "fs cache: "} {
+		if strings.HasPrefix(rec.Message, begin) {
+			return true
+		}
+	}
+	rec.Attrs(func(a slog.Attr) bool {
+		has = a.Key == "objectType" && canBeSealed(a.Value.String())
+		return !has
+	})
+	return has
+}
+
+// canBeSealed reports whether what has a type of rclone can be in an encrypted folder and have its plain name. rclone opens such a folder itself if
+// a union, a chunker or a compress is built on it, also through others. Nobody can tell from the type whether there is one, so it counts for all of
+// these backends.
+func canBeSealed(typ string) bool {
+	backend, _, _ := strings.Cut(strings.TrimPrefix(typ, "*"), ".")
+	return slices.Contains([]string{"chunker", "combine", "compress", "crypt", "hasher", "union", "upstream"}, backend)
+}
+
+// NameInLog returns the name of a file for a log, or "" if that can be a plain one of an encrypted folder.
+func NameInLog(o fs.Object) string {
+	if canBeSealed(fmt.Sprintf("%T", o)) {
+		return ""
+	}
+	return o.String()
 }
 
 func (h logHandler) WithAttrs(attrs []slog.Attr) slog.Handler { return h.active().WithAttrs(attrs) }
@@ -365,11 +427,25 @@ func newOptions(draft map[string]string) map[string]string {
 }
 
 // List returns one folder of a connection (or of wire.LocalID). The path is relative
-// to the root of the connection.
+// to the root of the connection. For one that is built on another one, the list comes from there.
 func (r *Runtime) List(ctx context.Context, id, path string) (wire.Listing, error) {
 	if err := CheckPath(path); err != nil {
 		return wire.Listing{}, err
 	}
+	place, err := r.lenses.Below(ctx, wire.Location{Connection: id, Path: path}, wire.Folder)
+	if err != nil {
+		return wire.Listing{}, err
+	}
+	var listing wire.Listing
+	if place.Parts == nil {
+		if listing, err = r.list(ctx, place.Connection, place.Path); err != nil {
+			return wire.Listing{}, r.ErrorAt(ctx, err, place)
+		}
+	}
+	return r.ListOf(ctx, place, listing)
+}
+
+func (r *Runtime) list(ctx context.Context, id, path string) (wire.Listing, error) {
 	var listing wire.Listing
 	err := r.use(ctx, id, func(ctx context.Context, f fs.Fs) (err error) {
 		listing, err = listFolder(ctx, f, path)
@@ -391,6 +467,18 @@ func (r *Runtime) Stat(ctx context.Context, id, path string) (wire.Entry, error)
 	if err := CheckPath(path); err != nil {
 		return wire.Entry{}, err
 	}
+	forms, err := r.lenses.Forms(ctx, wire.Location{Connection: id, Path: path})
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	_, entry, err := lens.Find(forms, func(p lens.Place) (wire.Entry, error) { return r.stat(ctx, p.Connection, p.Path) })
+	if err != nil {
+		return wire.Entry{}, r.ErrorAt(ctx, err, forms...)
+	}
+	return entry, nil
+}
+
+func (r *Runtime) stat(ctx context.Context, id, path string) (wire.Entry, error) {
 	var entry wire.Entry
 	err := r.use(ctx, id, func(ctx context.Context, f fs.Fs) (err error) {
 		path, err := ownPath(f, path)
@@ -410,17 +498,16 @@ func (r *Runtime) Stat(ctx context.Context, id, path string) (wire.Entry, error)
 	return entry, nil
 }
 
-// WithPath returns an entry of a listing with another path, as if its folder had that one.
-func WithPath(e wire.Entry, path string) wire.Entry {
-	e.Path, e.PathB64 = path, ""
-	return withRawPath(e)
-}
+// WithPath is lens.WithPath.
+func WithPath(e wire.Entry, path string) wire.Entry { return lens.WithPath(e, path) }
 
 // Invalidate makes the next use of the connection, and of every connection that
 // refers to it or is reached through it, open a new backend. Call it after a delete or an edit.
 func (r *Runtime) Invalidate(id string) {
 	r.ends.forget(id)
 	r.ways.Forget(id)
+	r.lenses.Forget(id)
+	r.looks.forget(id)
 	r.retireIf(func(o *opening) bool { return o.id == id || o.refersTo(id) })
 }
 

@@ -201,3 +201,6 @@ func (s *S3) IsInRoot() bool { return s.root != "" }
 
 // Shown returns a part of a key as the paths of the connection have it.
 func (s *S3) Shown(key string) string { return s.names.ToStandardPath(key) }
+
+// Written is the opposite of Shown for one name.
+func (s *S3) Written(name string) string { return s.names.FromStandardName(name) }

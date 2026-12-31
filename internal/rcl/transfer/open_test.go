@@ -420,6 +420,43 @@ func TestServerThatIgnoresSomeRanges(t *testing.T) {
 	}
 }
 
+// A server ends its answer too early, and nothing in it says so. The function gets only a part, and what it says about that is no answer: an
+// encrypted file would look like a damaged one.
+func TestReadingOfAPart(t *testing.T) {
+	t.Parallel()
+	const content = "some text"
+	left := len(content)
+	server := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet {
+			return false
+		}
+		_ = http.NewResponseController(w).Flush() // so the answer has no length
+		_, _ = io.WriteString(w, content[:left])
+		return true
+	})
+	server.write("file", content)
+	files, at := patient(), server.at("file")
+	seen := look(t, files, at)
+	broken := errors.New("it does not open")
+	read := func(all bool) error {
+		return files.Read(t.Context(), at, seen, func(in io.Reader) error {
+			if all {
+				_, _ = io.Copy(io.Discard, in)
+			} else {
+				_, _ = io.ReadFull(in, make([]byte, 1))
+			}
+			return broken
+		})
+	}
+	for _, all := range []bool{true, false} {
+		if err := read(all); !errors.Is(err, broken) {
+			t.Errorf("with the whole file, read to its end: %v: got %v", all, err)
+		}
+	}
+	left = 4
+	wantCode(t, read(true), wire.CodeChanged)
+}
+
 func TestStoreThatSendsAnotherPart(t *testing.T) {
 	t.Parallel()
 	content := numbered(3 * volume.FirstPart)
@@ -1193,6 +1230,151 @@ func TestLongerFileThatIsNoLog(t *testing.T) {
 	replace(old, 6)
 	_, _, err = files.Open(t.Context(), at.at("file"), seen, 0)
 	wantCode(t, err, wire.CodeChanged)
+}
+
+// Many servers look for the name once more when they are asked about an open file, such as all that are made with this package sftp. If somebody has just
+// replaced it, they describe the new file, and the open one is still the old one. Nobody may get its content for the new one.
+func TestFileThatIsReplacedWhileItIsOpened(t *testing.T) {
+	t.Parallel()
+	for _, before := range []int{100, 2*volume.FirstPart + 5} {
+		for name, after := range map[string]int{"longer": before + 7, "much longer": before + 3*volume.FirstPart, "shorter": before - 7, "same size": before, "empty": 0} {
+			t.Run(fmt.Sprint(before, " ", name), func(t *testing.T) {
+				t.Parallel()
+				root, files := t.TempDir(), patient()
+				put := func(word string, size int, second int64) string {
+					content, from := strings.Repeat(word, size)[:size], filepath.Join(root, "new")
+					at := time.Unix(1_700_000_000+second, 0)
+					if err := errors.Join(os.WriteFile(from, []byte(content), 0o600), os.Chtimes(from, at, at), os.Rename(from, filepath.Join(root, "file"))); err != nil {
+						t.Error(err)
+					}
+					return content
+				}
+				put("old ", before, 0)
+				var isOpen atomic.Bool
+				var content atomic.Value
+				at := trusted(t, testssh.Config{Dir: root, Links: testssh.Honest,
+					OnStat: func(path string) {
+						if filepath.Base(path) == "file" && isOpen.CompareAndSwap(true, false) {
+							content.Store(put("NEW ", after, 1))
+						}
+					}})
+				seen := look(t, files, at.at("file"))
+				isOpen.Store(true)
+				_, now, err := files.Open(t.Context(), at.at("file"), seen, 0)
+				wantCode(t, err, wire.CodeChanged)
+				if isOpen.Load() || *now.Size != int64(after) {
+					t.Fatalf("nobody has replaced it in time: %+v", now)
+				}
+				if got, err := readAll(openAt(t, files, at.at("file"), now, 0)); err != nil || got != content.Load() {
+					t.Errorf("got %d of %d bytes that begin with %q, %v", len(got), after, got[:min(4, len(got))], err)
+				}
+
+				// The same while the open file is kept for the next one, who has a newer list by then.
+				seen = look(t, files, at.at("file"))
+				put("2nd ", before+2, 2)
+				_, _, err = files.Open(t.Context(), at.at("file"), seen, 0)
+				wantCode(t, err, wire.CodeChanged)
+				last := put("3rd ", after+4, 3)
+				if got, err := readAll(openAt(t, files, at.at("file"), look(t, files, at.at("file")), 0)); err != nil || got != last {
+					t.Errorf("after a new list: got %d of %d bytes that begin with %q, %v", len(got), len(last), got[:min(4, len(got))], err)
+				}
+			})
+		}
+	}
+}
+
+// The same if it is replaced twice in that moment. The second answer about the open file is about the third one then, which seems to be the second one with
+// something added.
+func TestFileThatIsReplacedTwiceWhileItIsOpened(t *testing.T) {
+	t.Parallel()
+	for _, sizes := range [][3]int{{500, 1, 700}, {500, 1, 300}, {500, 1, 500}, {200_000, 1, 300_000}, {200_000, 1, 100_000}, {500, 0, 700}, {30_000, 10_000, 20_000}} {
+		t.Run(fmt.Sprint(sizes), func(t *testing.T) {
+			t.Parallel()
+			root, files := t.TempDir(), patient()
+			var contents [3]string
+			put := func(i int) {
+				contents[i] = strings.Repeat([]string{"old ", "NEW ", "3rd "}[i], sizes[i])[:sizes[i]]
+				from, at := filepath.Join(root, "new"), time.Unix(1_700_000_000+int64(i), 0)
+				if err := errors.Join(os.WriteFile(from, []byte(contents[i]), 0o600), os.Chtimes(from, at, at), os.Rename(from, filepath.Join(root, "file"))); err != nil {
+					t.Error(err)
+				}
+			}
+			put(0)
+			var looks atomic.Int32
+			looks.Store(-1000)
+			at := trusted(t, testssh.Config{Dir: root, Links: testssh.Honest, OnStat: func(path string) {
+				if i := int(looks.Add(1)); filepath.Base(path) == "file" && (i == 1 || i == 2) {
+					put(i)
+				}
+			}})
+			seen := look(t, files, at.at("file"))
+			looks.Store(0)
+			_, now, err := files.Open(t.Context(), at.at("file"), seen, 0)
+			wantCode(t, err, wire.CodeChanged)
+			if looks.Load() < 2 {
+				put(2)
+			}
+			for i := range 3 {
+				s, next, err := files.Open(t.Context(), at.at("file"), now, 0)
+				if err != nil {
+					wantCode(t, err, wire.CodeChanged)
+					now = next
+					continue
+				}
+				if got, err := readAll(s); err != nil || got != contents[1] && got != contents[2] || len(got) != int(*now.Size) {
+					t.Errorf("try %d: got %d bytes that begin with %q, %v", i, len(got), got[:min(4, len(got))], err)
+				}
+				return
+			}
+			t.Error("nobody can open it")
+		})
+	}
+}
+
+// A program saves a file by deleting it first, and the name is back a moment later. Whoever opens it in between hears that it is gone, or another one.
+func TestFileThatIsAwayForAMoment(t *testing.T) {
+	t.Parallel()
+	for _, size := range []int{100, 2 * volume.FirstPart} {
+		for away := 1; away <= 5; away++ { // looks at the file
+			for back := away + 1; back <= away+3; back++ {
+				t.Run(fmt.Sprintf("%d away at %d and back at %d", size, away, back), func(t *testing.T) {
+					t.Parallel()
+					root, files := t.TempDir(), patient()
+					put := func(size int) {
+						if err := os.WriteFile(filepath.Join(root, "file"), []byte(numbered(size)), 0o600); err != nil {
+							t.Error(err)
+						}
+					}
+					put(size)
+					var looks atomic.Int32
+					looks.Store(-1000)
+					at := trusted(t, testssh.Config{Dir: root, Links: testssh.Honest, OnStat: func(path string) {
+						if filepath.Base(path) != "file" {
+							return
+						}
+						switch int(looks.Add(1)) {
+						case away:
+							if err := os.Remove(filepath.Join(root, "file")); err != nil {
+								t.Error(err)
+							}
+						case back:
+							put(50)
+						}
+					}})
+					seen := look(t, files, at.at("file"))
+					looks.Store(0)
+					s, _, err := files.Open(t.Context(), at.at("file"), seen, 0)
+					got := ""
+					if err == nil {
+						got, err = readAll(s)
+					}
+					if err == nil && got != numbered(size) || err != nil && wire.CodeOf(err) != wire.CodeChanged && wire.CodeOf(err) != wire.CodePathNotFound {
+						t.Errorf("got %d bytes, %v", len(got), err)
+					}
+				})
+			}
+		}
+	}
 }
 
 // A file stays open for a moment after somebody has heard that it has changed. Nobody has to come for it, and whoever comes can go again.

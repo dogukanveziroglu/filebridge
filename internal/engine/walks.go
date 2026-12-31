@@ -26,7 +26,7 @@ var _ walk.Files = walked{}
 // walked are the files as a walk sees them. It goes into no place of the engine, into no folder that shows a server, and into nothing
 // that only shows what the system does.
 type walked struct {
-	*ownFiles
+	*through
 	connections *connection.Service
 	table       *mountTable
 }
@@ -52,9 +52,14 @@ func (m *mountTable) get() []mount {
 
 // List implements walk.Files.
 func (w walked) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
-	asking, cancel := context.WithTimeout(ctx, 10*w.patience) // a disk can have to wake up, and a dead mount never answers
+	listing, err := w.list(ctx, at, w.listOwn)
+	return listing, w.orFile(ctx, at, err) // a walk that adds up can begin at a file
+}
+
+func (w walked) listOwn(ctx context.Context, at wire.Location) (wire.Listing, error) {
+	asking, cancel := context.WithTimeout(ctx, 10*w.own.patience) // a disk can have to wake up, and a dead mount never answers
 	defer cancel()
-	err := w.onDisk(asking, at.Connection, []string{at.Path}, func(_ context.Context, now *places, names []string) error {
+	err := w.own.onDisk(asking, at.Connection, []string{at.Path}, func(_ context.Context, now *places, names []string) error {
 		if here, _ := follow(names[0], func(fs.FileInfo) {}); isOfSystem(w.table.get(), here) {
 			return wire.Errorf(wire.CodeBadRequest, "%q only shows what the system does, and has no files, so nobody searches or counts there", names[0])
 		}
@@ -65,7 +70,7 @@ func (w walked) List(ctx context.Context, at wire.Location) (wire.Listing, error
 	})
 	switch {
 	case err == nil:
-		listing, err := w.files.List(ctx, at)
+		listing, err := w.own.files.List(ctx, at)
 		if errors.Is(err, syscall.ENOTDIR) {
 			err = wire.Errorf(wire.CodeNotAFolder, "this is a link to a file")
 		}
@@ -111,7 +116,7 @@ func (w walked) behind(at wire.Location) (all []store.Connection, err error) {
 	const most = 100 // two that lead to each other cannot be opened, but have no end here
 	places := []wire.Location{at}
 	for i := 0; i < min(len(places), most); i++ {
-		c, more, unknown := w.runtime.BuiltOn(places[i], i > 0)
+		c, more, unknown := w.own.runtime.BuiltOn(places[i], i > 0)
 		if unknown == nil {
 			all = append(all, c)
 		} else if i == 0 {
@@ -144,7 +149,7 @@ func (w walks) Start(ctx context.Context, n wire.NewWalk) (wire.Walk, error) {
 		}
 		paths[at.Connection] = append(paths[at.Connection], at.Path)
 	}
-	ctx, cancel := context.WithTimeout(ctx, w.core.files.patience)
+	ctx, cancel := context.WithTimeout(ctx, w.core.files.own.patience)
 	defer cancel()
 	n.At = slices.Clone(n.At)
 	asked := map[wire.Location]wire.Location{} // what the client has sent, by the place at the server

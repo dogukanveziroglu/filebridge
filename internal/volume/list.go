@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/names"
@@ -42,11 +43,12 @@ type folder struct {
 
 	isInLine bool
 	sent     time.Time // zero as long as nobody was asked
+	outage   *outage   // nil until then
 
 	*lines        // nil as long as there is no answer
 	before *lines // the last ones, for what was found out about the files, and for what has gone since
 	// others are names, as programs see them, under which people have put something else since the server was asked for the lines, and when. The lines say
-	// nothing about these. The lock of Common guards it.
+	// nothing about these, and newNames is there for all of which no list has the name yet. The lock of Common guards it.
 	others map[string]time.Time
 	err    error     // in place of the lines
 	until  time.Time // how long that counts
@@ -54,6 +56,9 @@ type folder struct {
 	spot *list.Element // in Common.recent
 	size int
 }
+
+// newNames is in folder.others. No name is empty.
+const newNames = ""
 
 // known returns the last lines of a folder, or nil.
 func (l *folder) known() *lines {
@@ -286,7 +291,7 @@ func (v *view) linesOf(ctx context.Context, dir Node, only, wanted string) (*lin
 		defer c.mu.Unlock()
 		return nil, c.refusal
 	}
-	if l == nil || l.isDone || l.isInLine && l.isAlone || c.isLost(l.at, l.sent) {
+	if l == nil || l.isDone || l.isInLine && l.isAlone || c.isLost(l.outage, l.sent) {
 		next := &folder{job: newJob(), key: key, at: v.place(join(dir.Path, only)), epoch: c.epoch, isInLine: true}
 		if l != nil {
 			next.before, next.others = l.known(), l.others
@@ -321,10 +326,11 @@ func (l *lines) result() (*lines, error) {
 // fetch gets the lines of a folder.
 func (v *view) fetch(l *folder, dir Node) {
 	c := v.common
-	p, err := c.enter(&c.roomOf(l.at).lists, l.at, &l.job)
+	r, o := c.roomOf(l.at)
+	p, err := c.enter(&r.lists, l.at, &l.job)
 	if err == nil {
 		c.mu.Lock()
-		l.isInLine = false
+		l.isInLine, l.outage = false, o
 		c.mu.Unlock()
 		c.holds(&l.job, p)
 		err = c.asks(context.Background(), l.at, p, func(ctx context.Context) error { return v.ask(ctx, l, dir) })
@@ -342,7 +348,7 @@ func (v *view) fetch(l *folder, dir Node) {
 	switch {
 	case l.sent.IsZero():
 	case isSilence(err):
-		c.goesSilent(l.at, err, l.sent, forAnswer)
+		c.goesSilent(l.at, o, err, l.sent, forAnswer)
 	case !isShut:
 		l.until = time.Now().Add(failedFor)
 	}
@@ -355,7 +361,7 @@ func (v *view) fetch(l *folder, dir Node) {
 // ask is the call to the server. It can be made a second time, and end after its programs have got an error.
 func (v *view) ask(ctx context.Context, l *folder, dir Node) error {
 	c := v.common
-	began := c.sends(l.at)
+	began := c.sends(l.at, l.outage)
 	c.mu.Lock()
 	l.sent = began
 	c.mu.Unlock()
@@ -401,11 +407,12 @@ func (v *view) listing(ctx context.Context, l *folder) (wire.Listing, error) {
 	case err == nil:
 		e.Name = l.key.name
 		return wire.Listing{Entries: []wire.Entry{e}}, nil
+	case errors.Is(err, syscall.ENAMETOOLONG): // it is not there and never can be, so a program that saves a file with it has to hear that
 	case wire.CodeOf(err) == wire.CodePathNotFound:
 		return wire.Listing{}, nil
 	case errors.As(err, new(wire.Unseen)) && len(l.key.name) <= LongestName:
 		// Nobody will ever know more, and without this no program could make anything new on an FTP server. If something is there all the
-		// same, the queue finds out before it takes the place of that. A name that is too long is not shown either, and never can be.
+		// same, the queue finds out before it takes the place of that. A name that is too long is not shown either.
 		return wire.Listing{}, nil
 	}
 	return wire.Listing{}, err
@@ -414,7 +421,7 @@ func (v *view) listing(ctx context.Context, l *folder) (wire.Listing, error) {
 // arrives gives the lines to those who wait, and remembers them. After a list that has come too late for its programs, others can wait
 // for the next one: they take this one too. The caller holds the lock.
 func (c *Common) arrives(l *folder, is *lines) {
-	c.works(l.at.Connection)
+	c.works(l.outage)
 	now := c.lists[l.key]
 	if c.writes != nil && c.writes.isFrom(l.at, is.began) { // whoever has asked gets it, and nobody else
 		if !l.isDone {
@@ -436,7 +443,7 @@ func (c *Common) arrives(l *folder, is *lines) {
 		if now != nil {
 			c.remove(now)
 		}
-		l = &folder{job: newJob(), key: l.key, at: l.at, epoch: l.epoch, before: l.known(), others: l.others}
+		l = &folder{job: newJob(), key: l.key, at: l.at, epoch: l.epoch, outage: l.outage, before: l.known(), others: l.others}
 		now = l
 	}
 	if l.before != nil {
@@ -486,13 +493,14 @@ func (v *view) confirms(path string, now wire.Entry, said time.Time) {
 }
 
 // finds puts what a server has said about one file into the place of its line in the list. If that is nothing, or a link that leads nowhere
-// any more, the list has to be read anew. seen is the version that somebody was shown before, and said when the server was asked. If the
-// connection has changed since, that was another server, or another folder of it.
+// any more, the list has to be read anew. seen is the version that somebody was shown before, and said when the server was asked. If a
+// connection on the way has changed since, that was another server, or another folder of it.
 func (v *view) finds(path, seen string, now wire.Entry, said time.Time, isGone bool) {
 	c := v.common
+	_, way := c.roomOf(v.place(path))
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if is := c.outages[v.at.Connection]; is != nil && said.Before(is.changed) {
+	if said.Before(way.changed) {
 		return
 	}
 	if c.writes != nil {
@@ -600,7 +608,7 @@ func (v *view) read(of *folder, dir Node, listing wire.Listing, before *lines, b
 	l := &lines{began: began, ended: time.Now(), lost: listing.Lost}
 	dead := slices.Clone(listing.Dead)
 	entries := slices.DeleteFunc(slices.Clone(listing.Entries), func(e wire.Entry) bool {
-		if e.Kind != wire.File && e.Kind != wire.Folder {
+		if e.Kind != wire.File && e.Kind != wire.Folder && e.Kind != wire.Foreign { // whose name is that of the server, and none of ours
 			dead = append(dead, e.Name)
 		}
 		isNotShown := isHidden(dir.Path, e.Name, e.Kind)

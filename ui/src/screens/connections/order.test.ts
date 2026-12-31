@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import type { Connection } from '../../engine/types'
 import { noDetails } from '../../fake/world'
-import { arrange, groupKey, groupsOf, hostOf, noFilter, type Order } from './order'
+import { arrange, groupKey, groupsOf, hostOf, noFilter, type Order, withBuilt } from './order'
 
 const made = (id: string, rest: Partial<Connection> & { host?: string } = {}): Connection => {
   const { host, ...own } = rest
@@ -78,4 +78,18 @@ test('a group has one name, whatever the case, also in Turkish', () => {
   const all = [made('a', { groups: ['Work', 'Home'] }), made('b', { groups: ['Home'] }), made('c')]
   expect(found('', all, 'HOME')).toEqual(['a', 'b'])
   expect(found('b', all, 'Home')).toEqual(['b'])
+})
+
+test('what is built on another one stands right below the first that has its files, as long as that is in the list', () => {
+  const nas = made('nas', { servers: ['nas'] })
+  const on = (id: string, ...servers: string[]) => made(id, { type: 'alias', servers, builds_on: servers.map((connection) => ({ connection, path: 'Fotoğraflar/2024' })) })
+  const all = [on('album', 'nas'), made('cloud', { servers: ['cloud'] }), nas, on('both', 'cloud', 'nas'), on('on this disk', 'local'), local]
+  const listed = (some: Connection[]) => {
+    const { rows, below } = withBuilt(arrange(some, { order: 'name', filter: noFilter, fresh: undefined, nameOf }))
+    return rows.map(({ id }) => (below.has(id) ? `- ${id}` : id))
+  }
+  expect(listed(all)).toEqual(['local', '- on this disk', 'cloud', '- both', 'nas', '- album'])
+  // The filter hides its server.
+  expect(listed(all.filter(({ id }) => id !== 'nas'))).toEqual(['local', '- on this disk', 'album', 'cloud', '- both'])
+  expect(found('fotograflar', all)).toEqual(['album', 'both', 'on this disk'])
 })

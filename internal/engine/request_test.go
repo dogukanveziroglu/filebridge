@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -75,8 +76,10 @@ func (quiet) Unfinished(context.Context, string) (string, error) { return "", ni
 func (quiet) InTrash(context.Context, string) (int, error)       { return 0, nil }
 func (quiet) ForgetTrash(context.Context, string) error          { return nil }
 
+func (d *disk) through() *through { return newThrough(d.files, transfer.New(d.runtime), d.runtime) }
+
 func (d *disk) core() (*realCore, *transfers, *asked) {
-	c := &realCore{Service: connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), runtime: d.runtime, files: d.files, objects: transfer.New(d.runtime), uses: d.uses}
+	c := &realCore{Service: connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), runtime: d.runtime, files: d.through(), uses: d.uses}
 	a := &asked{during: func() {}}
 	return c, &transfers{core: c, behind: a}, a
 }
@@ -495,7 +498,7 @@ type vagueServer struct {
 	made    []string
 }
 
-func (s *vagueServer) Names(context.Context, string) (queue.Names, error) { return s.names, nil }
+func (s *vagueServer) Names(context.Context, wire.Location) (queue.Names, error) { return s.names, nil }
 func (s *vagueServer) List(context.Context, wire.Location) (wire.Listing, error) {
 	return s.listing, s.listErr
 }
@@ -524,6 +527,7 @@ func TestNewFolderAtAVagueServer(t *testing.T) {
 		"the same, but it may be made":                 {vagueServer{listErr: unclear, statErr: unclear}, true, "", ""},
 		"it does not answer":                           {vagueServer{listErr: wire.Errorf(wire.CodeRemoteUnreachable, "no route")}, true, wire.CodeRemoteUnreachable, "no route"},
 		"it says yes and does nothing":                 {vagueServer{statErr: missing}, false, wire.CodeRemoteError, "is not there"},
+		"it says yes to a name that is too long":       {vagueServer{statErr: wire.Errorf(wire.CodeBadRequest, "too long: %w", syscall.ENAMETOOLONG)}, false, wire.CodeBadRequest, "too long"},
 		"another case":                                 {vagueServer{listing: photos, statErr: unclear}, false, "", ""},
 		"another case, and the server ignores that":    {vagueServer{listing: photos, names: queue.Names{IgnoreCase: true}}, false, wire.CodeExists, "Photos"},
 	} {

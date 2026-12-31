@@ -1,11 +1,11 @@
-import type { ChosenEntry, Connection, Import, ImportChoice, ImportEntry, ImportNote, ImportSource, NewImport, OptionValue } from '../engine/types'
+import type { ChosenEntry, Connection, Import, ImportChoice, ImportEntry, ImportNote, ImportSource, NewImport, OptionValue, Reference } from '../engine/types'
 import { Failure } from './fail'
 
 /** What the imports need from the engine around them. */
 interface Around {
   connections: () => readonly Connection[]
   /** Saves one connection. Its server key is known if `trusted`. */
-  add: (entry: ImportEntry, label: string, trusted: boolean) => Connection
+  add: (entry: ImportEntry, label: string, trusted: boolean, buildsOn: Reference[]) => Connection
 }
 
 const minutes = 10
@@ -33,6 +33,7 @@ function entry(key: string, { options = {}, notes = [], ...rest }: Rough): Impor
     leads_to: [],
     way: '',
     server_key: null,
+    builds_on: [],
     ...rest,
     options: Object.fromEntries(Object.entries(options).map(([name, value]) => [name, typeof value === 'string' ? option(value) : value])),
     notes: notes.map(([code, field, message]): ImportNote => ({ code, field, message })),
@@ -138,9 +139,20 @@ const fromRclone = () => [
   entry('secret', {
     type: 'crypt',
     options: { password: secret, password2: secret },
+    leads_to: ['nas'],
+    builds_on: [{ entry: 'nas', path: 'backup/vault', name: '' }],
+  }),
+  entry('elsewhere', {
+    type: 'crypt',
     state: 'blocked',
     leads_to: ['nas'],
-    notes: [['built_on', 'remote', 'It is built on another connection or folder, which filebridge cannot do yet.']],
+    notes: [
+      [
+        'built_on',
+        '',
+        'It is built on the folder /srv/vault at the server of “nas”, and only the server can say where that is. Import “nas” first and check that it works. Then read the file again.',
+      ],
+    ],
   }),
   entry('through a program', {
     state: 'blocked',
@@ -327,24 +339,30 @@ export class FakeImports {
     if (changed) throw new Failure('changed', 'the file has changed since the preview was made')
     if (entries.length === 0) throw new Failure('bad_request', 'nothing was chosen', { field: 'entries' })
     const chosen = entries.map((each) => ({ each, from: this.checked(preview, each) }))
-    const wayOf = (from: ImportEntry) => preview.entries.find(({ key }) => from.leads_to.includes(key))
-    // What the way to a server needs comes along, also if nobody has chosen it. The list grows here.
+    const waysOf = (from: ImportEntry) => preview.entries.filter(({ key }) => from.leads_to.includes(key))
+    // What another one needs comes along, also if nobody has chosen it. The list grows here.
     for (const { from } of chosen) {
-      const way = wayOf(from)
-      const isThere = this.around.connections().some(({ id: each }) => each === way?.same_as)
-      if (!way || isThere || chosen.some((other) => other.from === way)) continue
-      chosen.push({ each: { key: way.key }, from: this.checked(preview, { key: way.key }) })
+      for (const way of waysOf(from)) {
+        const isThere = this.around.connections().some(({ id: each }) => each === way.same_as)
+        if (isThere || chosen.some((other) => other.from === way)) continue
+        chosen.push({ each: { key: way.key }, from: this.checked(preview, { key: way.key }) })
+      }
     }
     this.open.delete(id)
     const made = new Map<ImportEntry, Connection>()
     const save = ({ each, from }: (typeof chosen)[number]): string => {
       const done = made.get(from)
       if (done) return done.id
-      const way = wayOf(from)
-      const next = chosen.find((other) => other.from === way)
-      const jump = next ? save(next) : way?.same_as
+      const ids = new Map(
+        waysOf(from).map((way) => {
+          const next = chosen.find((other) => other.from === way)
+          return [way.key, next ? save(next) : way.same_as] as const
+        }),
+      )
+      const jump = from.builds_on.length === 0 ? ids.values().next().value : undefined
       const whole = jump ? { ...from, options: { ...from.options, jump: option(jump) } } : from
-      const connection = this.around.add(whole, each.label ?? from.label, each.trust === true && from.server_key !== null)
+      const folders = from.builds_on.map(({ entry: key, path, name }) => ({ connection: ids.get(key) ?? 'local', path, ...(name && { name }) }))
+      const connection = this.around.add(whole, each.label ?? from.label, each.trust === true && from.server_key !== null, folders)
       made.set(from, connection)
       return connection.id
     }

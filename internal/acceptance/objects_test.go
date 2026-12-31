@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -787,10 +788,15 @@ func (e *engine) peakMemory() (bytes int64) {
 }
 
 // A folder with 20,000 files takes one request for each of them and a few for all together, or only a few if the bucket
-// keeps versions. The time limit is one that also a slow computer keeps, and the numbers are in the log of the test.
+// keeps versions. The time limit only shows a wait that belongs to no request, because some computers of the CI need six
+// minutes for what others do in two. The numbers are in the log of the test.
 func TestManyFilesInAnObjectStore(t *testing.T) {
 	t.Parallel()
-	const files, slowest = 20_000, 6 * time.Minute
+	const slowest = 15 * time.Minute
+	files := 20_000
+	if os.Getenv(lensVariable) != "" {
+		files = 5_000 // the steps are the same
+	}
 	for _, kind := range kindsOfBuckets[:2] {
 		t.Run(kind.name, func(t *testing.T) {
 			t.Parallel()
@@ -864,26 +870,40 @@ func TestManyFilesInAnObjectStore(t *testing.T) {
 	}
 }
 
-// startRclone starts the S3 server of rclone for a folder in which each folder is a bucket. It has other people's rules about
-// conditions, ETags and lists than the server of our own tests. Its package cannot be imported, because it needs modules
-// that filebridge does not have, so it is built from the module, mostly from what the program has in the cache already.
-func startRclone(t *testing.T, root string) (options map[string]string) {
+// rcloneProgram returns the path of rclone. It is built once for all tests, mostly from what the program has in the cache already.
+func rcloneProgram(t *testing.T) string {
 	t.Helper()
+	built, err := buildRclone()
+	if err != nil {
+		t.Fatalf("cannot build rclone: %v", err)
+	}
+	return built
+}
+
+var buildRclone = sync.OnceValues(func() (string, error) {
 	environment := append(os.Environ(), "CGO_ENABLED=0")
 	list := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/rclone/rclone")
 	list.Env = environment
 	source, err := list.Output()
 	if err != nil {
-		t.Fatalf("cannot find rclone: %v", err)
+		return "", err
 	}
-	rclone := filepath.Join(t.TempDir(), "rclone")
+	rclone := filepath.Join(filepath.Dir(program), "rclone")
 	build := exec.Command("go", "build", "-buildvcs=false", "-o", rclone, ".")
 	build.Dir, build.Env = strings.TrimSpace(string(source)), environment
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("cannot build rclone: %v\n%s", err, out)
+		return "", fmt.Errorf("%w\n%s", err, out)
 	}
+	return rclone, nil
+})
+
+// startRclone starts the S3 server of rclone for a folder in which each folder is a bucket. It has other people's rules about
+// conditions, ETags and lists than the server of our own tests. Its package cannot be imported, because it needs modules
+// that filebridge does not have.
+func startRclone(t *testing.T, root string) (options map[string]string) {
+	t.Helper()
 	const id = "rclone-id-1"
-	serve := exec.Command(rclone, "serve", "s3", "--addr", "127.0.0.1:0", "--auth-key", id+","+s3Secret, "--vfs-cache-mode", "off", root)
+	serve := exec.Command(rcloneProgram(t), "serve", "s3", "--addr", "127.0.0.1:0", "--auth-key", id+","+s3Secret, "--vfs-cache-mode", "off", root)
 	serve.Env = []string{"HOME=" + t.TempDir(), "RCLONE_CONFIG=" + os.DevNull}
 	testssh.InheritNothing(serve)
 	testssh.EndWithTests(serve)

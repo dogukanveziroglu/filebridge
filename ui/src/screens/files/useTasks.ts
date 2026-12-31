@@ -5,10 +5,12 @@ import { toast } from '../../components/Toast'
 import { failureOf, whenEnded } from '../../engine/ended'
 import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
+import { canBeRenamed } from '../../engine/lens'
 import { needsUser } from '../../engine/store'
-import type { Entry, Location, Transfer } from '../../engine/types'
+import type { Connection, Entry, Location, NewTransfer, Transfer } from '../../engine/types'
 import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
+import { pastOf, usePastQuestion } from '../encrypted/PastQuestion'
 import { hasEnded, isAtOriginals, isBeingFinished, isReplacing, isTooEarly, oldVersionsOf, unsettledOf } from '../transfers/words'
 import { mustBeSame } from './moved'
 import { pathIn, placeText, stepsTo } from './place'
@@ -32,7 +34,7 @@ export interface Started {
  * on: whoever sees a slip at once is faster than the engine.
  */
 interface Undoable {
-  /** A move is "away" if it goes to another connection. Only then the originals are in the trash. */
+  /** A move is "away" if it copies, which it mostly does to another connection. Only then the originals are in the trash. */
   operation: 'delete' | 'copy' | 'move' | 'away'
   /** Its transfers. More of them can come until `asked` has settled. */
   started: readonly Transfer[]
@@ -65,9 +67,10 @@ const wishBack = (ids: readonly string[]) => `restore ${ids.toSorted().join()}`
 
 /**
  * Everything that the Files screen can start, and the lines that tell of it. Only what an object store
- * would have to copy asks a `question` first, and all of it says what it could not do.
+ * would have to copy, and what would not be encrypted in an encrypted folder, asks a `question` first, and all of it says what it
+ * could not do. `onOpen` shows an encrypted folder in place of the one that was the target.
  */
-export function useTasks() {
+export function useTasks(onOpen: (encrypted: Connection, target: Location) => void) {
   const engine = useEngine()
   const [lines, setLines] = useState<readonly Started[]>([])
   // The wishes that have no answer yet. The keys need to know at once, the buttons when they are drawn.
@@ -79,10 +82,13 @@ export function useTasks() {
   /** The line whose question is open. */
   const held = useRef<Started | null>(null)
   const { ask, question } = useSizeQuestion()
+  const past = usePastQuestion()
 
   /** Those of some transfers that are still in the list, as they are now. */
   const known = (ids: readonly string[]): Transfer[] =>
     engine.getState().transfers.data?.filter(({ id }) => ids.includes(id)) ?? []
+  const whyFailed = (error: EngineError, verb: { past: string; subject: string }, started: readonly Transfer[], name?: string, wasAsked = true) =>
+    failureText(error, verb, started, name, wasAsked, engine.getState().connections.data)
   const isRunning = ({ started }: Started) => known(idsOf(started)).some((transfer) => !hasEnded(transfer))
 
   /** The new line comes first, where there is always room for it. Of the others, those stay that have not ended or ask something. */
@@ -134,47 +140,76 @@ export function useTasks() {
     if (task.operation === 'delete') remember('delete', started, turn)
     else if (task.operation === 'move') remember(task.target.connection === picked.from.connection ? 'move' : 'away', started, turn)
     else if (wanted.requests.some(({ on_conflict: rule }) => rule && isReplacing({ operation: 'copy', on_conflict: rule }))) remember('copy', started, turn)
-    if ((await turn) === null && started.length > 0) return { isWhole: true, rows: picked.rows }
+    if ((await turn) === null && started.length > 0 && started.length === wanted.requests.length) return { isWhole: true, rows: picked.rows }
     const paths = new Set(started.flatMap(({ sources }) => sources.map(({ path }) => path)))
     return { isWhole: false, rows: picked.rows.filter(({ entry }) => stepsTo(entry.path).some((step) => paths.has(step))) }
   }
 
   /** Adds the transfers to `started` as they come, and returns the error that has ended it. */
   const start = async (picked: Picked, task: Task, { requests, leftOut: rows }: ReturnType<typeof requestsFor>, started: Transfer[], look: () => void): Promise<EngineError | null> => {
-    const leftOut = leftOutText(rows, task.operation)
+    let leftOut = leftOutText(rows, task.operation)
     const name = picked.rows.length === 1 ? picked.rows[0]?.entry.name : undefined
     try {
       look()
       if (!(await mayBegin(picked, task))) return null
     } catch (err) {
       const why = toEngineError(err)
-      toast({ text: failureText(why, verbs[task.operation], [], name, false), tone: 'danger', ...showBlocking(why) })
+      toast({ text: whyFailed(why, verbs[task.operation], [], name, false), tone: 'danger', ...showBlocking(why) })
       return null
     }
     let error: EngineError | null = null
     try {
+      let isStopped = false
+      const agreed = new Set<string>()
       for (const request of requests) {
         look()
         // One after the other, because each of them can be the one that fails.
-        started.push(await engine.startTransfer(request))
+        const transfer = await startOrAsk(request, agreed, look)
+        isStopped = transfer === null
+        if (transfer === null) break
+        started.push(transfer)
       }
       const folders = new Set(requests.map(({ target }) => target && placeText(target))).size
-      if (folders > 1) toast({ text: `These are in ${folders} folders, and each of them has a transfer of its own.` })
+      // Whoever has said no knows it.
+      if (isStopped) leftOut = ''
+      else if (folders > 1) toast({ text: `These are in ${folders} folders, and each of them has a transfer of its own.` })
       // What is in the target already gets a second copy, by a transfer of its own.
       else if (requests.length > new Set(requests.map(({ on_conflict: rule }) => rule)).size) toast({ text: `This is a lot, so it became ${requests.length} transfers.` })
       if (leftOut !== '') toast({ text: leftOut, tone: 'danger' })
     } catch (err) {
       error = toEngineError(err)
-      toast({ text: failureText(error, verbs[task.operation], started, name), tone: 'danger', ...showBlocking(error) })
+      toast({ text: whyFailed(error, verbs[task.operation], started, name), tone: 'danger', ...showBlocking(error) })
     }
     if (started.length > 0) addLine({ started, leftOut })
     return error
   }
 
-  /** Asks the user where that is needed. What goes to another connection is never copied by the store itself. */
+  /**
+   * Starts a transfer. If it would go into an encrypted folder as it is, the user decides, and null means that nothing shall happen. A yes
+   * is `agreed` for this folder and this wish, and for nothing else.
+   */
+  const startOrAsk = async (request: NewTransfer, agreed: Set<string>, look: () => void): Promise<Transfer | null> => {
+    try {
+      return await engine.startTransfer(request)
+    } catch (err) {
+      const { target, operation } = request
+      const encrypted = pastOf(toEngineError(err), engine.getState().connections.data)
+      if (!encrypted || !target) throw err
+      const answer = agreed.has(encrypted.id) ? 'plain' : await past.ask(encrypted, operation === 'move' ? 'move' : 'copy')
+      if (answer === 'open') onOpen(encrypted, target)
+      if (answer !== 'plain') return null
+      look() // the answer is only about the folder that the question has named
+      agreed.add(encrypted.id)
+      return engine.startTransfer({ ...request, unencrypted: true })
+    }
+  }
+
+  /** Asks the user where that is needed. The store itself copies only what it could also give a new name. */
   const mayBegin = async (picked: Picked, task: Task): Promise<boolean> => {
-    if (task.operation === 'copy' || (task.operation === 'move' && task.target.connection !== picked.from.connection)) return true
-    return ask(picked, task.operation)
+    if (task.operation === 'copy') return true
+    const connections = engine.getState().connections.data ?? []
+    const isAway = task.operation === 'move' && !picked.rows.some(({ entry }) => canBeRenamed({ ...picked.from, path: entry.path }, task.target, connections))
+    return isAway || ask(picked, task.operation)
   }
 
   /**
@@ -243,7 +278,7 @@ export function useTasks() {
       } catch (err) {
         const error = toEngineError(err)
         const verb = { past: 'put back', subject: 'Putting back' }
-        toast({ text: failureText(error, verb, started), tone: 'danger', ...showBlocking(error) })
+        toast({ text: whyFailed(error, verb, started), tone: 'danger', ...showBlocking(error) })
       }
       if (started.length > 0) addLine({ started, leftOut: '', copies })
     })
@@ -253,6 +288,8 @@ export function useTasks() {
     const settle = async () => {
       const error = await turn
       wish.lost = error !== null && isUnsure(error)
+      // Only the answer says whether a move copies: two connections can lead to one server, and one to two.
+      if (operation === 'move' || operation === 'away') wish.operation = started.length === 0 ? operation : started.some(({ originals }) => originals !== null) ? 'away' : 'move'
       // It was refused as a whole.
       if (started.length === 0 && !wish.lost) forget((each) => each === wish)
     }
@@ -309,7 +346,7 @@ export function useTasks() {
     if (deletion.operation === 'move') {
       // Otherwise the engine has refused it, and the user knows.
       if (ids.length > 0 || deletion.lost) {
-        toast({ text: 'This key does not take back a move within one connection. Move it back yourself.', tone: 'danger' })
+        toast({ text: 'This key does not take back a move on one server. Move it back yourself.', tone: 'danger' })
       }
       return
     }
@@ -363,8 +400,8 @@ export function useTasks() {
 
   return {
     lines,
-    /** The dialog that asks before something large, or null. */
-    question,
+    /** The dialog that asks before something large, or before something goes into an encrypted folder as it is, or null. */
+    question: question ?? past.question,
     hide,
     /** Keeps a line as long as it asks something. With null, there is no such line. */
     hold: (line: Started | null) => void (held.current = line),
@@ -388,8 +425,9 @@ function failureText(
   error: EngineError,
   verb: { past: string; subject: string },
   started: readonly Transfer[],
-  name?: string,
-  asked = true,
+  name: string | undefined,
+  asked: boolean,
+  connections: readonly Connection[] | null,
 ): string {
   const { past, subject } = verb
   const entries = started.reduce((sum, { sources }) => sum + sources.length, 0)
@@ -402,7 +440,7 @@ function failureText(
   const unsure = asked && isUnsure(error)
   return [
     entries > 0 ? some : !unsure && `Nothing was ${past}.`,
-    `${errorTitle(error)}. ${sentence(error.message)}`,
+    `${errorTitle(error, connections)}. ${sentence(error.message)}`,
     unsure && `${subject} may have started all the same, so look at the transfers before you try again.`,
   ]
     .filter(Boolean)

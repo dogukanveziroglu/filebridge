@@ -352,6 +352,19 @@ func (r *Runtime) BuiltOn(at wire.Location, isWhole bool) (c store.Connection, p
 	if !isWhole {
 		in = path.Join(c.Root, in)
 	}
+	for _, ref := range c.BuildsOn {
+		below, isIn := in, true
+		if c.Type == "combine" && in != "" {
+			below, isIn = strings.CutPrefix(in+"/", ref.Name+"/")
+		}
+		if isIn {
+			base, _ := r.store.Connection(ref.Connection) // whoever asks for it next gets the error
+			places = append(places, wire.Location{Connection: ref.Connection, Path: path.Join(base.Root, ref.Path, below)})
+		}
+	}
+	if len(c.BuildsOn) > 0 {
+		return c, places, nil
+	}
 	add := func(remote, below string) {
 		parsed, parseErr := fspath.Parse(remote)
 		if parseErr != nil {

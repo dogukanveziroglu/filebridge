@@ -32,7 +32,7 @@ export function listText(rows: readonly Row[], form: ListForm, root = '', areHit
 
 /** The size of a file, or that of a folder if somebody has counted all of it. "At least" is no number. */
 function bytesOf({ entry: { kind, size }, size: counted }: Row): number | null {
-  if (kind === 'file') return size
+  if (kind === 'file' || kind === 'foreign') return size
   return counted && isCounted(counted) && whyNotAll(counted).length === 0 ? (counted.walk?.bytes ?? null) : null
 }
 

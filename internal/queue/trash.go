@@ -592,7 +592,7 @@ func (s *Service) trashFolder(ctx context.Context, r *run, t transfer, folder wi
 		err = s.ask(s.ctx, r, func() (err error) {
 			path, err = s.files.TrashFolder(s.ctx, folder, t.operationName())
 			return err
-		}, folder.Connection)
+		}, folder)
 		s.mu.Lock()
 		if err == nil { // before the next step has its turn, see tidyFolder
 			r.folder = wire.Location{Connection: folder.Connection, Path: path}
@@ -619,7 +619,7 @@ func (s *Service) folderAgain(ctx context.Context, r *run, t transfer, folder wi
 		return nil
 	}
 	_, err := s.folderFor(ctx, t.n, folder, func(string) {}, func() (string, error) {
-		err := s.ask(ctx, r, func() error { return s.files.MakeFolder(ctx, folder) }, folder.Connection)
+		err := s.ask(ctx, r, func() error { return s.files.MakeFolder(ctx, folder) }, folder)
 		s.alive(r)
 		return folder.Path, err
 	})
@@ -680,14 +680,22 @@ func (s *Service) tidyFolder(r *run, folder wire.Location) {
 		isUsed, err = has(tx, "SELECT 1 FROM trash WHERE "+isInside, inside(folder)...)
 		return err
 	})
+	at := s.atServer(folder)
 	s.mu.Lock()
 	for other := range s.runs {
-		if other != r && other.folder == folder && !isUsed {
-			other.emptied, isUsed = folder, true // it can have done its work already, and then it looks again at its end
+		if other != r && !isUsed && other.folder != (wire.Location{}) && s.atServer(other.folder) == at { // also through another connection
+			other.emptied, isUsed = other.folder, true // it can have done its work already, and then it looks again at its end
 		}
 	}
 	if made != nil && !isUsed {
 		made.path = ""
+	}
+	if m := s.memory[r.transfer]; m != nil && !isUsed {
+		for things, f := range m.made { // the steps through another connection remember it too
+			if things.Connection != folder.Connection && isOperation(f.path) && s.atServer(wire.Location{Connection: things.Connection, Path: f.path}) == at {
+				f.path = ""
+			}
+		}
 	}
 	s.mu.Unlock()
 	if err == nil && !isUsed {
@@ -1033,7 +1041,7 @@ func (s *Service) Trash(ctx context.Context, which wire.TrashFilter, cursor stri
 			page.Next = new(strconv.FormatInt(rows[trashPage-1].n, 10))
 		}
 		if cursor == "" {
-			all, err := selectTrash(tx, which, nil)
+			all, err := s.selectTrash(tx, which, nil)
 			if err != nil {
 				return err
 			}
@@ -1242,7 +1250,7 @@ func (s *Service) ForgetTrash(ctx context.Context, connection string) error {
 		if err != nil {
 			return err
 		}
-		open, err := replacements(tx, "target_connection = ?", connection)
+		open, err := s.replacements(tx, "target_connection = ?", connection)
 		if err != nil {
 			return err
 		}

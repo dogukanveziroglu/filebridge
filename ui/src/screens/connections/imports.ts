@@ -10,7 +10,7 @@ export interface Choices {
   /** Whether an entry is wanted, by its key. The others follow their state. */
   chosen: ReadonlyMap<string, boolean>
   labels: ReadonlyMap<string, string>
-  /** What was missing in an entry, by its key. Inside are the names of the options. */
+  /** What was missing in an entry, by its key. Inside are the names of the options, and those from `againOf`. */
   secrets: ReadonlyMap<string, Readonly<Record<string, string>>>
   /** Passphrases by the path of the key file, because many entries share one. */
   passphrases: ReadonlyMap<string, string>
@@ -55,6 +55,14 @@ export function serverKeyOf({ server_key: key }: ImportEntry): string | null {
 /** The key file whose passphrase is missing, or null. A key that is not in a file belongs to its entry alone. */
 export function lockedKeyOf(entry: ImportEntry): string | null {
   return entry.needs.includes(passphrase) ? (entry.options['key_file']?.value ?? null) : null
+}
+
+/**
+ * Where `secrets` has something once more that has to be typed twice, or null. In an encrypted folder without a file all passwords are
+ * right, and the first file keeps them there for ever, so nobody would see a mistake in time.
+ */
+export function againOf({ type }: ImportEntry, field: string): string | null {
+  return type === 'crypt' && (field === 'password' || field === 'password2') ? `${field} again` : null
 }
 
 /** What has to be typed for this entry alone. */
@@ -116,8 +124,11 @@ function missingOf(preview: Import, entry: ImportEntry, choices: Choices): Recor
     missing[passphrase] = canComeFromAgent(preview, file, choices) ? 'Enter the passphrase, or use the SSH agent.' : 'Enter the passphrase.'
   }
   const agent = canUseAgent(preview, entry) && choices.withAgent.has(entry.key)
+  const typed = choices.secrets.get(entry.key)
   for (const name of ownNeedsOf(entry)) {
-    if (!choices.secrets.get(entry.key)?.[name] && !(agent && name === 'pass')) missing[name] = 'Fill this in.'
+    const again = againOf(entry, name)
+    if (!typed?.[name] && !(agent && name === 'pass')) missing[name] = 'Fill this in.'
+    else if (again !== null && typed?.[name] !== typed?.[again]) missing[again] = 'The two are not the same.'
   }
   return missing
 }
@@ -131,24 +142,22 @@ export function canChoose({ state }: ImportEntry): boolean {
   return state !== 'blocked'
 }
 
-/** The entry through which another one is reached, unless the engine has a connection for it already. */
-function wayOf(preview: Import, entry: ImportEntry): ImportEntry | undefined {
-  return waysIn(preview).way.get(entry.key)
+/**
+ * The entries without which another one cannot come: the server on its way, or those on whose folders it is built. The engine has a
+ * connection for all others already.
+ */
+function waysOf(preview: Import, entry: ImportEntry): readonly ImportEntry[] {
+  return waysIn(preview).ways.get(entry.key) ?? []
 }
 
-/** Whether an entry can only lead to another one as a way. For all others, it is what they are built on. */
-export function isServer(type: string): boolean {
-  return ['sftp', 'ssh'].includes(type)
-}
-
-/** Those that are reached through an entry. */
+/** Those that are reached through an entry, or are built on it. */
 function behind(preview: Import, { key }: ImportEntry): readonly ImportEntry[] {
   return waysIn(preview).behind.get(key) ?? []
 }
 
-/** The server on the way to each entry, and those behind each server, by the key. */
+/** What each entry needs, and those that need it, by the key. */
 interface WaysIn {
-  way: ReadonlyMap<string, ImportEntry>
+  ways: ReadonlyMap<string, readonly ImportEntry[]>
   behind: ReadonlyMap<string, readonly ImportEntry[]>
 }
 
@@ -159,19 +168,21 @@ function waysIn(preview: Import): WaysIn {
   const known = allWays.get(preview)
   if (known) return known
   const open = new Map(preview.entries.filter(({ state }) => state !== 'known').map((each) => [each.key, each]))
-  const way = new Map<string, ImportEntry>()
+  const ways = new Map<string, ImportEntry[]>()
   const followers = new Map<string, ImportEntry[]>()
   for (const each of preview.entries) {
-    const through = isServer(each.type) ? each.leads_to.map((key) => open.get(key)).find(Boolean) : undefined
-    if (!through) continue
-    way.set(each.key, through)
-    const others = followers.get(through.key)
-    if (others) others.push(each)
-    else followers.set(through.key, [each])
+    // One that cannot come needs nothing, and can lead to itself.
+    const needs = canChoose(each) ? each.leads_to.map((key) => open.get(key)).filter((way) => way !== undefined) : []
+    if (needs.length > 0) ways.set(each.key, needs)
+    for (const { key } of needs) {
+      const others = followers.get(key)
+      if (others) others.push(each)
+      else followers.set(key, [each])
+    }
   }
-  const ways = { way, behind: followers }
-  allWays.set(preview, ways)
-  return ways
+  const found = { ways, behind: followers }
+  allWays.set(preview, found)
+  return found
 }
 
 /**
@@ -184,7 +195,7 @@ function isAside({ state, notes }: ImportEntry): boolean {
 
 /**
  * Whether an entry comes. Without a word of the user, that is what the engine suggests, and one that lacks
- * something as soon as it is there. A server comes along with those that are reached through it.
+ * something as soon as it is there. A server comes along with those that are reached through it or built on it.
  */
 export function isChosen(preview: Import, entry: ImportEntry, choices: Choices): boolean {
   if (!canChoose(entry)) return false
@@ -194,17 +205,15 @@ export function isChosen(preview: Import, entry: ImportEntry, choices: Choices):
 
 /** Whether something is missing in an entry or on the way to it. */
 function lacksSomething(preview: Import, entry: ImportEntry): boolean {
-  const way = wayOf(preview, entry)
-  return entry.state === 'needs' || (way !== undefined && lacksSomething(preview, way))
+  return entry.state === 'needs' || waysOf(preview, entry).some((way) => lacksSomething(preview, way))
 }
 
 /** Whether nothing is missing any more, also on the way. */
 function canCome(preview: Import, entry: ImportEntry, choices: Choices): boolean {
-  const way = wayOf(preview, entry)
-  return isComplete(preview, entry, choices) && (way === undefined || canCome(preview, way, choices))
+  return isComplete(preview, entry, choices) && waysOf(preview, entry).every((way) => canCome(preview, way, choices))
 }
 
-/** The choices with a word of the user about some entries. Without a server, those that are reached through it cannot come. */
+/** The choices with a word of the user about some entries. Without one, those that need it cannot come. */
 export function choose(preview: Import, choices: Choices, entries: readonly ImportEntry[], on: boolean): Choices {
   const all = new Set(entries)
   // It grows here.
@@ -322,7 +331,7 @@ export function carryOver(choices: Choices, before: Import, after: Import): Choi
   const come = new Set<string>()
   for (const entry of after.entries) {
     const last = old.get(entry.key)
-    if (last && placeOf(last) === placeOf(entry)) same.add(entry.key)
+    if (last && placeOf(before, last) === placeOf(after, entry)) same.add(entry.key)
     if (entry.state === 'known' && last?.state !== 'known') come.add(entry.key)
   }
   const kept = <T>(all: ReadonlyMap<string, T>) => new Map([...all].filter(([key]) => same.has(key)))
@@ -366,11 +375,15 @@ export const writtenByUse = new Set([
 ])
 
 /** Everything that says where an entry leads and what goes there, as one text. The same address behind another server is another place. */
-function placeOf({ type, root, options, way }: ImportEntry): string {
+function placeOf(preview: Import, entry: ImportEntry): string {
+  const { type, root, options, way, builds_on: folders } = entry
   const sorted = Object.entries(options)
     .filter(([name]) => !writtenByUse.has(name))
     .toSorted(([a], [b]) => (a < b ? -1 : 1))
-  return JSON.stringify([type, root, sorted.map(([name, { value, set }]) => [name, value, set]), way])
+  // What is built on another one leads somewhere else as soon as that does. One that cannot be chosen has nothing that could go to another
+  // place, and it can be built on itself.
+  const below = canChoose(entry) ? folders.map((folder) => preview.entries.find(({ key }) => key === folder.entry)) : []
+  return JSON.stringify([type, root, sorted.map(([name, { value, set }]) => [name, value, set]), way, folders, below.map((each) => each && placeOf(preview, each))])
 }
 
 /** The entries that have every word of a search in their name, service or address. */

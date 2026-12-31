@@ -82,15 +82,27 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	access := r.config.newAccess(remote, options, m)
 	access.provider = provider
 	o.addAccess(access)
-	if provider == "local" {
-		if err := r.mayOpenFolder(root, isTop); err != nil {
-			o.refuse(err)
-			return nil, err
-		}
-	}
 	managed, err := r.check(ctx, o, provider, options, m)
 	if err == nil {
 		err = access.fits()
+	}
+	_, isRead := r.builtByRclone(remote)
+	if err == nil && provider == "crypt" && isRead {
+		managed["strict_names"] = "false" // or rclone would refuse the whole folder for the name of our trash; see overlay.go for the others
+	}
+	if err == nil && provider == "local" {
+		value, _ := access.get("encoding", m) // the one that the backend gets
+		own, below, wrong := encodingsOf(provider, value)
+		folder := root // which the user has typed as it is on the disk
+		switch {
+		case !isTop:
+			folder, managed, err = folderOf(root, below), configmap.Simple{"encoding": below.String()}, wrong
+		case wrong == nil && own != localEncoding: // else see setNames
+			folder = folderOf(root, own)
+		}
+		if err == nil {
+			err = r.mayOpenFolder(folder)
+		}
 	}
 	if err == nil && provider == onlyAWay {
 		_, _, err = r.signInOver(ctx, o, remote)
@@ -166,10 +178,10 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	if provider == "sftp" {
 		r.ways.Forgive(remote) // whoever has repaired the sign-in at the server itself has not changed the connection
 	}
-	if provider == "compress" && newBackend(o, f).IsDirect() {
+	if provider == "compress" && !isRead && newBackend(o, f).IsDirect() {
 		// If an upload fails because somebody else has just taken the name, this backend deletes
 		// the object under the name, which is not its own (backend/compress/compress.go:704,
-		// gzip_handler.go:176).
+		// gzip_handler.go:176). Through one that is built on another one, the engine only reads.
 		refused := wire.Errorf(wire.CodeOptionDenied, "compress is not allowed on top of a connection where files get their final name at once, such as an object store, because rclone could delete a file of somebody else there").WithField("remote")
 		o.refuse(refused)
 		return nil, refused
@@ -381,14 +393,10 @@ func (r *Runtime) mayRead(provider *fs.RegInfo, typed map[string]any) error {
 	return nil
 }
 
-// mayOpenFolder asks Config.MayOpen for the folder of a backend on this computer. The user has typed the root of a connection as it is on
-// the disk. Everywhere else, it is a path of rclone.
-func (r *Runtime) mayOpenFolder(root string, isTyped bool) error {
+// mayOpenFolder asks Config.MayOpen for the folder of a backend on this computer.
+func (r *Runtime) mayOpenFolder(root string) error {
 	if r.mayOpen == nil {
 		return nil
-	}
-	if !isTyped {
-		root = PathToDisk(root)
 	}
 	root, err := filepath.Abs(root) // as the backend does it
 	if err != nil {
@@ -446,8 +454,8 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 		encoding, err := keepInside(values["encoding"], encoder.EncodeSlash|encoder.EncodeBackSlash|encoder.EncodeDot)
 		return configmap.Simple{"encoding": encoding}, err
 	case "crypt":
-		// Otherwise names that cannot be decrypted are left out without an error.
-		return configmap.Simple{"strict_names": "true"}, nil
+		// Otherwise names that cannot be decrypted are left out without an error, damaged blocks come as zeros, and plain names are in the log.
+		return configmap.Simple{"strict_names": "true", "pass_bad_blocks": "false", "show_mapping": "false"}, nil
 	case "cache":
 		// The defaults were computed before we could set the cache folder.
 		dir := filepath.Join(r.cacheDir, "cache-backend")

@@ -116,11 +116,7 @@ func TestMoveWaitsForTheName(t *testing.T) {
 	if err := files.Move(t.Context(), m); err != queue.ErrExists {
 		t.Errorf("got error %v, want ErrExists", err)
 	}
-	files.mu.Lock()
-	defer files.mu.Unlock()
-	if len(files.items) != 0 {
-		t.Errorf("%d names or moves are remembered", len(files.items))
-	}
+	givesAllBack(t, files)
 }
 
 // Links with the same name are common, such as "current" in the folders of several programs. At their

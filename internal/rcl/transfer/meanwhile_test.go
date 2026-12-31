@@ -19,17 +19,23 @@ import (
 
 // onEachMoment runs a test on every kind of server, once for each of the requests that follow the rename with the number late: right before
 // that one, the server does the rename. It ends as soon as the work is done before that, or after more requests than there are in one look
-// at everything. If isAgain, the engine is started again after its first call.
+// at everything. If isAgain, the engine is started again after its first call. In an encrypted folder the requests are the same and only the
+// bytes are others, so some of these moments are enough there.
 func onEachMoment(t *testing.T, late int, refuse []int, test func(t *testing.T, s *scene, f *faults, isAgain bool)) {
 	const most = 30
 	for kind, make := range faultyServers {
-		for _, isAgain := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, rename %d, started again %t", kind, late, isAgain), func(t *testing.T) {
+		for i := range 4 {
+			isAgain, seals := i%2 == 1, password(i/2)
+			first, every := 1, 1
+			if seals != 0 {
+				first, every = 1+(late+2*i)%5, 5
+			}
+			t.Run(fmt.Sprintf("%s, rename %d, started again %t, sealed %t", kind, late, isAgain, seals != 0), func(t *testing.T) {
 				t.Parallel()
 				f := &faults{}
 				to := make(t, f)
-				for after := 1; after <= most; after++ {
-					s := newFaultyScene(t, to, f)
+				for after := first; after <= most; after += every {
+					s := newFaultySceneIn(t, to, f, seals)
 					s.files.looksAfter = time.Millisecond
 					var rename atomic.Int64
 					var hasHappened atomic.Bool

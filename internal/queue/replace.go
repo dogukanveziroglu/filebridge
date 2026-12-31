@@ -7,10 +7,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -55,30 +57,31 @@ func (t transfer) ruleFor(it item) string {
 
 // checkGoals refuses a source that lies at or below the place that one of the sources gets, unless it is its
 // own target. It could be replaced before it was read.
-func checkGoals(n wire.NewTransfer) error {
-	goal := func(source wire.Source) place {
-		at := *n.Target
+func (c *covering) checkGoals(n wire.NewTransfer) error {
+	goals := map[place]map[int]bool{} // the sources that get a place, by their numbers
+	for i, source := range n.Sources {
+		goal := *n.Target
 		if _, name := split(source.Path); name != "" {
-			at.Path = join(at.Path, name)
+			goal.Path = join(goal.Path, name)
 		}
-		return placeOf(at)
-	}
-	goals := map[place]int{}
-	for _, source := range n.Sources {
-		goals[goal(source)]++
-	}
-	for _, source := range n.Sources {
-		own, from := goal(source), placeOf(source.Location)
-		for at, ok := from, true; ok; at, ok = at.above() {
-			others := goals[at]
-			if at == own {
-				others--
+		for _, at := range c.of(goal, source.Kind) {
+			if goals[placeOf(at)] == nil {
+				goals[placeOf(at)] = map[int]bool{}
 			}
-			switch {
-			case others > 0:
-				return wire.Errorf(wire.CodeBadRequest, "something else that was chosen would replace %q, perhaps before that was copied; copy the two one after the other", shown(source.Location)).WithField("sources")
-			case at == own && at != from:
-				return wire.Errorf(wire.CodeBadRequest, "%q is inside of the folder in which its copy would replace files, so it could replace some of its own before they were copied; copy it to another folder first", shown(source.Location)).WithField("sources")
+			goals[placeOf(at)][i] = true
+		}
+	}
+	for i, source := range n.Sources {
+		for _, place := range c.of(source.Location, source.Kind) {
+			from := placeOf(place)
+			for at, ok := from, true; ok; at, ok = at.above() {
+				isOwn := goals[at][i]
+				switch {
+				case len(goals[at]) > 1 || len(goals[at]) == 1 && !isOwn:
+					return wire.Errorf(wire.CodeBadRequest, "something else that was chosen would replace %q, perhaps before that was copied; copy the two one after the other", shown(source.Location)).WithField("sources")
+				case isOwn && at != from:
+					return wire.Errorf(wire.CodeBadRequest, "%q is inside of the folder in which its copy would replace files, so it could replace some of its own before they were copied; copy it to another folder first", shown(source.Location)).WithField("sources")
+				}
 			}
 		}
 	}
@@ -95,7 +98,7 @@ func (f *folder) placeOver(it *item, parent string, old taken, t transfer) {
 		it.skip("%q exists already at the target, and is not a file", old.name)
 	case old.given:
 		it.skip("another file of this transfer has the name %q at the target already", old.name)
-	case it.source.Connection == target.Connection && key(it.source.Path, ignoreCase) == key(target.Path, ignoreCase):
+	case newCovering(f.places).isWithin(target, wire.File, it.source, wire.File, ignoreCase): // also through two connections
 		it.skip("%q is its own target", old.name)
 	case isInTrash(target.Path):
 		it.skip("%q exists already, and is in a trash or has a name like that of one, so it is not replaced", old.name)
@@ -103,14 +106,14 @@ func (f *folder) placeOver(it *item, parent string, old taken, t transfer) {
 		it.seen = seen{Kind: wire.File}
 	default:
 		source, there := entry(it.source.Path, it.size, it.mtime), entry(target.Path, old.size, old.mtime)
-		switch v := judge(source, there, f.step); v {
+		switch v := judge(source, there, f.step, f.longest); v {
 		case isChanged:
 			it.seen = seenAs(there)
 		case isUnchanged:
 			it.state = unchanged
 		default:
 			it.outdated = true
-			it.skip("%s", v.reason(source, there, old.name))
+			it.skip("%s", v.reason(source, there, old.name, f.longest))
 		}
 	}
 	f.addItem(*it)
@@ -184,14 +187,18 @@ func (s *Service) lookAtOld(ctx context.Context, r *run, t transfer, it *item, u
 		if err != nil {
 			return err
 		}
-		switch v := judge(u.Seen, found, step); v {
+		rules, err := s.rules(ctx, r, u.Target)
+		if err != nil {
+			return err
+		}
+		switch v := judge(u.Seen, found, step, rules.Longest); v {
 		case isChanged:
 			now = seenAs(found)
 		case isUnchanged:
 			stays = errUnchanged
 		default:
 			_, name := split(u.Target.Path)
-			isOutdated, stays = true, wire.Errorf(wire.CodeBadRequest, "%s", v.reason(u.Seen, found, name))
+			isOutdated, stays = true, wire.Errorf(wire.CodeBadRequest, "%s", v.reason(u.Seen, found, name, rules.Longest))
 		}
 	}
 	if isFree || stays != nil {
@@ -288,8 +295,12 @@ type sides struct{ source, target wire.Location }
 
 func (u upload) sides() sides { return sides{above(u.Source), above(u.Target)} }
 
-// knownSides says what proveApart has found out about the folders of an upload.
+// knownSides says what proveApart has found out about the folders of an upload. If only one of the two files is encrypted, they are two also in
+// one folder.
 func (s *Service) knownSides(t transfer, u upload) (isOne, known bool) {
+	if !s.canHaveOneName(u) {
+		return false, true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if m := s.memory[t.n]; m != nil {
@@ -305,7 +316,7 @@ func (s *Service) proveApart(r *run, t transfer, u upload) error {
 	isOne, known := s.knownSides(t, u)
 	if !known {
 		var err error
-		beside := wire.Location{Connection: u.Source.Connection, Path: join(above(u.Source).Path, u.temporaryName())}
+		beside := wire.Location{Connection: u.Source.Connection, Path: join(above(u.Source).Path, s.temporaryName(u.Upload))}
 		if isOne, err = s.has(s.ctx, r, beside); err != nil {
 			return err
 		}
@@ -324,13 +335,23 @@ func (s *Service) proveApart(r *run, t transfer, u upload) error {
 	return nil
 }
 
-// temporaryName is the name of an upload until it gets the final one, see Upload.Item.
-func (u Upload) temporaryName() string {
-	name := "fb-" + u.Item + ".partial"
-	if _, final := split(u.Target.Path); strings.HasPrefix(final, ".") {
-		name = "." + name
+// canHaveOneName reports whether the source and the target of an upload can have the same name at their servers. Nobody knows the names of a
+// file that is stored in parts, and then there is only the folder around it, see Places.Covers.
+func (s *Service) canHaveOneName(u upload) bool {
+	nameOf := func(at wire.Location) string {
+		_, name := split(at.Path)
+		return key(writeSlash(name, "／"), true)
 	}
-	return name
+	name, folders := nameOf(s.places.Covers(u.Target, wire.File)[0]), s.places.Covers(above(u.Source), wire.Folder)
+	return slices.ContainsFunc(s.places.Covers(u.Source, wire.File), func(at wire.Location) bool {
+		return nameOf(at) == name || slices.Contains(folders, at)
+	})
+}
+
+// temporaryName is the name of an upload until it gets the final one, see Upload.Item. It goes by the final name at the server.
+func (s *Service) temporaryName(u Upload) string {
+	_, final := split(s.places.Covers(u.Target, wire.File)[0].Path)
+	return names.Temporary(u.Item, final)
 }
 
 // beginReplace returns the row in the trash of the file whose name an upload gets, and writes it if there is
@@ -477,7 +498,7 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			return
 		case hasStayed:
 			if !s.isNamed(r, u) {
-				_, copied := replacement{u, row}.places()
+				_, copied := s.replacementOf(u, row).places()
 				s.holdOn(r, u, fmt.Sprintf("the new version is complete, but could not get the name %q yet, which perhaps nothing has now; it is at %q", shown(u.Target), shown(copied)), last, settled...)
 				return
 			}
@@ -518,7 +539,7 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			}
 			copied := s.restOf(r, now, u)
 			if now.state != cancelled {
-				if what := s.waitsFor(r, replacement{u, row}, copied); what != "" {
+				if what := s.waitsFor(r, s.replacementOf(u, row), copied); what != "" {
 					s.holdOn(r, u, what, err)
 					return
 				}
@@ -550,14 +571,15 @@ func (s *Service) restOf(r *run, t transfer, u upload) restOfCopy {
 	if s.isNamed(r, u) {
 		return copySpare
 	}
-	_, copied := replacement{upload: u}.places()
+	_, copied := s.replacementOf(u, trashRow{}).places()
 	isThere, err := s.has(s.ctx, r, copied)
 	if err != nil {
 		return copyNeeded
 	}
 	if isThere {
 		found, err := s.lookAt(s.ctx, r, copied)
-		if err == nil && (found.Kind != wire.File || found.Size != nil && *found.Size != u.receipt.Size) {
+		rules, _ := s.rules(s.ctx, r, u.Target)
+		if err == nil && (found.Kind != wire.File || isOtherSize(&u.receipt.Size, found.Size, rules.Longest)) {
 			return copyDamaged
 		}
 		return copyNeeded
@@ -615,7 +637,7 @@ func (s *Service) askReplace(r *run, t transfer, u upload, old Old) (kept Kept, 
 	err = s.ask(s.ctx, r, func() (err error) {
 		kept, err = s.files.Replace(s.ctx, u.Upload, *u.receipt, old)
 		return err
-	}, u.Target.Connection)
+	}, u.Target)
 	if unsettled(err) || errors.As(err, new(held)) {
 		return kept, err
 	}
@@ -638,13 +660,14 @@ func (s *Service) askReplace(r *run, t transfer, u upload, old Old) (kept Kept, 
 // replaced writes down that a file has the name of an older one, and where that is.
 func (s *Service) replaced(r *run, u upload, kept Kept, settled []statement) {
 	var news changes.News
+	everywhere := s.seenAt(file, u.Target)
 	err := s.write(r, func(tx *sql.Tx) (err error) {
 		if kept.Warning != "" {
 			if err := warn(tx, u.transfer, mostWarnings, kept.Warning); err != nil {
 				return err
 			}
 		}
-		if news, err = byPeople(tx, false, u.Target); err != nil {
+		if news, err = byPeople(tx, false, everywhere); err != nil {
 			return err
 		}
 		return exec(tx, append(settled, named(u, *u.receipt)...)...)
@@ -698,7 +721,7 @@ func (s *Service) doubtful(tx *sql.Tx, t transfer, u upload, row trashRow, err e
 	} else if !isOutage(err) {
 		code = wire.CodeRemoteError // clients take the others for a proof that nothing has happened
 	}
-	old, temporary := replacement{u, row}.places()
+	old, temporary := s.replacementOf(u, row).places()
 	where := fmt.Sprintf("whether %q was replaced; look for the old version there and at %q", shown(u.Target), shown(old))
 	rest := sqlf("DELETE FROM uploads WHERE n = ?", u.n)
 	switch copied {
@@ -729,21 +752,27 @@ func (s *Service) doubtful(tx *sql.Tx, t transfer, u upload, row trashRow, err e
 // replacement is an upload that can have begun to replace a file, with the row of that in the trash.
 type replacement struct {
 	upload
-	old trashRow
+	old       trashRow
+	temporary string // the name of the new file until it gets the final one
+}
+
+func (s *Service) replacementOf(u upload, old trashRow) replacement {
+	return replacement{u, old, s.temporaryName(u.Upload)}
 }
 
 // replacements returns those among some uploads.
-func replacements(tx *sql.Tx, which string, args ...any) ([]replacement, error) {
+func (s *Service) replacements(tx *sql.Tx, which string, args ...any) ([]replacement, error) {
 	uploads, err := list(tx, scanUpload, "SELECT "+uploadColumns+" FROM uploads WHERE "+which+" AND n IN (SELECT upload FROM trash WHERE upload <> 0 AND replaced = 1) ORDER BY n", args...)
 	if err != nil {
 		return nil, err
 	}
 	all := make([]replacement, len(uploads))
 	for i, u := range uploads {
-		all[i].upload = u
-		if all[i].old, err = scanTrash(tx.QueryRow("SELECT "+trashColumns+" FROM trash WHERE upload = ? AND upload <> 0", u.n)); err != nil {
+		old, err := scanTrash(tx.QueryRow("SELECT "+trashColumns+" FROM trash WHERE upload = ? AND upload <> 0", u.n))
+		if err != nil {
 			return nil, err
 		}
+		all[i] = s.replacementOf(u, old)
 	}
 	return all, nil
 }
@@ -751,7 +780,7 @@ func replacements(tx *sql.Tx, which string, args ...any) ([]replacement, error) 
 // places are the names of the two files, as long as the old version has not its own or the new one has not
 // got it. Nothing else ever has them.
 func (r replacement) places() (old, new wire.Location) {
-	return wire.Location{Connection: r.old.connection, Path: r.old.place}, wire.Location{Connection: r.Target.Connection, Path: join(above(r.Target).Path, r.temporaryName())}
+	return wire.Location{Connection: r.old.connection, Path: r.old.place}, wire.Location{Connection: r.Target.Connection, Path: join(above(r.Target).Path, r.temporary)}
 }
 
 // where says where the two files are.
@@ -761,8 +790,8 @@ func (r replacement) where() string {
 }
 
 // pendingIn is pending for an upload that can be about to replace a file.
-func (u upload) pendingIn(tx *sql.Tx) (string, error) {
-	open, err := replacements(tx, "n = ?", u.n)
+func (s *Service) pendingIn(tx *sql.Tx, u upload) (string, error) {
+	open, err := s.replacements(tx, "n = ?", u.n)
 	if err != nil {
 		return "", err
 	}
@@ -805,7 +834,7 @@ func (u upload) pendingIn(tx *sql.Tx) (string, error) {
 // trash then, and nothing is on another disk: only the right one had the two files. If that comes back after
 // all, the copy is still there too, because perhaps nothing has its name.
 func (s *Service) leaveReplacements(tx *sql.Tx, t transfer, isLost bool) error {
-	open, err := replacements(tx, "transfer = ?", t.n)
+	open, err := s.replacements(tx, "transfer = ?", t.n)
 	if err != nil {
 		return err
 	}

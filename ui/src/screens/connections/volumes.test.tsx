@@ -164,16 +164,40 @@ test('where filebridge cannot keep the old version of a file, programs can only 
   await line('/home/user/filebridge/Website bucket')
 })
 
+/** What the engine says of every encrypted folder. */
+const sealed = { type: 'crypt', builds_on: [{ connection: 'c_x', path: 'vault' }] }
+
 test('the dialog says that files of an encrypted folder wait here without encryption', async () => {
-  Object.assign(connection('Backup server'), { type: 'crypt' })
+  Object.assign(connection('Backup server'), sealed)
   await show()
   const box = await use('Backup server')
   await user.click(screen.getByRole('checkbox', { name: saves }))
   expect(box.textContent).toContain('it waits on this computer, without encryption.')
 })
 
+test('it says so too for a folder that leads into an encrypted one', async () => {
+  Object.assign(connection('Backup server'), sealed)
+  Object.assign(connection('Team documents'), { type: 'alias', builds_on: [{ connection: connection('Backup server').id, path: '' }] })
+  await show()
+  const box = await use('Team documents')
+  await user.click(screen.getByRole('checkbox', { name: saves }))
+  expect(box.textContent).toContain('it waits on this computer, without encryption.')
+})
+
+test('it says so too for several folders side by side of which one is encrypted, and so does the switch', async () => {
+  Object.assign(connection('Backup server'), sealed)
+  const parts = [{ name: 'photos', connection: connection('This computer').id, path: '' }, { name: 'secret', connection: connection('Backup server').id, path: '' }]
+  Object.assign(connection('Team documents'), { type: 'combine', builds_on: parts })
+  const { place } = fake.volumes.create({ connection: connection('Team documents').id, read_only: true })
+  await show()
+  within(await line(place)).getByText('What they save waits on this computer without encryption until it is sent.')
+  const box = await use('Team documents')
+  await user.click(screen.getByRole('checkbox', { name: saves }))
+  expect(box.textContent).toContain('it waits on this computer, without encryption.')
+})
+
 test('the switch of a folder says it too, before and after somebody uses it', async () => {
-  Object.assign(connection('Backup server'), { type: 'crypt' })
+  Object.assign(connection('Backup server'), sealed)
   const { id, place } = fake.volumes.create({ connection: connection('Backup server').id, read_only: true })
   await mounted('Team documents')
   await show()

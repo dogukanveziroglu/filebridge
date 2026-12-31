@@ -147,7 +147,7 @@ func TestDropFiles(t *testing.T) {
 		want["photos/own.jpg"], want["photos/"], want["İş/"] = "own", "", ""
 		compareTrees(t, "replaced", got, want)
 		for _, name := range []string{"Büyük dosya.bin", "photos/Tatil 100.jpg"} {
-			if info, err := os.Stat(p.disk("in/" + name)); err != nil || info.ModTime().Unix() != past.Unix() {
+			if info, err := plain.Stat(p.disk("in/" + name)); err != nil || info.ModTime().Unix() != past.Unix() {
 				t.Errorf("%s: %v %v", name, info, err)
 			}
 		}
@@ -161,7 +161,7 @@ func TestDropFiles(t *testing.T) {
 		}
 		p.wantIncoming("skipped")
 		later := time.Now().Add(time.Hour)
-		if err := os.Chtimes(p.disk("in/photos/own.jpg"), later, later); err != nil {
+		if err := plain.Chtimes(p.disk("in/photos/own.jpg"), later, later); err != nil {
 			t.Fatal(err)
 		}
 		_, id = page.drop(p.at("in"), wire.Update, map[string]string{"photos/own.jpg": "older", "photos/new.jpg": "new"})

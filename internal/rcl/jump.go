@@ -235,6 +235,15 @@ func (r *Runtime) nameOf(c store.Connection) func() string {
 	}
 }
 
+// Named names a connection in an error about one of its options. Whoever reads that can have come there through another connection, which has no such
+// option. As long as it has no name, as while somebody makes it, it is the only one that can be meant.
+func (r *Runtime) Named(connection string) string {
+	if label := r.lenses.Label(connection); label != connection {
+		return "“" + label + "”"
+	}
+	return "this connection"
+}
+
 // unanswered names the server in the error of a question for its key.
 func (r *Runtime) unanswered(c store.Connection, err error) error {
 	switch wire.CodeOf(err) {

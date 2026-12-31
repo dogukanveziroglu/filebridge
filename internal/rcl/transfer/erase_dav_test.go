@@ -1000,9 +1000,7 @@ func TestEraseCancelledOnWebDAV(t *testing.T) {
 		s.hook = nil
 		s.wantSent("a")
 		s.erase(t.Context(), files, true, things...).wantGone(t, "a")
-		if len(files.items) != 0 {
-			t.Errorf("%d folders are remembered", len(files.items))
-		}
+		givesAllBack(t, files)
 
 		// The next engine cannot know what was sent. One that has asked goes on without a guess.
 		files = New(runtime)

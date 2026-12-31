@@ -5,6 +5,7 @@ import { ProgressBar } from '../../components/Progress'
 import { errorTitle } from '../../engine/errors'
 import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
 import { readItems } from '../../engine/items'
+import { isSealed } from '../../engine/lens'
 import { readUntilAnswered } from '../../engine/reading'
 import { needsUser } from '../../engine/store'
 import type { Code, Connection, ErrorPayload, Transfer, TransferItem } from '../../engine/types'
@@ -121,6 +122,7 @@ export function Lines({
           leftOut={line.leftOut}
           note={line.note}
           copies={line.copies && placeName(line.copies, connections)}
+          isNewlySealed={isNewlySealed(whole, connections ?? [])}
           isLast={index === 0}
           restoring={isPuttingBack(parts.map(({ id }) => id))}
           onPutBack={() => onPutBack(parts.map(({ id }) => id))}
@@ -143,6 +145,7 @@ function Line({
   leftOut,
   note,
   copies,
+  isNewlySealed,
   isLast,
   restoring,
   onPutBack,
@@ -156,6 +159,8 @@ function Line({
   note: string | undefined
   /** Where the copies of the originals are that this puts back. */
   copies: string | undefined
+  /** It has moved something into an encrypted folder that was not encrypted before. */
+  isNewlySealed: boolean
   isLast: boolean
   restoring: boolean
   onPutBack: () => void
@@ -234,6 +239,12 @@ function Line({
           </p>
         )
       )}
+      {isNewlySealed && ended && inTrash > 0 && (
+        <p className={styles['leftOut']}>
+          <Icon name="warning" />
+          The originals are in the trash and can still be read there. Delete them for good when you have looked at the copies.
+        </p>
+      )}
       {leftOut !== '' && (
         <p className={styles['leftOut']}>
           <Icon name="warning" />
@@ -249,6 +260,10 @@ function Line({
     </>
   )
 }
+
+/** Whether a move leads into an encrypted folder, and its originals were not in one. */
+const isNewlySealed = ({ originals, sources, target }: Transfer, connections: readonly Connection[]) =>
+  originals !== null && target !== null && isSealed(target, connections) && sources.some((source) => !isSealed(source, connections))
 
 /** How many of the things that were chosen for a move to another connection have not gone as they should. */
 const notMoved = ({ originals }: Transfer) => (originals ? originals.total - originals.done : 0)

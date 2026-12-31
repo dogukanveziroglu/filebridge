@@ -111,5 +111,52 @@ test('new files, second copies, the clipboard, and dragging', async ({ page, con
     await expect(page.getByRole('group', { name: 'Last restore' })).toContainText('put back')
   })
 
+  // Nothing of this changes a file, so the test in Go finds the disks as they were.
+  await test.step('a folder with a name of its own, and several side by side', async () => {
+    const { origin } = new URL(page.url())
+    await page.goto(`${origin}/files?${new URLSearchParams({ left: `${server}:web`, right: `local:${home}` })}`)
+    await row(left(page), 'img').click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Add as a connection…' }).click()
+    const name = page.getByRole('dialog', { name: 'Add a folder as a connection' }).getByRole('textbox', { name: 'Name (required)' })
+    await expect(name).toHaveValue('img')
+    await name.fill('Pictures')
+    await name.press('Enter')
+    await page.getByRole('button', { name: 'Open it' }).click()
+    await expect(row(left(page), 'logo.svg')).toBeVisible()
+    expect(new URL(page.url()).searchParams.get('left')).not.toContain(server)
+
+    await page.goto(`${origin}/connections?add=combine`)
+    await page.getByRole('textbox', { name: 'Name (required)', exact: true }).fill('Both')
+    const part = (n: number) => page.getByRole('group', { name: `Folder ${n}` })
+    await part(1).getByRole('combobox').selectOption({ label: 'Pictures' })
+    await part(1).getByRole('textbox').fill('pictures')
+    await page.getByRole('button', { name: 'Add a folder' }).click()
+    await part(2).getByRole('combobox').selectOption({ label: 'This computer' })
+    await part(2).getByRole('button', { name: 'Choose the folder…' }).click()
+    const choice = page.getByRole('dialog', { name: 'A folder in “This computer”' })
+    await choice.getByRole('button', { name: 'Inbox' }).click()
+    await choice.getByRole('button', { name: /^Take .*Inbox$/ }).click()
+    await page.getByRole('button', { name: 'Add connection' }).click()
+    const both = page.getByRole('listitem', { name: 'Both' })
+    await expect(both.getByText('Works', { exact: true })).toBeVisible()
+    await both.getByRole('button', { name: 'Open Both in Files' }).click()
+    await row(right(page), 'pictures').dblclick()
+    await expect(row(right(page), 'logo.svg')).toBeVisible()
+
+    // The one below stays as long as something is built on it.
+    await page.getByRole('link', { name: 'Connections' }).click()
+    const pictures = page.getByRole('listitem', { name: 'Pictures' })
+    await expect(pictures).toContainText('“Both” needs it.')
+    await page.getByRole('button', { name: 'More for Pictures' }).click()
+    await page.getByRole('menuitem', { name: 'Remove…' }).click()
+    await page.getByRole('dialog', { name: '“Pictures” is still needed' }).getByRole('button', { name: 'Close' }).first().click()
+    for (const label of ['Both', 'Pictures']) {
+      await page.getByRole('button', { name: `More for ${label}` }).click()
+      await page.getByRole('menuitem', { name: 'Remove…' }).click()
+      await page.getByRole('button', { name: 'Yes, remove it' }).press('Enter')
+      await expect(page.getByRole('listitem', { name: label })).toHaveCount(0)
+    }
+  })
+
   expect(problems).toEqual([])
 })

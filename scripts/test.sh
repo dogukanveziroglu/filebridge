@@ -70,6 +70,8 @@ TestUnmountBeforeTheRename 10 TestDamagedList 10 TestStopAtEveryPointOfTheSecond
 TestStoreCrashAtEveryPoint 470 TestStoreCancelAtEveryPoint 165 TestStoreModel 75 TestVisitModel 23
 TestEraseBesideAFileThatIsGoneAtEveryPoint 177 TestSendModel 163 TestVolumeModel 84 TestManyDoubts 34 TestManySaves 21
 TestEraseVeryMany 18 TestSendCrash 15 TestProgramCrash 13
+TestSendModelThroughLenses 160 TestDoubtModelThroughLenses 140 TestVolumeModelEncrypted 124 TestVaultModel 113 TestMoveModelThroughLenses 108
+TestVolumeModelCombined 95 TestOriginalsModelThroughLenses 45 TestNoConnectionLeftBesideALens 16
 
 internal/acceptance:
 TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16
@@ -87,6 +89,7 @@ TestAllTroubleAtOnceDuringAMove 105 TestConnectionBreaksAtTheSameRequest 83 Test
 TestNoSpaceAtTheTargetOfAMove 38 TestCutConnectionsDuringAMoveBetweenServers 30
 TestTroubleInAnObjectStore 1200 TestSilentObjectStore 500 TestKilledInAnObjectStore 350 TestCancelledInAnObjectStore 110
 TestKilledOnRealServers 250 TestObjectStoreOnRealServers 60 TestLockedFilesOnRealServers 5 TestRealObjectStoresAndAnotherConnection 10
+TestKilledInAnEncryptedFolder 120 TestEncryptedFolder 25 TestSettingsOfRcloneWithEverythingInThem 10
 TestFindThroughAnOutage 45 TestFindWithManyRequests 20 TestFindVeryMany 10
 TestDropWithAFailure 40 TestKilledDuringADrop 20
 TestManyFilesInAnObjectStore 90 TestObjectStoreIsAway 60 TestPauseAndCancelInAnObjectStore 50 TestCancelledDuringTheTryOut 20
@@ -119,15 +122,17 @@ share() { # FOLDER NUMBER OF
 			  sum[least] += $1; if (least == number) print $2; else print $2 >>elsewhere }'
 }
 
-# all_shares fails if the workflow has not all of them for this system. Nobody would miss the tests of the others.
-all_shares() { # NAME NUMBER OF
-	local number system=macos-latest race=
+# somewhere fails if the workflow has a part on no computer with this system. Nobody would miss its tests.
+somewhere() { # PART
+	local system=macos-latest race=
 	if linux; then system=ubuntu-latest race='race: -race'; fi
+	grep -qE "^ *- [{] os: $system, parts: [^,}]*$1[ ,].*$race" .github/workflows/ci.yml || { echo "no computer has $1" >&2 && exit 2; }
+}
+
+all_shares() { # NAME NUMBER OF
+	local number
 	[ "$2" -le "$3" ] || { echo "there is no $1-$2-of-$3" >&2 && exit 2; }
-	for number in $(seq "$3"); do
-		grep -qE "^ *- [{] os: $system, parts: [^,}]*$1-$number-of-$3[ ,].*$race" .github/workflows/ci.yml ||
-			{ echo "no computer has $1-$number-of-$3" >&2 && exit 2; }
-	done
+	for number in $(seq "$3"); do somewhere "$1-$number-of-$3"; done
 }
 
 # The tests of the queue do not run side by side by themselves. So each one is a process of its own, and as many
@@ -172,12 +177,27 @@ programs() { # NUMBER OF
 			TestEmptyTheTrashOfOneMove TestWrittenIntoAnOriginalInTheTrash TestMovesBetweenConnectionsInTheWay \
 			TestOriginalsThatChangeMeanwhileStay TestMoveBetweenTwoWaysToOneFolder TestLinksOnAServerGoWithoutWhatTheyLeadTo \
 			TestMoveBetweenConnectionsWithAMountedDisk TestQuestionBeforeManyCopiesInAnObjectStore TestQuestionWithoutASizeInAnObjectStore \
-			TestMoveFromRealServers TestMoveToRealServers TestFindAndSizeOnRealServers TestDropsOnAFullDisk
+			TestMoveFromRealServers TestMoveToRealServers TestFindAndSizeOnRealServers TestDropsOnAFullDisk \
+			TestEncryptedFolder TestEncryptedFolderOnRealServers TestEncryptedFolderInAnObjectStore TestKilledInAnEncryptedFolder TestEncryptedFolderWithAWrongPassword TestPasswordOfAnEncryptedFolderStays \
+			TestFolderThatOthersNeedStays TestMoveIntoAnEncryptedFolder TestMoveBetweenFoldersSideBySide TestSettingsOfRcloneWithEverythingInThem
 		local server
 		for server in MinIO Versity; do
 			need programs TestObjectStoreOnRealServers/$server TestKilledOnRealServers/$server TestRealObjectStoresAndAnotherConnection/$server \
 				TestLockedFilesOnRealServers/$server
 		done
+	fi
+}
+
+# lens runs the tests about files once more, through a connection that is built on another one: an alias, or an encrypted folder with
+# hidden or with readable names. See lensVariable in internal/acceptance/places_test.go. The race detector knows only the tests and not the program, so it says nothing new here.
+lens() { # KIND
+	local files tests
+	files=$(cd internal/acceptance && grep -lE 'onThisComputer|overSFTP|atEveryPlace|overEverySFTP|onEveryRoad' *_test.go) &&
+		tests=$(cd internal/acceptance && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files | cut -c6- | tr -d '(' | grep -vE '^TestMain$|^TestVolume|InBrowser$') || exit 1
+	RACE='' FILEBRIDGE_LENS=$1 start "lens-$1" packages -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/acceptance
+	if linux; then
+		need "lens-$1" TestMoveRenameDeleteAndPutBack TestDeleteForGood TestReplaceAFolder TestMoveBetweenConnections TestKilledDuringAMove \
+			TestKilledWhileFilesAreReplaced TestKilledDuringAMoveToAnotherConnection TestAnswerToARenameIsLost
 	fi
 }
 
@@ -210,62 +230,69 @@ rcl_files() { # NUMBER OF
 	fi
 }
 
+# tests_of_mounts must have run in each of the next two parts.
+tests_of_mounts='
+TestFilesAndFolders TestNameOfAVolumeIsNoOption TestErrorsThatProgramsSee TestWhatTheKernelKeeps TestFolderOfWhichSomethingIsMissing
+TestEndedProgramIsGone TestProgramThatIsOnlyDisturbed TestProgramsThatCatchTheSignal TestProgramEndsWhileTheEngineIsStopped
+TestDeadEngine TestKilledWhileItMounts TestEngineThatAsksApart TestEngineStartsProgramsWithItsOwnFileOpen TestContentIsTheSame
+TestNobodyCanSayWhatIsMounted TestUnmountWhileProgramsUseTheFolder TestFolderBelowTheMount TestSomebodyElseUnmounts
+TestWeakFileWhileAnotherProgramReadsIt TestGitStartsNothing TestFolderWhileTheServerIsAway
+TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine TestVolumeOfAnEngineKilledWhileItMounts
+TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror
+TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside
+TestWhichCallComesWhen TestWritingIsAsOnADisk TestTwoVolumesAppend TestReadAfterAWrite TestReadAfterAWriteElsewhere
+TestMappedFilesAreWritten
+TestHalfAFileIsNotWhole TestErrorsOfWriting TestChangedReachesTheProgram TestEndedWriterIsGone TestFilesOfAMountThatHasGone
+TestUnmountRightAfterASave TestWriterOfADeadEngine TestFileKeepsItsNumber TestFilesBelowARenamedFolder
+TestFoldersThatChangePlaces TestOpenFolderBelowARenamedOne TestOpenWhileAnotherProgramReads TestReadWhileAFileIsCut TestWriteWhileAnotherProgramReads
+TestProgramsThatSave TestManyProgramsAtOnce TestRightsThatProgramsSee
+TestVolumeWithProgramsThatSave TestVolumeIsLikeADisk TestVolumeOfAnEngineKilledWhileProgramsSave
+TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithAProgramThatGoesOn TestVolumeWithAKilledProgram TestVolumeStopsAtLinks TestVolumeWithLinks
+TestEndedSaverIsGone TestLockedWhileTheDiskIsBusy TestCreateOfWhatIsThere TestNamesThatAreTooLong TestRoomToSave TestVolumeWithALargeFile
+TestVolumeKeepsRights TestVolumeWithoutRights TestVolumeWithASlashInAName TestVolumeOnAnFTPServer TestVolumeOfAServerThatMoves TestVolumeWithDamagedFiles TestVolumeWhereFilesChangePlaces TestVolumesOverOnePlace TestVolumesWhereFilesChangePlaces
+'
+
 # mounts has the tests that show a connection as a folder, first alone and then with the whole program. They mount only
 # where nobody else sees it: in a namespace of their own, in which they may do that without root and which leaves nothing
 # behind.
-#
-# In the CI they run a second time without it, because only there fusermount3 is a program with more rights, as for
-# people. AppArmor lets it mount below /tmp and not at every other place, so TEST_TMPDIR is not for them.
 mounts() {
-	local folder=./internal/volume/fusefront alone= world=
+	local alone= world=
 	if linux && unshare -Urm true 2>/dev/null; then alone="unshare -Urm"; fi
 	if [ -n "${GITHUB_ACTIONS:-}" ]; then
 		# A world of its own begins with copies of all mounts, and as long as it has one, the mount does not end elsewhere. So these begin right
-		# now, before the tests of people below mount anything, and not when Go has built them.
+		# now, before the tests of people mount anything if they are on the same computer, and not when Go has built them.
 		world=$alone alone=
 	elif [ -n "$alone" ]; then
 		alone=${wrapper:+$wrapper }$alone
 	fi
-	wrapper=$alone start mounts packages $folder
+	wrapper=$alone start mounts packages ./internal/volume/fusefront
 	linux || return 0
 	wrapper=$alone start mounts-programs packages -run '^TestVolume' ./internal/acceptance
 	wrapper=$alone start mounts-spool packages -run '^TestFullDiskOfTheSystem$' ./internal/spool
-	local tests="TestFilesAndFolders TestNameOfAVolumeIsNoOption TestErrorsThatProgramsSee TestWhatTheKernelKeeps TestFolderOfWhichSomethingIsMissing \
-		TestEndedProgramIsGone TestProgramThatIsOnlyDisturbed TestProgramsThatCatchTheSignal TestProgramEndsWhileTheEngineIsStopped \
-		TestDeadEngine TestKilledWhileItMounts TestEngineThatAsksApart TestEngineStartsProgramsWithItsOwnFileOpen TestContentIsTheSame \
-		TestNobodyCanSayWhatIsMounted TestUnmountWhileProgramsUseTheFolder TestFolderBelowTheMount TestSomebodyElseUnmounts \
-		TestWeakFileWhileAnotherProgramReadsIt TestGitStartsNothing TestFolderWhileTheServerIsAway \
-		TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine TestVolumeOfAnEngineKilledWhileItMounts \
-		TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror \
-		TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside \
-		TestWhichCallComesWhen TestWritingIsAsOnADisk TestTwoVolumesAppend TestReadAfterAWrite TestReadAfterAWriteElsewhere \
-		TestMappedFilesAreWritten \
-		TestHalfAFileIsNotWhole TestErrorsOfWriting TestChangedReachesTheProgram TestEndedWriterIsGone TestFilesOfAMountThatHasGone \
-		TestUnmountRightAfterASave TestWriterOfADeadEngine TestFileKeepsItsNumber TestFilesBelowARenamedFolder \
-		TestFoldersThatChangePlaces TestOpenFolderBelowARenamedOne TestOpenWhileAnotherProgramReads TestReadWhileAFileIsCut TestWriteWhileAnotherProgramReads \
-		TestProgramsThatSave TestManyProgramsAtOnce TestRightsThatProgramsSee \
-		TestVolumeWithProgramsThatSave TestVolumeIsLikeADisk TestVolumeOfAnEngineKilledWhileProgramsSave \
-		TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithAProgramThatGoesOn TestVolumeWithAKilledProgram TestVolumeStopsAtLinks TestVolumeWithLinks \
-		TestEndedSaverIsGone TestLockedWhileTheDiskIsBusy TestCreateOfWhatIsThere TestNamesThatAreTooLong TestRoomToSave TestVolumeWithALargeFile \
-		TestVolumeKeepsRights TestVolumeWithoutRights TestVolumeWithASlashInAName TestVolumeOnAnFTPServer TestVolumeOfAServerThatMoves TestVolumeWhereFilesChangePlaces"
-	need mounts $tests TestSomethingElseOnTop TestFolderOfAVolumeElsewhere TestAbortLeavesOthersAlone TestCleanUpLeavesOthersAlone \
+	need mounts $tests_of_mounts TestSomethingElseOnTop TestFolderOfAVolumeElsewhere TestAbortLeavesOthersAlone TestCleanUpLeavesOthersAlone \
 		TestContainerHasACopyOfTheMount TestSomethingElseAtThePlace TestCleanUpBelowAnotherMount TestProgramUsesTheVolumeAtItsSecondPlace TestFullDiskOfTheSystem
-	if [ -n "${GITHUB_ACTIONS:-}" ]; then
-		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people packages $folder
-		world='' wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people-programs packages -run '^TestVolume' ./internal/acceptance
-		need people $tests TestGitStartsNothingWherePeopleWrite # not in a namespace with one user
-	fi
+}
+
+# people runs them a second time without a namespace, because only there fusermount3 is a program with more rights, as for people. That is
+# only for the CI, because these mounts are those of the user. AppArmor lets it mount below /tmp and not at every other place, so TEST_TMPDIR is
+# not for them.
+people() {
+	[ -n "${GITHUB_ACTIONS:-}" ] || { echo "the part people is only for the CI" >&2 && exit 2; }
+	wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people packages ./internal/volume/fusefront
+	wrapper='' FILEBRIDGE_TEST_MOUNTS=1 start people-programs packages -run '^TestVolume' ./internal/acceptance
+	need people $tests_of_mounts TestGitStartsNothingWherePeopleWrite # not in a namespace with one user
 }
 
 # others is everything that is in no other part, so a new package cannot be forgotten. That
 # includes the licence list (internal/licences).
 others() {
 	local all unformatted
+	somewhere mounts
+	if linux; then somewhere people; fi
 	unformatted=$(gofmt -l cmd internal) || exit 1
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront)|cmd/filebridge)(/|$)') || exit 1
 	start others packages $all
-	mounts
 	if linux; then
 		need others TestGnomeKeyring TestUnlock TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
 	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
@@ -277,7 +304,7 @@ others() {
 	fi
 }
 
-[ $# -gt 0 ] || set -- queue state programs rcl others
+[ $# -gt 0 ] || set -- queue state programs lens-alias lens-crypt lens-readable rcl others mounts
 for part; do
 	case $part in
 	queue | programs | rcl-files) "${part/-/_}" 1 1 ;;
@@ -287,8 +314,9 @@ for part; do
 		all_shares "$name" "$number" "$of"
 		"${name/-/_}" "$number" "$of"
 		;;
+	lens-alias | lens-crypt | lens-readable) lens "${part#lens-}" ;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
-	state | rcl-rest | mounts | others) "${part/-/_}" ;;
+	state | rcl-rest | others | mounts | people) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done

@@ -118,6 +118,9 @@ func (s *Service) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Draft,
 // Update.
 func (s *Service) draftOf(ctx context.Context, n wire.NewDraft) (c store.Connection, change ready, err error) {
 	if n.Connection == "" {
+		if policy.Bases(n.Type) != nil {
+			return c, change, wire.Errorf(wire.CodeBadRequest, "a connection of the type %s is built on another one, and nobody signs in there; make it with POST /v1/connections", n.Type).WithField("type")
+		}
 		c, err = s.checked(wire.NewConnection{Label: n.Label, Type: n.Type, Root: n.Root, Start: n.Start, Options: n.Options, MakePublic: n.MakePublic})
 		return c, change, err
 	}
@@ -129,6 +132,9 @@ func (s *Service) draftOf(ctx context.Context, n wire.NewDraft) (c store.Connect
 	}
 	if c, err = s.store.Connection(n.Connection); err != nil {
 		return c, change, err
+	}
+	if policy.Bases(c.Type) != nil {
+		return c, change, wire.Errorf(wire.CodeBadRequest, "“%s” is built on another connection, and has no sign-in of its own", c.Label).WithField("connection")
 	}
 	change, _, err = s.check(ctx, c, wire.ConnectionChange{Options: n.Options, Where: n.Where, MakePublic: n.MakePublic})
 	if err == nil { // also if nothing is new
@@ -421,8 +427,8 @@ func (s *Service) save(d *draft) error {
 			s.signsInAnew(c.ID)
 		}
 	} else {
-		c.ID, c.Options, c.CreatedAt = newID(), options, time.Now().UTC()
-		err = s.add(c)
+		c.ID, c.Options = newID(), options
+		err = s.add(&c, false)
 	}
 
 	s.drafts.mu.Lock()

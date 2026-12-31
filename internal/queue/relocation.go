@@ -62,6 +62,15 @@ type Relocating struct {
 	Moved func(p wire.ObjectProgress)
 	// Warn gets a sentence for the user about what is not as he expects it, for example what is still at the old place.
 	Warn func(text string)
+	// Beside returns the name of a file that comes back with WayVersions beside something newer: "a (2).txt" for "a.txt" and 2. All names are
+	// those at the server, and fits says whether one is short enough there. folder is how a folder with the new name would be written, if that
+	// is another way, because then nothing may have that one either. An empty file means that the old name gets the number as it is, and so does
+	// no Beside at all. Only an encrypted folder has one, because no password opens a name that somebody has added a number to.
+	// Unlike the others, it writes nothing down, and is called for several files at once.
+	Beside func(name string, number int, fits func(name string) bool) (file, folder string, err error)
+	// FolderOf returns how a folder is written that the user sees with the same name as a file. Both names are those at the server. It is empty
+	// if that is the same one, and so it is for every file if there is no FolderOf. Like Beside, it is only for an encrypted folder.
+	FolderOf func(name string) string
 }
 
 // Counted is what a relocation is about.
@@ -74,9 +83,11 @@ type Counted struct {
 
 // Object is what has to be known of one object.
 type Object struct {
-	Name string `json:"n"` // what comes in its key after that of the chosen thing, byte by byte; "" for a file
+	Name string `json:"n"` // what comes in its key after that of the chosen thing, byte by byte; "" for a file, and in a copy also for the marker of a folder
 	Size int64  `json:"s"`
-	ETag string `json:"e"` // of the original
+	// Plain is the size that the user knows, for a file in an encrypted folder that is the chosen thing itself.
+	Plain *int64 `json:"z,omitempty"`
+	ETag  string `json:"e"` // of the original
 	// Unsized says that nobody knows the size, because the service does not say it. For a deletion with WayVersions only.
 	Unsized bool `json:"u,omitempty"`
 	// Copy is the ETag from the answer to a copy, and empty if it was perhaps sent. Parts is the id of one that is made in
@@ -89,7 +100,7 @@ type Object struct {
 	// it is the one right above.
 	Version string `json:"v,omitempty"`
 	Marker  string `json:"m,omitempty"`
-	// Beside says that a deletion with WayVersions was only about a file, and that a folder had the same name. So the file can
-	// have that again.
+	// Beside says that a deletion with WayVersions was only about a file, and that a folder had the same name, for the user or at the server.
+	// So the file can have that again.
 	Beside bool `json:"f,omitempty"`
 }

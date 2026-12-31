@@ -9,8 +9,6 @@ import (
 	"io/fs"
 	"math/rand/v2"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -32,7 +30,7 @@ var temporaryFile = regexp.MustCompile(`^\.?fb-[a-z0-9]+\.partial$`)
 func (p *place) unfinished() map[string]fs.FileInfo {
 	p.t.Helper()
 	all := map[string]fs.FileInfo{}
-	err := filepath.WalkDir(p.root, func(full string, d fs.DirEntry, err error) error {
+	err := plain.WalkDir(p.root, func(full string, d fs.DirEntry, err error) error {
 		if err == nil && temporaryFile.MatchString(d.Name()) {
 			var info fs.FileInfo
 			if info, err = d.Info(); err == nil {
@@ -151,7 +149,7 @@ func TestNobodyElseCanReadTheNewVersion(t *testing.T) {
 		for _, mode := range []fs.FileMode{0o600, 0o640} {
 			folder := fmt.Sprintf("%o", mode)
 			put(t, p.root, map[string]string{folder + "/a.txt": "the old version"})
-			if err := errors.Join(os.Chmod(p.disk(folder), 0o755), os.Chmod(p.disk(folder+"/a.txt"), mode)); err != nil {
+			if err := errors.Join(plain.Chmod(p.disk(folder), 0o755), plain.Chmod(p.disk(folder+"/a.txt"), mode)); err != nil {
 				t.Fatal(err)
 			}
 			before, file := inventory(t, p.root), sendHalf(p.engine)
@@ -277,7 +275,7 @@ func TestKilledWhileFilesAreReplaced(t *testing.T) {
 					name := fmt.Sprintf("docs/%d/%03d.txt", i%7, i)
 					put(t, source.root, map[string]string{name: fmt.Sprintf("version %d of file %d", version, i)})
 					changed := past.Add(time.Duration(version) * time.Hour)
-					if err := os.Chtimes(source.disk(name), changed, changed); err != nil {
+					if err := plain.Chtimes(source.disk(name), changed, changed); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -352,7 +350,7 @@ func TestKilledWhileOldVersionsComeBack(t *testing.T) {
 			p.ended(back.ID, wire.FileCounts{Total: files, Done: files})
 			p.wantTrash(nil)
 			for name, text := range want {
-				if got, err := os.ReadFile(p.disk(name)); err != nil || string(got) != text {
+				if got, err := plain.ReadFile(p.disk(name)); err != nil || string(got) != text {
 					t.Errorf("%s: %q, %v", name, got, err)
 				}
 			}
@@ -431,7 +429,7 @@ func replacing(e *engine, rule, program string) *replacement {
 	put(e.t, r.root, map[string]string{"docs/a.txt": oldVersion, "docs/b.txt": "beside it", "theirs.txt": theirs})
 	put(e.t, r.source.root, map[string]string{"a.txt": newVersion})
 	later, last := past.Add(time.Hour), past.Add(1000*time.Hour)
-	if err := errors.Join(os.Chtimes(r.source.disk("a.txt"), later, later), os.Chtimes(r.disk("theirs.txt"), last, last)); err != nil {
+	if err := errors.Join(plain.Chtimes(r.source.disk("a.txt"), later, later), plain.Chtimes(r.disk("theirs.txt"), last, last)); err != nil {
 		e.t.Fatal(err)
 	}
 	r.before, r.fresh = inventory(e.t, r.root), readTree(e.t, r.source.root).under("docs")
@@ -467,7 +465,7 @@ func (r *replacement) sent(which step) (n int) {
 
 // save lets the other program save its version. Whatever has the name is overwritten, as many programs do.
 func (r *replacement) save() {
-	if err := os.Rename(r.disk("theirs.txt"), r.disk("docs/a.txt")); err != nil {
+	if err := plain.Rename(r.disk("theirs.txt"), r.disk("docs/a.txt")); err != nil {
 		r.t.Error(err)
 	}
 }
@@ -782,9 +780,9 @@ func TestFileIsSavedDuringTheUpload(t *testing.T) {
 				if way == "with a new file" {
 					at += " that is new"
 				}
-				err := errors.Join(os.WriteFile(at, []byte(theirs), 0o600), os.Chtimes(at, later, later))
+				err := errors.Join(plain.WriteFile(at, []byte(theirs), 0o600), plain.Chtimes(at, later, later))
 				if err == nil && at != p.disk(name) {
-					err = os.Rename(at, p.disk(name))
+					err = plain.Rename(at, p.disk(name))
 				}
 				if err != nil {
 					t.Fatal(err)
@@ -863,7 +861,7 @@ func TestFileIsMadeAgainEachTime(t *testing.T) {
 		if r.step(q) != newComes || !busy {
 			return true
 		}
-		f, err := os.OpenFile(r.disk("docs/a.txt"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		f, err := plain.Create(r.disk("docs/a.txt"), 0o600)
 		if err != nil {
 			return true
 		}
@@ -908,14 +906,14 @@ func TestFileIsSavedAllTheTime(t *testing.T) {
 			next := p.disk("next version")
 			for n := 1; ; n++ {
 				version := fmt.Sprintf("version %d of another program", n)
-				if err := os.WriteFile(next, []byte(version), 0o600); err != nil {
+				if err := plain.WriteFile(next, []byte(version), 0o600); err != nil {
 					t.Error(err)
 					return
 				}
-				for os.Link(next, p.disk("docs/a.txt")) != nil { // something has the name
+				for plain.Link(next, p.disk("docs/a.txt")) != nil { // something has the name
 					select {
 					case <-stop:
-						if err := os.Remove(next); err != nil {
+						if err := plain.Remove(next); err != nil {
 							t.Error(err)
 						}
 						return
@@ -923,7 +921,7 @@ func TestFileIsSavedAllTheTime(t *testing.T) {
 					}
 				}
 				all = append(all, version)
-				if err := os.Remove(next); err != nil {
+				if err := plain.Remove(next); err != nil {
 					t.Error(err)
 					return
 				}

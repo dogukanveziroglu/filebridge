@@ -2,9 +2,9 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
-	"strings"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/drops"
@@ -37,9 +37,7 @@ func (c *realCore) openDrops(logger *slog.Logger, folder, stateDir string) (*dro
 		State:  stateDir,
 		Queue:  &transfers{c.queue, c, c.queue},
 		Logger: logger,
-		At: func(file string) wire.Location {
-			return wire.Location{Connection: wire.LocalID, Path: rcl.PathFromDisk(strings.TrimPrefix(filepath.ToSlash(file), "/"))}
-		},
+		At:     onThisComputer,
 		Check: func(path string) error {
 			switch {
 			case path == "":
@@ -50,7 +48,7 @@ func (c *realCore) openDrops(logger *slog.Logger, folder, stateDir string) (*dro
 			return checkFolder("path", path)
 		},
 		MayUse: func() error {
-			if behind := c.files.shown.behind(); behind != nil {
+			if behind := c.files.own.shown.behind(); behind != nil {
 				if v, _, ok := behind(folder); ok {
 					return wire.Errorf(wire.CodeCannotWrite, "filebridge would keep the files in %s until they are copied, but “%s” is shown there. Show it in another folder, or copy the files from a pane.", folder, v.Name)
 				}
@@ -64,10 +62,14 @@ func (c *realCore) openDrops(logger *slog.Logger, folder, stateDir string) (*dro
 
 // isBeside reports whether a target is on the same disk as a folder of this computer. Like the checks of a transfer, it does not wait long.
 func (c *realCore) isBeside(target wire.Location, folder string) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), c.files.patience)
+	ctx, cancel := context.WithTimeout(context.Background(), c.files.own.patience)
 	defer cancel()
+	p, err := c.files.Below(ctx, target, wire.Folder) // an encrypted folder can be on this disk too
+	if err != nil || p.Parts != nil {
+		return false
+	}
 	is := make(chan bool, 1) // the function can still be running when onDisk has returned
-	_ = c.files.onDisk(ctx, target.Connection, []string{target.Path}, func(_ context.Context, _ *places, names []string) error {
+	_ = c.files.own.onDisk(ctx, p.Connection, []string{p.Path}, func(_ context.Context, _ *places, names []string) error {
 		is <- rcl.OnOneDisk(names[0], folder)
 		return nil
 	})
@@ -99,6 +101,13 @@ func (h handed) Create(ctx context.Context, n wire.NewDrop) (wire.Drop, error) {
 	h.core.using.RLock()
 	defer h.core.using.RUnlock()
 	if err := h.core.mayCreate(ctx, &wire.NewTransfer{Target: &n.Target, TargetHas: n.TargetHas, OnConflict: n.OnConflict}); err != nil {
+		return wire.Drop{}, err
+	}
+	// The files wait as they are. That is asked only here: what waits there already is deleted all the same once it has arrived.
+	err := h.core.files.past("", onThisComputer(h.Folder), wire.Folder)
+	if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeBadRequest {
+		return wire.Drop{}, wire.Errorf(wire.CodeCannotWrite, "filebridge would keep the files in %s until they are copied, but that is in the encrypted folder “%s”, and there everybody could read them. Copy the files from a pane, or remove that connection and encrypt another folder.", h.Folder, h.core.files.Label(e.Details.Connection))
+	} else if err != nil {
 		return wire.Drop{}, err
 	}
 	return h.Service.Create(n)

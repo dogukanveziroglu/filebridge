@@ -36,6 +36,7 @@ type bench struct {
 	files *fakeFiles
 	// prepare is called before the queue opens the database again.
 	prepare func()
+	layer   *layer   // see withLenses
 	room    int64    // see Service.room; it counts from the next crash on
 	told    []string // what the user has read about the copies that stay, see accounts
 }
@@ -61,7 +62,11 @@ func (b *bench) open() {
 	if b.prepare != nil {
 		b.prepare()
 	}
-	b.Service, err = open(b.db, b.files, slog.New(slog.DiscardHandler), cmp.Or(b.room, MostObjects))
+	files, places := Files(b.files), Places(OnePlace{})
+	if b.layer != nil {
+		files, places = b.layer, b.layer
+	}
+	b.Service, err = open(b.db, files, places, slog.New(slog.DiscardHandler), cmp.Or(b.room, MostObjects))
 	if err != nil {
 		b.t.Fatal(err)
 	}

@@ -317,6 +317,24 @@ func TestNoDropsInAVolume(t *testing.T) {
 	}
 }
 
+// The files of a page wait as they are, so they do not wait in an encrypted folder. What waits there already is copied, and goes.
+func TestNoDropsInAnEncryptedFolder(t *testing.T) {
+	n := newShownNAS(t)
+	files, target := map[string]string{"a.txt": "a"}, wire.Location{Connection: "c_nas", Path: "docs"}
+	id, _ := n.drop(t, target, files)
+	if err := n.store.Add(encrypted("c_vault", "a password", reference("", wire.LocalID, n.here("filebridge").Path))); err != nil {
+		t.Fatal(err)
+	}
+	_, err := n.Drops().Create(t.Context(), wire.NewDrop{Target: target})
+	if wire.CodeOf(err) != wire.CodeCannotWrite || !strings.Contains(err.Error(), "in the encrypted folder “c_vault”") {
+		t.Errorf("files would wait in an encrypted folder: %v", err)
+	}
+	if done := n.send(t, id, len(files)); done.Files.Done != 1 {
+		t.Errorf("got %+v", done)
+	}
+	n.gone(t, id)
+}
+
 func TestIncomingFolder(t *testing.T) {
 	t.Setenv("HOME", "/home/ada")
 	for home, want := range map[string]string{"": "/home/ada/filebridge/.incoming", "/tmp/trial": "/tmp/trial/.incoming"} {

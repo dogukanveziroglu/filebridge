@@ -320,7 +320,8 @@ func takeRights(was Rights, file opened) (warning string, err error) {
 	if err != nil {
 		return "", err
 	}
-	first, mode, list := now.mode, was.mode|0o400, was.list
+	first, mode := now.mode, was.mode|0o400
+	list := listWith(was.list, mode) // or the bits in it would open the file to others until the end, if somebody has asked for fewer
 	isOwn, hasList := now.uid == was.uid && now.gid == was.gid, bytes.Equal(now.list, list)
 	if isOwn && hasList && now.mode == mode {
 		return "", nil

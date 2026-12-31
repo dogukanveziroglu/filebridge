@@ -79,7 +79,8 @@ Scripts say with --only or --all what to take. What leads to the same place as a
 taken again then, and that is no error. If the address or the user name in the file has changed, it is
 another connection, and the old one stays.
 
-A server that SSH reaches through another one comes together with that one.
+A server that SSH reaches through another one comes together with that one. So does an encrypted folder of
+rclone, or everything else that is built on another connection, together with what it is built on.
 
 The exit code is 1 if something that --only names cannot be taken, or is there already, but with another
 password than in the file. Nothing is saved then, and the command says how to give the saved connection
@@ -409,7 +410,7 @@ func (r *importRun) explain(err error) error {
 	}
 	if d := e.Details; d != nil && d.Entry != "" && !hasEntry(r.taken, d.Entry) {
 		// It was there at the time of the preview, so nobody was asked for what it lacks. The engine wanted to save it once more.
-		e = wire.Errorf(wire.CodeChanged, "the connection for %s was deleted meanwhile, and others are reached through it", d.Entry)
+		e = wire.Errorf(wire.CodeChanged, "the connection for %s was deleted meanwhile, and others need it", d.Entry)
 	}
 	args := []string{"import", r.source}
 	hint := ""
@@ -515,7 +516,7 @@ func suggested(entries []wire.ImportEntry) []wire.ImportEntry {
 	return withWays(entries, slices.DeleteFunc(withState(entries, wire.ImportReady), func(e wire.ImportEntry) bool { return !e.Suggested }))
 }
 
-// waysOf returns the servers through which an entry leads, but for those that are saved already.
+// waysOf returns the entries that come along with one, but for those that are saved already: the servers on the way, and what it is built on.
 func waysOf(entries []wire.ImportEntry, e wire.ImportEntry) (ways []wire.ImportEntry) {
 	return waysWith(entries, e, func(e wire.ImportEntry) bool { return e.State == wire.ImportReady || e.State == wire.ImportNeeds })
 }
@@ -764,6 +765,9 @@ func (r *importRun) readLines(ctx context.Context) error {
 		} else if err != nil {
 			return err
 		}
+		if err := checkText(flagOf(flag), line); err != nil {
+			return err
+		}
 		r.lines[flag] = line
 	}
 	return nil
@@ -898,6 +902,17 @@ func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) erro
 	value, err := r.readSecret(ctx, prompt)
 	if err != nil {
 		return err
+	}
+	// Any password fits an encrypted folder without a file, and the first file keeps it there for ever.
+	if value != "" && r.atTerminal() && slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return e.Type == encrypted }) {
+		again, err := r.readSecret(ctx, "Once more")
+		if err != nil {
+			return err
+		}
+		if again != value {
+			say(r.errOut, "These are two different passwords.\n")
+			return r.askMissing(ctx, m, agent)
+		}
 	}
 	m.value, m.agent, m.out = value, value == "" && agent, value == "" && !agent
 	if !m.out {

@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -34,7 +35,7 @@ var _ api.Changes = unsent{}
 // Changes returns what was not sent yet, for the API.
 func (c *realCore) Changes() api.Changes { return unsent{c.volumes.Unsent(), c} }
 
-// Retry implements api.Changes. It asks no server.
+// Retry implements api.Changes. It asks no server, unless another part of a connection has rules for names that nobody knows yet.
 func (u unsent) Retry(ctx context.Context, id string, how wire.RetryChange) (wire.Change, error) {
 	refuse := func(format string, args ...any) (wire.Change, error) {
 		return wire.Change{}, wire.Errorf(wire.CodeBadRequest, format, args...).WithField("path")
@@ -53,20 +54,35 @@ func (u unsent) Retry(ctx context.Context, id string, how wire.RetryChange) (wir
 		return wire.Change{}, err
 	}
 	// What was deleted can be put back longer than its connection exists.
-	if u.core.files.store.State() == store.Ready {
+	if u.core.files.own.store.State() == store.Ready {
 		if _, err := u.core.Get(change.Connection); wire.CodeOf(err) == wire.CodeNotFound {
 			return wire.Change{}, wire.Errorf(wire.CodeBadRequest, "the connection to which %q belongs was deleted; save a copy on this computer instead", change.Path)
 		}
+	}
+	at := wire.Location{Connection: change.Connection, Path: cmp.Or(how.Path, change.Path)}
+	if err := u.core.files.past("path", at, wire.File); err != nil {
+		return wire.Change{}, err // the step that sends it would only say so later
+	}
+	// And here it would say that the content of the file is gone, or wait for a folder that nobody can make: no part has the first name.
+	switch p, err := u.core.files.Below(ctx, at, wire.File); {
+	case err != nil && wire.CodeOf(err) == wire.CodePathNotFound:
+		return refuse("%s", besideText)
+	case err == nil && isFixed(p):
+		return refuse(fixedText, at.Path)
 	}
 	return u.Unsent.Retry(ctx, id, how)
 }
 
 // Save implements api.Changes.
 func (u unsent) Save(ctx context.Context, id string, folder wire.Location) (wire.Entry, error) {
-	if !u.core.files.IsLocal(folder.Connection) {
+	if err := checkPath("path", folder.Path); err != nil {
+		return wire.Entry{}, err
+	}
+	// The copy goes to the disk as it is, so not through a connection that is built on another one.
+	if p, err := u.core.files.Below(ctx, folder, wire.Folder); err != nil || p.Location != folder || !u.core.files.IsLocal(folder) {
 		return wire.Entry{}, wire.Errorf(wire.CodeBadRequest, "choose a folder of this computer for the copy").WithField("connection")
 	}
-	if err := checkPath("path", folder.Path); err != nil {
+	if err := u.core.files.past("path", folder, wire.Folder); err != nil {
 		return wire.Entry{}, err
 	}
 	found, err := u.core.findSoon(ctx, folder.Connection, folder.Path)
@@ -84,7 +100,7 @@ func (u unsent) Save(ctx context.Context, id string, folder wire.Location) (wire
 		content = privateFile{content}
 	}
 	to := wire.Location{Connection: folder.Connection, Path: below(folder.Path, change.Path[strings.LastIndex(change.Path, "/")+1:])}
-	return u.core.files.save(ctx, content, folder, to)
+	return u.core.files.own.save(ctx, content, folder, to)
 }
 
 func below(folder, name string) string { return strings.TrimPrefix(folder+"/"+name, "/") }

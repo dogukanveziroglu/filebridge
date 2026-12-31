@@ -514,6 +514,33 @@ test('what was deleted before the search is a normal hit, also if the page hears
   await waitFor(async () => expect((await row('Left', 'reports\\.txt')).textContent).toMatch(/, deleted/))
 })
 
+test('what was deleted through another connection to the same folder is no normal hit either, until it is back', async () => {
+  node(backup, '').children.set('desk', folder({ 'report 7.txt': file(8), 'report 8.txt': file(8) }))
+  const { id: desk } = await store.createConnection({ label: 'Desk', type: 'alias', root: '', options: {}, builds_on: [{ connection: backup, path: 'desk' }] })
+  show(`${backup}:`, `${desk}:`)
+  await search('report 7')
+  await hasEnded()
+  await user.click(await row('Right', 'report 7.txt'))
+  await user.keyboard('{Delete}')
+  const hit = () => row('Left', 'report 7.txt')
+  await waitFor(async () => expect((await hit()).textContent).toContain('being deleted'))
+  await work(5)
+  await waitFor(async () => expect((await hit()).textContent).toMatch(/, deleted/))
+  await user.click(within(await line('Last deletion')).getByRole('button', { name: 'Put back' }))
+  await work(5)
+  await waitFor(async () => expect((await hit()).textContent).not.toContain('deleted'))
+
+  // It does not come back with the end of the other connection.
+  await user.click(await row('Right', 'report 7.txt'))
+  await user.keyboard('{Delete}')
+  await work(5)
+  await waitFor(async () => expect((await hit()).textContent).toMatch(/, deleted/))
+  act(() => navigate('files', { left: `${backup}:`, right: 'local:srv' }))
+  await act(() => store.deleteConnection(desk, true))
+  await waitFor(() => expect(store.getState().connections.data?.some(({ id }) => id === desk)).toBe(false))
+  expect((await hit()).textContent).toMatch(/, deleted/)
+})
+
 test('a deletion that did not work, or that nobody knows of any more, leaves a doubt and no lie', async () => {
   reports()
   const { children } = node('local', 'srv/2024')

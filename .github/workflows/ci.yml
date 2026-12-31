@@ -105,7 +105,7 @@ jobs:
         shell: bash
         run: |
           go test -count=1 -v -timeout 25m -run 'InBrowser$' ./internal/acceptance | tee result.out
-          for name in WebScreens Copy Moves Between Trash Replace Volume ManyTabs Killed Browse Upload Change; do grep "^--- PASS: Test${name}InBrowser " result.out; done
+          for name in WebScreens Copy Moves Between Trash Replace Volume ManyTabs Killed Browse Upload Change Encrypted; do grep "^--- PASS: Test${name}InBrowser " result.out; done
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -133,15 +133,19 @@ jobs:
           - { os: ubuntu-latest, parts: programs-1-of-3, race: -race }
           - { os: ubuntu-latest, parts: programs-2-of-3, race: -race }
           - { os: ubuntu-latest, parts: programs-3-of-3, race: -race }
+          - { os: ubuntu-latest, parts: lens-alias lens-readable }
+          - { os: ubuntu-latest, parts: lens-crypt }
           - { os: ubuntu-latest, parts: rcl-files-1-of-2, race: -race }
           - { os: ubuntu-latest, parts: rcl-files-2-of-2 rcl-rest, race: -race }
           - { os: ubuntu-latest, parts: others, race: -race }
+          - { os: ubuntu-latest, parts: mounts, race: -race }
+          - { os: ubuntu-latest, parts: people, race: -race }
           - { os: macos-latest, parts: rcl-files-1-of-2, race: -race }
           - { os: macos-latest, parts: rcl-files-2-of-2, race: -race }
           - { os: macos-latest, parts: programs-1-of-2 }
           - { os: macos-latest, parts: programs-2-of-2 }
           - { os: macos-latest, parts: queue state }
-          - { os: macos-latest, parts: rcl-rest others, race: -race }
+          - { os: macos-latest, parts: rcl-rest others mounts, race: -race }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -173,6 +177,10 @@ jobs:
           sudo mount -t tmpfs -o size=4g,mode=1777 tmpfs /ram
           echo "TEST_TMPDIR=/ram" >> "$GITHUB_ENV"
           echo "image=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      # Each connection keeps its port for half a minute after its end, and macOS has only 16,000 of them by itself. A fast one has used them all
+      # up (seen once): "can't assign requested address".
+      - if: runner.os == 'macOS'
+        run: sudo sysctl -w net.inet.ip.portrange.first=10000 net.inet.ip.portrange.hifirst=10000
       # The vaults and the servers for the tests. What is missing on the computer depends on its image.
       - if: runner.os == 'Linux'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

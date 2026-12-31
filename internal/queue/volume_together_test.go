@@ -71,6 +71,7 @@ func TestVolumeTogether(t *testing.T) {
 			if r.IntN(3) > 0 {
 				p.later, p.laterHow, p.laterPause = 1+r.IntN(8), []string{"slow", "lost"}[r.IntN(2)], []time.Duration{time.Second, 3 * time.Second, 10 * time.Second}[r.IntN(3)]
 			}
+			p.through = []string{"", "v", "readable", "both"}[r.IntN(4)]
 			plans = append(plans, p)
 		}
 	}
@@ -84,6 +85,7 @@ func TestVolumeTogether(t *testing.T) {
 
 // crowdPlan says who does what, and when.
 type crowdPlan struct {
+	through              string // the connection of the volume, see throughLenses
 	first, second, third string
 	call                 int    // the request at which the second one begins, or -1
 	how                  string // "slow", or "lost" if the answer does not come through
@@ -357,7 +359,7 @@ type crowd struct {
 
 // crowdFiles are the servers as the core asks them. While the test compares, they answer at once.
 type crowdFiles struct {
-	shownFiles
+	volume.Files
 	crowd *crowd
 }
 
@@ -369,23 +371,23 @@ func (f crowdFiles) context(ctx context.Context) context.Context {
 }
 
 func (f crowdFiles) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
-	return f.shownFiles.List(f.context(ctx), at)
+	return f.Files.List(f.context(ctx), at)
 }
 
 func (f crowdFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, error) {
-	return f.shownFiles.Look(f.context(ctx), at)
+	return f.Files.Look(f.context(ctx), at)
 }
 
 func newCrowd(t *testing.T, p crowdPlan) *crowd {
 	c := &crowd{crowdPlan: p, reached: make(chan bool, 2), start: time.Now(),
 		disk: crowdDisk{at: map[string]int{}, texts: map[int]string{}, lost: map[int]string{}, folders: map[string]bool{"": true, "d": true, "e": true}}}
-	c.bench, c.Writable = coreBenchWith(t, false, func(f shownFiles) volume.Files { return crowdFiles{f, c} })
+	c.bench, c.Writable = coreBenchWith(t, p.through, false, func(f volume.Files) volume.Files { return crowdFiles{f, c} })
 	for path, text := range map[string]string{"d/keep": "keep", "e/keep": "keep", mainPath: "old"} {
 		if path == mainPath && p.isOurs || path == "e/keep" && p.isAlone {
 			continue
 		}
-		c.put(there, path, text)
-		c.has(path, text)
+		c.puts(p.through, path, text)
+		c.knows(path, text)
 	}
 	c.files.set(func() {
 		v := c.files.servers[there]
@@ -397,8 +399,8 @@ func newCrowd(t *testing.T, p crowdPlan) *crowd {
 	return c
 }
 
-// has notes a file that is there before the first step.
-func (c *crowd) has(path, text string) {
+// knows notes a file that is there before the first step.
+func (c *crowd) knows(path, text string) {
 	c.disk.last++
 	c.disk.at[path], c.disk.texts[c.disk.last] = c.disk.last, text
 }
@@ -712,9 +714,7 @@ func (c *crowd) run() int {
 			c.t.Fatal(err)
 		}
 		time.Sleep(3 * time.Minute)
-		text := ""
-		c.files.set(func() { text = c.files.servers[there].files[mainPath].text })
-		c.has(mainPath, text)
+		c.knows(mainPath, c.has(c.through)[mainPath])
 	}
 	if c.isOpen {
 		f, err := c.opens(mainPath, volume.Access{Write: true, Append: true})
@@ -760,19 +760,12 @@ func (c *crowd) run() int {
 	c.mu.Unlock()
 	now := c.checks("at the end", true)
 	var is []string
-	c.files.set(func() {
-		v := c.files.servers[there]
-		for path, d := range v.files {
-			if !isInTrash(path) {
-				is = append(is, noteOfConflict.ReplaceAllString(path, "~")+"="+d.text)
-			}
+	for path, text := range c.has(c.through) {
+		if !strings.HasSuffix(path, "/") {
+			path = noteOfConflict.ReplaceAllString(path, "~") + "=" + text
 		}
-		for path := range v.folders {
-			if path != "" && !isInTrash(path) {
-				is = append(is, path+"/")
-			}
-		}
-	})
+		is = append(is, path)
+	}
 	if slices.Sort(is); now != "" && strings.Join(is, " ") != now {
 		c.wrong("the server has %q, and programs find %s", is, now)
 	}

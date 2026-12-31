@@ -1,6 +1,6 @@
 import type { Tone } from '../../components/Badge'
 import { errorTitle } from '../../engine/errors'
-import { refusesClient } from '../../engine/signin'
+import { needsPage, refusesClient } from '../../engine/signin'
 import { needsUser } from '../../engine/store'
 import { folderBefore, isInTrash } from '../../engine/trash'
 import type { Connection, ErrorPayload, Location, ObjectPhase, Operation, Transfer, TransferItem } from '../../engine/types'
@@ -694,7 +694,7 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
     const next = isMissing
       ? 'What was saved there is sent when the folder is back. Under “Not sent” you can choose another place for it, or send it all the same.'
       : reason.retryable || isAboutSignIn(reason)
-        ? nextStep(reason)
+        ? nextStep(reason, connections)
         : 'Solve the problem, and then it goes on by itself. Under “Not sent” you can see what waits.'
     return { title: isMissing ? 'A folder is missing at the server' : errorTitle(reason, connections), message, next }
   }
@@ -706,12 +706,12 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
     const stay = unsettledOf(transfer) === null ? ': originals that have not gone yet stay where they are.' : '. The warning says where to look for an original that is on its way.'
     return { title, message, next: `${back} If it does not come back, do what the reason says, or cancel the move${stay}` }
   }
-  return { title: errorTitle(reason, connections), message, next: nextStep(reason) }
+  return { title: errorTitle(reason, connections), message, next: nextStep(reason, connections) }
 }
 
-const isAboutSignIn = ({ code }: ErrorPayload) => code === 'trust_required' || code === 'remote_auth_failed'
+const isAboutSignIn = ({ code }: ErrorPayload) => ['trust_required', 'remote_auth_failed', 'wrong_password'].includes(code)
 
-function nextStep(reason: ErrorPayload): string {
+function nextStep(reason: ErrorPayload, connections: Connections): string {
   const { code, retryable } = reason
   if (retryable) return 'It goes on by itself when this is over.'
   if (refusesClient(reason)) return 'Sign in again with another client id, or with a new secret. Then the transfer goes on by itself.'
@@ -721,9 +721,13 @@ function nextStep(reason: ErrorPayload): string {
     case 'remote_auth_failed':
       if (reason.details?.asked !== undefined) return 'filebridge cannot answer such a question yet. It goes on after a sign-in without one, for example with another user name.'
       if (reason.details?.connection !== undefined) {
-        return 'Correct its sign-in, for example if its password was changed or its key has a passphrase. Then the transfer goes on by itself, and so does everything else that goes through this server.'
+        const between = connections?.find(({ id }) => id === reason.details?.connection)
+        const what = between && needsPage(between) ? 'Sign in again there' : 'Correct its sign-in, for example if its password was changed or its key has a passphrase'
+        return `${what}. Then the transfer goes on by itself, and so does everything else that goes through this server.`
       }
       return 'If the password was changed at the server, enter the new one under Connections. If a service has ended the sign-in, sign in again there. Then the transfer goes on by itself.'
+    case 'wrong_password':
+      return 'The reason says what to do. The transfer goes on by itself as soon as a check of the connection finds nothing against it. To remove the connection, cancel the transfer first.'
     case 'store_locked':
     case 'store_wrong_key':
       return 'Unlock the connections, then try again.'

@@ -141,14 +141,28 @@ func moveWithCrash(t *testing.T, piecewise bool, point string) (points []string)
 // number of runs.
 func TestMoveModel(t *testing.T) {
 	t.Parallel()
-	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "16"))
+	runMoveModel(t, "16", func(t *testing.T) *bench { return newBench(t) })
+}
+
+// The same, but the user goes to each place through one of several connections: a second one to the server, or one that shows the server and
+// this computer side by side.
+func TestMoveModelThroughLenses(t *testing.T) {
+	t.Parallel()
+	runMoveModel(t, "16", func(t *testing.T) *bench {
+		b, _ := withLenses(t, []string{here, there}, "twin alias c_1:", "both combine h=local: t=c_1:")
+		return b
+	})
+}
+
+func runMoveModel(t *testing.T, usual string, bench func(t *testing.T) *bench) {
+	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), usual))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for seed := range uint64(runs) {
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newMoveModel(t, seed).run() })
+			synctest.Test(t, func(t *testing.T) { newMoveModel(t, bench(t), seed).run() })
 		})
 	}
 }
@@ -179,9 +193,33 @@ type moveModel struct {
 	shown    map[string]bool
 }
 
-func newMoveModel(t *testing.T, seed uint64) *moveModel {
+// disguised returns another way to a place, if there are any.
+func (m *moveModel) disguised(place wire.Location) wire.Location {
+	if m.layer == nil {
+		return place
+	}
+	switch m.random.IntN(3) {
+	case 0:
+		return at("both", strings.TrimSuffix(map[string]string{here: "h", there: "t"}[place.Connection]+"/"+place.Path, "/"))
+	case 1:
+		if place.Connection == there {
+			return at("twin", place.Path)
+		}
+	}
+	return place
+}
+
+// real is the opposite of disguised.
+func (m *moveModel) real(at wire.Location) wire.Location {
+	if m.layer == nil {
+		return at
+	}
+	return m.layer.Covers(at, "")[0]
+}
+
+func newMoveModel(t *testing.T, b *bench, seed uint64) *moveModel {
 	m := &moveModel{
-		bench: newBench(t), random: rand.New(rand.NewPCG(seed, 2)), luck: rand.New(rand.NewPCG(seed, 3)),
+		bench: b, random: rand.New(rand.NewPCG(seed, 2)), luck: rand.New(rand.NewPCG(seed, 3)),
 		things: map[*data]string{}, crashed: make(chan bool, 1), trouble: true, crashAt: -1, asked: map[string]bool{},
 		steps: 45 + 10*int(seed%2),
 	}
@@ -292,7 +330,7 @@ func (m *moveModel) some(connection string) (some []wire.Location) {
 		all = []string{"nothing"}
 	}
 	for range 1 + m.random.IntN(3) {
-		some = append(some, at(connection, all[m.random.IntN(len(all))]))
+		some = append(some, m.disguised(at(connection, all[m.random.IntN(len(all))])))
 	}
 	return some
 }
@@ -327,11 +365,11 @@ func (m *moveModel) wish(operation wire.Operation, items []wire.TransferItem) {
 	}
 	var places []wire.Location
 	for _, it := range items {
-		places = append(places, it.Source)
+		places = append(places, m.real(it.Source))
 	}
 	for _, e := range m.trash("") { // the rest of a folder can have another name
-		if slices.Contains(places, at(e.Connection, e.Place)) {
-			places = append(places, at(e.Connection, partialOf(e.Place, e.ID)))
+		if place := m.real(at(e.Connection, e.Place)); slices.Contains(places, place) {
+			places = append(places, at(place.Connection, partialOf(place.Path, e.ID)))
 		}
 	}
 	m.files.set(func() {
@@ -345,7 +383,7 @@ func (m *moveModel) wish(operation wire.Operation, items []wire.TransferItem) {
 func (m *moveModel) ask() {
 	m.shown = map[string]bool{}
 	err := m.db.Read(m.t.Context(), func(tx *sql.Tx) error {
-		all, err := selectTrash(tx, wire.TrashFilter{}, nil)
+		all, err := m.selectTrash(tx, wire.TrashFilter{}, nil)
 		m.question.All = &wire.AllTrash{Seen: all.totals.Seen}
 		for _, e := range all.rows {
 			m.shown[e.id] = true
@@ -528,7 +566,7 @@ func (m *moveModel) run() {
 				m.t.Errorf("not everything has come back: %+v, %+v", it, it.Error)
 				continue
 			}
-			stuck[it.Source] = true
+			stuck[it.Source], stuck[m.real(it.Source)] = true, true
 		}
 	}
 	m.check("after everything was put back")
@@ -594,9 +632,10 @@ func (m *moveModel) tryAll() (again bool) {
 }
 
 func (m *moveModel) isAt(connection, path string) (found bool) {
+	place := m.real(at(connection, path))
 	m.files.set(func() {
-		v := m.files.servers[connection]
-		_, found = v.entry(v.actual(path))
+		v := m.files.servers[place.Connection]
+		_, found = v.entry(v.actual(place.Path))
 	})
 	return found
 }
@@ -636,6 +675,7 @@ func (m *moveModel) step() {
 	}
 	m.files.set(func() { m.trouble = false }) // see noteDisk
 	defer m.files.set(func() { m.trouble = true })
+	folder = m.disguised(folder)
 	var tr wire.Transfer
 	var err error
 	n := m.random.IntN(m.steps)
@@ -667,7 +707,7 @@ func (m *moveModel) step() {
 			tr, err = m.Restore(ctx, id)
 		}
 	case n < 25:
-		if connection == here && within(folder.Path, "usb", false) {
+		if at := m.real(folder); at.Connection == here && within(at.Path, "usb", false) {
 			return // TestModel has copies to disks that go away
 		}
 		conflict := []string{wire.KeepBoth, wire.Replace, wire.Update}[m.random.IntN(3)]
@@ -757,7 +797,8 @@ func (m *moveModel) check(when string) {
 	isNamed := func(connection, path string) bool {
 		ignoreCase := m.files.servers[connection].names.IgnoreCase
 		return slices.ContainsFunc(entries, func(e wire.TrashEntry) bool {
-			return e.Connection == connection && (within(path, e.Place, ignoreCase) || e.Incomplete && within(path, partialOf(e.Place, e.ID), ignoreCase))
+			place := m.real(at(e.Connection, e.Place))
+			return place.Connection == connection && (within(path, place.Path, ignoreCase) || e.Incomplete && within(path, partialOf(place.Path, e.ID), ignoreCase))
 		})
 	}
 	m.files.set(func() {

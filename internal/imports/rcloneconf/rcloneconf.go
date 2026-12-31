@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -153,15 +154,19 @@ func (f *file) connection(s *section) (found.Connection, error) {
 // names is the rule of rclone for the names of connections.
 var names = regexp.MustCompile(`^[\w\p{L}\p{N}.+@]+(?:[ -]+[\w\p{L}\p{N}.+@-]+)*$`)
 
-// follow notes where an option leads that builds on other connections, and takes it out: the settings of a server can stand
-// in it, also a password.
+// follow notes the folders on which a connection is built, and takes out the option that names them: the settings of a server can stand
+// in it, also a password. No message repeats a folder.
 func (f *file) follow(c *found.Connection, key string) {
 	value := c.Options[key]
 	delete(c.Options, key)
 	say := func(message string) {
 		c.Notes = append(c.Notes, found.Note{Code: found.BuiltOn, Field: key, Message: message, Blocks: true})
 	}
+	if policy.Bases(c.Type) == nil {
+		say("It is built on another connection in a way that filebridge does not know.")
+	}
 	targets := []string{value}
+	var parts []string
 	if key == "upstreams" {
 		list := csv.NewReader(strings.NewReader(value))
 		list.Comma = ' '
@@ -171,35 +176,67 @@ func (f *file) follow(c *found.Connection, key string) {
 			return
 		}
 		if c.Type == "combine" { // folder=target
+			parts = make([]string, len(targets))
 			for i, target := range targets {
-				_, targets[i], _ = strings.Cut(target, "=")
+				parts[i], targets[i], _ = strings.Cut(target, "=")
 			}
 		}
 	}
-	say("It is built on another connection or folder, which filebridge cannot do yet.")
 	seen := map[string]bool{}
-	var missing, inline, changed bool
-	for _, target := range targets {
+	var missing, inline, changed, relative bool
+	for i, target := range targets {
 		name, own := connectionIn(target)
+		one := found.Folder{Key: name, Path: target}
+		if name != "" {
+			one.Path = strings.TrimPrefix(target[len(name):], ":")
+		}
+		if c.Type == "union" {
+			one.Path = withoutRule(one.Path)
+		}
 		switch {
 		case name == "" && own:
 			inline = true
-		case name != "" && !seen[name]:
-			seen[name] = true
-			c.LeadsTo = append(c.LeadsTo, name)
-			missing = missing || f.byName[name] == nil
+		case name == "":
+			relative = relative || !filepath.IsAbs(one.Path)
+		default:
+			changed = changed || own
+			if !seen[name] {
+				seen[name] = true
+				c.LeadsTo = append(c.LeadsTo, name)
+				missing = missing || f.byName[name] == nil
+			}
 		}
-		changed = changed || name != "" && own
+		if parts != nil {
+			one.Name = parts[i]
+		}
+		c.BuiltOn = append(c.BuiltOn, one)
 	}
 	if missing {
 		say("It leads to an entry that is not in the file.")
 	}
 	if inline {
-		say("It leads to a server that has no entry of its own.")
+		say("It leads to a server that has no entry of its own. Give it one in rclone, then import it here.")
 	}
 	if changed {
-		say("It uses another entry with different settings.")
+		say("It uses another entry with different settings. Give it an entry of its own in rclone, then import it here.")
 	}
+	if relative {
+		say("It leads to a folder that depends on where rclone runs. Write the whole path of the folder into the entry, then import it here.")
+	}
+	if slices.ContainsFunc(c.Notes, func(n found.Note) bool { return n.Code == found.BuiltOn }) {
+		c.BuiltOn = nil // a server with its password can stand there
+	}
+}
+
+// withoutRule removes from a folder of a union what rclone may write there: filebridge writes nothing. Only one can stand there, so a folder
+// can still be called "x:ro".
+func withoutRule(path string) string {
+	for _, rule := range []string{":ro", ":nc", ":writeback"} {
+		if rest, ok := strings.CutSuffix(path, rule); ok {
+			return rest
+		}
+	}
+	return path
 }
 
 // connectionIn returns the name before the first colon of a target, or "" for a folder of this computer. own is true if

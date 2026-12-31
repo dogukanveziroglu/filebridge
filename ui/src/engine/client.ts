@@ -7,6 +7,7 @@ import type {
   Connection,
   ConnectionChange,
   ConnectionCopy,
+  Created,
   Draft,
   DraftAddress,
   DraftAnswer,
@@ -30,6 +31,7 @@ import type {
   LinksAt,
   Listing,
   Location,
+  Look,
   MadeLink,
   NewConnection,
   NewCopy,
@@ -39,6 +41,7 @@ import type {
   NewFolder,
   NewImport,
   NewLink,
+  NewLook,
   NewSession,
   NewTransfer,
   NewVolume,
@@ -115,8 +118,14 @@ export class EngineClient {
     return this.json('GET', path`/v1/connections/${id}`, { signal })
   }
 
-  createConnection(body: NewConnection): Promise<Connection> {
+  /** The answer for an encrypted folder has its password. Nobody can ask for that a second time from here. */
+  createConnection(body: NewConnection): Promise<Created> {
     return this.json('POST', '/v1/connections', { body })
+  }
+
+  /** Looks whether a folder is encrypted, or whether a password opens it. It can read some files for that, and changes nothing. */
+  look(body: NewLook, signal?: AbortSignal): Promise<Look> {
+    return this.json('POST', '/v1/encryption/look', { body, signal })
   }
 
   changeConnection(id: string, body: ConnectionChange): Promise<Connection> {

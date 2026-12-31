@@ -63,7 +63,7 @@ const noteLimit = 3 * time.Second
 // computer. A move can wait for hours, and by then the folder can be the empty one below that disk. A
 // server is not asked, because it can be offline.
 func (s *Service) noteDisk(ctx context.Context, t *transfer, items []item) error {
-	if !s.files.IsLocal(t.target.Connection) || !t.takesAway() && !slices.ContainsFunc(items, t.leavesFolder) {
+	if !s.files.IsLocal(t.target) || !t.takesAway() && !slices.ContainsFunc(items, t.leavesFolder) {
 		return nil
 	}
 	// The user waits for the answer, and a dead network drive never gives one.
@@ -82,7 +82,7 @@ func (s *Service) noteDisk(ctx context.Context, t *transfer, items []item) error
 }
 
 // checkMove refuses a source that no move or delete can have.
-func checkMove(n *wire.NewTransfer, source wire.Source) error {
+func checkMove(n *wire.NewTransfer, source wire.Source, isApart bool) error {
 	refuse := func(field, format string, args ...any) error {
 		return wire.Errorf(wire.CodeBadRequest, format, args...).WithField(field)
 	}
@@ -96,7 +96,7 @@ func checkMove(n *wire.NewTransfer, source wire.Source) error {
 		return refuse("sources", "a whole connection cannot be moved or deleted")
 	case n.Operation == wire.OperationDelete && isInTrash(source.Path):
 		return refuse("sources", "%q is in the trash already", shown(source.Location))
-	case n.Operation == wire.OperationMove && source.Connection != n.Target.Connection && isInTrash(source.Path):
+	case isApart && isInTrash(source.Path):
 		return refuse("sources", "%q is in a trash; put it back first, or copy it", shown(source.Location))
 	}
 	return nil
@@ -140,7 +140,7 @@ func foldersOf(t transfer, sources []wire.Location) []wire.Location {
 		}
 	}
 	if t.target.Connection != "" {
-		add(t.target)
+		add(t.askedTarget())
 	}
 	return folders
 }
@@ -205,10 +205,20 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 		defer s.stepped(r)
 	}
 	s.show(r, wire.ItemMoving)
-	if it.trash != 0 && begun.n == 0 {
-		// It can have to wait for something around it for hours, and nobody has to be asked for that.
-		if _, err := s.nextFromTrash(r, t, &it); errors.Is(err, errWaits) {
-			return
+	var row trashRow
+	if begun.n == 0 {
+		if it.trash != 0 {
+			// It can have to wait for something around it for hours, and nobody has to be asked for that.
+			if row, err = s.nextFromTrash(r, t, &it); errors.Is(err, errWaits) {
+				return
+			}
+		}
+		if err == nil && it.how != toTrash { // also if an earlier try can still happen
+			err = s.staysReadable(t, it.goal(t), it.kind, row.createdAt)
+			if err != nil {
+				s.conclude(r, it, queued, err)
+				return
+			}
 		}
 	}
 	if store, err := s.askStore(ctx, r, it.source, it.how); begun.n != 0 || !errors.Is(err, errors.ErrUnsupported) {
@@ -219,6 +229,14 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 	isTried = isTried && s.goesOn(r, &it, u)
 	if err == nil && !isTried {
 		u, err = s.prepareMove(ctx, r, t, &it)
+		if err == nil && it.how != toTrash && !t.unencrypted {
+			if err = s.staysReadableIn(u.Target, it.kind, row.createdAt, nil); err != nil {
+				// If something is there, the thing gets another name, and nothing comes into that folder.
+				if isTaken, hasErr := s.has(ctx, r, u.Target); isTaken || hasErr != nil {
+					err = hasErr
+				}
+			}
+		}
 	}
 	if err == nil {
 		err = s.beginMove(r, t, &it, &u)
@@ -246,7 +264,7 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 
 // lookBack looks at the old place of a move whose end nobody knows, and finds out how the server shows links, see isOther.
 func (s *Service) lookBack(r *run, u *upload) (found wire.Entry, err error) {
-	if u.names, err = s.rules(s.ctx, r, u.Source.Connection); err != nil {
+	if u.names, err = s.rules(s.ctx, r, u.Source); err != nil {
 		return found, err
 	}
 	return s.lookAt(s.ctx, r, u.Source)
@@ -264,7 +282,7 @@ func (s *Service) lookAt(ctx context.Context, r *run, at wire.Location) (found w
 	err = s.ask(ctx, r, func() (err error) {
 		found, err = s.files.Look(ctx, at)
 		return err
-	}, at.Connection)
+	}, at)
 	if err == nil {
 		s.alive(r)
 	}
@@ -459,7 +477,7 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 	hasShownTarget := false // the list of a server has: what the link led to can have gone a moment ago, with the same transfer
 	if err == nil && found.Kind == wire.Link {
 		var rules Names
-		rules, err = s.rules(ctx, r, it.source.Connection)
+		rules, err = s.rules(ctx, r, it.source)
 		hasShownTarget = !rules.ListsLinks
 	}
 	if err == nil && !hasShownTarget {
@@ -489,7 +507,7 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 	}
 	if it.kind == tree {
 		// The names were compared when the transfer was made, but not by the rules of the server.
-		rules, err := s.rules(ctx, r, it.source.Connection)
+		rules, err := s.rules(ctx, r, it.source)
 		if err != nil {
 			return u, err
 		}
@@ -650,7 +668,7 @@ func (t transfer) leavesFolder(it item) bool {
 
 // beginMove writes down a move before the server is asked for it.
 func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
-	rules, err := s.rules(s.ctx, r, u.Source.Connection)
+	rules, err := s.rules(s.ctx, r, u.Source)
 	if err != nil {
 		return err
 	}
@@ -660,7 +678,7 @@ func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
 			return errStale // and nobody has taken the item away yet
 		}
 		name := key(u.Target.Path, rules.IgnoreCase)
-		if first, err = onItsWayTo(tx, u.Target.Connection, name); err != nil || first.n != 0 {
+		if first, err = s.onItsWayTo(tx, u.Target, rules.IgnoreCase, 0); err != nil || first.n != 0 {
 			return err
 		}
 		err = expectOne(tx.Exec(`UPDATE items SET state = 'copying', error = ?, kind = ?, source_path = ?, size = ?, mtime = ? WHERE n = ? AND state = 'queued' AND `+transferIsActive,
@@ -745,15 +763,6 @@ func (it *item) lastError() *wire.ErrorPayload {
 	return it.reason
 }
 
-// onItsWayTo returns what is about to get a name, with the key of that. Its number is 0 if there is nothing.
-func onItsWayTo(tx *sql.Tx, connection, key string) (first upload, err error) {
-	err = tx.QueryRow("SELECT n, item FROM uploads WHERE target_connection = ? AND target_key = ?", connection, key).Scan(&first.n, &first.item)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
-	}
-	return first, err
-}
-
 // waitForName is wait for something whose new name something else is about to get.
 func (s *Service) waitForName(r *run, t transfer, it item, u, first upload) error {
 	_, name := split(u.Target.Path)
@@ -780,7 +789,6 @@ func (u upload) known() wire.Location {
 // answer.
 func (s *Service) finishMove(r *run, t transfer, it item, u upload, again, ask bool, known ...error) {
 	var taken []string // the names that somebody else has
-	var refused *Refused
 	for {
 		var err error
 		if s.nobodyWaits(it) { // perhaps only since it was written down, on a disk that stands still
@@ -841,8 +849,8 @@ func (s *Service) finishMove(r *run, t transfer, it item, u upload, again, ask b
 		case errors.Is(err, ErrCannotMove):
 			s.notMoved(r, t, it, u, errCannotMove(t, it, u, err))
 			return
-		case errors.As(err, &refused):
-			isLasting := refused.Lasting || wire.CodeOf(err) != wire.CodeInUse && !isOutage(err)
+		case errors.As(err, new(*Refused)):
+			isLasting := isRefusedAgain(err)
 			if it.isOriginal() {
 				err = errStays(u, err)
 			}
@@ -865,6 +873,18 @@ func (s *Service) finishMove(r *run, t transfer, it item, u upload, again, ask b
 	}
 }
 
+// isRefusedAgain reports whether something was refused, and the next try would get the same answer. A server that has said no says that
+// again, unless only somebody has a file open.
+func isRefusedAgain(err error) bool {
+	var refused *Refused
+	if !errors.As(err, &refused) {
+		return false
+	}
+	code := wire.CodeOf(err)
+	isBadLuck := refused.Unsent && code == wire.CodeRemoteError
+	return refused.Lasting || code != wire.CodeInUse && !isOutage(err) && !isBadLuck
+}
+
 // askMove calls Move for an upload. again and ask are those of Move. If it only asks, and the server can still be at the move, that says
 // nothing about the connection, which has just answered other questions. So the others need not wait for that.
 func (s *Service) askMove(r *run, it item, u upload, again, ask bool) error {
@@ -878,7 +898,7 @@ func (s *Service) askMove(r *run, it item, u upload, again, ask bool) error {
 			atWork, err = err, nil
 		}
 		return err
-	}, u.Source.Connection)
+	}, u.Source)
 	return cmp.Or(err, atWork)
 }
 
@@ -961,7 +981,8 @@ func (s *Service) settleMove(r *run, t transfer, it item, u upload) {
 		r.folder = above(u.Target)
 		s.mu.Unlock()
 	}
-	r.silent = r.silent || it.reason != nil && waits(it.reason.Code) || it.seen.Tried == u.Item // see askTried
+	// See askTried. If the item is gone, nobody knows any more that the last try had no answer, and each one would hold up all others.
+	r.silent = r.silent || it.reason != nil && waits(it.reason.Code) || it.seen.Tried == u.Item || it.n == 0
 	found, err := s.lookBack(r, &u)
 	if saysNothing(err) { // after any other error, Move finds out more
 		s.unclear(r, t, it, u, err)
@@ -1012,7 +1033,7 @@ func (s *Service) settleChanged(r *run, t transfer, it item, u upload) {
 	err := s.askMove(r, it, u, true, true) // which waits until the last call has really ended
 	switch {
 	case errors.Is(err, ErrNotMoved):
-		rules, rulesErr := s.rules(s.ctx, r, u.Source.Connection)
+		rules, rulesErr := s.rules(s.ctx, r, u.Source)
 		if rulesErr != nil {
 			s.unclear(r, t, it, u, rulesErr)
 			return
@@ -1204,7 +1225,7 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 	verified := onServer
 	if u.way == "" { // in an object store, a name is exactly what it is
 		verified = byServer
-		rules, err = s.rules(s.ctx, r, u.Source.Connection)
+		rules, err = s.rules(s.ctx, r, u.Source)
 	}
 	if err != nil {
 		s.unclear(r, t, it, u, err)
@@ -1232,8 +1253,9 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		}
 	}
 	var from []string // the transfers from whose trash something has gone
-	var news changes.News
+	var news, seenElsewhere changes.News
 	isBusy := false
+	taken, everywhere := s.seenAt(it.kind, u.Source), s.seenAt(it.kind, u.Source, u.Target)
 	err = s.write(r, func(tx *sql.Tx) (err error) {
 		changed, tried := u.places(), ""
 		if u.step == toTrash {
@@ -1283,9 +1305,14 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		case t.isVolume():
 			if news, isBusy, err = s.followed(tx, u, it, rules); isBusy {
 				err = errStale
+			} else if err == nil {
+				seenElsewhere, err = elsewhere(tx, everywhere, u.Source, u.Target)
 			}
 		default:
-			news, err = byPeople(tx, isInTrash(u.Source.Path), u.Source, u.Target)
+			news, err = byPeople(tx, isInTrash(u.Source.Path), everywhere)
+		}
+		for i := 0; i < len(taken) && err == nil; i++ { // or a file that waits beside it would take its folder for that of another disk
+			err = changes.TookAway(tx, taken[i])
 		}
 		return err
 	})
@@ -1298,7 +1325,7 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 	if t.isVolume() {
 		s.forgetFolders(t.n, u.Source)
 	}
-	s.report(news)
+	s.report(news, seenElsewhere)
 	for _, id := range from {
 		s.changed(id)
 	}
@@ -1389,7 +1416,7 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 	}
 	reason := s.payload(wire.Errorf(code, "nobody knows whether %q was moved; look for it %s: %s", shown(u.Source), u.whereToLook(), message(err)))
 	it.seen.Tried, it.seen.Left = u.Item, errors.Is(err, errBothPlaces)
-	rules, rulesErr := s.rules(s.ctx, r, u.Source.Connection)
+	rules, rulesErr := s.rules(s.ctx, r, u.Source)
 	s.log.Warn("the end of a move is not known", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
 	_ = s.write(r, func(tx *sql.Tx) error {
 		if err := tx.QueryRow("SELECT coalesce(max(n), -1) FROM trash").Scan(&it.seen.Last); err != nil {

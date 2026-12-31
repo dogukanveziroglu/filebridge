@@ -29,13 +29,13 @@ const (
 
 // judge compares the file at the source with the one at the target. step is how exactly the target keeps
 // the time of a file, or 0 if it does not. A size that is not known, such as that of an online document,
-// says nothing against two times that are the same.
-func judge(source, target wire.Entry, step time.Duration) verdict {
+// says nothing against two times that are the same, except in an encrypted folder, see isDamaged.
+func judge(source, target wire.Entry, step time.Duration, longest int) verdict {
 	switch {
 	case step <= 0 || source.MTime == nil || target.MTime == nil:
 		return isUnknown
 	case canBeCopy(*source.MTime, *target.MTime, step):
-		if source.Size != nil && target.Size != nil && *source.Size != *target.Size {
+		if isOtherSize(source.Size, target.Size, longest) {
 			return isChanged
 		}
 		return isUnchanged
@@ -51,6 +51,21 @@ func judge(source, target wire.Entry, step time.Duration) verdict {
 	}
 	return isOlder
 }
+
+// isOtherSize reports whether a file at the target certainly has another size than the one that is copied there, whose size can be unknown
+// too. longest is that of Names.
+func isOtherSize(source, target *int64, longest int) bool {
+	if source == nil || target == nil {
+		return isDamaged(target, longest)
+	}
+	return *source != *target
+}
+
+// isDamaged reports whether a file with this size at the target is certainly damaged. If longest, which is that of Names, says something, the
+// folder is encrypted. There a size is only unknown if no encrypted file can have it.
+func isDamaged(size *int64, longest int) bool { return size == nil && longest > 0 }
+
+const whyDamaged = "but is damaged: no encrypted file has its size"
 
 func hasSameSize(a, b wire.Entry) bool { return a.Size != nil && b.Size != nil && *a.Size == *b.Size }
 
@@ -130,16 +145,21 @@ func isWhole(t time.Time, step time.Duration) bool {
 	return t.Nanosecond() == 0 && t.Unix()%int64(step/time.Second) == 0
 }
 
-// reason says why the file at the target stays as it is, although it is or can be another one.
-func (v verdict) reason(source, target wire.Entry, name string) string {
+// reason says why the file at the target stays as it is, although it is or can be another one. A damaged one stays too if it is newer: another
+// program can be writing it at this moment.
+func (v verdict) reason(source, target wire.Entry, name string, longest int) string {
+	damage := ""
+	if isDamaged(target.Size, longest) {
+		damage = ", " + whyDamaged
+	}
 	if v == isOlder {
 		format := "2006-01-02 15:04:05"
 		if target.MTime.Unix() == source.MTime.Unix() {
 			format += ".999999999"
 		}
-		return fmt.Sprintf("%q at the target is newer (%s there, %s here, in UTC)", name, target.MTime.UTC().Format(format), source.MTime.UTC().Format(format))
+		return fmt.Sprintf("%q at the target is newer (%s there, %s here, in UTC)%s", name, target.MTime.UTC().Format(format), source.MTime.UTC().Format(format), damage)
 	}
-	text := fmt.Sprintf("%q exists already at the target, and nobody can tell which of the two is newer", name)
+	text := fmt.Sprintf("%q exists already at the target%s, and nobody can tell which of the two is newer", name, damage)
 	if source.MTime != nil && !isKept(*source.MTime) {
 		text += fmt.Sprintf(": a copy cannot keep the time of the file here (%s, in UTC)", source.MTime.UTC().Format("2006-01-02 15:04:05"))
 	}
@@ -174,7 +194,7 @@ func (s *Service) outlast(r *run, t transfer, it item, u upload, began time.Time
 	err = s.ask(s.ctx, r, func() (err error) {
 		found, err = s.files.Stat(s.ctx, it.source)
 		return err
-	}, it.source.Connection)
+	}, it.source)
 	switch {
 	case s.ctx.Err() != nil:
 		return errInterrupted
@@ -183,7 +203,7 @@ func (s *Service) outlast(r *run, t transfer, it item, u upload, began time.Time
 	}
 	copied := entry(u.Target.Path, it.size, new(it.mtime.Truncate(step)))
 	isSame := found.MTime.Equal(*it.mtime) && (found.Size == nil || it.size == nil || *found.Size == *it.size)
-	if isSame && !began.Before(it.mtime.Add(own)) || !isSame && judge(found, copied, step) != isUnchanged {
+	if isSame && !began.Before(it.mtime.Add(own)) || !isSame && judge(found, copied, step, 0) != isUnchanged {
 		return nil
 	}
 	s.copiedAgain(t, it, 1)
@@ -248,7 +268,7 @@ func (s *Service) findTimeStep(ctx context.Context, r *run, t transfer) error {
 		err = s.ask(ctx, r, func() (err error) {
 			step, err = s.files.TimeStep(ctx, u.Upload)
 			return err
-		}, u.Target.Connection)
+		}, u.Target)
 	}
 	if err != nil && !noAnswer(err) {
 		err = cmp.Or(s.sameDisk(ctx, r, t), err)
@@ -314,7 +334,7 @@ func (s *Service) stepIn(ctx context.Context, r *run, t transfer, it item, folde
 			step, err = s.files.TimeStep(ctx, u)
 		}
 		return err
-	}, folder.Connection)
+	}, folder)
 	if noAnswer(err) || wire.CodeOf(err) == wire.CodeRemoteError && it.attempts < len(retryPauses) { // it can be bad luck
 		return 0, err
 	}

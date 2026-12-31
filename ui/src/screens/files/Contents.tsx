@@ -6,7 +6,8 @@ import { FolderWarnings } from '../../components/FolderWarnings'
 import { EmptyState, Loading } from '../../components/States'
 import { type EngineError, errorTitle } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
-import { canSignInAgain, hasPassword, lacksSignIn, needsOtherClient, repairOf } from '../../engine/signin'
+import { wrongPasswordOf } from '../../engine/lens'
+import { canSignInAgain, hasPassword, lacksSignIn, needsOtherClient, repairAt, repairOf } from '../../engine/signin'
 import type { Location } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatCount, plural } from '../../lib/format'
@@ -137,11 +138,20 @@ function Unreadable({
 export function SignIn({ error, connection: id }: { error: EngineError; connection: string }) {
   const connections = useConnections().data
   const connection = connections?.find((each) => each.id === id)
+  const [encrypted] = wrongPasswordOf(error, [id], connections)
+  if (encrypted) {
+    return (
+      <Button icon="key" onClick={() => navigate('connections', { password: encrypted.id })}>
+        {repairOf(encrypted)}
+      </Button>
+    )
+  }
   if (error.code !== 'remote_auth_failed' || error.details?.asked !== undefined || !connection || connection.built_in) return null
   const between = connections?.find((each) => each.id === error.details?.connection)
   if (between && between.id !== id) {
+    const to = repairAt(between, error)
     return (
-      <Button icon="key" onClick={() => navigate('connections', { password: between.id })}>
+      <Button icon="key" onClick={() => navigate('connections', 'sign_in' in to ? { ...to, from: 'files' } : to)}>
         {repairOf(between)}
       </Button>
     )

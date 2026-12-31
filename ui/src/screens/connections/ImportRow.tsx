@@ -8,8 +8,8 @@ import { keyTypeName } from '../../lib/fingerprint'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import styles from './Import.module.css'
-import { canChoose, canUseAgent, choose, type Choices, hasCertificate, isServer, lockedKeyOf, ownNeedsOf, serverKeyOf, withEntry, withMember, worthSeeing } from './imports'
-import { fileName, hintOf, notesOf, plain, sameText, someOf } from './importWords'
+import { againOf, canChoose, canUseAgent, choose, type Choices, hasCertificate, lockedKeyOf, ownNeedsOf, serverKeyOf, withEntry, withMember, worthSeeing } from './imports'
+import { fileName, foldersOf, hintOf, notesOf, plain, sameText } from './importWords'
 import { firstLine, labelOf, serverOf, shownValue } from './texts'
 
 // What an entry can lack and may be read by others. Everything else is typed like a password.
@@ -54,9 +54,7 @@ export const ImportRow = memo(function ImportRow({
   const change = (update: (all: Choices) => Choices) => onChange({ entry: key }, update)
   const name = visibleText(label?.trim() || entry.label)
   const server = serverOf(entry)
-  // For a server on the way, there is a note.
-  const leads = entry.leads_to.length > 0 && !isServer(type) ? `leads to ${someOf(entry.leads_to)}` : ''
-  const where = [type && provider, server, root].filter(Boolean).map(visibleText).concat(leads || [])
+  const where = [type && provider, server, root].filter(Boolean).map(visibleText).concat(foldersOf(entry) || [])
   const file = lockedKeyOf(entry)
   const wrong = problems?.['']
   const message = useId()
@@ -122,14 +120,15 @@ export const ImportRow = memo(function ImportRow({
           />
         )}
         {asked &&
-          ownNeedsOf(entry).map((field) => {
+          ownNeedsOf(entry).flatMap((need) => [[need, labelOf(need)], [againOf(entry, need), `The same ${labelOf(need).toLowerCase()} again,`]] as const).map(([field, title]) => {
+            if (field === null) return null
             const Control = open.has(field) ? TextField : PasswordField
             const off = agent && withAgent && field === 'pass'
             return (
               <Control
                 key={field}
                 // With the name of the entry, because the button that shows the value is named after it.
-                label={`${labelOf(field)} of ${name}`}
+                label={`${title} of ${name}`}
                 // For SSH, the box below says already what else is possible.
                 hint={preview.source === 'ssh' && field === 'pass' ? undefined : hintOf(entry, field)}
                 error={problems?.[field] && plain(problems[field])}

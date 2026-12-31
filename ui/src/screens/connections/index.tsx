@@ -12,15 +12,19 @@ import { TrustDialog } from '../../components/TrustDialog'
 import { isUnsure, toEngineError } from '../../engine/errors'
 import { useChanges, useConnections, useEngine, useEngineState, useTransfers, useVolumes } from '../../engine/hooks'
 import { asksTheSame, dependentsOf, type Ways, waysOf } from '../../engine/jump'
+import { isBuilt, isEncrypted, serverTypes } from '../../engine/lens'
 import { untilText } from '../../engine/links'
-import { lacksSignIn } from '../../engine/signin'
+import { lacksSignIn, repairAt } from '../../engine/signin'
 import { canErase } from '../../engine/trash'
 import type { Address, Connection, ConnectionCopy, Match, Transfer } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { placeText, startOf } from '../files/place'
+import { PasswordDialog } from '../encrypted/PasswordDialog'
+import { RemoveText } from '../encrypted/RemoveText'
 import { isUnsent } from '../unsent/words'
 import { isAddress, useAddress, useDroppedLink } from './address'
+import { BuiltForm } from './BuiltForm'
 import type { Filled, Given } from './change'
 import { challengeIn, type Checked, inTurn, reachedOf, useChecks } from './checks'
 import { ConnectionForm } from './ConnectionForm'
@@ -36,7 +40,7 @@ import { ProviderChooser } from './ProviderChooser'
 import { useRead } from './read'
 import { SignInAgain } from './SignInAgain'
 import { SignInDialog } from './SignInDialog'
-import { providerName, shortName } from './texts'
+import { providerName, shortName, usersOf } from './texts'
 import { Toolbar } from './Toolbar'
 import { type DraftKeeper, useDraftKeeper } from './useDraftKeeper'
 import { type List, useList } from './useList'
@@ -137,7 +141,7 @@ export function ConnectionsScreen() {
     toList()
   }
 
-  /** The connection has another password, user or server. */
+  /** The connection has another password, sign-in, user or server. */
   const changed = (id: string) => {
     // Those behind it have failed only because of it.
     const isBehind = (result: Checked) => result.state === 'failed' && result.error.details?.connection === id
@@ -183,7 +187,7 @@ export function ConnectionsScreen() {
         typed={typed?.draft === drafts.id ? typed?.given : undefined}
         refused={query.get('client') === 'new'}
         onSaved={(label) => {
-          void checkAndAsk(signingIn)
+          changed(signingIn)
           // The list of connections would have said it.
           if (fromFiles) toast({ text: `You are signed in to “${label}”.`, tone: 'ok' })
           if (drafts.isHere()) goBack()
@@ -486,6 +490,19 @@ function FormPage({
   onCancel: () => void
 }) {
   const [{ data: form, error }, retry] = useRead((client, signal) => client.provider(type, signal))
+  if (form?.builds_on) {
+    return (
+      <Screen title={`New connection: ${visibleText(name)}`} actions={<Button onClick={() => navigate('connections', { add: '' })}>Other provider</Button>}>
+        <BuiltForm
+          form={form}
+          bases={form.builds_on}
+          onCreated={onCreated}
+          onDone={onDone}
+          onCancel={onCancel}
+        />
+      </Screen>
+    )
+  }
   return (
     <Screen
       title={`New connection: ${visibleText(name)}`}
@@ -717,7 +734,7 @@ function ConnectionList({
           {list.rows.map((connection) => {
             const { id } = connection
             const failed = checks[id]?.state === 'failed'
-            const own = ways.get(id) ?? { way: [], dependents: [] }
+            const own = ways.get(id) ?? { way: [], dependents: [], below: [] }
             const folders = volumesOf(id, volumes.data)
             return (
               <ConnectionRow
@@ -725,6 +742,7 @@ function ConnectionList({
                 connection={connection}
                 ways={own}
                 volumes={folders}
+                isBelow={list.below.has(id)}
                 short={list.short}
                 provider={visibleText(nameOf(connection))}
                 checked={checks[id]}
@@ -741,10 +759,15 @@ function ConnectionList({
                 onDuplicate={() => setCopying({ connection })}
                 onDelete={() => setDeleting(connection)}
                 onSignIn={(client) => onLeave({ sign_in: id, ...(client && { client: 'new' }) })}
-                onPassword={setChanging}
+                onPassword={() => setChanging(connection)}
+                onRepair={(between, refusal) => {
+                  const to = repairAt(between, refusal)
+                  if ('sign_in' in to) onLeave(to)
+                  else setChanging(between)
+                }}
                 onChange={
                   // Another one would take its place, and those that go through it would lose their way, and its folders their files.
-                  unproven.has(id) && failed && !challengeIn(checks[id]) && own.dependents.length === 0 && volumes.data && !volumes.error && folders.length === 0
+                  unproven.has(id) && failed && !isBuilt(connection) && !challengeIn(checks[id]) && own.dependents.length === 0 && volumes.data && !volumes.error && folders.length === 0
                     ? () => onLeave({ add: connection.type, replace: id })
                     : undefined
                 }
@@ -780,7 +803,18 @@ function ConnectionList({
           onClose={() => onAsk(null)}
         />
       )}
-      {changing && (
+      {changing && isEncrypted(changing) && (
+        <PasswordDialog
+          key={changing.id}
+          connection={changing}
+          onClose={endChange}
+          onChanged={() => {
+            endChange()
+            onChanged(changing.id)
+          }}
+        />
+      )}
+      {changing && !isEncrypted(changing) && (
         <SignInDialog
           key={changing.id}
           connection={changing}
@@ -842,19 +876,21 @@ function ConnectionList({
  * Asks before a connection is deleted. The engine refuses if something is left there that only it
  * knows of. Then the dialog shows the reason, and the same button deletes the connection anyway.
  */
-function DeleteDialog({ connection: { id, label, type, note }, onClose }: { connection: Connection; onClose: () => void }) {
+function DeleteDialog({ connection, onClose }: { connection: Connection; onClose: () => void }) {
+  const { id, label } = connection
   const engine = useEngine()
   const { data } = useConnections()
   const [anyway, setAnyway] = useState(false)
-  const dependents = dependentsOf(id, data ?? []).map((each) => `“${each.label}”`)
+  const all = dependentsOf(id, data ?? [])
+  const { built, reached: dependents } = usersOf(all)
   const known = useVolumes()
   const volumes = volumesOf(id, known.data)
   const placesOf = (isOff: boolean) => volumes.filter(({ state }) => (state === 'off') === isOff).map(({ place }) => place)
   const [mounted, off] = [placesOf(false), placesOf(true)]
-  const changes = useChanges().data?.filter(({ connection }) => connection === id) ?? null
+  const changes = useChanges().data?.filter((change) => change.connection === id) ?? null
   const unsent = changes?.filter(isUnsent).length ?? 0
   const reading = useReading()
-  if (dependents.length > 0 || mounted.length > 0 || unsent > 0) {
+  if (all.length > 0 || mounted.length > 0 || unsent > 0) {
     return (
       <Dialog
         title={`“${visibleText(label)}” is still needed`}
@@ -870,6 +906,11 @@ function DeleteDialog({ connection: { id, label, type, note }, onClose }: { conn
           <p>
             {someOf(dependents)} {dependents.length === 1 ? 'is' : 'are'} reached through it. Delete{' '}
             {dependents.length === 1 ? someOf(dependents) : 'them'} first.
+          </p>
+        )}
+        {built.length > 0 && (
+          <p>
+            {someOf(built)} {built.length === 1 ? 'needs' : 'need'} it to find the files. Remove {built.length === 1 ? someOf(built) : 'them'} first.
           </p>
         )}
         {mounted.length > 0 && (
@@ -889,8 +930,8 @@ function DeleteDialog({ connection: { id, label, type, note }, onClose }: { conn
   return (
     <ConfirmDialog
       danger
-      title={`Delete “${visibleText(label)}”?`}
-      confirm={anyway ? 'Delete anyway' : 'Delete connection'}
+      title={`${isBuilt(connection) ? 'Remove' : 'Delete'} “${visibleText(label)}”?`}
+      confirm={isBuilt(connection) ? (anyway ? 'Remove anyway' : 'Yes, remove it') : anyway ? 'Delete anyway' : 'Delete connection'}
       off={reading}
       onClose={onClose}
       onConfirm={async () => {
@@ -910,10 +951,7 @@ function DeleteDialog({ connection: { id, label, type, note }, onClose }: { conn
         }
       }}
     >
-      <p>
-        filebridge forgets the connection{note === '' ? ' and its password' : ', its password and your note about it'}. The files on the
-        server stay as they are.
-      </p>
+      <RemoveText connection={connection} />
       <InUse id={id} />
       {(known.data === null || known.error) && (
         <p>It is not known at the moment whether folders of this computer show it. filebridge also forgets those that are not mounted.</p>
@@ -925,7 +963,7 @@ function DeleteDialog({ connection: { id, label, type, note }, onClose }: { conn
       )}
       <GoesToo files={changes && changes.filter(isOnlyHere)} />
       <StillShared id={id} />
-      <InTrash id={id} type={type} onLeave={onClose} />
+      <InTrash id={id} types={serverTypes(id, data)} onLeave={onClose} />
     </ConfirmDialog>
   )
 }
@@ -947,7 +985,7 @@ function StillShared({ id }: { id: string }) {
 }
 
 /** Says what becomes of the things that were deleted there. Without the connection, nobody can find them again. */
-function InTrash({ id, type, onLeave }: { id: string; type: string; onLeave: () => void }) {
+function InTrash({ id, types, onLeave }: { id: string; types: readonly string[]; onLeave: () => void }) {
   const [{ data, error }] = useRead((client, signal) => client.trash({ connection: id }, signal))
   if (!data && !error) return <Loading>Looking for what is still in its trash…</Loading>
   const count = data?.totals ? data.totals.things + data.totals.left : undefined
@@ -965,10 +1003,10 @@ function InTrash({ id, type, onLeave }: { id: string; type: string; onLeave: () 
   return (
     <>
       <p>
-        {what} on the server, in folders with “filebridge-trash” in their name{type === 's3' && ' or as old versions in the bucket'}, but filebridge can neither put {it} back any more
+        {what} on the server, in folders with “filebridge-trash” in their name{types.includes('s3') && ' or as old versions in the bucket'}, but filebridge can neither put {it} back any more
         nor delete {it} for good.
       </p>
-      {canErase(type) ? (
+      {canErase(types) ? (
         <p>
           {/* Whoever comes back would see old numbers in this dialog. */}
           If you do not need {it},{' '}

@@ -18,35 +18,46 @@ import (
 // the item has failed.
 var retryPauses = []time.Duration{firstPause, 30 * time.Second}
 
-// rules returns how a target compares names.
-func (s *Service) rules(ctx context.Context, r *run, connection string) (Names, error) {
-	s.mu.Lock()
-	names, known := s.names[connection]
-	s.mu.Unlock()
+// rules returns how names are compared at a place.
+func (s *Service) rules(ctx context.Context, r *run, at wire.Location) (Names, error) {
+	names, known := s.knownNames(at)
 	if known {
 		return names, nil
 	}
 	err := s.ask(ctx, r, func() (err error) {
-		names, err = s.learnNames(ctx, connection)
+		names, err = s.learnNames(ctx, at)
 		return err
-	}, connection)
+	}, at)
 	return names, err
 }
 
-// learnNames asks how a connection compares names, and remembers it. If the user changes the connection meanwhile, it asks again.
-func (s *Service) learnNames(ctx context.Context, connection string) (Names, error) {
+func (s *Service) knownNames(at wire.Location) (names Names, known bool) {
+	way := s.wayTo(at)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	names, known = s.names[way]
+	return names, known
+}
+
+// learnNames asks how names are compared at a place, and remembers it for all to which the same connections lead. If the user changes one of
+// these meanwhile, it asks again.
+func (s *Service) learnNames(ctx context.Context, at wire.Location) (Names, error) {
 	for {
+		way := s.places.Depends(at)
+		if root := (wire.Location{Connection: at.Connection}); slices.Equal(way, s.places.Depends(root)) {
+			at = root
+		}
 		s.mu.Lock()
-		began := s.renewed[connection]
+		began := s.lastChange(way)
 		s.mu.Unlock()
-		names, err := s.files.Names(ctx, connection)
+		names, err := s.files.Names(ctx, at)
 		if err != nil {
 			return Names{}, err
 		}
 		s.mu.Lock()
-		isNew := s.renewed[connection] == began
+		isNew := s.lastChange(way) == began
 		if isNew {
-			s.names[connection] = names
+			s.names[strings.Join(way, wayEnd)] = names
 		}
 		s.mu.Unlock()
 		if isNew {
@@ -60,7 +71,7 @@ func (s *Service) list(ctx context.Context, r *run, at wire.Location) (listing w
 	err = s.ask(ctx, r, func() (err error) {
 		listing, err = s.files.List(ctx, at)
 		return err
-	}, at.Connection)
+	}, at)
 	return listing, err
 }
 
@@ -152,7 +163,7 @@ func unsettled(err error) bool {
 func hopeless(code wire.Code) bool {
 	switch code {
 	case wire.CodeNotFound, wire.CodePathNotFound, wire.CodeNotAFolder, wire.CodeBadRequest,
-		wire.CodeExists, wire.CodeChanged, wire.CodeCannotMove, wire.CodeNotCopied:
+		wire.CodeExists, wire.CodeChanged, wire.CodeCannotMove, wire.CodeCannotWrite, wire.CodeNotCopied:
 		return true
 	}
 	return false
@@ -167,7 +178,7 @@ func (l lasting) Unwrap() error { return l.error }
 // no right to read a folder of this computer, that does not change by itself.
 func (s *Service) listSource(ctx context.Context, r *run, at wire.Location) (wire.Listing, error) {
 	listing, err := s.list(ctx, r, at)
-	if wire.CodeOf(err) == wire.CodeRemoteDenied && s.files.IsLocal(at.Connection) {
+	if wire.CodeOf(err) == wire.CodeRemoteDenied && s.files.IsLocal(at) {
 		err = lasting{err}
 	}
 	return listing, err
@@ -210,9 +221,12 @@ func (s *Service) identify(ctx context.Context, r *run, t transfer, m *memory, i
 		}
 		// In the order of the scheduler, which has already taken the first one.
 		more, err := list(tx, scanItem, "SELECT "+itemColumns+` FROM items INDEXED BY items_to_do WHERE transfer = ? AND state = 'scan'
-			AND source_connection = ? AND not_before <= ? AND kind = '' AND n <> ? ORDER BY not_before, n LIMIT ?`,
-			t.n, it.source.Connection, time.Now().UnixMilli(), it.n, mostTogether-1)
-		next = append(next, more...)
+			AND source_connection = ? AND server = ? AND not_before <= ? AND kind = '' AND n <> ? ORDER BY not_before, n LIMIT ?`,
+			t.n, it.source.Connection, it.server, time.Now().UnixMilli(), it.n, mostTogether-1)
+		// Only those that need nothing else. If one of them waited for a gate that this step does not know, the step would begin again at once,
+		// and so on for ever: two parts of a combine can be at one server, and only one of them encrypted.
+		way := s.wayTo(it.source)
+		next = append(next, slices.DeleteFunc(more, func(other item) bool { return s.wayTo(other.source) != way })...)
 		return err
 	})
 	if err != nil {
@@ -251,7 +265,7 @@ func (s *Service) identify(ctx context.Context, r *run, t transfer, m *memory, i
 			return first, err
 		}
 		if err == nil {
-			err = placeChosen(t, names, found[0], &it)
+			err = s.placeChosen(t, names, found[0], &it)
 		}
 		if err != nil {
 			change := s.outcome(it, stateScan, err)
@@ -274,8 +288,8 @@ func (s *Service) identify(ctx context.Context, r *run, t transfer, m *memory, i
 		if len(found) < 2 {
 			continue
 		}
-		twin := item{transfer: t.n, source: it.source}
-		if err := placeChosen(t, names, found[1], &twin); err != nil {
+		twin := item{transfer: t.n, source: it.source, server: it.server}
+		if err := s.placeChosen(t, names, found[1], &twin); err != nil {
 			return first, err
 		}
 		changes = append(changes, func(tx *sql.Tx) error {
@@ -394,9 +408,9 @@ func (s *Service) comesAfter(r *run, m *memory, it item, find func(*sql.Tx) ([]i
 	for _, other := range others {
 		if other.state == stateScan {
 			if m.behind == nil {
-				m.behind = map[int64]string{}
+				m.behind = map[int64]wire.Location{}
 			}
-			m.behind[it.n] = other.source.Connection
+			m.behind[it.n] = other.source
 			return errWaits
 		}
 	}
@@ -443,13 +457,13 @@ func (s *Service) findSource(ctx context.Context, r *run, c *chosen, at wire.Loc
 	err := s.ask(ctx, r, func() (err error) {
 		found, err = s.files.Stat(ctx, at)
 		return err
-	}, at.Connection)
+	}, at)
 	return []wire.Entry{found}, err
 }
 
 // placeChosen decides where one thing goes that the user has chosen.
-func placeChosen(t transfer, names *folder, found wire.Entry, it *item) error {
-	if found.Kind == wire.Folder && it.source.Connection == t.target.Connection && within(t.target.Path, it.source.Path, names.ignoreCase) {
+func (s *Service) placeChosen(t transfer, names *folder, found wire.Entry, it *item) error {
+	if found.Kind == wire.Folder && s.covering().holds(it.source, t.target, wire.Folder, names.ignoreCase) {
 		return wire.Errorf(wire.CodeBadRequest, "%s", intoItself(it.source, t.operation))
 	}
 	it.kind, it.size, it.mtime, it.reason = string(found.Kind), found.Size, found.MTime, nil
@@ -536,7 +550,7 @@ func (s *Service) top(ctx context.Context, r *run, t transfer, m *memory) (*fold
 	if m.top != nil {
 		return m.top, nil
 	}
-	rules, err := s.rules(ctx, r, t.target.Connection)
+	rules, err := s.rules(ctx, r, t.target)
 	if err != nil {
 		return nil, err
 	}
@@ -551,7 +565,8 @@ func (s *Service) top(ctx context.Context, r *run, t transfer, m *memory) (*fold
 	if err != nil {
 		return nil, aboutTarget(err)
 	}
-	names := &folder{ignoreCase: rules.IgnoreCase, caseUnknown: rules.CaseUnknown, slash: rules.Slash, step: t.step()}
+	names := s.folderAt(rules)
+	names.step = t.step()
 	names.addListing(listing)
 	if _, err := s.addOwn(r, names, t.n, 0, 0); err != nil {
 		return nil, err
@@ -563,29 +578,40 @@ func (s *Service) top(ctx context.Context, r *run, t transfer, m *memory) (*fold
 	return names, nil
 }
 
-// addListing adds what a listing shows.
+// addListing adds what a listing shows. What is not encrypted in an encrypted folder takes no name there: ours are written in another way.
 func (f *folder) addListing(l wire.Listing) {
 	for _, e := range l.Entries {
+		if e.Kind == wire.Foreign {
+			continue
+		}
 		f.add(taken{name: e.Name, kind: string(e.Kind), existed: true, size: e.Size, mtime: e.MTime})
 	}
 }
 
 // addOwn adds the names that the transfer has already given to its files in one place. It
 // returns the sources of those that were found in the folder parent.
-func (s *Service) addOwn(r *run, names *folder, transfer, place, parent int64) (known map[string]bool, err error) {
+func (s *Service) addOwn(r *run, names *folder, transfer, place, parent int64) (known map[nameAndKind]bool, err error) {
 	var own []item
 	err = s.read(r, func(tx *sql.Tx) (err error) {
 		own, err = ownItems(tx, transfer, place)
 		return err
 	})
-	known = map[string]bool{}
+	known = map[nameAndKind]bool{}
 	for _, it := range own {
 		names.addItem(it)
 		if parent != 0 && it.parent == parent {
-			known[it.source.Path] = true
+			known[foundAs(it.source.Path, it.kind)] = true
 		}
 	}
 	return known, err
+}
+
+// foundAs is the key of something in a folder that is read once more. Only what is not encrypted there can have the path of something else.
+func foundAs(path, kind string) nameAndKind {
+	if kind != string(wire.Foreign) {
+		kind = ""
+	}
+	return nameAndKind{path, kind}
 }
 
 func ownItems(tx *sql.Tx, transfer, place int64) ([]item, error) {
@@ -627,6 +653,9 @@ func (f *folder) place(it *item, parent, name string, t transfer) {
 		it.state = queued
 	case dir:
 		it.state = stateScan
+	case string(wire.Foreign):
+		it.skip("%q %s, so it was left out", name, whyForeign(name))
+		return
 	default:
 		what, help := "neither a file nor a folder", ""
 		if it.kind == string(wire.Link) {
@@ -666,13 +695,21 @@ func (f *folder) place(it *item, parent, name string, t transfer) {
 			it.skip("%q exists already at the target, and is %s, so this folder was left out with everything in it", old.name, old.what())
 			return
 		}
-		difference := old.differsFrom(*it)
+		difference := old.differsFrom(*it, f.longest)
 		it.outdated = difference != ""
 		it.skip("%q exists already at the target%s", old.name, difference)
 		return
 	}
 	it.targetPath = join(parent, name)
 	f.addItem(*it)
+}
+
+// whyForeign says what is the matter with an entry of the kind wire.Foreign.
+func whyForeign(name string) string {
+	if names.IsTemporary(name) {
+		return "has the name of an unfinished copy of filebridge"
+	}
+	return "is not encrypted with the password of this folder"
 }
 
 // readFolder writes down what is in a folder. All of it goes into one transaction, so after
@@ -776,12 +813,15 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 		defer insert.Close()
 		outdated := 0
 		for _, e := range listing.Entries {
-			if known[e.Path] {
+			if known[foundAs(e.Path, string(e.Kind))] {
 				continue
 			}
 			child := item{
-				transfer: t.n, parent: it.n, place: it.contents(), kind: string(e.Kind),
+				transfer: t.n, parent: it.n, place: it.contents(), kind: string(e.Kind), server: it.server,
 				source: wire.Location{Connection: it.source.Connection, Path: e.Path}, size: e.Size, mtime: e.MTime,
+			}
+			if e.Kind == wire.Folder { // it can be a part of a combine
+				child.server = s.serverOf(child.source)
 			}
 			if e.Kind == wire.Folder && IsTrash(e.Name) {
 				// Somebody has a folder with such a name, and would miss it if nobody said anything.
@@ -865,11 +905,11 @@ func printOf(tx *sql.Tx, folder item) (names.Print, error) {
 
 // namesIn returns what the target already has in the place of a folder.
 func (s *Service) namesIn(ctx context.Context, r *run, t transfer, it item) (*folder, error) {
-	rules, err := s.rules(ctx, r, t.target.Connection)
+	rules, err := s.rules(ctx, r, t.target)
 	if err != nil {
 		return nil, err
 	}
-	names := &folder{ignoreCase: rules.IgnoreCase, caseUnknown: rules.CaseUnknown, slash: rules.Slash}
+	names := s.folderAt(rules)
 	if !it.existed {
 		return names, nil
 	}
@@ -890,7 +930,10 @@ const noEmptyFolders = "The target has no real folders, so empty folders do not 
 
 // makeFolder makes a folder at the target, also if it stays empty.
 func (s *Service) makeFolder(ctx context.Context, r *run, t transfer, it item) error {
-	rules, err := s.rules(ctx, r, t.target.Connection)
+	if err := s.staysReadable(t, it.goal(t), dir, time.Time{}); err != nil {
+		return err
+	}
+	rules, err := s.rules(ctx, r, t.target)
 	if err != nil {
 		return err
 	}
@@ -901,8 +944,8 @@ func (s *Service) makeFolder(ctx context.Context, r *run, t transfer, it item) e
 		}
 	}
 	err = s.ask(ctx, r, func() error {
-		return s.files.MakeFolder(ctx, wire.Location{Connection: t.target.Connection, Path: it.targetPath})
-	}, t.target.Connection)
+		return s.files.MakeFolder(ctx, it.goal(t))
+	}, it.goal(t))
 	if err != nil {
 		return err
 	}
@@ -911,8 +954,8 @@ func (s *Service) makeFolder(ctx context.Context, r *run, t transfer, it item) e
 	}
 	// Or only for a moment. Then the folder is on the disk below, and this one does not have it.
 	if !rules.VirtualFolders {
-		if _, err := s.folder(ctx, r, wire.Location{Connection: t.target.Connection, Path: it.targetPath}); wire.CodeOf(err) == wire.CodePathNotFound {
-			return wire.Errorf(wire.CodeRemoteError, "the folder %q was made, but is not at the target", shown(wire.Location{Connection: t.target.Connection, Path: it.targetPath}))
+		if _, err := s.folder(ctx, r, it.goal(t)); wire.CodeOf(err) == wire.CodePathNotFound {
+			return wire.Errorf(wire.CodeRemoteError, "the folder %q was made, but is not at the target", shown(it.goal(t)))
 		} else if noAnswer(err) {
 			return err
 		}

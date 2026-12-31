@@ -251,7 +251,7 @@ func TestImportInScripts(t *testing.T) {
 		{name: "a line for nobody", input: password + "\n", args: []string{"--only", "nas", "--secret", "ftp old:pass"}, code: exitError,
 			shown: []string{`there is no "ftp old" in the file, which is in --secret 'ftp old:pass'. Nothing was imported`}},
 		{name: "a password that is no text", input: "hunter\xff2\n", args: []string{"--only", "ftp-old", "--secret", "ftp-old:pass"}, code: exitError,
-			shown: []string{"cannot send this as JSON", "!hunter", "!\\xff"}},
+			shown: []string{"ftp-old:pass", "this is no text in UTF-8", "!hunter", "!\\xff"}},
 		{name: "there already", args: []string{"--only", "home"}, code: exitOK, shown: []string{"already there as", "because it is there already: home\n", "Nothing was imported.\n"}},
 		{name: "one is there already", args: []string{"--only", "home", "--only", "nas"}, want: []wire.ChosenEntry{nas}},
 		{name: "an unknown one", args: []string{"--only", "nas", "--only", "nass"}, code: exitError, shown: []string{`there is no "nass" in the file. Nothing was imported`, "Warning: line 3 was left out\n"}},
@@ -701,6 +701,10 @@ func TestImportLeadsTo(t *testing.T) {
 			[]string{"https://dav.example", "user: me"}},
 		{"a user at a server", wire.ImportEntry{Type: "ftp", Options: options("host", "ftp.example", "user", "me")}, plain("host", "user"), []string{"me@ftp.example"}},
 		{"nothing", wire.ImportEntry{Type: "dropbox"}, plain("scope"), []string{"-"}},
+		{"an encrypted folder", wire.ImportEntry{Type: "crypt", LeadsTo: []string{"nas"}, BuildsOn: []wire.ImportFolder{{Entry: "nas", Path: "backup/vault"}}}, plain("suffix"),
+			[]string{"nas: backup/vault"}},
+		{"folders side by side", wire.ImportEntry{Type: "combine", LeadsTo: []string{"nas"}, BuildsOn: []wire.ImportFolder{{Entry: "nas", Name: "all"}, {Path: "srv/photos", Name: "here"}}}, nil,
+			[]string{"all = nas:", "here = /srv/photos on this computer"}},
 	} {
 		if got := leadsTo(test.entry, wire.Provider{Fields: test.form}); !slices.Equal(got, test.want) {
 			t.Errorf("%s: got %q, want %q", test.name, got, test.want)

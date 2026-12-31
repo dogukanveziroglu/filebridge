@@ -528,7 +528,8 @@ func TestGuardAsksForPathsOfThisComputer(t *testing.T) {
 		return nil
 	}
 	_ = s.Add(store.Connection{ID: "c_local", Type: "local", Root: folder})
-	ids := []string{"c_local"}
+	_ = s.Add(store.Connection{ID: "c_none", Type: "local", Root: filepath.Dir(folder) + "／a\nb", Options: map[string]string{"encoding": "None"}}) // for rclone a slash
+	ids := []string{"c_local", "c_none"}
 	for typ, options := range wrappers(strings.ReplaceAll(folder, "\n", "␊")) {
 		ids = append(ids, s.add("c_"+typ, typ, options))
 	}

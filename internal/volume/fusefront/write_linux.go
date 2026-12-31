@@ -133,11 +133,20 @@ func (i *inode) loses(name string) {
 	if !ok {
 		return
 	}
+	written := i.written(name)
 	i.tree.mu.Lock()
 	defer i.tree.mu.Unlock()
-	if child.folder == i && child.name == name { // or it has another name by now
+	if child.folder == i && (child.name == name || child.name == written) { // or it has another name by now
 		child.isGone.Store(true)
 	}
+}
+
+// written is Writable.Written for a name in this folder, or the name itself.
+func (i *inode) written(name string) string {
+	if written, ok := i.tree.writing.view.Written(i.now(), name); ok {
+		return written
+	}
+	return name
 }
 
 // path is where it is. The caller holds the lock of the tree.
@@ -392,7 +401,7 @@ func (i *inode) openFor(q *question, flags uint32) (fs.FileHandle, uint32, sysca
 		defer i.isCut(i.tree.writing.view.Now(i.now()).Size)()
 	}
 	f, err := i.tree.writing.view.OpenFor(q, i.now(), how, by)
-	if e := answer(q, err); err != nil && e == syscall.ENOENT {
+	if e := i.tree.answer(q, "open", err); err != nil && e == syscall.ENOENT {
 		return nil, 0, syscall.ESTALE // it was there a moment ago; the kernel looks again, and makes a new one if the program wants that
 	} else if err != nil {
 		return nil, 0, e
@@ -414,7 +423,7 @@ func (i *inode) Create(ctx context.Context, name string, flags uint32, mode uint
 	how.Mode = cmp.Or(os.FileMode(mode).Perm(), 0o600) // 0 would say that nobody knows it
 	f, err := w.view.Create(q, i.now(), name, how, by)
 	if err != nil {
-		return nil, nil, 0, forName(name, answer(q, err)) // after ESTALE the kernel looks again, and opens what is there by now
+		return nil, nil, 0, w.forName(i, name, i.tree.answer(q, "create", err)) // after ESTALE the kernel looks again, and opens what is there by now
 	}
 	i.changes.Add(1)
 	child, number := i.entry(f.Node(), out)
@@ -435,7 +444,7 @@ func (i *inode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.E
 	n, err := w.view.MakeFolder(q, i.now(), name, cmp.Or(os.FileMode(mode).Perm(), 0o700), who(ctx))
 	i.changes.Add(1)
 	if err != nil {
-		return nil, forName(name, answer(q, err))
+		return nil, w.forName(i, name, i.tree.answer(q, "make a folder", err))
 	}
 	child, number := i.entry(n, out)
 	return i.NewInode(ctx, child, number), 0
@@ -443,7 +452,7 @@ func (i *inode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.E
 
 // Unlink implements fs.NodeUnlinker.
 func (i *inode) Unlink(ctx context.Context, name string) syscall.Errno {
-	e := i.takeAway(ctx, func(q *question, w volume.Writable, folder volume.Node) error {
+	e := i.takeAway(ctx, "remove", func(q *question, w volume.Writable, folder volume.Node) error {
 		return w.Remove(q, folder, name, who(ctx))
 	})
 	if e == 0 {
@@ -454,7 +463,7 @@ func (i *inode) Unlink(ctx context.Context, name string) syscall.Errno {
 
 // Rmdir implements fs.NodeRmdirer.
 func (i *inode) Rmdir(ctx context.Context, name string) syscall.Errno {
-	e := i.takeAway(ctx, func(q *question, w volume.Writable, folder volume.Node) error {
+	e := i.takeAway(ctx, "remove a folder", func(q *question, w volume.Writable, folder volume.Node) error {
 		return w.RemoveFolder(q, folder, name, who(ctx))
 	})
 	if e == 0 {
@@ -464,7 +473,7 @@ func (i *inode) Rmdir(ctx context.Context, name string) syscall.Errno {
 }
 
 // takeAway is for whatever takes a name out of a folder.
-func (i *inode) takeAway(ctx context.Context, how func(q *question, w volume.Writable, folder volume.Node) error) syscall.Errno {
+func (i *inode) takeAway(ctx context.Context, what string, how func(q *question, w volume.Writable, folder volume.Node) error) syscall.Errno {
 	w := i.tree.writing
 	if w == nil {
 		return syscall.EROFS
@@ -474,7 +483,7 @@ func (i *inode) takeAway(ctx context.Context, how func(q *question, w volume.Wri
 	defer q.close()
 	err := how(q, w.view, i.now())
 	i.changes.Add(1) // also after an error, because it can have happened
-	if e := answer(q, err); err != nil && e == syscall.ESTALE {
+	if e := i.tree.answer(q, what, err); err != nil && e == syscall.ESTALE {
 		return syscall.EBUSY // the kernel would insist by itself, and what somebody else has saved would be gone
 	} else {
 		return e
@@ -488,7 +497,7 @@ func (i *inode) Rename(ctx context.Context, name string, to fs.InodeEmbedder, ne
 		return syscall.EINVAL
 	}
 	folder.asked.Store(time.Now().UnixNano())
-	e := i.takeAway(ctx, func(q *question, w volume.Writable, from volume.Node) error {
+	e := i.takeAway(ctx, "rename", func(q *question, w volume.Writable, from volume.Node) error {
 		return w.Rename(q, from, name, folder.now(), newName, flags&unix.RENAME_NOREPLACE != 0, who(ctx))
 	})
 	folder.changes.Add(1)
@@ -496,18 +505,20 @@ func (i *inode) Rename(ctx context.Context, name string, to fs.InodeEmbedder, ne
 		folder.loses(newName)
 	}
 	if child := i.GetChild(name); e == 0 && child != nil {
-		// If the server writes the name in another way, the next look of the kernel says so, within a second.
+		// As the server writes it, or nothing in a folder would be found before the next look of the kernel: in an encrypted folder, each way to write
+		// a name is another name.
+		written := folder.written(newName)
 		i.tree.mu.Lock()
 		defer i.tree.mu.Unlock()
-		child.Operations().(*inode).put(folder, newName, path.Join(folder.path(), newName))
+		child.Operations().(*inode).put(folder, written, path.Join(folder.path(), written))
 	}
-	return forName(newName, e)
+	return i.tree.writing.forName(folder, newName, e)
 }
 
 // forName is for the error about a new name. Servers say in many ways that it is too long for their disk, and some programs know what to do
-// about that.
-func forName(name string, e syscall.Errno) syscall.Errno {
-	if e == syscall.EIO && len(name) > volume.LongestName {
+// about that. In an encrypted folder it is EACCES, and what the queue has done comes without its cause.
+func (w *writing) forName(folder *inode, name string, e syscall.Errno) syscall.Errno {
+	if (e == syscall.EIO || e == syscall.EACCES) && len(name) > w.view.Longest(folder.now()) {
 		return syscall.ENAMETOOLONG
 	}
 	return e
@@ -539,7 +550,7 @@ func (i *inode) Setattr(ctx context.Context, h fs.FileHandle, in *fuse.SetAttrIn
 		err = w.view.SetMode(q, n, i.bits(mode), who(ctx))
 	}
 	if err != nil {
-		return answer(q, err)
+		return i.tree.answer(q, "change", err)
 	}
 	return i.Getattr(ctx, h, out)
 }
@@ -640,7 +651,7 @@ func (o *open) Read(ctx context.Context, p []byte, off int64) (fuse.ReadResult, 
 		}
 	}
 	size := func() int64 { return min(is.Size, from.Node().Size) } // somebody can just be cutting it
-	return read(ctx, from, p, off, size, o.inode)
+	return read(ctx, o.inode.tree, from, p, off, size, o.inode)
 }
 
 // Write implements fs.FileWriter.
@@ -659,10 +670,10 @@ func (o *open) Write(ctx context.Context, p []byte, off int64) (uint32, syscall.
 	n, _, err := o.file.Write(q, p, off)
 	o.inode.hasOther() // and not before, or somebody who only looks at the file meanwhile takes the note away
 	if err != nil {
-		return 0, answer(q, err)
+		return 0, o.inode.tree.answer(q, "write", err)
 	}
 	if o.isDirect && flags&syscall.O_DSYNC != 0 { // for all others, the kernel asks for that after the write, when it has the file no longer locked
-		if e := o.saves(ctx, o.file.Sync, lockedPatience); e != 0 {
+		if e := o.saves(ctx, "sync", o.file.Sync, lockedPatience); e != 0 {
 			return 0, e
 		}
 	}
@@ -681,7 +692,7 @@ func (o *open) Flush(ctx context.Context) syscall.Errno {
 	if isLeft {
 		return 0
 	}
-	return o.saves(ctx, o.file.Flush, 0)
+	return o.saves(ctx, "close", o.file.Flush, 0)
 }
 
 // lockedPatience is how long a program waits for the disk while the kernel locks the file, so that others wait behind it. Tests change it.
@@ -689,7 +700,7 @@ var lockedPatience = 30 * time.Second
 
 // saves waits until the disk has a file, but not for longer than the program lives. The work goes on without it. most is how long it waits
 // at most, if it is not 0.
-func (o *open) saves(ctx context.Context, do func() error, most time.Duration) syscall.Errno {
+func (o *open) saves(ctx context.Context, what string, do func() error, most time.Duration) syscall.Errno {
 	saved := make(chan error, 1)
 	go func() { saved <- do() }()
 	begun := time.Now()
@@ -697,7 +708,7 @@ func (o *open) saves(ctx context.Context, do func() error, most time.Duration) s
 	defer soon.Stop()
 	select {
 	case err := <-saved:
-		return errno(err)
+		return o.inode.tree.errno(what, err)
 	case <-soon.C:
 	}
 	// A program that ends closes its files, and nobody hears the answer. No signal reaches it there.
@@ -715,7 +726,7 @@ func (o *open) saves(ctx context.Context, do func() error, most time.Duration) s
 	}
 	select {
 	case err := <-saved:
-		return errno(err)
+		return o.inode.tree.errno(what, err)
 	case <-q.Done():
 		return syscall.EINTR
 	case <-over:
@@ -732,7 +743,7 @@ func (o *open) isLeftBy(ctx context.Context) bool {
 
 // Fsync implements fs.FileFsyncer.
 func (o *open) Fsync(ctx context.Context, _ uint32) syscall.Errno {
-	return o.saves(ctx, o.file.Sync, 0)
+	return o.saves(ctx, "sync", o.file.Sync, 0)
 }
 
 // remember writes down who else is at work on the file when a program is ended: each other writer, with the number of its writes, or -1 if it
@@ -817,7 +828,7 @@ var beforeRelease = func(*open) {}
 //
 // Where programs can write, i is the file. Then the question is asked once more if it has no answer and there is another content, or if
 // somebody makes the file shorter in this moment.
-func read(ctx context.Context, r volume.Reader, p []byte, off int64, size func() int64, i *inode) (fuse.ReadResult, syscall.Errno) {
+func read(ctx context.Context, t *tree, r volume.Reader, p []byte, off int64, size func() int64, i *inode) (fuse.ReadResult, syscall.Errno) {
 	begun, shorts := time.Now(), 0
 	for range 100 {
 		q := ask(ctx)
@@ -852,6 +863,7 @@ func read(ctx context.Context, r volume.Reader, p []byte, off int64, size func()
 		case wait > 0:
 			continue
 		case !isRead:
+			t.notes("read", err)
 			return nil, syscall.EIO
 		}
 		// The kernel would fill what is missing with zeros. If the file was just cut and written again, it is there now.

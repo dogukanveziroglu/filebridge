@@ -73,7 +73,9 @@ func CheckOption(o Option, value string) error {
 		}
 		reason = "makes the connection less secure"
 	case Reference:
-		reason = "needs another connection, which is not supported yet"
+		if reason = "is chosen with builds_on"; Bases(o.Provider) == nil {
+			reason = "needs another connection, which is not supported yet"
+		}
 	case Managed:
 		reason = "is set by filebridge itself"
 	case Denied:

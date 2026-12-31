@@ -79,12 +79,8 @@ func (p *place) fill() *load {
 	id := p.remove(p.sources(chosen...)...)
 	p.wholeWithWarnings(id, len(chosen))
 	l.trash = p.trashOf("things", id)
-	large, err := os.Open(p.disk(l.trash + "/large"))
-	if err == nil {
-		l.folders, err = large.Readdirnames(-1)
-		err = errors.Join(err, large.Close())
-	}
-	if err != nil {
+	var err error
+	if l.folders, err = plain.Readdirnames(p.disk(l.trash + "/large")); err != nil {
 		p.t.Fatal(err)
 	}
 	l.kept = map[string]string{}
@@ -108,7 +104,7 @@ func (p *place) left(l *load) int {
 // lookIn calls look for everything below a folder from which somebody may take things away right now.
 func lookIn(t *testing.T, folder string, look func(full string, d fs.DirEntry)) {
 	t.Helper()
-	err := filepath.WalkDir(folder, func(full string, d fs.DirEntry, err error) error {
+	err := plain.WalkDir(folder, func(full string, d fs.DirEntry, err error) error {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -125,11 +121,19 @@ func lookIn(t *testing.T, folder string, look func(full string, d fs.DirEntry)) 
 // filesIn counts the files below such a folder.
 func filesIn(t *testing.T, folder string) (files int) {
 	t.Helper()
-	lookIn(t, folder, func(_ string, d fs.DirEntry) {
-		if d.Type().IsRegular() {
+	// Without their names, because the engine must not be faster than the count.
+	err := filepath.WalkDir(plain.at(folder), func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
 			files++
 		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return files
 }
 
@@ -166,7 +170,7 @@ func (p *place) awaitFolderGone(id string, l *load, i int) {
 	p.t.Helper()
 	folder := p.disk(l.trash + "/large/" + l.folders[min(max(i, 0), len(l.folders)-1)])
 	for begin, asked := time.Now(), time.Now(); ; time.Sleep(50 * time.Microsecond) {
-		if _, err := os.Lstat(folder); errors.Is(err, fs.ErrNotExist) {
+		if _, err := plain.Lstat(folder); errors.Is(err, fs.ErrNotExist) {
 			return
 		}
 		if time.Since(asked) < 50*time.Millisecond {
@@ -202,7 +206,7 @@ func (p *place) clear(l *load) {
 	}
 	for _, thing := range p.everything("things", "") {
 		if name := path.Base(thing.from); name != "stays.txt" && name != "precious" {
-			if err := os.RemoveAll(p.disk(thing.from)); err != nil {
+			if err := plain.RemoveAll(p.disk(thing.from)); err != nil {
 				p.t.Fatal(err)
 			}
 		}
@@ -576,7 +580,7 @@ func TestFolderIsTakenOutOfTheTrash(t *testing.T) {
 		put(t, p.root, map[string]string{path.Dir(away) + "/": ""})
 		p.halted(func(l *load) {
 			left = filesIn(t, p.disk(l.trash))
-			if err := os.Rename(p.disk(l.trash), p.disk(away)); err != nil {
+			if err := plain.Rename(p.disk(l.trash), p.disk(away)); err != nil {
 				t.Fatal(err)
 			}
 		}, func(id string, l *load) {
@@ -597,7 +601,7 @@ func TestFolderIsTakenOutOfTheTrash(t *testing.T) {
 				}
 			}
 			// When it is there again, the list still knows everything.
-			if err := os.Rename(p.disk(away), p.disk(l.trash)); err != nil {
+			if err := plain.Rename(p.disk(away), p.disk(l.trash)); err != nil {
 				t.Fatal(err)
 			}
 			p.finished(p.empty())
@@ -625,22 +629,22 @@ func TestFoldersAreExchangedForLinksMeanwhile(t *testing.T) {
 	p.halted(func(l *load) {
 		precious = inventory(t, p.disk("precious"))
 		large := p.disk(l.trash + "/large")
-		folders, err := os.ReadDir(large)
+		folders, err := plain.ReadDir(large)
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(p.disk(away), 0o700); err != nil {
+		if err := plain.MkdirAll(p.disk(away), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		for _, folder := range folders {
 			to := p.disk(away + "/" + folder.Name())
-			if err := os.Rename(filepath.Join(large, folder.Name()), to); err != nil {
+			if err := plain.Rename(filepath.Join(large, folder.Name()), to); err != nil {
 				t.Fatal(err)
 			}
 			if filesIn(t, to) == 25 {
 				rescued = append(rescued, to)
 			}
-			if err := os.Symlink(p.disk("precious"), filepath.Join(large, folder.Name())); err != nil {
+			if err := plain.Symlink(p.disk("precious"), filepath.Join(large, folder.Name())); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -680,7 +684,7 @@ func TestFolderIsExchangedInTheLastMoment(t *testing.T) {
 				return true // that deletes a link as a link, so it is no danger
 			}
 			if _, again := exchanged.LoadOrStore(path.Base(r.path), true); !again {
-				err := errors.Join(os.Rename(p.disk(r.path), p.disk("rescued/"+path.Base(r.path))), os.Symlink(p.disk(target), p.disk(r.path)))
+				err := errors.Join(plain.Rename(p.disk(r.path), p.disk("rescued/"+path.Base(r.path))), plain.Symlink(p.disk(target), p.disk(r.path)))
 				if err != nil {
 					t.Error(err)
 				}
@@ -694,7 +698,7 @@ func TestFolderIsExchangedInTheLastMoment(t *testing.T) {
 		wantInventory(t, p.disk("precious"), precious)
 		wantInventory(t, p.disk("rescued/pictures"), pictures)
 		for _, at := range []string{"nothing in it", "docs/stays.txt"} {
-			if _, err := os.Lstat(p.disk(at)); err != nil {
+			if _, err := plain.Lstat(p.disk(at)); err != nil {
 				t.Error(err)
 			}
 		}
@@ -826,7 +830,7 @@ func TestPartThatCannotBeDeletedOnThisComputer(t *testing.T) {
 	p.partStays(func(_, others []string) {
 		folders := []string{filepath.Dir(p.dirs.Config), p.outside}
 		for _, folder := range others {
-			folders = append(folders, p.disk(folder))
+			folders = append(folders, plain.atFolder(p.disk(folder)))
 		}
 		again(mayDeleteOnlyIn(t, folders...))
 	}, func() { again(nil) })

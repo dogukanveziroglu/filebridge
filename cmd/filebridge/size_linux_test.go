@@ -98,6 +98,48 @@ func TestNoCountingWithoutNeed(t *testing.T) {
 	}
 }
 
+// A service copies by itself only what it could also give a new name. That goes by the places, and not by the connections.
+func TestCountingGoesByThePlaces(t *testing.T) {
+	on := func(id, typ string, counts bool, bases ...wire.Reference) wire.Connection {
+		return wire.Connection{ID: id, Label: id, Type: typ, Counts: counts, BuildsOn: bases}
+	}
+	for command, isCounted := range map[string]bool{
+		"mv c_s3:b/x c_s3:b/archive":      true,
+		"mv c_short:x c_s3:b/archive":     true,
+		"mv c_s3:b/x c_short:archive":     true,
+		"mv c_both:web/x c_short:archive": true,
+		"mv c_both:web/x c_both:more":     true,
+		"mv c_vault:x c_inner:":           true,
+		"rename c_both:web/x new":         true,
+		"rm c_both:web/x":                 true,
+		"mv c_both:web/x c_both:photos":   false,
+		"mv c_short:x c_nas:photos":       false,
+		"mv c_short:x c_vault:":           false,
+		"mv c_vault:x c_s3:b/archive":     false,
+		"mv c_vault:x c_second:a":         false,
+	} {
+		f := startFake(t)
+		f.listed = []wire.Connection{
+			on("c_s3", "s3", true), on("c_nas", "sftp", false),
+			on("c_short", "alias", true, wire.Reference{Connection: "c_s3", Path: "b/web"}),
+			on("c_both", "combine", true, wire.Reference{Connection: "c_short", Name: "web"}, wire.Reference{Connection: "c_s3", Path: "b/more", Name: "more"}, wire.Reference{Connection: "c_nas", Path: "photos", Name: "photos"}),
+			on("c_vault", "crypt", true, wire.Reference{Connection: "c_s3", Path: "b/vault"}),
+			on("c_second", "crypt", true, wire.Reference{Connection: "c_s3", Path: "b/vault"}),
+			on("c_inner", "alias", true, wire.Reference{Connection: "c_vault", Path: "a"}),
+		}
+		// Whoever counts what is copied through this computer would also hear that the service refuses it, and send nothing.
+		f.sizes = map[string]wire.Size{}
+		for _, path := range []string{"x", "b/x", "web/x"} {
+			f.sizes[path] = wire.Size{Way: wire.WayCopy, Refused: &wire.ErrorPayload{Code: wire.CodeCannotMove, Message: "a file is archived"}}
+		}
+		f.queue.set(transferIn(wire.TransferFinished, 10))
+		r := f.at(t, "", strings.Fields(command)...)
+		if (f.sized != nil) != isCounted || (f.queue.created == nil) != isCounted || (r.code != exitOK) != isCounted {
+			t.Errorf("%s: got %+v, asked for the size of %q, sent %+v", command, r, f.sized, f.queue.created)
+		}
+	}
+}
+
 // What certainly cannot be done begins no transfer. Everything else is up to the transfer.
 func TestRefusedBeforeTheQuestion(t *testing.T) {
 	refused := wire.Size{Way: wire.WayNone, Refused: &wire.ErrorPayload{Code: wire.CodeCannotMove, Message: "an option is in the way"}}

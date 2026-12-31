@@ -66,6 +66,9 @@ func (m *volumeModel) does() {
 		case what < 31: // as most editors
 			if path := m.name(); m.isFree(path) && m.isFree(path+".new") {
 				if m.saves(u, path+".new", volume.Access{Write: true, Empty: true, Mode: 0o644}) {
+					if m.lens != nil { // as above; without one, each scenario stays as it was
+						time.Sleep(time.Millisecond)
+					}
 					is = m.renames(u, path+".new", path)
 				}
 			}
@@ -139,7 +142,7 @@ func (m *volumeModel) view(paths ...string) int {
 
 // at returns the folder of a path in a volume, as the kernel has it, and the name in it.
 func (m *volumeModel) at(i int, path string) (volume.Node, string, error) {
-	folder, name := split(strings.TrimPrefix(strings.TrimPrefix(path, m.tops[i]), "/"))
+	folder, name := split(m.inView(i, path))
 	n := m.views[i].Root()
 	if folder == "" {
 		return n, name, nil
@@ -190,7 +193,7 @@ func (m *volumeModel) some(u *modelUser) *modelHandle {
 // has notes an open file.
 func (m *volumeModel) has(u *modelUser, i int, f volume.File, path string, how volume.Access) *modelHandle {
 	m.opened++
-	h := &modelHandle{File: f, n: m.opened, thing: m.disk[path], user: u, view: i, how: how, path: path}
+	h := &modelHandle{File: f, n: m.opened, thing: m.disk[path], user: u, view: i, how: how, path: path, number: f.Node().File}
 	if h.names = h.thing.names; f.Node().IsWeak && !how.Write {
 		h.weakly, h.isWeakly = h.thing.text, true
 	}
@@ -240,6 +243,10 @@ func (m *volumeModel) reads(u *modelUser, path string) bool {
 	m.meets(what, path)
 	m.say("%s", what)
 	f, err := m.opens(u, i, path, volume.Access{})
+	if t.isDamaged() {
+		m.cannotRead(u, path, what, began, f, err)
+		return true
+	}
 	if m.fails(what, began, err) {
 		return true
 	}
@@ -292,7 +299,8 @@ func (m *volumeModel) saves(u *modelUser, path string, how volume.Access) bool {
 		m.met.meets("a file has to wait for one with another spelling")
 		return true
 	}
-	if m.isUnwritable(path, err) || m.fails(what, began, err) {
+	if m.isUnwritable(path, how, err) || m.fails(what, began, err) {
+		m.partsAllTheSame(path)
 		m.refuses(m.disk[path], nil)
 		return true
 	}
@@ -332,8 +340,15 @@ func (m *volumeModel) saves(u *modelUser, path string, how volume.Access) bool {
 	return true
 }
 
-// isUnwritable reports whether nobody can write to a file because the server does not say its size.
-func (m *volumeModel) isUnwritable(path string, err error) bool {
+// isUnwritable reports whether nobody can write to a file because the server does not say its size, or change a part of it because it is damaged.
+func (m *volumeModel) isUnwritable(path string, how volume.Access, err error) bool {
+	if t := m.disk[path]; t != nil && t.isDamaged() && !how.Empty && !(how.Size != nil && *how.Size == 0) {
+		if err == nil {
+			m.wrong("a program can change a part of %s, and that is damaged", path)
+		}
+		m.met.meets("nobody can change a part of a damaged file")
+		return err == nil || wire.CodeOf(err) == wire.CodeRemoteError
+	}
 	if t := m.disk[path]; t == nil || !t.noSize || err == nil || wire.CodeOf(err) != wire.CodeCannotWrite {
 		return false
 	}
@@ -426,7 +441,7 @@ func (m *volumeModel) getsName(t *modelThing) {
 		time.Sleep(10 * time.Second)
 	}
 	for _, one := range all {
-		if path := join(folder, one.Name); m.disk[path] == nil && changes.IsConflict(one.Name, name) && one.Size == int64(len(t.text)) && one.MTime != nil && one.MTime.Equal(t.time) {
+		if path := join(folder, one.Name); m.disk[path] == nil && changes.IsConflict(longestName, one.Name, name) && one.Size == int64(len(t.text)) && one.MTime != nil && one.MTime.Equal(t.time) {
 			m.met.meets("a file that was replaced has got another name")
 			t.isItsOwn()
 			m.isAnother(t)
@@ -443,7 +458,7 @@ func (m *volumeModel) getsName(t *modelThing) {
 func (m *volumeModel) parts(h *modelHandle) {
 	var own *modelThing
 	for _, other := range m.open {
-		if other.thing != h.thing || other.names == h.names {
+		if other.thing != h.thing || other.names == h.names || other.number == h.number && other.Node().Version == h.Node().Version { // which it can be after a rename back
 			continue
 		}
 		if own == nil {
@@ -459,6 +474,31 @@ func (m *volumeModel) parts(h *modelHandle) {
 	if h.names != h.thing.names {
 		m.isAnother(h.thing)
 		h.thing.names = h.names
+	}
+}
+
+// partsAllTheSame is parts for a program that could not open a file to write. Those who have it open under its old number can have lost its place
+// before that, and then the queue has nothing of them there any more.
+func (m *volumeModel) partsAllTheSame(path string) {
+	t := m.disk[path]
+	var others []*modelHandle
+	for _, h := range m.open {
+		if h.thing == t && h.names != t.names {
+			others = append(others, h)
+		}
+	}
+	hasLost := func(h *modelHandle) bool {
+		return h.how.Write && m.count("SELECT count(*) FROM changes WHERE path = ? AND file = ?", m.place(path).Path, h.number) == 0
+	}
+	if !slices.ContainsFunc(others, hasLost) {
+		return
+	}
+	m.met.meets("a file under its old number is another one, although nobody could open it")
+	own := *t
+	own.writers = map[*modelHandle]bool{}
+	own.loses("replaced", path)
+	for _, h := range others {
+		h.thing = &own
 	}
 }
 
@@ -577,7 +617,7 @@ func (m *volumeModel) setsTime(u *modelUser, path string) bool {
 	m.say("%s: %v", what, err)
 	if errors.Is(err, errors.ErrUnsupported) { // only for what the server has
 		m.files.set(func() {
-			if d := m.files.servers[there].files[path]; d == nil || d.text != t.text {
+			if d := m.server().files[path]; d == nil || d.text != t.text {
 				m.wrong("%s: the server does not have it, and the time cannot be set", what)
 			}
 		})
@@ -625,25 +665,31 @@ func (m *volumeModel) setsMode(u *modelUser, path string) bool {
 	} else {
 		t.mode, t.also = mode, nil
 	}
+	for _, h := range m.open { // of whoever goes on with what was there before, the next version is not open to more people either, see setModeThere
+		if mode == secret && h.thing.lost == "somebody" && h.thing.was == path && !slices.Contains(h.thing.also, mode) {
+			h.thing.also = append(h.thing.also, mode)
+		}
+	}
 	return true
 }
 
 // cuts gives a file another size without having it open.
 func (m *volumeModel) cuts(u *modelUser, path string) bool {
 	t := m.disk[path]
-	if t == nil || !m.isFree(path) || len(t.text) == 0 {
+	if t == nil || !m.isFree(path) || plainSize(t.text) == 0 {
 		return false
 	}
 	if !m.learns(u, path) {
 		return true
 	}
-	size := int64(m.random.IntN(len(t.text)))
+	size := int64(m.random.IntN(int(plainSize(t.text))))
 	i, began, how := m.view(path), time.Now(), volume.Access{Write: true, Size: &size}
 	what := fmt.Sprintf("a cut: program %d in volume %d, %s to %d", u.PID, i, path, size)
 	m.meets(what, path)
 	m.say("%s", what)
 	f, err := m.opens(u, i, path, how)
-	if m.isUnwritable(path, err) || m.fails(what, began, err) {
+	if m.isUnwritable(path, how, err) || m.fails(what, began, err) {
+		m.partsAllTheSame(path)
 		m.refuses(t, nil)
 		return true
 	}
@@ -677,7 +723,7 @@ func (m *volumeModel) renames(u *modelUser, from, to string) bool {
 	m.leavesDisputes(to)
 	i := m.view(from, to)
 	isAtServer := func() (is bool) {
-		m.files.set(func() { is = m.files.servers[there].files[from] != nil })
+		m.files.set(func() { is = m.server().files[from] != nil })
 		c, isWaiting := m.changeAt(from)
 		return is || isWaiting && c.Base != nil
 	}
@@ -703,6 +749,8 @@ func (m *volumeModel) renames(u *modelUser, from, to string) bool {
 				over.loses("replaced", to)
 			}
 			t.replaces(over)
+		} else if seen, hasSeen := u.seen[to]; hasSeen && seen.modelThing != t && isBeside(m.pathOf(seen.modelThing), to) {
+			t.puts = seen.modelThing // the program has deleted what somebody else had put in its place, and goes on with its own
 		}
 		if m.last, t.isLate = to, t.isLate || s.isUnknown; s.isUnknown { // nobody has told the core that the program means what is there now
 			for _, h := range slices.Clone(m.open) { // what it writes to such a file would go to the folder of before
@@ -778,7 +826,7 @@ func (m *volumeModel) spells(u *modelUser, path string) bool {
 		return false
 	}
 	ignoresCase := false
-	m.files.set(func() { ignoresCase = m.files.servers[there].names.IgnoreCase })
+	m.files.set(func() { ignoresCase = m.server().names.IgnoreCase })
 	if !ignoresCase {
 		return m.saves(u, other, volume.Access{Write: true, Empty: true, Mode: 0o644})
 	}
@@ -806,8 +854,8 @@ func (m *volumeModel) removes(u *modelUser, path string) bool {
 	i, isOld := m.view(path), u.isOld(path, t)
 	s := &modelStep{what: fmt.Sprintf("a deletion: program %d in volume %d, %s", u.PID, i, path), paths: []string{path},
 		after:   func(d modelDisk) modelDisk { return d.without(path) },
-		isKnown: u.knows(path, t) || isOld, insists: isOld}
-	m.files.set(func() { s.had = m.files.servers[there].files[path] })
+		isKnown: u.knows(path, t) || isOld, insists: isOld, count: t.count}
+	m.files.set(func() { s.had = m.server().files[path] })
 	s.does = func() {
 		if t.isOurs && len(t.writers) == 0 && t.whole != nil && s.began.Sub(t.since) > changes.Settle { // an editor makes some files for a moment
 			m.keeps(t.text, "was deleted at "+path)
@@ -824,6 +872,7 @@ func (m *volumeModel) removes(u *modelUser, path string) bool {
 		if t.count == count {
 			return false
 		}
+		synctest.Wait() // until the volumes have heard of the end too
 		folder, name, err := m.at(i, path)
 		if err == nil {
 			_, err = m.views[i].Look(m.t.Context(), folder, name)
@@ -871,7 +920,7 @@ func (m *volumeModel) removesFolder(path string) bool {
 		return false
 	}
 	m.leavesDisputes(path)
-	isEmpty, i := len(m.disk.in(path)) == 0, m.view(path)
+	isEmpty, i := len(m.disk.in(path)) == 0 && !m.hasPlain(path), m.view(path)
 	s := &modelStep{what: fmt.Sprintf("a deletion of a folder: volume %d, %s", i, path), paths: []string{path},
 		after:   func(d modelDisk) modelDisk { return d.without(path) },
 		refused: func(err error) bool { return !isEmpty && errors.Is(err, volume.ErrNotEmpty) }}

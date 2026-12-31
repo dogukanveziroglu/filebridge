@@ -48,15 +48,23 @@ func TestPutBackLater(t *testing.T) {
 // inside makes a connection whose root is a folder of the place.
 func (p *place) inside(folder string) *place {
 	p.t.Helper()
+	if kind := os.Getenv(lensVariable); !p.remote && (kind == "crypt" || kind == "readable") {
+		// One more encrypted folder in this one would be refused: the engine knows on this computer that it is in it.
+		c, err := p.create(wire.NewConnection{Label: "inside", Type: "alias", BuildsOn: []wire.Reference{{Connection: p.connection, Path: folder}}})
+		if err != nil {
+			p.t.Fatal(err)
+		}
+		return &place{engine: p.engine, root: p.disk(folder), connection: c.ID}
+	}
 	if !p.remote {
 		return onThisComputer(p.engine, p.disk(folder))
 	}
-	c, err := p.create(wire.NewConnection{Type: "sftp", Root: folder, Options: p.server.options()})
+	c, err := p.create(wire.NewConnection{Type: "sftp", Root: strings.TrimPrefix(plain.at(p.disk(folder)), p.server.root+"/"), Options: p.server.options()})
 	if err != nil {
 		p.t.Fatal(err)
 	}
 	// The key of the server is known already.
-	return &place{engine: p.engine, root: p.disk(folder), connection: c.ID, remote: true, server: p.server}
+	return &place{engine: p.engine, root: p.disk(folder), connection: throughLens(p.engine, p.disk(folder), c.ID), remote: true, server: p.server}
 }
 
 // deletedNow deletes things that are in one folder, and returns the transfer and the folder in the
@@ -243,7 +251,7 @@ func putBackThroughALink(t *testing.T, p *place) {
 	link := p.remove(p.sources("previous")...)
 	p.wholeWithWarnings(link, 1) // from there it leads nowhere, and a server does not show it
 	p.wholeWithWarnings(p.restore(link), 1)
-	if target, err := os.Readlink(p.disk("previous")); err != nil || target != "releases/5" {
+	if target, err := plain.Readlink(p.disk("previous")); err != nil || target != "releases/5" {
 		t.Errorf("the link leads to %q, %v", target, err)
 	}
 	entries := p.wantTrash(map[string]string{"previous/f.txt": "previous" + in + "/f.txt"})
@@ -399,7 +407,7 @@ func TestTrashWithManyThings(t *testing.T) {
 	if out, errOut, code := p.run("", "trash", p.connection); code != 0 || strings.Count(out, ".txt") < files+1 {
 		t.Errorf("filebridge trash: code %d, %d lines, %s", code, strings.Count(out, "\n"), errOut)
 	}
-	if err := os.Remove(p.disk(inRoot + "/last.txt")); err != nil {
+	if err := plain.Remove(p.disk(inRoot + "/last.txt")); err != nil {
 		t.Fatal(err)
 	}
 	// Somebody has emptied the trash without the engine. The thing is gone, and nothing takes its name.

@@ -16,7 +16,9 @@ export function cleanName(what: string, field: string, name: string, most: numbe
         ? `is too long; it can have ${most} characters`
         : /\p{Cc}/u.test(clean)
           ? 'contains a control character'
-          : null
+          : /[\uFFFD\p{Cs}]/u.test(clean) // half of a pair becomes the first one on its way to the engine
+            ? 'is not valid text'
+            : null
   if (why !== null) throw new Failure('bad_request', `${what} ${why}`, { field })
   return clean
 }

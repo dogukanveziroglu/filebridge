@@ -191,7 +191,9 @@ export function FolderQuestion({ change: { id, connection, path }, connections, 
   const place = placeName({ connection, path: parentOf(path) }, connections)
   const engine = useEngine()
   const { folder, loading, error, reload } = useFolder(connection, parentOf(path), useMoves(connection))
-  const names = folder?.entries.map((entry) => entry.name).filter((name) => !isTrash(name)) ?? []
+  const names = folder?.entries.filter(({ kind, name }) => kind !== 'foreign' && !isTrash(name)).map(({ name }) => name) ?? []
+  // Their names say nothing to anybody, and that they are there is no sign that this is the right folder.
+  const foreign = folder?.entries.filter(({ kind }) => kind === 'foreign').length ?? 0
   return (
     <ConfirmDialog
       title={`Is this still the right folder for “${visibleText(baseName(path))}”?`}
@@ -221,12 +223,21 @@ export function FolderQuestion({ change: { id, connection, path }, connections, 
       ) : loading || !folder ? (
         <Loading>Looking into the folder…</Loading>
       ) : names.length === 0 ? (
-        <p>{folder.complete ? 'There is nothing in this folder now.' : 'The server did not say everything that is in this folder, so it can look empty and not be.'}</p>
+        <p>
+          {!folder.complete
+            ? 'The server did not say everything that is in this folder, so it can look empty and not be.'
+            : foreign > 0
+              ? 'Nothing that is in this folder now opens with its password.'
+              : 'There is nothing in this folder now.'}
+        </p>
       ) : (
         <p>
           {!folder.complete && 'At least '}
           {plural(names.length, 'entry is', 'entries are')} in this folder now: {someOf(names)}.
         </p>
+      )}
+      {foreign > 0 && !loading && !error && (
+        <p>{plural(foreign, 'entry in it is', 'entries in it are')} not encrypted with the password of this folder.</p>
       )}
       {folder && !folder.complete && !error && folder.warnings.length > 0 && (
         <div className="server-text">

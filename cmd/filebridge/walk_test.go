@@ -29,6 +29,7 @@ type fakeWalks struct {
 	noStart error
 	starts  func() // is called while a walk begins
 	noGet   error  // when there are no more answers
+	asked   func() // called by Get, if set
 }
 
 func (f *fakeWalks) Start(_ context.Context, n wire.NewWalk) (wire.Walk, error) {
@@ -44,6 +45,9 @@ func (f *fakeWalks) Get(id, cursor string) (wire.Walk, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.cursors = append(f.cursors, cursor)
+	if f.asked != nil {
+		f.asked()
+	}
 	if len(f.answers) == 0 {
 		return wire.Walk{}, f.noGet
 	}
@@ -288,7 +292,7 @@ func TestFindEndsEarly(t *testing.T) {
 		t.Errorf("a size that nobody could write down: code %d", code)
 	}
 	ctx, cancel := context.WithCancelCause(t.Context())
-	time.AfterFunc(50*time.Millisecond, func() { cancel(errors.New("Ctrl+C")) })
+	f.walks.asked = func() { cancel(errors.New("Ctrl+C")) } // not before the walk has begun, however slow this computer is
 	f.walks.answers = []wire.Walk{{State: wire.WalkWorking, Bytes: 7, Files: 1}}
 	var out bytes.Buffer
 	errOut.Reset()

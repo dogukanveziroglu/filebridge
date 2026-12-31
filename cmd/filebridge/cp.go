@@ -22,7 +22,7 @@ import (
 const grace = 10 * time.Second
 
 func (a *app) cpCommand() *cobra.Command {
-	var detach, skip, replace, update bool
+	var detach, skip, replace, update, unencrypted bool
 	c := &cobra.Command{
 		Use:   "cp SOURCE... [TARGET]",
 		Short: "Copy files and folders between connections and this computer",
@@ -82,7 +82,7 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
   filebridge cp c_abcdefghijkl:docs/a.txt`,
 		Args: usage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			n := wire.NewTransfer{OnConflict: wire.KeepBoth}
+			n := wire.NewTransfer{OnConflict: wire.KeepBoth, Unencrypted: unencrypted}
 			var places []wire.Location
 			chosen := 0
 			for rule, isChosen := range map[string]bool{wire.Skip: skip, wire.Replace: replace, wire.Update: update} {
@@ -123,8 +123,13 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out files whose name exists already at the target")
 	c.Flags().BoolVar(&replace, "replace", false, "replace files that exist already at the target; the old versions go to the trash beside them")
 	c.Flags().BoolVar(&update, "update", false, "like --replace, but only for files that were changed later than those at the target")
+	unencryptedFlag(c, &unencrypted)
 	detachFlag(c, &detach)
 	return c
+}
+
+func unencryptedFlag(c *cobra.Command, unencrypted *bool) {
+	c.Flags().BoolVar(unencrypted, "unencrypted", false, "also put files as they are into the folder of an encrypted connection, where others can read them then")
 }
 
 // downloadFolder returns the folder into which things of a connection go if nobody names a target.

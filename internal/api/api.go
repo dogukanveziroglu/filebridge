@@ -26,7 +26,11 @@ type Backend interface {
 
 	List() ([]wire.Connection, error)
 	Get(id string) (wire.Connection, error)
-	Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error)
+	Create(ctx context.Context, n wire.NewConnection) (wire.Created, error)
+	// Look finds out whether a folder is encrypted, and whether a password opens it. It changes nothing.
+	Look(ctx context.Context, n wire.NewLook) (wire.Look, error)
+	// Recovery returns the passwords of an encrypted folder. A web session must never get them, and the API sees to that.
+	Recovery(id string) (wire.Recovery, error)
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
 	// Copy makes a second connection like this one, with its secrets.
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)

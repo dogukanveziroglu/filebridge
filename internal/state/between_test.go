@@ -47,3 +47,32 @@ func TestOriginalsAreNotCounted(t *testing.T) {
 		t.Errorf("a new entry has %v, %v, %v", movedTo, seal, err)
 	}
 }
+
+// A move of an older version that copies says so afterwards, because the ids of its connections do not tell any more. What it still has to
+// do is found by the server of its source, which is the connection itself as long as nothing else is said.
+func TestMovesApart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), fileName)
+	db := &DB{write: connect(path, 1, "_txlock=immediate"), read: connect(path, 1)}
+	t.Cleanup(func() { db.Close() })
+	if err := db.prepare(migrations[:len(migrations)-1]); err != nil {
+		t.Fatal(err)
+	}
+	insert := `INSERT INTO transfers (id, operation, connections, target_connection, target_path, on_conflict, state, created_at) VALUES (?, ?, ?, 'b', '', 'fail', 'active', 0)`
+	for _, args := range [][]any{{"between", "move", `["a","c"]`}, {"within", "move", `["b"]`}, {"copy", "copy", `["a"]`}} {
+		if _, err := db.write.Exec(insert, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.write.Exec(`INSERT INTO items (transfer, kind, state, source_connection, source_path, target_path) VALUES (1, 'file', 'queued', 'a', '', '')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.prepare(migrations); err != nil {
+		t.Fatal(err)
+	}
+	var apart, server, asked string
+	err := db.write.QueryRow(`SELECT (SELECT group_concat(id) FROM transfers WHERE apart = 1), server, (SELECT count(asked) FROM transfers)
+		FROM items INDEXED BY items_to_do WHERE transfer = 1 AND state = 'queued' AND source_connection = 'a' AND server = ''`).Scan(&apart, &server, &asked)
+	if err != nil || apart != "between" || asked != "0" {
+		t.Errorf("apart: %s, asked: %s, %v", apart, asked, err)
+	}
+}

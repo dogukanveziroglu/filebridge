@@ -22,6 +22,7 @@ type programs struct {
 	steps *VolumeSteps
 	// ignoresCase is what IgnoresCase says of the server.
 	ignoresCase bool
+	in          string // the connection of the volume
 
 	mu    sync.Mutex
 	news  []changes.News
@@ -34,9 +35,14 @@ const theVolume = "v_1"
 // withPrograms returns a bench with a volume. There can be more servers than its own.
 func withPrograms(t *testing.T, more ...string) *programs {
 	t.Helper()
-	b := newBench(t, append(more, here, there, wire.SpoolID)...)
-	p := &programs{bench: b, open: map[int64]bool{}, saved: map[int64]string{}}
-	b.exec("INSERT INTO volumes (id, connection, path, name, name_key, place, ours, read_only, at_start, created_at) VALUES (?, ?, '', 'NAS', 'nas', '/nas', 1, 0, 1, 1)", theVolume, there)
+	return programsOn(newBench(t, append(more, here, there, wire.SpoolID)...), there)
+}
+
+// programsOn is withPrograms for a volume that shows a connection to the server.
+func programsOn(b *bench, connection string) *programs {
+	b.t.Helper()
+	p := &programs{bench: b, open: map[int64]bool{}, saved: map[int64]string{}, in: connection}
+	b.exec("INSERT INTO volumes (id, connection, path, name, name_key, place, ours, read_only, at_start, created_at) VALUES (?, ?, '', 'NAS', 'nas', '/nas', 1, 0, 1, 1)", theVolume, connection)
 	b.files.set(func() { b.files.servers[there].timeStep = time.Nanosecond })
 	b.prepare = func() { // as the engine does it before it opens the queue
 		p.do(func(tx *sql.Tx) error {
@@ -150,15 +156,15 @@ func (p *programs) save(path, text string, base *changes.Base, neighbours ...str
 	var version int64
 	var gone []int64
 	p.do(func(tx *sql.Tx) error {
-		c, isThere, err := changes.At(tx, at(there, path))
+		c, isThere, err := changes.At(tx, at(p.in, path))
 		if err != nil {
 			return err
 		}
 		if !isThere {
-			if err := p.steps.Busy(tx, at(there, path), true); err != nil {
+			if err := p.steps.Busy(tx, at(p.in, path), true); err != nil {
 				return err
 			}
-			c, err = changes.Begin(tx, changes.New{Volume: theVolume, At: at(there, path), IgnoreCase: p.ignoresCase, File: "f_" + path, Base: base, Neighbours: neighbours, Empty: true})
+			c, err = changes.Begin(tx, changes.New{Volume: theVolume, At: at(p.in, path), IgnoreCase: p.ignoresCase, File: "f_" + path, Base: base, Neighbours: neighbours, Empty: true})
 			change, version = c.N, c.Next
 			return err
 		}

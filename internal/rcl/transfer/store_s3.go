@@ -187,7 +187,7 @@ func (t *Files) bucketOf(ctx context.Context, b *rcl.Backend, path string) (s *b
 	case err != nil:
 		return nil, "", err
 	case server.InTheWay != "":
-		return nil, "", refuseForGood(wire.CodeCannotMove, "this connection has the option %s on, and with that filebridge cannot move or delete anything, or make folders or empty files; make a connection without it", server.InTheWay)
+		return nil, "", refuseForGood(wire.CodeCannotMove, "%s has the option %s on, and with that filebridge cannot move or delete anything, or make folders or empty files; make a connection without it", t.runtime.Named(server.Connection), server.InTheWay)
 	case path != "":
 		if path, err = b.Path(path); err != nil {
 			return nil, "", err
@@ -872,6 +872,8 @@ const orderAgain = 500 * time.Millisecond
 
 // shown returns a key, or a part of one, as the user knows it.
 func (s *bucket) shown(key string) string { return s.s3.Shown(key) }
+
+func (s *bucket) written(name string) string { return s.s3.Written(name) }
 
 // source is an original as the header of a copy wants it.
 func (s *bucket) source(from stored) *string {

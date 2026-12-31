@@ -91,6 +91,10 @@ func TestImportAtTheTerminal(t *testing.T) {
 		{name: "the agent for a server without a key file", source: "ssh", lines: []turn{{question: which, typed: "ftp-old\n"},
 			{question: "\nValue (only Enter takes the key from the SSH agent): ", typed: "\n", hidden: true}},
 			want: []wire.ChosenEntry{{Key: "ftp-old", UseAgent: true}}},
+		{name: "an encrypted folder, whose password can be a new one", lines: []turn{{question: which, typed: "vault\n"},
+			{question: "vault needs the password.\nValue (only Enter leaves this out): ", typed: "hunter\n", hidden: true}, {question: "\nOnce more: ", typed: "hunter2\n", hidden: true},
+			{question: "These are two different passwords.\n"}, {question: "leaves this out): ", typed: "hunter2\n", hidden: true}, {question: "\nOnce more: ", typed: "hunter2\n", hidden: true}},
+			want: []wire.ChosenEntry{with("vault", "password", "hunter2")}},
 		{name: "left out", noAgent: true, lines: []turn{{question: which, typed: "box1, box2, my drive\n"}, {question: noAgent, typed: "\n", hidden: true}},
 			want: []wire.ChosenEntry{drive}, shown: []string{"Left out: box1, box2\n"}},
 		{name: "all left out", noAgent: true, lines: []turn{{question: which, typed: "box1\n"}, {question: noAgent, typed: "\n", hidden: true}},
@@ -99,6 +103,7 @@ func TestImportAtTheTerminal(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			f, i := startImport(t)
 			i.preview.Agent = !test.noAgent
+			i.preview.Entries = append(i.preview.Entries, wire.ImportEntry{Key: "vault", Label: "vault", Type: "crypt", State: wire.ImportNeeds, Needs: []string{"password"}})
 			user, program := openTerminal(t)
 			j := f.background(t, program, append([]string{"import", cmp.Or(test.source, "rclone")}, test.args...)...)
 			converse(t, j, user, program, test.lines)

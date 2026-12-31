@@ -612,21 +612,47 @@ func TestWriteAfterItLostItsPlace(t *testing.T) {
 	})
 }
 
+// A program has a file open through a volume that shows only its old folder, and another volume has moved it out of there. If it loses its place there, what
+// the program writes gets a name that nothing has: the file of an earlier conflict stays where programs have seen it.
+func TestConflictOutsideOfItsVolume(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.put("docs/a.txt", "old")
+		f, err := b.opensIn(b.volume("docs"), program(1), "a.txt", toAppend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.renames(program(2), "docs/a.txt", "a.txt", "")
+		b.saves(program(2), "b.txt", "new")
+		b.renames(program(2), "b.txt", "a.txt", "")
+		first := changes.ConflictName("a.txt", time.Now(), 1)
+		b.put(first, "of an earlier conflict")
+		time.Sleep(10 * time.Second)
+		b.is("the file of the earlier conflict", b.readsAs(program(3), first), "of an earlier conflict")
+		b.writes(f, " and more", 0)
+		b.is("the file of the earlier conflict after the write", b.readsAs(program(3), first), "of an earlier conflict")
+		b.closes(f)
+		time.Sleep(changes.Settle)
+		b.send()
+		b.is("the texts", []string{b.at("a.txt"), b.at(first), b.at(changes.ConflictName("a.txt", time.Now(), 2))}, []string{"new", "of an earlier conflict", "old and more"})
+	})
+}
+
 // The user gives a change up while a program has the file open. What that program writes afterwards is not lost, also if it is faster than
 // the news.
 func TestWriteAfterItWasGivenUp(t *testing.T) {
 	for name, isTold := range map[string]bool{"told": true, "not told yet": false} {
 		t.Run(name, func(t *testing.T) {
 			writeTest(t, func(t *testing.T, b *writeBench) {
-				p := program(1)
-				b.saves(p, "a.txt", "one")
-				f := b.mustOpen(p, "a.txt", toChange)
-				b.gives("a.txt", isTold)
+				p, name := program(1), strings.Repeat("a", 36)+".txt"
+				b.set(func() { b.room.Longest = 40 }) // as in an encrypted folder
+				b.saves(p, name, "one")
+				f := b.mustOpen(p, name, toChange)
+				b.gives(name, isTold)
 				b.writes(f, "O", 0)
 				b.closes(f)
 				time.Sleep(changes.Settle)
 				sent := b.send()
-				if len(sent) != 1 || !strings.HasPrefix(sent[0], "a (conflict ") || b.at(sent[0]) != "One" {
+				if len(sent) != 1 || !strings.HasPrefix(sent[0], "aaaaaaaa (conflict ") || len(sent[0]) != 40 || b.at(sent[0]) != "One" {
 					t.Errorf("sent %q", sent)
 				}
 			})
@@ -842,6 +868,26 @@ func TestWriteIsRefused(t *testing.T) {
 		}
 		b.is("changes", len(b.rows()), 0)
 		b.is("read", b.readsAs(p, "a.txt"), "a")
+
+		// Only one folder can be like that, such as an encrypted one. Nothing goes in there, and nothing comes out.
+		b.Writable.(*writable).with.MayWrite = func(at wire.Location) error {
+			if strings.HasPrefix(at.Path+"/", "busy/") {
+				return wire.Errorf(wire.CodeCannotWrite, "no")
+			}
+			return nil
+		}
+		b.writeSteps.set(func() { delete(b.busy, "busy") })
+		root := b.Writable.Root()
+		for what, err := range map[string]error{
+			"in":  b.Rename(t.Context(), root, "a.txt", folder, "b.txt", false, p),
+			"out": b.Rename(t.Context(), folder, "a.txt", root, "b.txt", false, p),
+			"all": b.Rename(t.Context(), root, "busy", root, "idle", false, p),
+		} {
+			if !isCode(err, wire.CodeCannotWrite) {
+				t.Errorf("a rename, %s: %v", what, err)
+			}
+		}
+		b.is("in the folder", b.readsAs(p, "busy/a.txt"), "a")
 	})
 }
 
@@ -1297,6 +1343,55 @@ func TestWriteWithoutASize(t *testing.T) {
 		b.is("the server", b.at("page"), "text")
 	})
 }
+
+// In an encrypted folder, a file without a size is damaged. A program can replace it, or write all of it anew, and that is no conflict. But it
+// cannot go on with what is in it.
+func TestWriteOverADamagedFile(t *testing.T) {
+	for name, save := range map[string]func(b *writeBench, by Program, text string){
+		"writes in place": func(b *writeBench, by Program, text string) { b.saves(by, "a.txt", text) },
+		"cuts it by its name": func(b *writeBench, by Program, text string) {
+			f := b.mustOpen(by, "a.txt", Access{Write: true, Size: new(int64(0))})
+			b.writes(f, text, 0)
+			b.closes(f)
+		},
+		"saves as an editor": func(b *writeBench, by Program, text string) {
+			b.saves(by, "a.tmp", text)
+			b.renames(by, "a.tmp", "a.txt", "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				b.set(func() { b.room.Longest = 143 })
+				b.put("a.txt", "damaged").noSize = true
+				for how, err := range map[string]error{"to append": errOf(b.opens(program(1), "a.txt", toAppend)), "to change": errOf(b.opens(program(1), "a.txt", toChange)),
+					"to cut": errOf(b.opens(program(1), "a.txt", Access{Write: true, Size: new(int64(3))}))} {
+					if !isCode(err, wire.CodeRemoteError) || !strings.Contains(err.Error(), "is damaged") {
+						t.Errorf("an open %s: %v", how, err)
+					}
+				}
+				b.is("changes", b.rows(), []string(nil))
+				save(b, program(1), "one")
+				b.is("read", b.readsAs(program(2), "a.txt"), "one")
+				time.Sleep(changes.Settle)
+				b.is("sent", b.send(), []string{"a.txt"})
+				b.is("the trash", b.trash["a.txt"], "damaged")
+				save(b, program(1), "two")
+				time.Sleep(changes.Settle)
+				b.is("sent", b.send(), []string{"a.txt"})
+				b.is("the server", b.at("a.txt"), "two")
+				// It is deleted before the server has got the new version, and nothing says that somebody else has changed it.
+				b.put("a.txt", "damaged again").noSize = true
+				time.Sleep(time.Minute)
+				save(b, program(1), "three")
+				b.removes(program(1), "a.txt", "")
+				b.is("the trash", b.trash["a.txt"], "damaged again")
+				b.is("the server", b.at("a.txt"), "(nothing)")
+			})
+		})
+	}
+}
+
+func errOf(_ File, err error) error { return err }
 
 // Whoever shows the changes to people hears of each step.
 func TestWriteTellsOfItsSteps(t *testing.T) {

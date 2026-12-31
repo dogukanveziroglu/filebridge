@@ -112,5 +112,5 @@ const isOutage = (reason: ErrorPayload | null) => reason !== null && ['remote_un
 
 /** Whether the user can solve the reason with the connection: a password, a key. */
 export function isAboutConnection({ reason }: Change): boolean {
-  return reason !== null && ['remote_auth_failed', 'trust_required', 'store_locked', 'store_wrong_key', 'store_uninitialised', 'store_damaged'].includes(reason.code)
+  return reason !== null && ['remote_auth_failed', 'wrong_password', 'trust_required', 'store_locked', 'store_wrong_key', 'store_uninitialised', 'store_damaged'].includes(reason.code)
 }

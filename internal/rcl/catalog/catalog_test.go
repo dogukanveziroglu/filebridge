@@ -237,9 +237,11 @@ func TestValidateRefuses(t *testing.T) {
 		{"missing drive of kDrive", "kdrive", nil, invalid, "drive_id"},
 		{"missing region of Zoho", "zoho", nil, invalid, "region"},
 		{"region of somebody else", "zoho", opts{"region": "eu.evil.example"}, invalid, "region"},
+		{"names that rclone cannot write", "crypt", opts{"password": "p", "filename_encryption": "on"}, invalid, "filename_encryption"},
+		{"letters that rclone does not have", "crypt", opts{"password": "p", "filename_encoding": "hex"}, invalid, "filename_encoding"},
+		{"no password", "crypt", nil, invalid, "password"},
 		{"sign-in page without a scheme", "dropbox", opts{"auth_url": "evil.example/authorize"}, invalid, "auth_url"},
 		{"variant not chosen", "koofr", opts{"user": "u", "password": "p"}, invalid, "provider"},
-		{"missing reference", "crypt", opts{"password": "p"}, invalid, "remote"},
 		{"missing reference rclone does not ask for", "archive", nil, invalid, "remote"},
 
 		{"reference", "crypt", opts{"remote": "c_x:", "password": "p"}, denied, "remote"},
@@ -250,6 +252,8 @@ func TestValidateRefuses(t *testing.T) {
 		{"exec file", "s3", opts{"shared_credentials_file": "/tmp/x"}, denied, "shared_credentials_file"},
 		{"weakens", "ftp", opts{"host": "example.com", "explicit_tls": "true", "no_check_certificate": "true"}, denied, "no_check_certificate"},
 		{"managed", "sftp", sftp("known_hosts_file", "none"), denied, "known_hosts_file"},
+		{"zeros in the place of damage", "crypt", opts{"password": "p", "pass_bad_blocks": "true"}, denied, "pass_bad_blocks"},
+		{"names in the log", "crypt", opts{"password": "p", "show_mapping": "true"}, denied, "show_mapping"},
 		{"managed and off", "sftp", sftp("pin_host_key", "false"), denied, "pin_host_key"},
 		{"global", "sftp", sftp("global.password_command", "x"), denied, "global.password_command"},
 		{"override", "webdav", opts{"url": "https://example.com", "override.no_check_certificate": "true"}, denied, "override.no_check_certificate"},
@@ -282,6 +286,8 @@ func TestValidateAccepts(t *testing.T) {
 	}{
 		{"local", nil},
 		{"memory", opts{}},
+		{"crypt", opts{"password": "p"}}, // what it is built on is no option
+		{"crypt", opts{"password": "p", "password2": "q", "filename_encryption": "obfuscate", "directory_name_encryption": "false", "filename_encoding": "base32768", "suffix": "none"}},
 		{"drive", nil}, // rclone asks for the sign-in later
 		{"sftp", opts{"host": "example.com", "port": "2222", "pass": "p", "key_file": "~/key", "socks_proxy": "u:p@proxy:1080"}},
 		{"sftp", opts{"host": "example.com", "port": "", "ssh": "", "description": "at home"}},

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -64,7 +65,7 @@ func TestStepsWhileALateRequestHappens(t *testing.T) {
 			return onlyFolder(at, path), err
 		},
 		"make a file": func(t testing.TB, to *target, _ *faults, isAgain bool, at string) (map[string]string, error) {
-			err := again(isAgain, func(files *Files) error { return second(files.NewFile(t.Context(), to.at(at+"/new"))) })
+			err := again(isAgain, func(files *Files) error { return second(files.NewFile(t.Context(), to.at(at+"/new"), nil)) })
 			if errors.Is(err, queue.ErrExists) { // what the late request has made
 				err = nil
 			}
@@ -72,17 +73,34 @@ func TestStepsWhileALateRequestHappens(t *testing.T) {
 		},
 		"make a file, and somebody else does": func(t testing.TB, to *target, f *faults, isAgain bool, at string) (map[string]string, error) {
 			content := ""
-			if err := second(New(runtime).NewFile(t.Context(), to.at(at+"/new"))); err != nil && !to.isThere(at+"/new") {
+			if err := second(New(runtime).NewFile(t.Context(), to.at(at+"/new"), nil)); err != nil && !to.isThere(at+"/new") {
 				content = theirText
 				to.write(at+"/new", content)
 			}
-			err := again(isAgain, func(files *Files) error { return second(files.NewFile(t.Context(), to.at(at+"/new"))) })
+			err := again(isAgain, func(files *Files) error { return second(files.NewFile(t.Context(), to.at(at+"/new"), nil)) })
 			if errors.Is(err, queue.ErrExists) {
 				err = nil
 			} else if err == nil {
 				err = errors.New("the file of somebody else is said to be new")
 			}
 			return map[string]string{"new": content}, err
+		},
+		// It gets its name only when all of it is there. An upload that comes when nobody asks for it any more leaves an empty file, as
+		// for every copy.
+		"make an encrypted file": func(t testing.TB, to *target, f *faults, isAgain bool, at string) (map[string]string, error) {
+			head := string(password(1).seal(nil, make([]byte, 24)))
+			err := again(isAgain, func(files *Files) error { return second(files.NewFile(t.Context(), to.at(at+"/new"), []byte(head))) })
+			if errors.Is(err, queue.ErrExists) {
+				err = nil
+			}
+			f.release()
+			want := map[string]string{"new": head}
+			for name, content := range tree(t, filepath.Join(to.root, at)) {
+				if names.IsTemporary(name) && content == "" && f.requests()[f.lateOne()-1] == "OPEN" {
+					want[name] = ""
+				}
+			}
+			return want, err
 		},
 		"mark a folder": func(t testing.TB, to *target, _ *faults, isAgain bool, at string) (map[string]string, error) {
 			item := fmt.Sprintf("mark%d", number.Add(1))

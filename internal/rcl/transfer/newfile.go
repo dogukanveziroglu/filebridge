@@ -20,7 +20,10 @@ import (
 
 // NewFile implements queue.Files. Nobody can see an empty file half-written, so it goes directly to its name where the disk or the
 // server refuses a name that something has.
-func (t *Files) NewFile(ctx context.Context, at wire.Location) (wire.Entry, error) {
+func (t *Files) NewFile(ctx context.Context, at wire.Location, content []byte) (wire.Entry, error) {
+	if len(content) > 0 {
+		return t.newFile(ctx, at, content, t.uploadNew(ctx, at, content))
+	}
 	err := t.useSoon(ctx, at.Connection, func(ctx context.Context, b *rcl.Backend) error {
 		leave, err := t.reserve(ctx, at.Connection, at.Path)
 		if err != nil {
@@ -52,8 +55,32 @@ func (t *Files) NewFile(ctx context.Context, at wire.Location) (wire.Entry, erro
 		})
 	}
 	if errors.Is(err, errors.ErrUnsupported) {
-		err = t.uploadEmpty(ctx, at)
+		err = t.uploadNew(ctx, at, nil)
 	}
+	return t.newFile(ctx, at, nil, err)
+}
+
+// isFolder reports whether something in a bucket is below a name. No condition says that, because a file and a folder have two keys, see
+// inStore. For everything else it is false: there the server refuses such a name, or the caller of NewFile has seen the list.
+func (t *Files) isFolder(ctx context.Context, b *rcl.Backend, path string) (bool, error) {
+	s, key, err := t.bucketOf(ctx, b, path)
+	switch {
+	case err == nil:
+		return s.hasFolder(ctx, key)
+	case errors.Is(err, errors.ErrUnsupported):
+		return false, nil
+	case !errors.As(err, new(refusal)):
+		return false, err
+	}
+	entries, err := b.List(ctx, path) // an option is in the way of what filebridge asks itself, and not of an upload
+	if errors.Is(err, fs.ErrorDirNotFound) {
+		return false, nil
+	}
+	return len(entries) > 0, err
+}
+
+// newFile returns what NewFile has made, or the error that it has got.
+func (t *Files) newFile(ctx context.Context, at wire.Location, content []byte, err error) (wire.Entry, error) {
 	if err != nil {
 		return wire.Entry{}, plain(err)
 	}
@@ -69,16 +96,16 @@ func (t *Files) NewFile(ctx context.Context, at wire.Location) (wire.Entry, erro
 		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "the server has reported no problem, but the file %q is not there", at.Path)
 	}
 	// It is there, and only nobody knows its time.
-	return wire.Entry{Name: at.Path[strings.LastIndex(at.Path, "/")+1:], Path: at.Path, Kind: wire.File, Size: new(int64)}, nil
+	return wire.Entry{Name: at.Path[strings.LastIndex(at.Path, "/")+1:], Path: at.Path, Kind: wire.File, Size: new(int64(len(content)))}, nil
 }
 
-// cleansUpFor is how long uploadEmpty tries to delete what is left after a failure.
+// cleansUpFor is how long uploadNew tries to delete what is left after a failure.
 const cleansUpFor = 30 * time.Second
 
-// uploadEmpty is NewFile where a server would replace what has the name. It does what Upload and Commit do for a copy of an
-// empty file, with everything that keeps them from that.
-func (t *Files) uploadEmpty(ctx context.Context, at wire.Location) error {
-	u := queue.Upload{Item: rand.Text(), Target: at}
+// uploadNew is NewFile where a server would replace what has the name, or the file could be seen half-written. It does what Upload and
+// Commit do for a copy of a file with this content, with everything that keeps them from that.
+func (t *Files) uploadNew(ctx context.Context, at wire.Location, content []byte) error {
+	u := queue.Upload{Item: strings.ToLower(rand.Text()), Target: at}
 	return t.runtime.Use(ctx, []string{at.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
 		defer func() { // nobody asks for this id again, also if the caller has given up
 			t.mu.Lock()
@@ -102,9 +129,17 @@ func (t *Files) uploadEmpty(ctx context.Context, at wire.Location) error {
 			} else if taken != nil {
 				return queue.ErrExists
 			}
-			src := newSource(ctx, object.NewMemoryObject(name, time.Now(), nil), to, u.Item)
+			if isTaken, err := t.isFolder(ctx, to, name); err != nil {
+				return err
+			} else if isTaken {
+				return queue.ErrExists
+			}
+			src := newSource(ctx, object.NewMemoryObject(name, time.Now(), content), to, u.Item)
+			if len(content) > 0 { // that of an encrypted file, and its name can say what is in it
+				src.hidden, src.kind = true, unknownKind
+			}
 			if to.IsDirect() {
-				// Whatever happens after that, an empty file with the name is what the caller wants.
+				// Whatever happens after that, a file with the name and this content is what the caller wants.
 				defer i.forget()
 				_, err = put(ctx, to, src, name, "", 0, true, i, func(queue.Progress) {})
 				return err
@@ -126,15 +161,18 @@ func (t *Files) uploadEmpty(ctx context.Context, at wire.Location) error {
 			if _, err = put(ctx, to, src, partial(u), "", 0, false, i, func(queue.Progress) {}); err != nil {
 				return err
 			}
+			if err = to.Flush(partial(u)); err != nil { // half a head is a file that nobody can open
+				return err
+			}
 			i.proven, i.isKnown = wallClock(), true
-			err = t.commit(ctx, to, u, queue.Receipt{SHA256: emptyProof}, i)
-			if wire.CodeOf(err) == wire.CodeChanged { // no server can damage an empty file, so somebody has written into it, or it is theirs
+			err = t.commit(ctx, to, u, queue.Receipt{Size: int64(len(content)), SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}, i)
+			if wire.CodeOf(err) == wire.CodeChanged { // no server damages so few bytes, so somebody has written into it, or it is theirs
 				return queue.ErrExists
+			}
+			if err == nil {
+				err = to.Flush(folderOf(name))
 			}
 			return err
 		})
 	})
 }
-
-// emptyProof is the proof of a file without content.
-var emptyProof = fmt.Sprintf("%x", sha256.Sum256(nil))

@@ -126,6 +126,14 @@ func connect(t testing.TB, typ, root string, options map[string]string) string {
 	return id
 }
 
+// hasLabel gives a connection the name that a user sees.
+func hasLabel(t testing.TB, id, label string) {
+	t.Helper()
+	if err := connections.Edit(id, nil, func(c *store.Connection) error { c.Label = label; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func onDisk(t testing.TB, id, root string) *target {
 	return &target{id: id, root: root,
 		read: func(path string) (string, bool) {
@@ -479,6 +487,17 @@ func eventually(t testing.TB, what string, ok func() bool) {
 			t.Fatalf("still waiting: %s", what)
 		}
 	}
+}
+
+// givesAllBack waits until no name, move or upload is reserved. A call for which nobody waited any more gives its own back a moment after its request
+// has ended.
+func givesAllBack(t testing.TB, files *Files) {
+	t.Helper()
+	eventually(t, "names, moves or uploads are remembered", func() bool {
+		files.mu.Lock()
+		defer files.mu.Unlock()
+		return len(files.items) == 0
+	})
 }
 
 // awaits is eventually for a channel that somebody closes.

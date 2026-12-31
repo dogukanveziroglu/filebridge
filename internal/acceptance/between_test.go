@@ -192,10 +192,10 @@ func (all tree) only(names ...string) tree {
 func (p *place) lose(at string) {
 	p.t.Helper()
 	p.onlyOurs()
-	if _, err := os.Lstat(p.disk(at)); err != nil {
+	if _, err := plain.Lstat(p.disk(at)); err != nil {
 		p.t.Fatalf("this cannot disappear: %v", err)
 	}
-	if err := os.RemoveAll(p.disk(at)); err != nil {
+	if err := plain.RemoveAll(p.disk(at)); err != nil {
 		p.t.Fatal(err)
 	}
 }
@@ -211,14 +211,14 @@ func TestMoveBetweenConnections(t *testing.T) {
 			copied, others := makeTree(t, from.disk(folder), 40, 1<<20), slices.Clone(strangeNames)
 			if folder != "box" { // it can only go with a folder, because it has no path in the API
 				const name = "not \xff UTF-8"
-				if err := os.WriteFile(filepath.Join(from.disk(folder), name), nil, 0o600); err != nil { // as on macOS
+				if err := plain.WriteFile(filepath.Join(from.disk(folder), name), nil, 0o600); err != nil { // as on macOS
 					t.Logf("this disk refuses names that are not UTF-8: %v", err)
 				} else {
 					others = append(others, name)
 				}
 			}
 			for _, name := range others {
-				if err := os.WriteFile(filepath.Join(from.disk(folder), name), fmt.Appendf(nil, "this is %q", name), 0o600); err != nil {
+				if err := plain.WriteFile(filepath.Join(from.disk(folder), name), fmt.Appendf(nil, "this is %q", name), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -334,14 +334,14 @@ func TestNothingIsCopiedOfWhatCannotGo(t *testing.T) {
 			"box/fine/a.txt": "a", "box/fine/sub/b.txt": "b", "box/fine/empty/": "", "box/good.txt": "good",
 		})
 		put(t, to.root, map[string]string{"there/": ""})
-		if err := syscall.Mkfifo(from.disk("box/pipe/pipe"), 0o600); err != nil {
+		if err := plain.Mkfifo(from.disk("box/pipe/pipe"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Chmod(from.disk("locked"), 0o500); err != nil {
+		if err := plain.Chmod(from.disk("locked"), 0o500); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { os.Chmod(from.disk("locked"), 0o700) })
-		if err := os.Mkdir(from.disk("locked/try"), 0o700); err == nil {
+		t.Cleanup(func() { plain.Chmod(from.disk("locked"), 0o700) })
+		if err := plain.Mkdir(from.disk("locked/try"), 0o700); err == nil {
 			t.Fatal("this user may write everywhere, so this test proves nothing")
 		}
 		before, all := inventory(t, from.root), readTree(t, from.disk("box"))
@@ -565,7 +565,7 @@ func TestOriginalsThatChangeMeanwhileStay(t *testing.T) {
 		put(t, from.root, map[string]string{"new/deep/new.txt": "new", "kind/f": "a file has the name"})
 		// One has another size, and the other one only another time.
 		for name, content := range map[string]string{"changed/deep/b.txt": "a longer text", "single.txt": "SINGLE"} {
-			if err := os.WriteFile(from.disk(name), []byte(content), 0o600); err != nil {
+			if err := plain.WriteFile(from.disk(name), []byte(content), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -911,7 +911,7 @@ func TestExitCodesOfMovesBetweenConnections(t *testing.T) {
 		}
 		isThere := func(name string, want bool) {
 			t.Helper()
-			if _, err := os.Lstat(from.disk(name)); (err == nil) != want {
+			if _, err := plain.Lstat(from.disk(name)); (err == nil) != want {
 				t.Errorf("%q is at its old place: %t, want %t", name, err == nil, want)
 			}
 		}
@@ -974,7 +974,7 @@ func TestExitCodesOfMovesBetweenConnections(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &shown); err != nil {
 			t.Errorf("a script gets %v:\n%s", err, out)
 		}
-		if info, err := os.Stat(to.disk("there/empty/none")); err != nil || !info.IsDir() {
+		if info, err := plain.Stat(to.disk("there/empty/none")); err != nil || !info.IsDir() {
 			t.Errorf("the empty folder has not arrived: %v", err)
 		}
 
@@ -1100,7 +1100,7 @@ func TestProgramNeverStopsWritingIntoAnOriginal(t *testing.T) {
 		put(t, r.to.root, map[string]string{"there/": ""})
 		id := r.move("there", r.from.sources("docs")...)
 		r.went(id, wire.FileCounts{Total: 2, Done: 2}, wire.Originals{Total: 1, Done: 1, Bytes: 16})
-		log, err := os.OpenFile(r.from.disk(r.from.trashOf("", id)+"/docs/log"), os.O_APPEND|os.O_WRONLY, 0)
+		log, err := plain.OpenToWrite(r.from.disk(r.from.trashOf("", id) + "/docs/log"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1129,10 +1129,10 @@ func TestFileOfTheSameSizeIsWrittenAfterItsMove(t *testing.T) {
 		put(t, p.root, map[string]string{"box/disk.img": "version 1"})
 		put(t, r.to.root, map[string]string{"there/": ""})
 		past := time.Now().Add(-72 * time.Hour)
-		if err := os.Chtimes(p.disk("box/disk.img"), past, past); err != nil {
+		if err := plain.Chtimes(p.disk("box/disk.img"), past, past); err != nil {
 			t.Fatal(err)
 		}
-		image, err := os.OpenFile(p.disk("box/disk.img"), os.O_WRONLY, 0)
+		image, err := plain.OpenToWrite(p.disk("box/disk.img"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1189,7 +1189,7 @@ func TestOriginalIsNamedWhileTheMoveWaitsForItsTarget(t *testing.T) {
 	put(t, r.from.root, map[string]string{"docs/a.txt": "a"})
 	put(t, r.to.root, map[string]string{"there/": ""})
 	away := sync.OnceFunc(func() {
-		if err := os.Rename(r.to.disk("there"), r.to.disk("away")); err != nil {
+		if err := plain.Rename(r.to.disk("there"), r.to.disk("away")); err != nil {
 			t.Error(err)
 		}
 	})
@@ -1203,14 +1203,14 @@ func TestOriginalIsNamedWhileTheMoveWaitsForItsTarget(t *testing.T) {
 	r.await(id, "waiting for the target", func(t wire.Transfer) bool {
 		return t.State == wire.TransferFinished || t.State == wire.TransferWaiting && t.Reason.Code == wire.CodePathNotFound
 	})
-	if _, err := os.Lstat(r.from.disk("docs")); !os.IsNotExist(err) {
+	if _, err := plain.Lstat(r.from.disk("docs")); !os.IsNotExist(err) {
 		t.Fatalf("the original has not gone: %v", err)
 	}
 	out, errOut, _ := e.run("", "transfers", id)
 	if !strings.Contains(out+errOut, "filebridge-trash") || !strings.Contains(out+errOut, "at its old place and at") {
 		t.Errorf("nobody says where the original is:\n%s%s", out, errOut)
 	}
-	if err := os.Rename(r.to.disk("away"), r.to.disk("there")); err != nil {
+	if err := plain.Rename(r.to.disk("away"), r.to.disk("there")); err != nil {
 		t.Fatal(err)
 	}
 	r.finished(id)
@@ -1232,7 +1232,7 @@ func TestWrittenIntoAnOriginalInTheTrash(t *testing.T) {
 			entries[entry.Path] = entry
 		}
 		put(t, from.disk(trash), map[string]string{"docs/deep/new.txt": "new", "single.txt": "a longer text", "back/d.txt": "D, and more"})
-		if err := os.WriteFile(from.disk(trash+"/papers/c.txt"), []byte("C"), 0o600); err != nil { // the size is the same
+		if err := plain.WriteFile(from.disk(trash+"/papers/c.txt"), []byte("C"), 0o600); err != nil { // the size is the same
 			t.Fatal(err)
 		}
 		now := inventory(t, from.root)

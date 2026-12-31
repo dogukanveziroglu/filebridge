@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -21,9 +22,12 @@ const (
 // started. One step goes first there too, because the password can have become wrong, and some
 // servers lock an account after a few of them.
 type gate struct {
+	name   string // that of the connection, or one of the others below
 	reason *wire.ErrorPayload
-	since  time.Time // when somebody has last met the reason
-	pause  time.Duration
+	// named is the reason with the connection in its details, for whoever has named another one that leads there.
+	named *wire.ErrorPayload
+	since time.Time // when somebody has last met the reason
+	pause time.Duration
 	// next is when one step may try again, to find out whether the connection is back. The
 	// zero time means that only the user can change something.
 	next   time.Time
@@ -61,7 +65,7 @@ func (g *gate) forOthers(connection string) *wire.ErrorPayload {
 	if g.reason.Details != nil {
 		details = *g.reason.Details
 	}
-	if details.Connection == "" {
+	if details.Connection == "" || details.Connection == connection {
 		reason.Message = "a server on the way there says: " + reason.Message
 	}
 	details.Connection = g.server(connection)
@@ -72,6 +76,28 @@ func (g *gate) forOthers(connection string) *wire.ErrorPayload {
 // isRefused reports whether the server has refused the sign-in a moment ago, and nobody tries it again.
 func (g *gate) isRefused() bool {
 	return g.prober == nil && g.reason != nil && g.reason.Code == wire.CodeRemoteAuthFailed && g.next.IsZero() && time.Since(g.since) < justNow
+}
+
+// closes gives a gate its reason, or takes it away.
+func (g *gate) closes(reason *wire.ErrorPayload) {
+	g.reason, g.named, g.since, g.rest = reason, reason, time.Now(), 0
+	if reason == nil || !g.isOfConnection() || reason.Details != nil && reason.Details.Connection != "" {
+		return
+	}
+	named, details := *reason, wire.Details{}
+	if reason.Details != nil {
+		details = *reason.Details
+	}
+	details.Connection = g.name
+	named.Details, g.named = &details, &named
+}
+
+// reasonFor returns why somebody who has named some connections waits at a gate.
+func (g *gate) reasonFor(named []string) *wire.ErrorPayload {
+	if g.named == nil || slices.Contains(named, g.name) {
+		return g.reason
+	}
+	return g.named
 }
 
 // sameServer returns the other gates that wait for the same server as the one of a connection, and that nobody tries at the
@@ -101,6 +127,11 @@ const (
 	roomAt = "room at "
 )
 
+// isOfConnection is false for the gates of the database, of the store and of a transfer.
+func (g *gate) isOfConnection() bool {
+	return g.name != database && g.name != connectionStore && !strings.HasPrefix(g.name, "t_")
+}
+
 // withStore adds the gate of the store to the names of connections that need it. The disk of
 // this computer does not.
 func withStore(connections []string) []string {
@@ -129,7 +160,7 @@ func waits(code wire.Code) bool {
 // change nothing, and at worst lock an account after too many wrong passwords.
 func blocks(code wire.Code) bool {
 	switch code {
-	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeStoreSaveFailed:
+	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreSaveFailed:
 		return true
 	}
 	return noStore(code)
@@ -149,22 +180,22 @@ func isOutage(err error) bool {
 	return err != nil && (waits(code) || blocks(code))
 }
 
-// ask makes a call for a step and learns from its result which connections work.
-func (s *Service) ask(ctx context.Context, r *run, call func() error, connections ...string) error {
-	connections = slices.Compact(connections) // a copy within one connection
+// ask makes a call for a step and learns from its result which connections work. places are those to which the call goes.
+func (s *Service) ask(ctx context.Context, r *run, call func() error, places ...wire.Location) error {
+	n := s.needsOf(places...)
 	// An item needs several calls. Without this, each of those that are under way would send a
 	// wrong password with its next one.
 	// Reserve the first try and record the sign-in it belongs to under the same lock. Otherwise a change in between
 	// can give another step the first try, and the old reply would count for the new password too.
 	s.mu.Lock()
-	if err := s.waitForTurn(ctx, r, connections); err != nil {
+	if err := s.waitForTurn(ctx, r, n); err != nil {
 		s.mu.Unlock()
 		if err == errInterrupted {
 			return err
 		}
 		return held{err}
 	}
-	began, isShared := s.rechecks, s.isShared(r, connections)
+	began, isShared := s.rechecks, s.isShared(r, n.servers)
 	r.began = began
 	s.mu.Unlock()
 	err := call()
@@ -174,13 +205,13 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 	case !isOutage(err):
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		s.worksSince(began, withStore(connections)...)
+		s.worksSince(began, withStore(n.connections)...)
 		return err
 	case noStore(wire.CodeOf(err)):
 		s.shut(r, connectionStore, err, began)
 		return held{err}
 	}
-	// The error of an upload often does not say which of the two connections it is about. And if a
+	// The error of an upload often does not say which of the two servers it is about. And if a
 	// step gets no answer again, or loses the connection again, the reason can be a single file or
 	// folder, such as a dead mount on a healthy server or a file that is too large for it. If the
 	// connections answer otherwise, this costs an attempt: the transfer would never end. But if the server had no connection or
@@ -188,23 +219,25 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 	silent := waits(wire.CodeOf(err)) && r.silent
 	if errors.As(err, new(wire.AboutServer)) {
 		s.mu.Lock()
-		isShared = isShared || s.isShared(r, connections)
+		isShared = isShared || s.isShared(r, n.servers)
 		s.mu.Unlock()
 		silent = silent && !isShared
 	}
-	at := connections[0]
+	at := n.servers[0]
 	if known := (*ConnectionError)(nil); !silent && errors.As(err, &known) {
 		at = known.Connection
-	} else if len(connections) > 1 || silent {
+	} else if len(n.servers) > 1 || silent {
 		s.mu.Lock()
-		isOld := slices.ContainsFunc(connections, func(c string) bool { return s.isOutdated(began, c) })
+		isOld := slices.ContainsFunc(n.connections, func(c string) bool { return s.isOutdated(began, c) })
 		s.mu.Unlock()
 		if isOld {
 			return held{err} // and whoever comes next finds out what is so now
 		}
 		// That can take long, and the user wants to know meanwhile.
-		s.stopFor(r, &gate{reason: s.payload(err)})
-		culprit, problem := s.culprit(ctx, r, connections, silent)
+		unknown := &gate{}
+		unknown.closes(s.payload(err))
+		s.stopFor(r, unknown)
+		culprit, problem := s.culprit(ctx, r, n.servers, silent)
 		switch {
 		case unsettled(problem):
 			return problem
@@ -223,18 +256,20 @@ func (s *Service) ask(ctx context.Context, r *run, call func() error, connection
 	return held{err}
 }
 
-// isShared reports whether somebody else is at work at one of these connections: another step, or a program that has just had something
-// through a volume. The caller holds the lock.
-func (s *Service) isShared(r *run, connections []string) bool {
-	for other := range s.runs {
-		if other != r && slices.ContainsFunc(connections, func(c string) bool {
-			isHere := c == wire.LocalID || c == wire.SpoolID // which has room for all of them
-			return !isHere && slices.Contains(other.connections, c)
-		}) {
-			return true
+// isShared reports whether somebody else is at work at one of these servers: another step, or a program that has just had something through a
+// volume. This computer has room for all of them. The caller holds the lock.
+func (s *Service) isShared(r *run, servers []string) bool {
+	return slices.ContainsFunc(servers, func(c string) bool {
+		if c == wire.LocalID || c == wire.SpoolID {
+			return false
 		}
-	}
-	return slices.ContainsFunc(connections, func(c string) bool { return time.Since(s.visited[c]) < quietLimit })
+		for other := range s.runs {
+			if other != r && slices.Contains(other.servers, c) {
+				return true
+			}
+		}
+		return time.Since(s.visited[c]) < quietLimit
+	})
 }
 
 func (s *Service) stopFor(r *run, g *gate) {
@@ -244,11 +279,11 @@ func (s *Service) stopFor(r *run, g *gate) {
 	s.nudge()
 }
 
-// culprit looks at the roots of some connections to find the one that is out of order, and returns
-// it with its error. One that answers is healthy. If only one is left then, it has to be that one,
+// culprit looks at the roots of some servers to find the one that is out of order, and returns
+// its connection with its error. One that answers is healthy. If only one is left then, it has to be that one,
 // without an error of its own, because it can take a minute until rclone gives a server up. all says
 // that they can be healthy all together, and then the result is empty.
-func (s *Service) culprit(ctx context.Context, r *run, connections []string, all bool) (string, error) {
+func (s *Service) culprit(ctx context.Context, r *run, servers []string, all bool) (string, error) {
 	asking, cancel := context.WithCancel(ctx)
 	defer cancel()
 	s.mu.Lock()
@@ -258,17 +293,17 @@ func (s *Service) culprit(ctx context.Context, r *run, connections []string, all
 		connection string
 		err        error
 	}
-	answers := make(chan answer, len(connections))
-	for _, c := range connections {
+	answers := make(chan answer, len(servers))
+	for _, c := range servers {
 		go func() {
-			err := s.refused(asking, r, c)
+			err := s.refused(asking, r, wire.Location{Connection: c})
 			if err == nil {
 				_, err = s.files.List(asking, wire.Location{Connection: c})
 			}
 			answers <- answer{c, err}
 		}()
 	}
-	left := slices.Clone(connections)
+	left := slices.Clone(servers)
 	for len(left) > 1 || all && len(left) > 0 {
 		a := <-answers
 		switch {
@@ -289,37 +324,37 @@ func (s *Service) culprit(ctx context.Context, r *run, connections []string, all
 }
 
 // refused checks one extra request without changing the start of the main call.
-func (s *Service) refused(ctx context.Context, r *run, connection string) error {
+func (s *Service) refused(ctx context.Context, r *run, at wire.Location) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.waitForTurn(ctx, r, []string{connection})
+	return s.waitForTurn(ctx, r, s.needsOf(at))
 }
 
 // waitForTurn returns an error if another step has just found out that only the user can open one of these connections. To ask once more could be
 // one wrong password too many. And if the user has changed a connection while the step was at work, its next call can be the first one with
 // the new password. Then it tries that for all others, or waits for the one that is just doing so. If that one got no answer, the gate is shut
 // for a while, and as in closed nobody tries it before that is over. The caller holds the lock, which is released while waiting.
-func (s *Service) waitForTurn(ctx context.Context, r *run, connections []string) error {
+func (s *Service) waitForTurn(ctx context.Context, r *run, n needs) error {
 	for {
 		if ctx.Err() != nil {
 			return errInterrupted
 		}
 		turned, wait, now := s.turned.next, time.Duration(0), time.Now()
-		for _, c := range connections {
+		for _, c := range n.connections {
 			g := s.gates[c]
 			if g == nil || g.prober == r {
 				continue
 			}
 			if g.reason != nil && (blocks(g.reason.Code) || !s.answered[c] && g.prober == nil && now.Before(g.next)) {
 				r.stopped = g
-				return g.reason.AsError()
+				return g.reasonFor(r.named).AsError()
 			}
 			if g.prober != nil && !s.answered[c] {
 				wait = max(wait, quietLimit-now.Sub(g.prober.moved)) // as in closed
 			}
 		}
 		if wait <= 0 {
-			s.goesFirst(r, connections)
+			s.goesFirst(r, n)
 			return nil
 		}
 		s.mu.Unlock()
@@ -333,16 +368,17 @@ func (s *Service) waitForTurn(ctx context.Context, r *run, connections []string)
 }
 
 // goesFirst makes a step that is at work already the one that tries the connections where nobody has signed in yet as the user wants it now.
-// As in start, the others wait for it, also if the one before it was silent for too long. The caller holds the lock.
-func (s *Service) goesFirst(r *run, connections []string) {
+// As in start, the others wait for it, also if the one before it was silent for too long. Whoever wants something of an encrypted folder goes
+// through the gate of its server too, so a new one is only made there. The caller holds the lock.
+func (s *Service) goesFirst(r *run, n needs) {
 	now := time.Now()
-	for _, c := range connections {
-		if s.answered[c] {
+	for _, c := range n.connections {
+		g := s.gates[c]
+		if s.answered[c] || g == nil && !slices.Contains(n.servers, c) {
 			continue
 		}
-		g := s.gates[c]
 		if g == nil {
-			g = &gate{next: now}
+			g = &gate{name: c, next: now}
 			s.gates[c] = g
 		}
 		if g.prober != r {
@@ -449,7 +485,8 @@ func (s *Service) shuts(r *run, connection string, err error, began uint64) bool
 		return false // whoever comes next tries the sign-in of now, or somebody is just doing that
 	}
 	if g == nil {
-		g = &gate{isRoom: strings.HasPrefix(connection, roomAt)}
+		name, isRoom := strings.CutPrefix(connection, roomAt)
+		g = &gate{name: name, isRoom: isRoom}
 		s.gates[connection] = g
 	}
 	r.stopped = g
@@ -464,7 +501,7 @@ func (s *Service) shuts(r *run, connection string, err error, began uint64) bool
 		return false // the step began before the gate was closed, so this is no news
 	}
 	g.prober = nil
-	g.reason, g.since, g.rest = s.payload(err), time.Now(), 0
+	g.closes(s.payload(err))
 	if blocks(code) && last <= began {
 		g.pause, g.next = 0, time.Time{}
 		// A question about a server key ends after a while, and then nobody could answer it.
@@ -477,7 +514,8 @@ func (s *Service) shuts(r *run, connection string, err error, began uint64) bool
 			reason := g.forOthers(connection)
 			for name, other := range s.sameServer(connection, g) {
 				if s.rechecked[name] <= began { // or the user has done something for that one since
-					other.reason, other.since, other.pause, other.rest, other.next = reason, g.since, 0, 0, time.Time{}
+					other.closes(reason)
+					other.pause, other.next = 0, time.Time{}
 				}
 			}
 		}
@@ -515,14 +553,20 @@ func (s *Service) patience(g *gate) time.Duration {
 		return quietLimit // a server that has no room for the first one says so sooner, and that one can be at work for hours
 	case g.prober.kind != visiting || !waits(g.reason.Code):
 		return 1 << 62 // for ever
-	case !s.answered[g.prober.connections[0]]:
+	case !s.answered[g.prober.servers[0]]:
 		return quietLimit // as hinders
 	}
 	return tryLimit
 }
 
-// probes makes a step the one that tries the closed gates on its way. The caller holds the lock.
+// probes makes a step the one that tries the closed gates on its way, and those of servers where nobody has signed in yet. The caller holds
+// the lock.
 func (s *Service) probes(r *run, now time.Time) (hasReason bool) {
+	for _, c := range r.servers {
+		if s.gates[c] == nil && !s.answered[c] {
+			s.gates[c] = &gate{name: c, next: now}
+		}
+	}
 	for _, name := range r.gates() {
 		if g := s.gates[name]; g != nil {
 			g.prober, g.tried = r, now
@@ -554,6 +598,15 @@ func (s *Service) leaves(r *run) {
 	s.nudge()
 }
 
+// signsIn returns for how long to wait for somebody who is just finding out whether the sign-in to a server works. An encrypted folder there
+// has a gate of its own, and whoever tries that one at the same time would send the same wrong password. The caller holds the lock.
+func (s *Service) signsIn(server string, now time.Time) time.Duration {
+	if g := s.gates[server]; g != nil && g.reason == nil && g.prober != nil {
+		return quietLimit - now.Sub(g.prober.moved) // as in closed
+	}
+	return 0
+}
+
 // probed returns the closed gate that a step tries. The caller holds the lock.
 func (s *Service) probed(r *run) *gate {
 	for _, name := range r.gates() {
@@ -572,23 +625,27 @@ func (s *Service) JustRefused(ctx context.Context, connection string, before, be
 	for {
 		s.mu.Lock()
 		turned, wait := s.turned.next, time.Duration(0)
-		for _, name := range slices.Concat([]string{connection}, before, behind) {
+		own := s.needsOf(wire.Location{Connection: connection}).connections
+		for _, name := range slices.Concat(own, before, behind) {
 			g := s.gates[name]
-			if g == nil {
+			if g == nil || g.reason != nil && g.reason.Code == wire.CodeWrongPassword { // which no server has said
 				continue
 			}
-			server := g.server(name)
-			if g.isRefused() && (name == connection || server == connection || slices.Contains(before, server)) {
+			server, isOwn := g.server(name), slices.Contains(own, name)
+			if g.isRefused() && (isOwn || slices.Contains(own, server) || slices.Contains(before, server)) {
 				defer s.mu.Unlock()
-				if server != connection {
-					return g.forOthers(name).AsError()
+				switch {
+				case server == connection:
+					reason := *g.reason
+					if reason.Details != nil { // for whoever asks that server itself, it is about no other one
+						details := *reason.Details
+						details.Connection, reason.Details = "", &details
+					}
+					return reason.AsError()
+				case isOwn:
+					return g.reasonFor([]string{connection}).AsError()
 				}
-				reason := *g.reason
-				if reason.Details != nil { // for whoever asks that server itself, it is about no other one
-					details := *reason.Details
-					details.Connection, reason.Details = "", &details
-				}
-				return reason.AsError()
+				return g.forOthers(name).AsError()
 			}
 			if g.prober != nil && (g.reason == nil || blocks(g.reason.Code)) {
 				wait = max(wait, quietLimit-time.Since(g.prober.moved)) // as in closed
@@ -610,12 +667,12 @@ func (s *Service) JustRefused(ctx context.Context, connection string, before, be
 	}
 }
 
-// Past is for a call to a server that no gate holds up, because the user has asked for it. The result takes its error, so that all others
-// who wait for this server know what the user has just heard.
+// Past is for a call to the root of a connection that no gate holds up, because the user has asked for it. The result takes its error, so
+// that all others who wait for this server know what the user has just heard.
 func (s *Service) Past(connection string) (failed func(err error)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v := &visit{run: &run{kind: visiting, connections: []string{connection}}, since: time.Now(), rechecks: s.rechecks}
+	v := &visit{run: s.visitTo(wire.Location{Connection: connection}), since: time.Now(), rechecks: s.rechecks}
 	return func(err error) {
 		if isOutage(err) { // every other one says nothing about the server
 			s.learn(v, err)
@@ -647,16 +704,17 @@ func (s *Service) Recheck() {
 			waiting = append(waiting, c)
 			// The question has its answer. A new transfer would look as if it waited for one, and the command would tell the user to
 			// give it once more. If there is another question, the next step finds it.
-			g.reason = nil
+			g.closes(nil)
 		}
 	}
 	s.recheck(waiting...)
 	s.trusted = s.rechecks // a step may be about to ask the question that was just answered
+	kept := s.keptConnections()
 	for _, c := range waiting {
 		// What goes on from before has not signed in with the new key, see worksSince and Heard.
 		delete(s.answered, c)
 		s.renewed[c] = s.rechecks
-		if s.kept[c] > 0 {
+		if slices.Contains(kept, c) {
 			s.try(c, false) // for a volume, there may be no step that finds the next question
 		}
 	}
@@ -664,28 +722,79 @@ func (s *Service) Recheck() {
 	s.turned.ring()
 }
 
-// Changed tries a connection again at once, because the user has changed how it signs in. As after
-// the start, one step goes first: the new password can be wrong too.
-func (s *Service) Changed(connection string) {
+// Changed tries a connection again at once, because the user has changed how it signs in. As after the start, one step goes first: the new
+// password can be wrong too. If it is built on others, these are tried as well. behind are those that need it. They count only by themselves:
+// a joined connection among them has other parts too, and the server of one of those can have refused the password that it still has.
+func (s *Service) Changed(connection string, behind ...string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.answered, connection)
-	delete(s.names, connection) // it can compare them in another way, or be another server
-	s.recheck(connection)
-	s.renewed[connection] = s.rechecks
-	g := s.gates[connection]
-	if g != nil && g.prober != nil {
-		s.freed(g) // what it hears is about the sign-in from before, and an upload can go on for hours
+	connections := append([]string{connection}, behind...)
+	isChanged := func(connection string) bool { return slices.Contains(connections, connection) }
+	maps.DeleteFunc(s.names, func(way string, _ Names) bool { // it can compare them in another way, or be another server
+		return slices.ContainsFunc(strings.Split(way, wayEnd), isChanged)
+	})
+	changed := s.needsOf(wire.Location{Connection: connection}).connections
+	for _, c := range connections {
+		for _, c := range append([]string{c}, s.waitingFor(c)...) {
+			changed = appendNew(changed, c)
+		}
 	}
-	if s.kept[connection] == 0 {
-		return
+	for c, g := range s.gates {
+		// An encrypted folder there can be the right one for its password now.
+		if g.reason != nil && g.reason.Code == wire.CodeWrongPassword && slices.ContainsFunc(s.places.Depends(wire.Location{Connection: c}), isChanged) {
+			changed = appendNew(changed, c)
+		}
+	}
+	s.recheck(changed...)
+	for _, c := range changed { // the gate of the server below too: only that knows whether somebody has signed in there since
+		delete(s.answered, c)
+		s.renewed[c] = s.rechecks
+		if g := s.gates[c]; g != nil && g.prober != nil {
+			s.freed(g) // what it hears is about the sign-in from before, and an upload can go on for hours
+		}
 	}
 	// A volume wants to know whether that is right. Its question is on its way when this returns, so whoever checks the connection right behind
-	// that finds it, see JustRefused.
-	if g == nil {
-		s.gates[connection] = &gate{next: time.Now()}
+	// that finds it, see JustRefused. One from before the change has another answer, and nobody has to wait for it. One question is enough for
+	// each server, and that for an encrypted folder says more.
+	asked := map[string]bool{}
+	for _, c := range slices.Backward(s.keptConnections()) {
+		server := s.needsOf(wire.Location{Connection: c}).servers[0]
+		isShut := s.gates[c] != nil && s.gates[c].reason != nil
+		if !slices.Contains(changed, c) || asked[server] || c != server && !isShut {
+			continue
+		}
+		asked[server] = true
+		s.try(c, false)
 	}
-	s.try(connection, false)
+}
+
+// Works tries a connection again at once, because somebody has seen that it works, for example in a check. It still signs in as before, so what
+// is on its way there goes on, and its answers count. One step goes first all the same: that server can have lost its user since.
+func (s *Service) Works(connection string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recheck(append(slices.Clip(s.needsOf(wire.Location{Connection: connection}).connections), s.waitingFor(connection)...)...)
+	s.changes.ring()
+	s.turned.ring()
+}
+
+// waitingFor returns the unions that wait for the password of an encrypted folder below them, if a connection is that folder or is built on it.
+// Only the reason of the gate names the folder, because no step goes through it to the union. The caller holds the lock.
+func (s *Service) waitingFor(connection string) (unions []string) {
+	works := s.needsOf(wire.Location{Connection: connection}).connections
+	for c, g := range s.gates {
+		if g.reason != nil && g.reason.Code == wire.CodeWrongPassword && !slices.Contains(works, c) && slices.Contains(works, g.server(c)) {
+			unions = append(unions, c)
+		}
+	}
+	return unions
+}
+
+// IsAwaited reports whether something waits for a connection at a gate that is not on the way there, so that Shut does not say it.
+func (s *Service) IsAwaited(connection string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.waitingFor(connection)) > 0
 }
 
 // recheck opens the gates of some connections for one try, because the user has done something about

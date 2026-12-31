@@ -32,6 +32,6 @@ type News struct {
 	// time of a file, so it can look like the one before.
 	Touched []wire.Location
 	IsBack  bool      // of Touched: it has come out of the trash, so it is the file that was there before, and what programs have seen of it is right
-	IsNew   bool      // of Touched: nothing was there, so it matters only if a program here has seen or has open what was there before
+	IsNew   bool      // of Touched: nothing was there, so what programs have seen matters only if somebody else has taken that away
 	When    time.Time // for Gone, Came and Touched: after the step, and before anybody could know of it
 }

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/gofrs/flock"
@@ -152,14 +153,15 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir,
 	return b.serve(ctx, opts, logger, redactor)
 }
 
-// freeLimit is the time that an engine has to end after its mounts were taken away.
+// freeLimit is the time that an engine has to end after its mounts were taken away, and the system to give back the locks of one that has ended.
 const freeLimit = 3 * time.Second
 
 // lockSoon is lock for an engine that takes the place of one which was killed. That one cannot end while one of its threads waits for a
-// mount that only it has served, and would hold the lock until the computer is started again. freeDead is volume.FreeDead.
+// mount that only it has served, and would hold the lock until the computer is started again. freeDead is volume.FreeDead. And macOS can hold the locks
+// for a moment longer than the process (seen once in 25 runs).
 func lockSoon(ctx context.Context, dirs home.Dirs, freeDead func() bool) (unlock func(), err error) {
 	unlock, err = lock(dirs)
-	if !errors.Is(err, ErrAlreadyRunning) || !freeDead() {
+	if !errors.Is(err, ErrAlreadyRunning) || !hasEnded(dirs) && !freeDead() {
 		return unlock, err
 	}
 	for end := time.Now().Add(freeLimit); errors.Is(err, ErrAlreadyRunning) && time.Now().Before(end) && ctx.Err() == nil; {
@@ -167,6 +169,20 @@ func lockSoon(ctx context.Context, dirs home.Dirs, freeDead func() bool) (unlock
 		unlock, err = lock(dirs)
 	}
 	return unlock, err
+}
+
+// hasEnded reports whether the runtime folder has the file of an engine that is certainly gone. One that ends in the usual way takes it along.
+func hasEnded(dirs home.Dirs) bool {
+	f, err := dirs.ReadRuntime()
+	if err != nil {
+		return false
+	}
+	process, err := os.FindProcess(f.PID)
+	if err != nil {
+		return false
+	}
+	defer process.Release()
+	return errors.Is(process.Signal(syscall.Signal(0)), os.ErrProcessDone)
 }
 
 // lock makes sure that there is one engine for each folder with something that only one may change. The folders can be chosen
@@ -322,7 +338,9 @@ type core interface {
 	Provider(typ string) (wire.Provider, error)
 	List() ([]wire.Connection, error)
 	Get(id string) (wire.Connection, error)
-	Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error)
+	Create(ctx context.Context, n wire.NewConnection) (wire.Created, error)
+	Look(ctx context.Context, n wire.NewLook) (wire.Look, error)
+	Recovery(id string) (wire.Recovery, error)
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
 	Address(typed wire.TypedAddress) (wire.Address, error)

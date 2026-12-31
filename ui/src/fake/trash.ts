@@ -405,7 +405,7 @@ export class FakeTrash {
     // This comes first on every server. Where filebridge cannot delete, the user does it himself after that.
     const written = kept && !kept.unclear && find(tree, path) ? this.whatIsWritten(kept) : null
     if (written !== null) return { gone: 0, end: fail(payload('changed', written)) }
-    if (!canErase(type)) {
+    if (!canErase([type])) {
       const isThere = find(tree, path) !== null
       return { gone: 0, end: fail(isThere ? payload('cannot_erase', 'filebridge cannot delete things for good on this kind of server yet') : payload('path_not_found', `there is no "${path}"`)) }
     }

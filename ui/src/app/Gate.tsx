@@ -1,16 +1,19 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Button } from '../components/Button'
 import { ErrorPanel } from '../components/ErrorPanel'
 import { TextField } from '../components/Field'
 import { Loading } from '../components/States'
 import type { EngineError } from '../engine/errors'
 import { useEngine } from '../engine/hooks'
+import { ask } from '../screens/encrypted/KeepPassword'
 import styles from './Gate.module.css'
 
 /** Asks for a code when the page is new. After a session it only says what to do. */
 export function SignIn({ ended, error }: { ended: boolean; error: EngineError | null }) {
   const store = useEngine()
   const [code, setCode] = useState('')
+  // The password for which a page asks before it goes is not on it any more.
+  useEffect(() => window.removeEventListener('beforeunload', ask), [])
   if (error?.code === 'not_the_engine') return <Impostor error={error} />
   if (ended) return <Ended />
   return (
@@ -57,6 +60,10 @@ function Ended() {
           This happens when the engine has stopped or started again, when a sign-in code was used twice, or when this
           page was not used for an hour, for example because the browser had put it to sleep. Transfers do not depend on
           this page, but what you had typed here and not saved is gone.
+        </p>
+        <p>
+          If this page has just shown the password of a new encrypted folder, that is not lost. This command shows it: filebridge connections
+          recovery NAME
         </p>
         <p>Close this page, and open the screens again with this command on the computer where the engine runs:</p>
         <pre>filebridge ui</pre>

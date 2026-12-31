@@ -573,7 +573,8 @@ func TestVolumeOfAKilledEngine(t *testing.T) {
 			}
 			readers = append(readers, c)
 		}
-		// And the page Files looks at the folder and at the one above it. The engine must never wait for itself.
+		// And the page Files looks at the folder and at the one above it, and somebody chooses that one for an encrypted folder, which is a look
+		// at everything in it. The engine must never wait for itself.
 		var pages sync.WaitGroup
 		ctx, stop := context.WithCancel(t.Context())
 		client := e.Client
@@ -584,6 +585,11 @@ func TestVolumeOfAKilledEngine(t *testing.T) {
 				}
 			})
 		}
+		pages.Go(func() {
+			for ctx.Err() == nil {
+				client.Raw(ctx, http.MethodPost, "/v1/encryption/look", wire.NewLook{Connection: wire.LocalID, Path: home[1:] + "/filebridge"})
+			}
+		})
 		if round%3 == 1 {
 			server.Freeze()
 		}

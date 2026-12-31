@@ -149,10 +149,7 @@ func (w *erasing) stop(ctx context.Context, err error) {
 	for name, why := range w.hidden {
 		w.on.Ended(name, true, why)
 	}
-	if err == nil || w.Ask {
-		return
-	}
-	if code := wire.CodeOf(err); ctx.Err() == nil && code != wire.CodeRemoteUnreachable && code != wire.CodeRemoteTimeout {
+	if err == nil || w.Ask || !queue.WasInterrupted(ctx, err) {
 		return
 	}
 	for _, t := range w.Things {

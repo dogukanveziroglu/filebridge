@@ -122,6 +122,10 @@ var placeNames = map[string][]string{
 		"domain", "env_auth", "ibm_resource_instance_id", "msi_client_id", "msi_mi_res_id", "msi_object_id", "public_key", "role_arn",
 		"tenant", "tenant_domain", "tenant_id", "use_emulator", "use_msi", "user_id",
 	},
+	// A union is not here: with another search_policy it shows the same names, and of several files with one name another one counts.
+	"chunker":             {"meta_format", "name_format", "start_from", "transactions"}, // with others, other files count as parts of one
+	"compress":            {"mode"},                                                     // it is the ending of the files
+	"crypt":               {"directory_name_encryption", "filename_encoding", "filename_encryption", "no_data_encryption", "suffix"},
 	"koofr":               {"provider"}, // it is the name of the service
 	"oracleobjectstorage": {"provider"}, // it is the way to sign in
 }

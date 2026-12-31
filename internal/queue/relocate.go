@@ -59,9 +59,10 @@ func relocationOf(tx *sql.Tx, it item) (upload, error) {
 // says nothing about the connection, and the error is errors.ErrUnsupported. For a move only that counts, so one answer is
 // enough for all things of a transfer: thousands of files would cost a request each.
 func (s *Service) askStore(ctx context.Context, r *run, at wire.Location, how string) (store Store, err error) {
+	way := s.wayTo(at)
 	s.mu.Lock()
 	m := s.memory[r.transfer]
-	isKnown := how == byMove && m != nil && m.isStore[at.Connection]
+	isKnown := how == byMove && m != nil && m.isStore[way]
 	s.mu.Unlock()
 	if isKnown {
 		return store, nil
@@ -78,16 +79,16 @@ func (s *Service) askStore(ctx context.Context, r *run, at wire.Location, how st
 		}
 		return answer
 	}
-	if s.refused(ctx, r, at.Connection) == nil && errors.Is(ask(), errors.ErrUnsupported) {
+	if s.refused(ctx, r, at) == nil && errors.Is(ask(), errors.ErrUnsupported) {
 		return store, answer
 	}
-	if err = s.ask(ctx, r, ask, at.Connection); err == nil && m != nil {
+	if err = s.ask(ctx, r, ask, at); err == nil && m != nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if m.isStore == nil {
 			m.isStore = map[string]bool{}
 		}
-		m.isStore[at.Connection] = true
+		m.isStore[way] = true
 	}
 	return store, err
 }
@@ -282,7 +283,7 @@ func (s *Service) hasFolder(ctx context.Context, r *run, at wire.Location) (isTh
 	err = s.ask(ctx, r, func() (err error) {
 		isThere, err = s.files.HasFolder(ctx, at)
 		return err
-	}, at.Connection)
+	}, at)
 	return isThere, err
 }
 
@@ -381,7 +382,7 @@ func (s *Service) relocate(ctx context.Context, r *run, it *item, u *upload, sto
 			atWork, err = err, nil
 		}
 		return cmp.Or(err, c.unsaid)
-	}, u.Source.Connection)
+	}, u.Source)
 	err = cmp.Or(err, atWork)
 	if c.hasCome {
 		it.attempts, u.tries = 0, 0
@@ -460,6 +461,15 @@ func (c *relocating) counted(n Counted) error {
 	if n.Kind != "" {
 		kind = storedKind(n.Kind)
 	}
+	if u.step == byMove {
+		if err := c.leavesReadable(kind); err != nil {
+			return err
+		}
+	}
+	size := &n.Bytes
+	if n.Bytes < 0 { // nobody knows how large the content of a damaged file is
+		size = nil
+	}
 	err := c.write(c.r, func(tx *sql.Tx) error {
 		if u.way == wire.WayVersions && u.step == toTrash { // the first marker comes next, and nobody goes back from there
 			isActive, err := has(tx, "SELECT 1 FROM transfers WHERE n = ? AND state = 'active'", u.transfer)
@@ -469,11 +479,11 @@ func (c *relocating) counted(n Counted) error {
 		}
 		changes := []statement{
 			sqlf("UPDATE uploads SET objects = ?, kind = ? WHERE n = ?", n.Objects, kind, u.n),
-			sqlf("UPDATE items SET kind = ?, size = ? WHERE n = ?", kind, n.Bytes, u.item),
+			sqlf("UPDATE items SET kind = ?, size = ? WHERE n = ?", kind, packSize(size), u.item),
 		}
 		if u.step == toTrash {
 			changes = append(changes, sqlf("UPDATE trash SET kind = ?, size = ?, objects = ?, earlier = ?, earlier_bytes = ? WHERE id = ? AND upload = ?",
-				kind, n.Bytes, n.Objects, n.Earlier, n.EarlierBytes, u.Item, u.n))
+				kind, packSize(size), n.Objects, n.Earlier, n.EarlierBytes, u.Item, u.n))
 		}
 		return exec(tx, changes...)
 	})
@@ -482,9 +492,31 @@ func (c *relocating) counted(n Counted) error {
 	}
 	if err == nil {
 		u.objects, u.kind = &n.Objects, kind
-		c.it.kind, c.it.size = kind, &n.Bytes
+		c.it.kind, c.it.size = kind, size
 	}
 	return err
+}
+
+// leavesReadable is staysReadableIn for a thing whose new name is free, or that a bucket with versions shows again. Then that joins what is
+// there.
+func (c *relocating) leavesReadable(kind string) error {
+	var isMeant bool
+	var deleted int64
+	err := c.Service.read(c.r, func(tx *sql.Tx) error {
+		return tx.QueryRow("SELECT coalesce((SELECT unencrypted FROM transfers WHERE n = ?), 0), coalesce((SELECT created_at FROM trash WHERE n = ?), 0)", c.u.transfer, c.it.trash).Scan(&isMeant, &deleted)
+	})
+	if err != nil || isMeant {
+		return err
+	}
+	var deletedAt time.Time
+	if deleted != 0 {
+		deletedAt = time.UnixMilli(deleted)
+	}
+	var hidden func(part int) ([]Object, error)
+	if c.u.way == wire.WayVersions {
+		hidden = c.known
+	}
+	return c.staysReadableIn(c.u.Target, kind, deletedAt, hidden)
 }
 
 func (c *relocating) known(part int) ([]Object, error) {
@@ -599,10 +631,10 @@ func (c *relocating) seal() error {
 		}
 		// Somebody can have written since everything was counted, and the way back refuses a file with another size than this.
 		objects, bytes, err := sizeOf(tx, c.owner, isSent)
-		size = &bytes
+		size = bytes
 		if err == nil {
-			err = exec(tx, sqlf("UPDATE items SET size = ? WHERE n = ?", bytes, c.u.item),
-				sqlf("UPDATE trash SET objects = ?, size = ? WHERE id = ?", objects, bytes, c.u.Item))
+			err = exec(tx, sqlf("UPDATE items SET size = ? WHERE n = ?", packSize(bytes), c.u.item),
+				sqlf("UPDATE trash SET objects = ?, size = ? WHERE id = ?", objects, packSize(bytes), c.u.Item))
 		}
 		if err != nil {
 			return err
@@ -656,9 +688,7 @@ func (c *relocating) warn(text string) {
 // notRelocated writes down that a relocation has not come to its end, and what is next. If anything was done, it goes on
 // where it was, as long as another try can help.
 func (s *Service) notRelocated(r *run, t transfer, it item, u upload, err error) {
-	refused := (*Refused)(nil)
-	isRefused := errors.As(err, &refused) && (refused.Lasting || wire.CodeOf(err) != wire.CodeInUse && !isOutage(err))
-	if isRefused || u.phase == PhaseRemove && wire.CodeOf(err) == wire.CodeRemoteDenied && !errors.As(err, new(held)) { // then only that is left
+	if isRefusedAgain(err) || u.phase == PhaseRemove && wire.CodeOf(err) == wire.CodeRemoteDenied && !errors.As(err, new(held)) { // then only that is left
 		err = lasting{err}
 	}
 	switch {
@@ -774,19 +804,28 @@ func (u upload) countHidden(tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	return exec(tx, sqlf("UPDATE trash SET objects = ?, size = ? WHERE id = ?", objects, bytes, u.Item))
+	return exec(tx, sqlf("UPDATE trash SET objects = ?, size = ? WHERE id = ?", objects, packSize(bytes), u.Item))
 }
 
 // sizeOf adds up what was written down about the objects of an upload or of an entry in the trash, but only those that count.
-func sizeOf(tx *sql.Tx, owner string, counts func(Object) bool) (objects, bytes int64, err error) {
+func sizeOf(tx *sql.Tx, owner string, counts func(Object) bool) (objects int64, size *int64, err error) {
+	bytes, isDamaged := int64(0), false
 	for part := 0; ; part++ {
 		list, err := objectsOf(tx, owner, part)
 		if err != nil || list == nil {
-			return objects, bytes, err
+			if !isDamaged {
+				size = &bytes
+			}
+			return objects, size, err
 		}
 		for _, o := range list {
+			isDamaged = isDamaged || o.Plain != nil && *o.Plain < 0
 			if counts(o) {
-				objects, bytes = objects+1, bytes+o.Size
+				size := o.Size
+				if o.Plain != nil {
+					size = *o.Plain
+				}
+				objects, bytes = objects+1, bytes+size
 			}
 		}
 	}

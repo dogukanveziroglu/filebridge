@@ -39,11 +39,11 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 	if e.All != nil && (len(e.IDs) > 0 || e.Holds != nil || e.Marks != nil) { // whoever has chosen some things does not mean all of them
 		return wire.Transfer{}, wire.Errorf(wire.CodeBadRequest, "either some things can be deleted for good, or all, but not both").WithField("ids")
 	}
-	t, err := s.add(ctx, func(tx *sql.Tx) (request, error) {
+	choose := func(tx *sql.Tx) (request, error) {
 		var rows []trashRow
 		var err error
 		if e.All != nil {
-			rows, err = everything(tx, *e.All)
+			rows, err = s.everything(tx, *e.All)
 		} else {
 			rows, err = entries(tx, e.IDs)
 		}
@@ -73,7 +73,11 @@ func (s *Service) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Trans
 			})
 		}
 		return q, nil
-	})
+	}
+	if err := s.mayGo(ctx, choose); err != nil {
+		return wire.Transfer{}, err
+	}
+	t, err := s.add(ctx, choose)
 	if state.IsFull(err) {
 		// Whoever wants to make room reads why just that does not work.
 		return t, wire.Errorf(wire.CodeInternal, "the disk of this computer is full, so filebridge cannot write down what it deletes, and has deleted nothing; make a little room first: %w", err)
@@ -245,7 +249,7 @@ type selection struct {
 }
 
 // selectTrash finds everything that matches and can be deleted now. With seen, what is newer does not match.
-func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection, err error) {
+func (s *Service) selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection, err error) {
 	now := count{}
 	query, args := "SELECT "+trashColumns+" FROM trash", []any(nil)
 	if which.Connection != nil {
@@ -260,7 +264,7 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 	if err != nil {
 		return all, err
 	}
-	refuse, err := findBusy(tx)
+	refuse, err := s.findBusy(tx)
 	if err != nil {
 		return all, err
 	}
@@ -327,10 +331,10 @@ func selectTrash(tx *sql.Tx, which wire.TrashFilter, seen *count) (all selection
 
 // findBusy returns a function that refuses a place in the trash with which a transfer works. The error names what the user
 // knows of it.
-func findBusy(tx *sql.Tx) (refuse func(at, known wire.Location) error, err error) {
+func (s *Service) findBusy(tx *sql.Tx) (refuse func(at, known wire.Location) error, err error) {
 	var busy places
 	works := map[wire.Location]work{}
-	q := request{transfer: transfer{operation: wire.OperationErase}}
+	q := request{transfer: transfer{operation: wire.OperationErase}, of: s.covering()}
 	err = q.others(tx, func(w work) error {
 		all := w.places()
 		if w.how == toErase {
@@ -338,14 +342,16 @@ func findBusy(tx *sql.Tx) (refuse func(at, known wire.Location) error, err error
 		}
 		for _, at := range all {
 			if _, isKnown := works[at]; !isKnown && !w.isBesideErase(at) {
-				busy.add(at)
+				for _, place := range q.of.of(at, "") {
+					busy.addAs(place, at)
+				}
 				works[at] = w
 			}
 		}
 		return nil
 	})
 	return func(at, known wire.Location) error {
-		if other, found := busy.meet(at); found {
+		if other, found := q.meet(&busy, at); found {
 			return works[other].errInTheWay(known, true)
 		}
 		return nil
@@ -413,15 +419,15 @@ func outermost(rows []trashRow) []trashRow {
 }
 
 // everything returns what an erase of all entries that match has to delete.
-func everything(tx *sql.Tx, which wire.AllTrash) ([]trashRow, error) {
+func (s *Service) everything(tx *sql.Tx, which wire.AllTrash) ([]trashRow, error) {
 	seen, err := parseCount(which.Seen)
 	if err != nil {
 		return nil, wire.Errorf(wire.CodeBadRequest, "%q is not from the totals of the trash", which.Seen).WithField("seen")
 	}
-	all, err := selectTrash(tx, which.TrashFilter, &seen)
+	all, err := s.selectTrash(tx, which.TrashFilter, &seen)
 	if err == nil && all.totals.Things == 0 {
 		// Whoever has seen that nothing can be deleted wants to know why, or what is there by now.
-		all, err = selectTrash(tx, which.TrashFilter, nil)
+		all, err = s.selectTrash(tx, which.TrashFilter, nil)
 	}
 	isNew := func(e trashRow) bool { return !seen.has(e) }
 	switch {
@@ -531,9 +537,9 @@ type erasure struct {
 	from   map[string]bool // the transfers from whose trash something is gone, see tell
 }
 
-// read finds the things of the step: of the items for which a condition is true, or, if that is empty, all
+// readErase finds the things of the step: of the items for which a condition is true, or, if that is empty, all
 // that the transfer still has there. missing are the others: the list does not have them there any more.
-func (e *erasure) read(tx *sql.Tx, which string) (missing []*thing, err error) {
+func (s *Service) readErase(tx *sql.Tx, e *erasure, which string) (missing []*thing, err error) {
 	items := map[int64]*thing{} // by the number of the entry
 	_, err = list(tx, func(row scanner) (n int64, err error) {
 		th := &thing{}
@@ -593,6 +599,13 @@ func (e *erasure) read(tx *sql.Tx, which string) (missing []*thing, err error) {
 	for _, th := range e.things {
 		th.canBeHidden = slices.ContainsFunc(append([]trashRow{th.trashRow}, th.inside...), func(row trashRow) bool { return row.isHidden })
 	}
+	if e.whole && len(rows) > 0 { // what was deleted through another connection can be in the same folder
+		hasOthers, err := s.hasOthersIn(tx, e.folder, rows[0].transfer)
+		if err != nil {
+			return nil, err
+		}
+		e.whole = !hasOthers
+	}
 	return slices.Collect(maps.Values(items)), nil
 }
 
@@ -608,7 +621,7 @@ func (s *Service) eraseFolder(ctx context.Context, r *run) {
 		if e.group, err = findStep(tx, it.transfer, r.folder, it.n); err != nil {
 			return err
 		}
-		all, err = e.doubts(tx)
+		all, err = s.doubtsOf(tx, &e)
 		return err
 	}))
 	if err != nil {
@@ -648,13 +661,13 @@ func (s *Service) eraseFolder(ctx context.Context, r *run) {
 	s.finishErase(ctx, r, it, &e)
 }
 
-// doubts returns those on which the things depend that are queued.
-func (e *erasure) doubts(tx *sql.Tx) (some doubts, err error) {
+// doubtsOf returns those on which the things depend that are queued.
+func (s *Service) doubtsOf(tx *sql.Tx, e *erasure) (some doubts, err error) {
 	all, err := findDoubts(tx)
 	if err != nil || len(all) == 0 {
 		return nil, err
 	}
-	if _, err := e.read(tx, "state = 'queued'"); err != nil {
+	if _, err := s.readErase(tx, e, "state = 'queued'"); err != nil {
 		return nil, err
 	}
 	isNeeded := map[string]bool{}
@@ -672,7 +685,7 @@ func (e *erasure) doubts(tx *sql.Tx) (some doubts, err error) {
 func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer, seals map[int64]sealed) error {
 	busy, isNew, moved := false, false, (*doubt)(nil)
 	err := s.writeNews(r, e, func(tx *sql.Tx) (err error) {
-		if busy, err = has(tx, "SELECT 1 FROM uploads WHERE target_connection = ? AND target_key = ?", e.folder.Connection, key(e.folder.Path, true)); err != nil || busy {
+		if busy, err = s.isReserved(tx, e.folder, true, 0); err != nil || busy {
 			return err
 		}
 		if busy, err = e.hasTheWay(tx); err != nil {
@@ -691,7 +704,7 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer, seal
 		if err != nil {
 			return err
 		}
-		if _, err := e.read(tx, "state = 'queued'"); err != nil {
+		if _, err := s.readErase(tx, e, "state = 'queued'"); err != nil {
 			return err
 		}
 		// By now, an original can be inside of a thing at which nobody has looked. What has turned out about the doubts is
@@ -719,7 +732,7 @@ func (s *Service) beginErase(r *run, it item, e *erasure, answers []answer, seal
 		if n, err := result.RowsAffected(); err != nil || n == 0 {
 			return cmp.Or(err, errStale)
 		}
-		missing, err := e.read(tx, "state = 'copying'")
+		missing, err := s.readErase(tx, e, "state = 'copying'")
 		if err != nil {
 			return err
 		}
@@ -972,7 +985,7 @@ func (s *Service) erase(ctx context.Context, r *run, e *erasure) error {
 				return nil
 			},
 		})
-	}, e.folder.Connection)
+	}, e.folder)
 	if !isAsked { // another step has found out meanwhile that only the user can open the connection
 		for _, th := range e.things {
 			th.untouched = true
@@ -1028,7 +1041,7 @@ func (s *Service) ended(ctx context.Context, r *run, e *erasure, th *thing, part
 	switch {
 	case th.hasEnded || e.asks && err != nil:
 		return
-	case err != nil && (ctx.Err() != nil && !(partly && wire.CodeOf(err) == wire.CodeCannotErase) || saysNothing(err) || errors.Is(err, ErrAtWork)):
+	case err != nil && WasInterrupted(ctx, err) && !(partly && wire.CodeOf(err) == wire.CodeCannotErase):
 		// That is mostly not about the thing: the whole call comes to nothing. But if the server has only hidden the thing, no
 		// later call could find that out.
 		th.untouched, th.err = !partly, err
@@ -1264,7 +1277,7 @@ func (s *Service) settleErase(r *run, it item, u upload) {
 	defer s.tell(&e)
 	err := s.read(r, func(tx *sql.Tx) (err error) {
 		if e.group, err = findGroup(tx, u.transfer, u.Source, u.item); err == nil {
-			_, err = e.read(tx, "")
+			_, err = s.readErase(tx, &e, "")
 		}
 		return err
 	})
@@ -1310,7 +1323,7 @@ func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgot
 	from := map[string]bool{} // the transfers with news
 	forgotten.Entries = []wire.TrashEntry{}
 	err = s.db.Write(ctx, func(tx *sql.Tx) error {
-		rows, err := forgettable(tx, f)
+		rows, err := s.forgettable(tx, f)
 		if err != nil {
 			return err
 		}
@@ -1347,7 +1360,7 @@ func (s *Service) ForgetEntries(ctx context.Context, f wire.ForgetTrash) (forgot
 
 // forgettable returns the entries that somebody wants to have off the list. An id that is not there any more
 // is no error. Of all that are missing at their places, those stay with which a transfer works.
-func forgettable(tx *sql.Tx, f wire.ForgetTrash) ([]trashRow, error) {
+func (s *Service) forgettable(tx *sql.Tx, f wire.ForgetTrash) ([]trashRow, error) {
 	query, args := "SELECT "+trashColumns+" FROM trash WHERE problem IS NOT NULL", []any(nil)
 	switch {
 	case !f.Missing && len(f.IDs) == 0:
@@ -1375,7 +1388,7 @@ func forgettable(tx *sql.Tx, f wire.ForgetTrash) ([]trashRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	refuse, err := findBusy(tx)
+	refuse, err := s.findBusy(tx)
 	if err != nil {
 		return nil, err
 	}

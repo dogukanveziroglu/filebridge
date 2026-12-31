@@ -616,7 +616,7 @@ func frozenSourceOfACopy(t *testing.T, when string, size *int64, after time.Dura
 func TestVerificationDoesNotGiveUpTheSourceProbe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t, "c_1", "c_2")
-		r := &run{kind: uploading, state: wire.ItemCopying, connections: []string{"c_1", "c_2"}, moved: time.Now()}
+		r := &run{kind: uploading, state: wire.ItemCopying, connections: []string{"c_1", "c_2"}, servers: []string{"c_1", "c_2"}, target: at("c_2", "a"), moved: time.Now()}
 		b.Service.mu.Lock()
 		b.runs[r] = true
 		b.gates["c_1"] = &gate{prober: r, next: time.Now()}
@@ -694,7 +694,7 @@ func TestVisitFrozenServerOfAStepAtTwo(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		go func() {
-			r := &run{kind: leaving, connections: []string{"c_2", "c_1"}}
+			r := &run{kind: leaving, connections: []string{"c_2", "c_1"}, servers: []string{"c_2", "c_1"}}
 			for ctx.Err() == nil {
 				if _, err := b.lookAt(ctx, r, at("c_2", "a")); err != nil && ctx.Err() == nil {
 					t.Error(err)
@@ -1522,13 +1522,13 @@ func TestVisitBesideAStep(t *testing.T) {
 			now := time.Now()
 			b.gates["c_1"] = &gate{
 				reason: &wire.ErrorPayload{Code: test.code}, next: now, tried: now.Add(-test.age),
-				prober: &run{kind: visiting, connections: []string{"c_1"}},
+				prober: &run{kind: visiting, connections: []string{"c_1"}, servers: []string{"c_1"}},
 			}
 			p := pass{Service: b.Service, now: now, wait: time.Hour, held: map[int64]*gate{}}
-			if isReady := p.ready(step{run: &run{connections: []string{"c_1"}}}); isReady == test.waits || p.wait <= 0 {
+			if isReady := p.ready(step{run: &run{connections: []string{"c_1"}, servers: []string{"c_1"}}}); isReady == test.waits || p.wait <= 0 {
 				t.Errorf("%s, %v after the last try: ready %v, and again in %v", test.code, test.age, isReady, p.wait)
 			}
-			if _, _, isTry := b.hinders("c_1"); isTry != test.isCallATry {
+			if _, _, isTry := b.hinders(b.visitTo(at("c_1", ""))); isTry != test.isCallATry {
 				t.Errorf("%s, %v after the last try: the call of a program is one: %v", test.code, test.age, isTry)
 			}
 			delete(b.gates, "c_1")

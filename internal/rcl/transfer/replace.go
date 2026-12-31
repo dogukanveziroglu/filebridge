@@ -622,7 +622,7 @@ func (x *replacing) proveOpened(ctx context.Context) func(*os.File) error {
 }
 
 func (x *replacing) want() content {
-	return content{x.r.Size, map[hash.Type]string{proof: x.r.SHA256}}
+	return content{size: x.r.Size, sums: map[hash.Type]string{proof: x.r.SHA256}}
 }
 
 // isNew reports whether the file with the name has the content of the upload.
@@ -651,7 +651,7 @@ func (x *replacing) mayGo(found wire.Entry) bool {
 		return true
 	}
 	// A server that copies a file to rename it can give it another time.
-	return !isAtOnce(x.b) && seen.Size != nil && found.Size != nil && *seen.Size == *found.Size && found.Path == x.place
+	return !isAtOnce(x.b) && found.Path == x.place && isSame(x.b.Fs, wire.Entry{Size: seen.Size}, found)
 }
 
 // lookAtName describes what has the name, or returns nil if it is free.

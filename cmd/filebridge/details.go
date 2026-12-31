@@ -163,15 +163,19 @@ func (a *app) listConnections(ctx context.Context, group, order string) error {
 		return nil
 	}
 
+	depth := map[string]int{}
+	if order == "" || order == byName {
+		all, depth = belowTheirs(all)
+	}
 	columns := []struct {
 		title string
 		shown bool
 		of    func(c wire.Connection) string
 	}{
-		{"ID", true, func(c wire.Connection) string { return c.ID }},
+		{"ID", true, func(c wire.Connection) string { return strings.Repeat("  ", depth[c.ID]) + c.ID }},
 		{"TYPE", true, func(c wire.Connection) string { return c.Type }},
 		{"SERVER", order == byServer, serverOf},
-		{"ROOT", true, func(c wire.Connection) string { return c.Root }},
+		{"ROOT", true, rootOf},
 		{"THROUGH", slices.ContainsFunc(all, func(c wire.Connection) bool { return c.Options[jumpOption].Value != "" }), func(c wire.Connection) string {
 			way := c.Options[jumpOption].Value
 			return cmp.Or(labels[way], way, "-")
@@ -202,6 +206,49 @@ func (a *app) listConnections(ctx context.Context, group, order string) error {
 		row(func(i int) string { return columns[i].of(c) })
 	}
 	return w.Flush()
+}
+
+// rootOf returns where a connection begins, or the places on which it is built.
+func rootOf(c wire.Connection) string {
+	if len(c.BuildsOn) == 0 {
+		return c.Root
+	}
+	places := make([]string, len(c.BuildsOn))
+	for i, r := range c.BuildsOn {
+		places[i] = printPlace(wire.Location{Connection: r.Connection, Path: r.Path})
+		if r.Name != "" {
+			places[i] = r.Name + "=" + places[i]
+		}
+	}
+	return strings.Join(places, ", ")
+}
+
+// belowTheirs puts each connection that is built on others below the first of those, and returns how many are above it in this way.
+func belowTheirs(all []wire.Connection) (ordered []wire.Connection, depth map[string]int) {
+	isThere, on := map[string]bool{}, map[string][]wire.Connection{}
+	for _, c := range all {
+		isThere[c.ID] = true
+	}
+	var add func(c wire.Connection, above int)
+	add = func(c wire.Connection, above int) {
+		ordered, depth[c.ID] = append(ordered, c), above
+		for _, next := range on[c.ID] {
+			add(next, above+1)
+		}
+	}
+	var others []wire.Connection
+	for _, c := range all {
+		if len(c.BuildsOn) > 0 && isThere[c.BuildsOn[0].Connection] {
+			on[c.BuildsOn[0].Connection] = append(on[c.BuildsOn[0].Connection], c)
+		} else {
+			others = append(others, c)
+		}
+	}
+	depth = map[string]int{}
+	for _, c := range others {
+		add(c, 0)
+	}
+	return ordered, depth
 }
 
 // sortConnections puts this computer first, and then the others in an order for people. Those that an order says nothing about come last.

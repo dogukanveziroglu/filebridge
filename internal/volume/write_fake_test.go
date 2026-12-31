@@ -43,6 +43,7 @@ type writeSteps struct {
 	arrives     func()                          // happens once, as soon as a step waits for a version that is complete at the server and only gets its name
 	woken       int
 	held, freed int               // how often the queue had to leave a change alone, and could go on
+	lets        func()            // happens each time when nobody holds a change back any more; can be nil
 	holds       map[int64]int     // those that it has to leave alone at the moment
 	trash       map[string]string // what was deleted at the server, by the place where it was
 	// The model hears of each content that goes there, because somebody has replaced or deleted it. Both can be nil.
@@ -163,10 +164,15 @@ func (s *writeSteps) Hold(change int64) (free func()) {
 		s.holds[change]++
 	})
 	return func() {
+		isFree := false
 		s.set(func() {
 			s.freed++
 			s.holds[change]--
+			isFree = s.holds[change] == 0
 		})
+		if isFree && s.lets != nil {
+			s.lets()
+		}
 	}
 }
 
@@ -495,7 +501,7 @@ func (s *writeSteps) sends() (sent []string, err error) {
 			s.server.mu.Lock()
 			defer s.server.mu.Unlock()
 			f := s.server.files[c.At.Path]
-			if f != nil && (c.Base == nil || c.Base.Unknown || c.Base.Size != int64(len(f.data)) || c.Base.MTime == nil || !c.Base.MTime.Equal(*f.mtime)) {
+			if f != nil && (c.Base == nil || c.Base.Unknown || !s.server.hasSize(f, c.Base.Size) || c.Base.MTime == nil || !c.Base.MTime.Equal(*f.mtime)) {
 				if s.diverts != nil {
 					s.diverts(c.At.Path, string(f.data), c.Base)
 				}
@@ -548,6 +554,14 @@ func (s *writeSteps) sends() (sent []string, err error) {
 	}
 	slices.Sort(sent)
 	return sent, err
+}
+
+// hasSize reports whether a file has the size of a base. Without one, only a damaged file in an encrypted folder has. The caller holds the lock.
+func (s *coreServer) hasSize(f *coreFile, size int64) bool {
+	if f.noSize {
+		return size == changes.NoSize && s.room.isEncrypted()
+	}
+	return size == int64(len(f.data))
 }
 
 // rows returns the changes as they are in the tables, as text.

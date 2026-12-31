@@ -18,7 +18,7 @@ import (
 )
 
 func (a *app) mvCommand() *cobra.Command {
-	var detach, skip, yes bool
+	var detach, skip, unencrypted, yes bool
 	c := &cobra.Command{
 		Use:   "mv SOURCE... TARGET",
 		Short: "Move files and folders into another folder, also of another connection",
@@ -62,7 +62,7 @@ that of "filebridge transfers ID --json".`,
   filebridge mv ~/Videos/2025 c_abcdefghijkl:videos`,
 		Args: usage(cobra.MinimumNArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			n := wire.NewTransfer{Operation: wire.OperationMove, OnConflict: wire.KeepBoth}
+			n := wire.NewTransfer{Operation: wire.OperationMove, OnConflict: wire.KeepBoth, Unencrypted: unencrypted}
 			if skip {
 				n.OnConflict = wire.Skip
 			}
@@ -80,6 +80,7 @@ that of "filebridge transfers ID --json".`,
 		},
 	}
 	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out what has a name that exists already at the target; it stays where it is")
+	unencryptedFlag(c, &unencrypted)
 	yesFlag(c, &yes)
 	detachFlag(c, &detach)
 	return c
@@ -398,6 +399,9 @@ func (a *app) sayWhereOriginalsAre(ctx context.Context, t wire.Transfer, found o
 	}
 	see := a.command("trash", "--transfer", t.ID)
 	a.sayPlaces(found.folders, see)
+	if t.Target != nil && len(found.folders) > 0 && a.isEncrypted(ctx, *t.Target) && !a.isEncrypted(ctx, found.folders[0]) {
+		say(a.out, "The originals are not encrypted, and can still be read in the trash.\n")
+	}
 	if o := t.Originals; o.Unclear > 0 {
 		say(a.out, "%s\n", originalsInTrash(max(0, t.InTrash-o.Unclear), o.Unclear, o.Total))
 	}
@@ -481,11 +485,37 @@ func canErase(typ string, hasFolder bool) erasing {
 	return never
 }
 
-// typeOf returns the type of a connection, or nothing if the engine does not say it. Only an advice needs it, so that is
-// no failure.
+// isEncrypted reports whether a place is in an encrypted folder. Only a text needs it, so no answer of the engine is a no.
+func (a *app) isEncrypted(ctx context.Context, at wire.Location) bool {
+	if at.Connection == wire.LocalID {
+		return false
+	}
+	c := a.connectionOf(ctx, at.Connection)
+	name, rest, _ := strings.Cut(at.Path, "/")
+	return c.Type == encrypted || slices.ContainsFunc(c.BuildsOn, func(r wire.Reference) bool {
+		switch r.Name {
+		case "":
+			rest = at.Path
+		case name:
+		default:
+			return false
+		}
+		return a.isEncrypted(ctx, wire.Location{Connection: r.Connection, Path: strings.Trim(r.Path+"/"+rest, "/")})
+	})
+}
+
+// typeOf returns the type of the server that has the files of a connection, or nothing if there are several, or if the engine does not say
+// it. Only an advice needs it, so that is no failure.
 func (a *app) typeOf(ctx context.Context, connection string) string {
 	if connection == wire.LocalID {
 		return "local"
 	}
-	return a.connectionOf(ctx, connection).Type
+	c := a.connectionOf(ctx, connection)
+	switch {
+	case len(c.Servers) > 1:
+		return ""
+	case len(c.Servers) == 1 && c.Servers[0] != connection: // it is built on that one
+		return a.typeOf(ctx, c.Servers[0])
+	}
+	return c.Type
 }

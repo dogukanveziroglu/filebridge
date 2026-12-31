@@ -1,4 +1,5 @@
 import type { Challenge, Code, Connection, Details } from '../engine/types'
+import type { Secret } from './sealed'
 import { daysAgo, type FakeFolder, type FakeNode, file, files, folder, other } from './tree'
 
 export interface FakeConnection extends Connection {
@@ -15,6 +16,8 @@ export interface FakeConnection extends Connection {
   versions?: { days: number | null }
   /** Only for an object store: false if it replaces files although it was asked not to. */
   conditions?: boolean
+  /** Only for an encrypted folder. A settled password was used, and never becomes another one. */
+  secret?: Secret & { isSettled: boolean }
 }
 
 const photo = (n: number) => `IMG_${String(n).padStart(5, '0')}.jpg`
@@ -72,10 +75,10 @@ const withVersions = (nodes: Record<string, FakeNode>, earlier: number): Record<
 const option = (value: string) => ({ value })
 const secret = { set: true }
 
-type Chosen = Pick<Connection, 'note' | 'groups' | 'start' | 'download_to' | 'address' | 'used_at' | 'where'>
+type Chosen = Pick<Connection, 'note' | 'groups' | 'start' | 'download_to' | 'address' | 'used_at' | 'where' | 'builds_on' | 'used_by' | 'servers'>
 
 /** A connection for which nobody has chosen anything, and that nobody has used. None of them leads to another server yet. */
-export const noDetails: Chosen = { note: '', groups: [], start: '', download_to: '', address: '', used_at: null, where: 'w_1' }
+export const noDetails: Chosen = { note: '', groups: [], start: '', download_to: '', address: '', used_at: null, where: 'w_1', builds_on: [], used_by: [], servers: [] }
 
 /** The connections at the start. Each has one difficulty that the screens must show. */
 export function connections(): FakeConnection[] {

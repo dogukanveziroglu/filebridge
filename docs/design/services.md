@@ -88,6 +88,8 @@ The list has the newest first, at most 1,000: those of the service, and the entr
 
 **Save beside** makes a copy with the time in its name, `report (2026-12-01 10.30.15).txt`, where the server can copy by itself: S3, and Nextcloud if a `COPY` out of its versions works (open). It replaces nothing, also nothing hidden, by the rule for new names in `objects.md`.
 
+*Through a connection that is built on another one* the versions are those at the place below. In an encrypted folder there are none, because nobody would open them: `not_supported`. What filebridge has replaced there is in its trash and can be put back.
+
 **What can go wrong.** After a crash or a lost answer the next list shows how it has ended, and once more is harmless: one version more. A version that the rules of the service have deleted is `path_not_found`, and a missing right to list versions `remote_denied` with its name. If the service keeps none, the list is empty and says why: `This bucket keeps no old versions.` Slice 10 adds: `You can switch that on in "Bucket settings…".` Deleting a single version is not built: it would be for good, and a rule of the bucket does it better.
 
 ### Permissions

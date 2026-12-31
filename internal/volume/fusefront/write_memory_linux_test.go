@@ -114,6 +114,14 @@ func (w writable) Room() int64 {
 	return cmp.Or(w.room, math.MaxInt64)
 }
 
+func (w writable) Longest(volume.Node) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return cmp.Or(w.longest, volume.LongestName)
+}
+
+func (writable) Written(_ volume.Node, name string) (string, bool) { return name, true }
+
 // has waits after something was done and before the front hears of it, if a test holds that, as "has cut x".
 func (w writable) has(done, name string) {
 	w.mu.Lock()

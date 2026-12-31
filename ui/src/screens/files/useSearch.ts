@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { useEngine, useTransfers } from '../../engine/hooks'
-import type { Location, Transfer } from '../../engine/types'
+import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
+import { pathsIn, shareAServer } from '../../engine/lens'
+import type { Connection, Location, Transfer } from '../../engine/types'
 import { type Followed, WalkFollower } from '../../engine/walks'
 import { isWithin } from '../../lib/paths'
 import { doingOf, failedOf, unsettledOf } from '../transfers/words'
@@ -132,8 +133,14 @@ const none: ReadonlyMap<string, Transfer> = new Map()
  */
 function useTaken(held: Held | null): Taken {
   const { data } = useTransfers()
+  const connections = useKnown()
   const { key, place: searched = '' } = held ?? {}
   const place = useMemo(() => readPlace(searched), [searched])
+  // Only their transfers can be about something here, see `pathsIn`.
+  const near = useMemo(
+    () => new Set([place?.connection, ...connections.filter(({ id }) => place && shareAServer(id, place.connection, connections)).map(({ id }) => id)]),
+    [connections, place],
+  )
   const [kept, setKept] = useState<{ key: string | undefined; transfers: ReadonlyMap<string, Transfer>; over: ReadonlySet<string> | null }>({ key, transfers: none, over: null })
   const before = kept.key === key ? kept.transfers : none
   // If the first list of transfers comes after the beginning of the search, what has ended by then had ended before it, as far as anybody knows.
@@ -141,43 +148,70 @@ function useTaken(held: Held | null): Taken {
   const isNews = (transfer: Transfer) => {
     const { id, operation, sources, target } = transfer
     const isAbout = past[operation] !== undefined || operation === 'restore' || (operation === 'copy' && isWhole(transfer))
-    const isHere = [...sources, target].some((at) => at?.connection === place?.connection)
+    const isHere = [...sources, target].some((at) => at && near.has(at.connection))
     return isAbout && isHere && before.get(id) !== transfer && !over?.has(endOf(transfer))
   }
   const news = held && place ? (data ?? []).filter(isNews) : []
   if (kept.key !== key || kept.over !== over || news.length > 0) setKept({ key, over, transfers: new Map([...before, ...news.map((each) => [each.id, each] as const)]) })
-  return useMemo(() => takenBy([...before.values()], data, place), [before, data, place])
+  return useMemo(() => takenBy([...before.values()], data, place, connections), [before, data, place, connections])
 }
 
-/** What some transfers have done with things of a connection, by path. `listed` are all that can still be seen, if that is known. */
-export function takenBy(transfers: readonly Transfer[], listed: readonly Transfer[] | null, place: Location | null): Taken {
+/** The connections, and those that have gone since this is on the screen: what somebody has done through one of them is still done. */
+function useKnown(): readonly Connection[] {
+  const { data } = useConnections()
+  const [known, setKnown] = useState<{ data: typeof data; all: readonly Connection[] }>({ data: null, all: [] })
+  if (!data || data === known.data) return known.all
+  const ids = new Set(data.map(({ id }) => id))
+  const all = [...data, ...known.all.filter(({ id }) => !ids.has(id))]
+  setKnown({ data, all })
+  return all
+}
+
+/**
+ * What some transfers have done with things of a connection, by path, also through others of the `connections`. `listed` are all that can still
+ * be seen, if that is known.
+ */
+export function takenBy(
+  transfers: readonly Transfer[],
+  listed: readonly Transfer[] | null,
+  place: Location | null,
+  connections: readonly Connection[] | null,
+): Taken {
   const words = new Map<string, string>()
+  if (!place) return words
   const back = new Set<string>()
+  const pathsHere = pathsIn(place, connections ?? [])
   for (const transfer of transfers.toSorted((a, b) => (a.created_at < b.created_at ? -1 : 1))) {
     const { id, operation, sources, target, name } = transfer
     const word = past[operation] && wordOf(transfer, listed === null || listed.some((each) => each.id === id))
-    for (const { connection, path } of sources) {
-      if (word === undefined || connection !== place?.connection) continue
-      words.set(path, word)
-      for (const other of back) if (isWithin(path, other)) back.delete(other)
+    if (word !== undefined) {
+      for (const path of sources.flatMap(pathsHere)) {
+        words.set(path, word)
+        for (const other of back) if (isWithin(path, other)) back.delete(other)
+      }
     }
     // What was put back, moved back or copied back is there again. Until it is all there, nobody knows what is.
     if (!isWhole(transfer)) continue
     for (const { connection, path } of sources) {
       const to = target ? { connection: target.connection, path: pathIn(target, name || nameOf(path)) } : { connection, path }
-      if ((!target && operation !== 'restore') || to.connection !== place?.connection) continue
-      words.delete(to.path)
-      if (stepsTo(to.path).some((above) => words.has(above))) back.add(to.path)
+      if (!target && operation !== 'restore') continue
+      for (const here of pathsHere(to)) {
+        words.delete(here)
+        if (allTo(here).some((above) => words.has(above))) back.add(here)
+      }
     }
   }
   return back.size === 0 ? words : new Map<string, string | undefined>([...words, ...[...back].map((path) => [path, undefined] as const)])
 }
 
+/** What can take a thing with it: all of its connection, see `pathsIn`, each folder above it, and the thing itself. */
+const allTo = (path: string) => ['', ...stepsTo(path)]
+
 /** The same rows, with a note at those that were taken away, by themselves or with a folder above them. */
 export function markTaken(rows: readonly Row[], taken: Taken): readonly Row[] {
   if (taken.size === 0) return rows
   return rows.map((row) => {
-    const above = stepsTo(row.entry.path).findLast((path) => taken.has(path))
+    const above = allTo(row.entry.path).findLast((path) => taken.has(path))
     const word = above === undefined ? undefined : taken.get(above)
     return word === undefined ? row : { ...row, leaving: word }
   })

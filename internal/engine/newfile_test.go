@@ -99,7 +99,7 @@ type oneAnswer struct {
 	looks   int
 }
 
-func (s *oneAnswer) NewFile(_ context.Context, at wire.Location) (wire.Entry, error) {
+func (s *oneAnswer) NewFile(_ context.Context, at wire.Location, _ []byte) (wire.Entry, error) {
 	s.made = append(s.made, at.Path)
 	return wire.Entry{Name: at.Path, Path: at.Path, Kind: wire.File}, s.err
 }
@@ -160,12 +160,12 @@ type cancels struct {
 	cancel context.CancelFunc
 }
 
-func (s *cancels) NewFile(ctx context.Context, at wire.Location) (wire.Entry, error) {
+func (s *cancels) NewFile(ctx context.Context, at wire.Location, content []byte) (wire.Entry, error) {
 	s.cancel()
-	return s.oneAnswer.NewFile(ctx, at)
+	return s.oneAnswer.NewFile(ctx, at, content)
 }
 
-func (s *bucketStore) NewFile(_ context.Context, at wire.Location) (wire.Entry, error) {
+func (s *bucketStore) NewFile(_ context.Context, at wire.Location, _ []byte) (wire.Entry, error) {
 	if slices.Contains(s.keys, at.Path) || s.has(at.Path+"/") {
 		return wire.Entry{}, queue.ErrExists
 	}

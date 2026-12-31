@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -103,26 +104,34 @@ print(open(sys.argv[1]).read())`)+"$M/"+name+" "+test.mode, test.want)
 
 // A server says in many ways that a name is too long for its disk. Some programs make a shorter one, if they hear that.
 func TestNamesThatAreTooLong(t *testing.T) {
-	w := newWritable("x")
-	s := mountView(t, w)
-	var script, want bytes.Buffer
-	for _, length := range []int{volume.LongestName, volume.LongestName + 1} {
-		name, text := strings.Repeat("n", length), "Input/output error"
-		if length > volume.LongestName {
-			text = "File name too long"
-		}
-		for question, does := range map[string]string{
-			"create " + name:   `open("` + name + `", "w")`,
-			"mkdir " + name:    `os.mkdir("` + name + `")`,
-			"rename x " + name: `os.rename("x", "` + name + `")`,
+	for _, longest := range []int{volume.LongestName, 143} { // the second as in an encrypted folder
+		w := newWritable("x")
+		w.longest = longest
+		s := mountView(t, w)
+		var script, want bytes.Buffer
+		for name, test := range map[string]struct {
+			err  error
+			text string
+		}{
+			strings.Repeat("n", longest):   {wire.Errorf(wire.CodeRemoteError, "the server says 4"), "Input/output error"},
+			strings.Repeat("d", longest):   {wire.Errorf(wire.CodeRemoteDenied, "no"), "Permission denied"},
+			strings.Repeat("n", longest+1): {wire.Errorf(wire.CodeRemoteError, "the server says 4"), "File name too long"},
+			strings.Repeat("d", longest+1): {wire.Errorf(wire.CodeBadRequest, "too long for an encrypted folder"), "File name too long"},
+			strings.Repeat("ü", longest/2): {wire.Errorf(wire.CodeBadRequest, "too long: %w", syscall.ENAMETOOLONG), "File name too long"},
 		} {
-			w.fail(question)(wire.Errorf(wire.CodeRemoteError, "the server says 4"))
-			fmt.Fprintf(&script, "\ntry: %s\nexcept OSError as e: print(e.strerror)", does)
-			fmt.Fprintln(&want, text)
+			for question, does := range map[string]string{
+				"create " + name:   `open("` + name + `", "w")`,
+				"mkdir " + name:    `os.mkdir("` + name + `")`,
+				"rename x " + name: `os.rename("x", "` + name + `")`,
+			} {
+				w.fail(question)(test.err)
+				fmt.Fprintf(&script, "\ntry: %s\nexcept OSError as e: print(e.strerror)", does)
+				fmt.Fprintln(&want, test.text)
+			}
 		}
+		s.want(python("os.chdir(sys.argv[1])"+script.String())+"$M", strings.TrimSpace(want.String()))
+		s.want(python(`print(os.statvfs(sys.argv[1]).f_namemax)`)+"$M", fmt.Sprint(longest))
 	}
-	s.want(python("os.chdir(sys.argv[1])"+script.String())+"$M", strings.TrimSpace(want.String()))
-	s.want(python(`print(os.statvfs(sys.argv[1]).f_namemax)`)+"$M", "255")
 }
 
 // Programs that ask before they copy hear how much room this computer has for that. How full the server is stays as it is.

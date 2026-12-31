@@ -4,11 +4,11 @@ import { TextField } from '../../components/Field'
 import { EmptyState, Loading } from '../../components/States'
 import type { Loaded } from '../../engine/store'
 import type { ProviderSummary } from '../../engine/types'
-import { Icon } from '../../icons/Icon'
+import { Icon, type IconName } from '../../icons/Icon'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import styles from './ProviderChooser.module.css'
-import { common, searchProviders } from './texts'
+import { common, searchProviders, special } from './texts'
 
 /** The first step of a new connection: what kind of server or service it is. */
 export function ProviderChooser({
@@ -48,24 +48,8 @@ export function ProviderChooser({
         value={typed}
         onChange={setTyped}
       />
-      {!searching && (
-        <section aria-labelledby="common-providers">
-          <h2 id="common-providers">Common</h2>
-          <ul className={styles['cards']}>
-            {common
-              .filter(({ type }) => data.some((each) => each.type === type))
-              .map(({ type, name, about }) => (
-                <li key={type}>
-                  <button type="button" onClick={() => onChoose(type)}>
-                    <Icon name="server" />
-                    <strong>{name}</strong>
-                    <span>{about}</span>
-                  </button>
-                </li>
-              ))}
-          </ul>
-        </section>
-      )}
+      {!searching && <Cards title="Common" icon="server" cards={common} providers={data} onChoose={onChoose} />}
+      {!searching && <Cards title="Special" icon="folder" cards={special} providers={data} onChoose={onChoose} />}
       <section aria-labelledby="all-providers">
         <h2 id="all-providers">{searching ? 'Found' : 'All'}</h2>
         <p role="status" className="visually-hidden">
@@ -88,5 +72,39 @@ export function ProviderChooser({
         )}
       </section>
     </form>
+  )
+}
+
+function Cards({
+  title,
+  icon,
+  cards,
+  providers,
+  onChoose,
+}: {
+  title: string
+  icon: IconName
+  cards: typeof common
+  providers: readonly ProviderSummary[]
+  onChoose: (type: string) => void
+}) {
+  const id = `${title.toLowerCase()}-providers`
+  return (
+    <section aria-labelledby={id}>
+      <h2 id={id}>{title}</h2>
+      <ul className={styles['cards']}>
+        {cards
+          .filter(({ type }) => providers.some((each) => each.type === type))
+          .map(({ type, name, about }) => (
+            <li key={type}>
+              <button type="button" onClick={() => onChoose(type)}>
+                <Icon name={type === 'crypt' ? 'lock' : icon} />
+                <strong>{name}</strong>
+                <span>{about}</span>
+              </button>
+            </li>
+          ))}
+      </ul>
+    </section>
   )
 }

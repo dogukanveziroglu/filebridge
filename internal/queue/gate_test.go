@@ -1033,7 +1033,7 @@ func TestNewPasswordWhileFilesAreOnTheirWay(t *testing.T) {
 func TestAnswerBeforeTheStepHasEnded(t *testing.T) {
 	b := newBench(t)
 	b.mu.Lock()
-	r := &run{kind: uploading, transfer: 1, connections: []string{there}, stopped: &gate{reason: &wire.ErrorPayload{Code: wire.CodeTrustRequired}}}
+	r := &run{kind: uploading, transfer: 1, connections: []string{there}, servers: []string{there}, stopped: &gate{reason: &wire.ErrorPayload{Code: wire.CodeTrustRequired}}}
 	b.gates[there], b.runs[r] = r.stopped, true
 	b.mu.Unlock()
 	b.Recheck()
@@ -1053,14 +1053,14 @@ func TestStepThatIsOverTriesNothing(t *testing.T) {
 	b.Changed(there)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	r := &run{connections: []string{there}}
-	if b.refused(ctx, r, there) != errInterrupted || b.tries(r, there) {
+	r := &run{connections: []string{there}, servers: []string{there}}
+	if b.Service.refused(ctx, r, at(there, "")) != errInterrupted || b.tries(r, there) {
 		t.Error("the step tries the connection")
 	}
 	if err := b.ask(ctx, r, func() error {
 		t.Error("a cancelled step called the server")
 		return nil
-	}, there); err != errInterrupted {
+	}, at(there, "")); err != errInterrupted {
 		t.Errorf("got %v, want interrupted", err)
 	}
 }
@@ -1069,9 +1069,9 @@ func TestStepThatIsOverTriesNothing(t *testing.T) {
 func TestOldProgressDoesNotHideTimeout(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
-		old := &run{kind: uploading, connections: []string{there}}
+		old := &run{kind: uploading, connections: []string{there}, servers: []string{there}}
 		b.Changed(there)
-		v := &visit{run: &run{kind: visiting, connections: []string{there}}, isTry: true, since: time.Now(), rechecks: b.Renewed(there)}
+		v := &visit{run: &run{kind: visiting, connections: []string{there}, servers: []string{there}}, isTry: true, since: time.Now(), rechecks: b.Renewed(at(there, ""))}
 		time.Sleep(time.Second)
 		b.mu.Lock()
 		b.gates[there] = &gate{prober: v.run, tried: v.since, next: v.since}
@@ -1089,8 +1089,8 @@ func TestOldProgressDoesNotHideTimeout(t *testing.T) {
 func TestNewSignInBetweenTwoRelocations(t *testing.T) {
 	b := newBench(t)
 	b.Changed(there)
-	r := &run{kind: moving, connections: []string{there}, objects: &wire.ObjectProgress{Done: 5}}
-	if err := b.refused(t.Context(), r, there); err != nil || !b.tries(r, there) {
+	r := &run{kind: moving, connections: []string{there}, servers: []string{there}, objects: &wire.ObjectProgress{Done: 5}}
+	if err := b.Service.refused(t.Context(), r, at(there, "")); err != nil || !b.tries(r, there) {
 		t.Fatalf("the step does not try the connection: %v", err)
 	}
 	r.began = b.rechecks

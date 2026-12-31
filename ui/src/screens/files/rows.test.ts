@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest'
-import type { Entry } from '../../engine/types'
+import type { Connection, Entry } from '../../engine/types'
 import { aDelete, anErase } from '../transfers/samples'
-import { keyFor, leavingFrom, nameOrder, sortRows, toRows, visibleRows } from './rows'
+import { keyFor, leavingFrom, markLeaving, markLocks, nameOrder, sortRows, toRows, visibleRows } from './rows'
 
 const file = (name: string, more: Partial<Entry> = {}): Entry => ({
   name,
@@ -108,8 +108,8 @@ describe('rows', () => {
 test('what is deleted for good is not what has the same name now', () => {
   const place = { connection: 'c_1', path: 'photos' }
   const now = { state: 'active' as const, finished_at: null }
-  expect([...leavingFrom(place, [aDelete(now)]).values()]).toEqual(['being deleted', 'being deleted'])
-  expect(leavingFrom(place, [anErase(now)]).size).toBe(0)
+  expect([...leavingFrom(place, [aDelete(now)], null).values()]).toEqual(['being deleted', 'being deleted'])
+  expect(leavingFrom(place, [anErase(now)], null).size).toBe(0)
 })
 
 describe('what is visible', () => {
@@ -128,4 +128,26 @@ describe('what is visible', () => {
     expect(visibleRows(rows, 'a', true)).toMatchObject({ hidden: 0, filtered: 3 })
     expect(visibleRows(rows, '', true).rows).toHaveLength(5)
   })
+})
+
+describe('what is foreign in an encrypted folder', () => {
+  const foreign = (name: string, more: Partial<Entry> = {}) => file(name, { kind: 'foreign', ...more })
+
+  test('takes nothing away from the one of our own that has the same name', () => {
+    const rows = toRows([file('a.txt'), foreign('a.txt'), foreign('b'), foreign('b')])
+    expect(rows.map(({ problem }) => problem)).toEqual([null, 'foreign', 'foreign', 'foreign'])
+    expect(new Set(rows.map(({ key }) => key)).size).toBe(4)
+    // Only ours is on its way out.
+    expect(markLeaving(rows, new Map([['a.txt', 'being deleted']])).map(({ leaving }) => leaving)).toEqual(['being deleted', undefined, undefined, undefined])
+  })
+
+  test('is sorted by the size that it has at the server', () => {
+    expect(sorted([foreign('small', { size: 2 }), file('large', { size: 9 }), foreign('folder', { size: null }), foreign('middle', { size: 5 })], 'size')).toEqual(['small', 'middle', 'large', 'folder'])
+  })
+})
+
+test('a lock is only at a folder that can be opened', () => {
+  const vault = { label: 'Vault' } as Connection
+  const rows = markLocks(toRows([folder('old'), file('new'), folder('twice'), folder('twice')]), new Map([['old', vault], ['new', vault], ['twice', vault]]))
+  expect(rows.map(({ lock }) => lock)).toEqual(['Vault', undefined, undefined, undefined])
 })

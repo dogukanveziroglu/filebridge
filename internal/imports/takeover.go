@@ -33,7 +33,7 @@ func (s *Service) TakeOver(ctx context.Context, id string, c wire.ImportChoice) 
 	if err != nil {
 		return wire.Imported{}, err
 	}
-	t := taking{Service: s, preview: p, now: time.Now().UTC(), saved: saved, ids: map[*entry]string{}, along: map[*entry]bool{},
+	t := taking{Service: s, preview: p, ctx: ctx, now: time.Now().UTC(), saved: saved, ids: map[*entry]string{}, along: map[*entry]bool{},
 		askAgent: sync.OnceValues(s.computer.askAgent), opened: map[[sha256.Size]byte]openedKey{}, keys: map[string]store.TrustedKey{}}
 	for _, one := range c.Entries {
 		if err := ctx.Err(); err != nil {
@@ -43,13 +43,20 @@ func (s *Service) TakeOver(ctx context.Context, id string, c wire.ImportChoice) 
 			return wire.Imported{}, err
 		}
 	}
-	for i := 0; i < len(t.all); i++ { // each server on the way that comes along can need another one
+	for i := 0; i < len(t.all); i++ { // each that comes along can need another one
 		if through := t.from[i].through; through != nil {
-			id, err := t.way(through)
+			id, err := t.comesAs(through, through.leads)
 			if err != nil {
 				return wire.Imported{}, err
 			}
 			t.all[i].Options[jumpOption] = id
+		}
+		for _, one := range t.from[i].bases {
+			id, err := t.base(one)
+			if err != nil {
+				return wire.Imported{}, err
+			}
+			t.all[i].BuildsOn = append(t.all[i].BuildsOn, wire.Reference{Connection: id, Path: one.path, Name: one.name})
 		}
 	}
 	made, err := t.save(ctx)
@@ -135,14 +142,28 @@ func (t *taking) compareAgain(saved []store.Connection) error {
 	if len(come) > 0 {
 		return wire.Errorf(wire.CodeChanged, "this was added since the file was read: %s; read it again", sshconfig.Few(come))
 	}
+	var inNew []wire.Reference
 	for i, e := range t.from {
-		id := t.all[i].Options[jumpOption]
-		if e.through == nil || t.ids[e.through] == id || slices.ContainsFunc(saved, func(c store.Connection) bool { return c.ID == id }) {
-			continue
+		for _, id := range t.all[i].Needs() {
+			isIt := func(c store.Connection) bool { return c.ID == id }
+			if id != wire.LocalID && !slices.ContainsFunc(t.all, isIt) && !slices.ContainsFunc(saved, isIt) {
+				return wire.Errorf(wire.CodeChanged, "a connection that “%s” needs was deleted since the file was read; read it again", e.name)
+			}
 		}
-		return wire.Errorf(wire.CodeChanged, "the connection over which “%s” is reached was deleted since the file was read; read it again", e.name)
+		for j, r := range t.all[i].BuildsOn {
+			if isNew := slices.ContainsFunc(t.all, func(c store.Connection) bool { return c.ID == r.Connection }); isNew {
+				inNew = append(inNew, r)
+				continue
+			} else if t.MayBuildOn == nil {
+				continue
+			}
+			var err error
+			if t.all[i].BuildsOn[j], err = t.MayBuildOn(t.ctx, r); err != nil {
+				return err
+			}
+		}
 	}
-	return nil
+	return t.mayBuildIn(t.ctx, inNew, t.all)
 }
 
 // unchanged returns an error if the file, or one that it includes, is not the one of the preview any more. The user
@@ -169,12 +190,13 @@ func (s *Service) unchanged(ctx context.Context, p *preview) error {
 type taking struct {
 	*Service
 	*preview
+	ctx    context.Context
 	now    time.Time
 	saved  []store.Connection          // at the beginning
 	from   []*entry                    // the entries that are taken
 	trusts []*entry                    // those of which the user trusts the key of the server
 	ids    map[*entry]string           // of their connections
-	along  map[*entry]bool             // those that nobody has chosen: servers on the way to others
+	along  map[*entry]bool             // those that nobody has chosen: others need them
 	all    []store.Connection          // of the entries; one without a label gets that of the preview
 	keys   map[string]store.TrustedKey // by address
 	// askAgent asks the SSH agent only once. It can have other keys than at the time of the preview, or be gone.
@@ -182,14 +204,14 @@ type taking struct {
 	opened   map[[sha256.Size]byte]openedKey // by key and passphrase; finding out whether they fit takes long on purpose
 }
 
-// way returns the id of the connection over which others are reached: the one that is there already, the one that is chosen, or one
-// that comes along. If the user takes one that is there once more, that one counts.
-func (t *taking) way(e *entry) (string, error) {
+// comesAs returns the id of the connection over which others are reached or on which they are built: the saved one, if it is still there, the
+// one that is chosen, or one that comes along. If the user takes one that is there once more, that one counts.
+func (t *taking) comesAs(e *entry, saved string) (string, error) {
 	chosen := t.ids[e]
-	isThere := slices.ContainsFunc(t.saved, func(c store.Connection) bool { return c.ID == e.leads })
+	isThere := slices.ContainsFunc(t.saved, func(c store.Connection) bool { return c.ID == saved })
 	switch {
 	case isThere && (chosen == "" || e.view.State != wire.ImportKnown):
-		return e.leads, nil
+		return saved, nil
 	case chosen != "":
 		return chosen, nil
 	}
@@ -242,7 +264,7 @@ func (t *taking) connection(one wire.ChosenEntry) (store.Connection, error) {
 		t.keys[key.Address] = key
 		t.trusts = append(t.trusts, e)
 	}
-	return store.Connection{ID: connection.NewID(), Label: label, Type: e.view.Type, Root: e.view.Root, Options: options, CreatedAt: t.now,
+	return store.Connection{ID: connection.NewID(), Label: label, Type: e.view.Type, Root: e.view.Root, Options: options,
 		Details: store.Details{Note: e.view.Note}}, nil
 }
 

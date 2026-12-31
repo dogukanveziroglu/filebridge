@@ -84,7 +84,7 @@ func (t *Files) versionedBucket(ctx context.Context, b *rcl.Backend, path string
 		return nil, "", err
 	}
 	if server.InTheWay != "" {
-		return nil, "", wire.Errorf(wire.CodeNotSupported, "this connection has the option %s on, and with that filebridge cannot show old versions; use a connection without it", server.InTheWay)
+		return nil, "", wire.Errorf(wire.CodeNotSupported, "%s has the option %s on, and with that filebridge cannot show old versions; use a connection without it", t.runtime.Named(server.Connection), server.InTheWay)
 	}
 	if _, key := server.Key(path); key == "" {
 		return nil, "", wire.Errorf(wire.CodeBadRequest, "%q is a bucket, and only files have old versions", path).WithField("path")

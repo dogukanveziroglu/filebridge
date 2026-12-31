@@ -1,6 +1,7 @@
 package volume
 
 import (
+	"cmp"
 	"container/list"
 	"context"
 	"errors"
@@ -43,7 +44,7 @@ type Common struct {
 	programs int
 	left     chan struct{}
 	silent   map[wire.Location]*silence
-	outages  map[string]*outage // of all connections that were asked
+	outages  map[wayKey]*outage // of all ways on which somebody was asked
 	awoke    time.Time          // when the computer has last slept
 	// epoch counts how often everything was forgotten. What has begun before that is not remembered.
 	epoch int
@@ -76,7 +77,7 @@ type Common struct {
 func NewCommon(files Files, gates Gates) *Common {
 	c := &Common{
 		files: files, gates: gates,
-		rooms: map[string]*room{}, silent: map[wire.Location]*silence{}, came: map[news]time.Time{}, outages: map[string]*outage{}, refused: make(chan struct{}), left: make(chan struct{}),
+		rooms: map[string]*room{}, silent: map[wire.Location]*silence{}, came: map[news]time.Time{}, outages: map[wayKey]*outage{}, refused: make(chan struct{}), left: make(chan struct{}),
 		streams: map[source]map[*stream]bool{}, begun: map[*begun]bool{},
 	}
 	c.clear()
@@ -100,36 +101,39 @@ func (c *Common) clear() {
 	}
 }
 
-// Forget forgets all lists of all volumes, because some connections have changed, or if it gets none, any of them. Files that are open are
+// Forget forgets all lists of all volumes, because the user has changed a connection, or if it gets none, any of them. Files that are open are
 // read to their end. What our own steps have done stays: programs still get a list that is on its way, and it can be older than that. What is
 // silent at another connection stays so, and so does a call to it that is on its way: otherwise each change would let the programs wait there
 // once more. "" stands for all whose gate is shut.
+//
+// The first one is that which was changed, and it counts for every place on whose way it is. The others only need it. They count where the
+// place is at their own server: a joined connection among them has other parts, and nothing has happened to those.
 func (c *Common) Forget(changed ...string) {
 	c.mu.Lock()
-	connections := slices.Collect(maps.Keys(c.outages))
+	outages := maps.Clone(c.outages)
 	c.mu.Unlock()
-	isOther := func(connection string) bool {
-		at := wire.Location{Connection: connection}
-		return len(changed) > 0 && !slices.Contains(changed, connection) &&
-			c.files.Room(at).Connection == connection && // and not one that is built on another one
-			!(slices.Contains(changed, "") && c.gates.Shut(at) != nil)
-	}
-	connections = slices.DeleteFunc(connections, isOther)
+	isAnswer := slices.Contains(changed, "") // the user has only said that a server is the right one
+	maps.DeleteFunc(outages, func(way wayKey, o *outage) bool {
+		if len(changed) == 0 || way.passes(changed[0]) || slices.ContainsFunc(changed[1:], way.endsAt) || isAnswer && c.gates.Shut(o.at) != nil {
+			return false
+		}
+		return way.way != "" || c.files.Room(o.at).Connection == way.connection // or nobody knows what is on the way
+	})
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.clear()
-	for _, connection := range connections {
-		c.restarts(connection)
-		if !slices.Contains(changed, "") { // or the user has only said that a server is the right one
-			c.outages[connection].changed = time.Now()
+	for _, o := range outages {
+		c.restarts(o)
+		if !isAnswer {
+			o.changed = time.Now()
 		}
 	}
 }
 
-// restarts forgets what was silent at a connection, and says that a call from before says nothing. The caller holds the lock.
-func (c *Common) restarts(connection string) {
-	c.outages[connection].back = time.Now()
-	maps.DeleteFunc(c.silent, func(at wire.Location, _ *silence) bool { return at.Connection == connection })
+// restarts forgets what was silent behind some gates, and says that a call from before says nothing. The caller holds the lock.
+func (c *Common) restarts(o *outage) {
+	o.back = time.Now()
+	maps.DeleteFunc(c.silent, func(_ wire.Location, is *silence) bool { return is.outage == o })
 }
 
 // Sleep is Service.Sleep.
@@ -186,11 +190,25 @@ func (c *Common) refuse(reason error) {
 	}
 }
 
-// outage is what the gate of a connection has said.
+// wayKey is a connection and Room.Way: a connection that joins others has one for each of them, and one for its root, which is never away.
+type wayKey struct{ connection, way string }
+
+// passes reports whether a connection is on the way.
+func (k wayKey) passes(connection string) bool {
+	return k.connection == connection || k.way != "" && slices.Contains(strings.Split(k.way, "\n"), connection)
+}
+
+// endsAt reports whether a connection has the server at the end of the way.
+func (k wayKey) endsAt(connection string) bool {
+	return cmp.Or(k.way[strings.LastIndex(k.way, "\n")+1:], k.connection) == connection
+}
+
+// outage is what the gates on a way have said. What happens to one part of a joined connection says nothing about the others.
 type outage struct {
-	since time.Time // when it was shut, or zero if it is open
-	back  time.Time // when it has last opened after it was shut for longer than for a question about the root, or the connection has changed
-	// changed is when the user has last changed the connection, which can lead to another server since.
+	at    wire.Location // a place behind them
+	since time.Time     // when they were shut, or zero if they are open
+	back  time.Time     // when they have last opened after they were shut for longer than for a question about the root, or the connection has changed
+	// changed is when the user has last changed a connection on the way, which can lead to another server since.
 	changed time.Time
 }
 
@@ -198,18 +216,18 @@ type outage struct {
 // program would wait for it again.
 func (c *Common) gatesChanged() {
 	c.mu.Lock()
-	connections := slices.Collect(maps.Keys(c.outages))
+	outages := slices.Collect(maps.Values(c.outages))
 	c.mu.Unlock()
-	for _, connection := range connections {
-		isShut := c.gates.Shut(wire.Location{Connection: connection}) != nil
+	for _, o := range outages {
+		isShut := c.gates.Shut(o.at) != nil
 		c.mu.Lock()
-		switch is := c.outages[connection]; {
-		case isShut && is.since.IsZero():
-			is.since = time.Now()
+		switch {
+		case isShut && o.since.IsZero():
+			o.since = time.Now()
 		case !isShut:
-			c.works(connection)
+			c.works(o)
 			for _, l := range c.lists {
-				if l.isDone && l.at.Connection == connection {
+				if l.isDone && l.outage == o {
 					l.until = time.Time{} // but not what was known before
 				}
 			}
@@ -220,32 +238,30 @@ func (c *Common) gatesChanged() {
 
 // works ends an outage. An answer of the server says so before the gate does: who hears of that answer and asks for something else must not
 // wait for a call from before the outage. The caller holds the lock.
-func (c *Common) works(connection string) {
-	is := c.outages[connection]
-	if !is.since.IsZero() && time.Since(is.since) >= silentCheck {
-		c.restarts(connection)
+func (c *Common) works(o *outage) {
+	if !o.since.IsZero() && time.Since(o.since) >= silentCheck {
+		c.restarts(o)
 	}
-	is.since = time.Time{}
+	o.since = time.Time{}
 }
 
 // sends says that a call goes out, and when. Its gate can have opened a moment before the news of that is here, and then the call is not one
 // from before the outage.
-func (c *Common) sends(at wire.Location) time.Time {
+func (c *Common) sends(at wire.Location, o *outage) time.Time {
 	asked := time.Now()
 	isOpen := c.gates.Shut(at) == nil
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if is := c.outages[at.Connection]; isOpen && is != nil && is.since.Before(asked) {
-		c.works(at.Connection)
+	if isOpen && o.since.Before(asked) {
+		c.works(o)
 	}
 	return time.Now()
 }
 
 // isLost reports whether a call was sent before its server came back or its connection has changed, or before the computer has slept. Its connection can be dead without
 // saying so. So nobody else waits for it, and that it has no answer says nothing. The caller holds the lock.
-func (c *Common) isLost(at wire.Location, sent time.Time) bool {
-	is := c.outages[at.Connection]
-	return !sent.IsZero() && (sent.Before(c.awoke) || is != nil && sent.Before(is.back))
+func (c *Common) isLost(o *outage, sent time.Time) bool {
+	return !sent.IsZero() && (sent.Before(c.awoke) || sent.Before(o.back))
 }
 
 // job is work for one or more programs. It goes on when all of them have left, for the next one who asks.
@@ -323,6 +339,7 @@ func (c *Common) holds(j *job, p *place) {
 type silence struct {
 	err        error
 	isForSteps bool
+	outage     *outage // of the gates on the way there
 }
 
 // asking is what a call was for. Whoever gets the one can wait for the other in vain.
@@ -358,14 +375,14 @@ func (c *Common) hasCome(is news, sent time.Time) bool {
 }
 
 // goesSilent remembers that nobody has got an answer about a place since a call was sent. The caller holds the lock.
-func (c *Common) goesSilent(at wire.Location, err error, sent time.Time, what asking) {
+func (c *Common) goesSilent(at wire.Location, o *outage, err error, sent time.Time, what asking) {
 	switch old := c.silent[at]; {
-	case c.isLost(at, sent), c.writes != nil && c.writes.isFrom(at, sent),
+	case c.isLost(o, sent), c.writes != nil && c.writes.isFrom(at, sent),
 		what != forStep && c.hasCome(news{at, true}, sent), what == forAnswer && c.hasCome(news{at, false}, sent),
 		what == forStep && old != nil && !old.isForSteps: // which holds for the steps too
 		return
 	}
-	is := &silence{err, what == forStep}
+	is := &silence{err, what == forStep, o}
 	c.silent[at] = is
 	forget := func() {
 		c.mu.Lock()
@@ -418,13 +435,16 @@ type room struct {
 	heard          time.Time // when the gate was last told that something has come
 }
 
-// roomOf returns the room for a place.
-func (c *Common) roomOf(at wire.Location) *room {
+// roomOf returns the room for a place, and what the gates on the way there have said.
+func (c *Common) roomOf(at wire.Location) (*room, *outage) {
 	allows := c.files.Room(at)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.outages[at.Connection] == nil {
-		c.outages[at.Connection] = &outage{}
+	way := wayKey{at.Connection, allows.Way}
+	o := c.outages[way]
+	if o == nil {
+		o = &outage{at: at}
+		c.outages[way] = o
 	}
 	r := c.rooms[allows.Connection]
 	if r == nil {
@@ -435,7 +455,7 @@ func (c *Common) roomOf(at wire.Location) *room {
 	r.streams.most, r.lists.most = max(1, allows.Streams), max(1, allows.Lists)
 	r.isLimited, r.together = allows.IsLimited, allows.Together
 	r.next(false)
-	return r
+	return r, o
 }
 
 // line gives out the places for one kind of calls over one connection, in the order in which they are asked for. The lock of Common

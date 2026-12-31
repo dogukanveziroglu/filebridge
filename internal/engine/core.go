@@ -36,10 +36,8 @@ type realCore struct {
 	runtime *rcl.Runtime
 	db      *state.DB
 	queue   *queue.Service
-	files   *ownFiles
-	// objects is what files is made of, for what only an object store has. The engine has no place there.
-	objects objects
-	// versions is the same again, for what services have kept of a file.
+	files   *through
+	// versions is what files is made of, for what services have kept of a file. It gets places from through.Below.
 	versions *transfer.Files
 	volumes  *volume.Service
 	links    *links.Service
@@ -52,7 +50,8 @@ type realCore struct {
 	using sync.RWMutex
 	// left is what the last engine has left behind, see volume.CleanUp.
 	left map[string]volume.Leftover
-	// closedRoots has the ids of connections whose last check could not list the root, while something waits for them, see hasRead.
+	// closedRoots has the ids of connections at whose server the last check could not list the root, while something waits for them, see
+	// hasRead.
 	closedRoots sync.Map
 	// warnings are about what programs have saved in volumes, see openSpool.
 	warnings []string
@@ -88,9 +87,10 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	files := transfer.New(c.runtime)
-	c.objects, c.versions = files, files
-	c.files = newOwnFiles(files, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
-	c.files.shown, c.files.incoming = shown, incomingFolder(home)
+	c.versions = files
+	ours := newOwnFiles(files, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
+	ours.shown, ours.incoming = shown, incomingFolder(home)
+	c.files = newThrough(ours, files, c.runtime)
 	// Before the first step of the queue: whoever looks at the folder of a dead mount gets an error, or waits for another engine.
 	if c.left, err = volume.CleanUp(context.Background(), c.db, mounts, c.front); err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -103,7 +103,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	if c.links, err = links.Open(c.db, share.New(c.runtime), c.using.RLocker()); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
-	if c.queue, err = queue.Open(c.db, c.files, cfg.Logger); err != nil {
+	if c.queue, err = queue.Open(c.db, c.files, c.files, cfg.Logger); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
@@ -113,12 +113,12 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	c.walks = walk.New(walked{c.files, c.Service, &mountTable{}}, c.queue)
-	if c.drops, err = c.openDrops(cfg.Logger, c.files.incoming, stateDir); err != nil {
+	if c.drops, err = c.openDrops(cfg.Logger, ours.incoming, stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
 	c.sleeper = c.newSleeper(cfg.Logger)
 	c.imports = imported.New(imported.Config{
-		Store: cfg.Store, Connections: c.Service, Runtime: c.runtime, Catalog: catalog.Catalog{}, Redactor: cfg.Redactor, MayOpen: shown.mayOpen,
+		Store: cfg.Store, Connections: c.Service, Runtime: c.runtime, Catalog: catalog.Catalog{}, Redactor: cfg.Redactor, MayOpen: shown.mayOpen, MayBuildOn: c.mayBuildOnFolder,
 	})
 	return c, nil
 }
@@ -130,10 +130,12 @@ type news struct {
 }
 
 // Changed implements connection.Queue.
-func (n news) Changed(connection string) {
-	n.core.closedRoots.Delete(connection) // a list that began before the change proves nothing about the new password
-	n.Service.Changed(connection)
-	n.core.volumes.Changed(connection)
+func (n news) Changed(connection string, behind ...string) {
+	for _, c := range append([]string{connection}, behind...) {
+		n.core.closedRoots.Delete(c) // a list that began before the change proves nothing about the new password
+	}
+	n.Service.Changed(connection, behind...)
+	n.core.volumes.Changed(connection, behind...)
 }
 
 // Uses implements connection.Queue. What programs have saved, the links and the files that a page is still handing over are not in the queue.
@@ -189,15 +191,50 @@ func withoutSecrets(c store.Connection) map[string]string {
 	return options
 }
 
-// Create refuses a folder that no connection can have, as Update does.
-func (c *realCore) Create(ctx context.Context, n wire.NewConnection) (wire.Connection, error) {
+// Create refuses a folder that no connection can have, as Update does. And it builds none on a folder of the engine, or in one that shows a volume.
+func (c *realCore) Create(ctx context.Context, n wire.NewConnection) (wire.Created, error) {
 	if err := checkFolder("start", n.Start); err != nil {
-		return wire.Connection{}, err
+		return wire.Created{}, err
+	}
+	n.BuildsOn = slices.Clone(n.BuildsOn)
+	for i, r := range n.BuildsOn {
+		var err error
+		if n.BuildsOn[i], err = c.mayBuildOnFolder(ctx, r); err != nil {
+			return wire.Created{}, err
+		}
 	}
 	return c.Service.Create(ctx, n)
 }
 
-// CreateDraft refuses the same.
+// Look is like Create for an encrypted folder.
+func (c *realCore) Look(ctx context.Context, n wire.NewLook) (wire.Look, error) {
+	if err := c.mayBuildOn(ctx, "path", n.Connection, n.Path); err != nil {
+		return wire.Look{}, err
+	}
+	return c.Service.Look(ctx, n)
+}
+
+// mayBuildOnFolder is the same question for a folder of a new connection, also in an import. It returns a folder that was chosen in the built-in
+// connection without the links on the way to it, so it stays the same one when somebody lets such a link lead somewhere else.
+func (c *realCore) mayBuildOnFolder(ctx context.Context, at wire.Reference) (wire.Reference, error) {
+	if err := c.mayBuildOn(ctx, "builds_on", at.Connection, at.Path); err != nil {
+		return at, err
+	}
+	if at.Connection == wire.LocalID {
+		at.Path = c.files.WithoutLinks(wire.Location{Connection: at.Connection, Path: at.Path}).Path
+	}
+	return at, nil
+}
+
+// mayBuildOn is that question. All other errors are for whoever asks next. field is that of the request.
+func (c *realCore) mayBuildOn(ctx context.Context, field, connection, path string) error {
+	if err, ok := errors.AsType[*wire.Error](c.files.check(ctx, wire.Location{Connection: connection, Path: path})); ok && err.Code == wire.CodeBadRequest {
+		return wire.Errorf(wire.CodeOptionInvalid, "nothing can be built on %q: %s", path, err.Message).WithField(field)
+	}
+	return nil
+}
+
+// CreateDraft refuses the same folder.
 func (c *realCore) CreateDraft(ctx context.Context, n wire.NewDraft) (wire.Draft, error) {
 	if err := checkFolder("start", n.Start); err != nil {
 		return wire.Draft{}, err
@@ -305,18 +342,21 @@ func (c *realCore) mayCreate(ctx context.Context, n *wire.NewTransfer) error {
 	if err := checkNames(*n); err != nil {
 		return err
 	}
-	asking, cancel := context.WithTimeout(ctx, c.files.patience)
+	asking, cancel := context.WithTimeout(ctx, c.files.own.patience)
 	defer cancel()
 	if err := c.turn(asking, n); err != nil {
 		return err
 	}
-	connections := map[string]wire.Connection{}
-	know := func(field, id string) (err error) {
-		if _, known := connections[id]; !known {
-			if connections[id], err = c.Get(id); err == nil {
-				err = checkFiles(field, connections[id])
-			}
+	known := map[string]bool{}
+	know := func(field, id string) error {
+		if known[id] {
+			return nil
 		}
+		connection, err := c.Get(id)
+		if err == nil {
+			err = checkFiles(field, connection)
+		}
+		known[id] = err == nil
 		return err
 	}
 	for _, source := range n.Sources {
@@ -328,17 +368,25 @@ func (c *realCore) mayCreate(ctx context.Context, n *wire.NewTransfer) error {
 		if err := know("target", n.Target.Connection); err != nil {
 			return err
 		}
-		if err := c.files.mayKeep(asking, *n.Target); err != nil {
-			return err
-		}
+	}
+	if err := c.mayGoTo(asking, *n); err != nil {
+		return err
 	}
 	switch {
 	case n.Operation == wire.OperationMove || n.Operation == wire.OperationDelete:
-		return c.mayMove(asking, *n, connections)
+		return c.mayMove(asking, *n)
 	case n.OnConflict == wire.Replace || n.OnConflict == wire.Update:
 		return c.mayReplace(asking, *n)
 	}
 	return nil
+}
+
+// Retry implements api.Transfers. What has failed begins anew, so it is like a new transfer: no connection is built on a folder meanwhile that
+// it takes away.
+func (t *transfers) Retry(ctx context.Context, id string) (wire.Transfer, error) {
+	t.core.using.RLock()
+	defer t.core.using.RUnlock()
+	return t.Service.Retry(ctx, id)
 }
 
 // Restore implements api.Transfers. No connection is deleted while the new transfer begins to use it.

@@ -55,6 +55,23 @@ func (b *writeBench) modeOfRow(path string) (mode string) {
 	return mode
 }
 
+// A private file has taken the place of one that all can read, and has got another name before it was sent. If it is given up then, the file of the server
+// is there again, with its own permissions: an editor gives them to the next version.
+func TestModeOfTheFileBelowAChange(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		p := program(1)
+		b.put("docs/a", "old").mode = 0o644
+		b.is("the mode at first", b.mode("docs/a"), fs.FileMode(0o644))
+		b.makes(p, "docs/new", "private", 0o600)
+		b.renames(p, "docs/new", "docs/a", "")
+		b.renames(p, "docs/a", "docs/b", "")
+		b.is("the mode of the new version", b.mode("docs/b"), fs.FileMode(0o600))
+		b.gives("docs/b", true)
+		b.is("the content", b.readsAs(p, "docs/b"), "old")
+		b.is("the mode", b.mode("docs/b"), fs.FileMode(0o644))
+	})
+}
+
 // Somebody has replaced a file, and a program finds that out when it opens it, because the list is older. Then a program makes the file private, and
 // another one reads it. That open finds the same file, and what it says about the permissions counts, and not what the first one has said.
 func TestWriteModeOfAFileThatIsRead(t *testing.T) {

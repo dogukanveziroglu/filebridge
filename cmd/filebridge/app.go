@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -45,6 +46,7 @@ type app struct {
 	json   bool   // --json
 	client *client.Client
 
+	removing  bool // the command removes a connection
 	settingUp bool // the command makes a connection or signs in again, so nobody has to be told how to do that
 	// connections are all of them as they were when a name or an address was looked up, or nil. See saved.
 	connections []wire.Connection
@@ -91,7 +93,7 @@ func (a *app) rootCommand() *cobra.Command {
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	},
 		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.providersCommand(),
-		a.connectionsCommand(), a.importCommand(), a.lsCommand(), a.findCommand(), a.sizeCommand(), a.trustCommand(),
+		a.connectionsCommand(), a.encryptCommand(), a.importCommand(), a.lsCommand(), a.findCommand(), a.sizeCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(), a.touchCommand(),
 		a.trashCommand(), a.transfersCommand(), a.shareCommand(), a.linksCommand(), a.versionsCommand(),
 		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand())
@@ -226,7 +228,7 @@ func (a *app) report(ctx context.Context, err error) int {
 		say(a.errOut, "filebridge: %s (%s)\n", e.Message, string(e.Code))
 	}
 	// The other fields with a name of their own are not something a user has typed.
-	isOption := e.Code == wire.CodeOptionInvalid || e.Code == wire.CodeOptionDenied
+	isOption := (e.Code == wire.CodeOptionInvalid || e.Code == wire.CodeOptionDenied) && !slices.Contains([]string{"builds_on", "path"}, fieldOf(e))
 	if isOption && e.Details != nil && !strings.Contains(e.Message, e.Details.Field) {
 		say(a.errOut, "This is about the option: %s\n", e.Details.Field)
 	}
@@ -261,7 +263,7 @@ func (a *app) report(ctx context.Context, err error) int {
 		return exitError // nothing has to go first
 	}
 	if e.Details != nil && len(e.Details.Connections) > 0 {
-		a.sayNeededBy(ctx, e.Details.Connections)
+		a.sayWhichConnections(ctx, e.Details.Connections)
 	}
 	if e.Details != nil && len(e.Details.Volumes) > 0 {
 		a.sayShownAs(ctx, e.Details.Volumes)

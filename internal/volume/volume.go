@@ -5,6 +5,7 @@
 package volume
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -36,13 +37,23 @@ type Files interface {
 // Room is what all volumes share whose files come over one connection.
 type Room struct {
 	Connection     string // the one that has the files, behind all lenses
+	Way            string // the connections through whose gates a place goes, one in each line; empty if that is only the one that was asked for
 	Streams, Lists int    // how many of each at the same time, at least one
 	// IsLimited says that an option allows only so many connections. Then a call that hangs keeps one from everybody until it has ended,
 	// and Together is how many streams and lists there can be in all, so that one connection is left for the transfers. It becomes less, down
 	// to 0, while there are calls that have ended for the volume and still keep their connection.
 	IsLimited bool
 	Together  int
+	// Longest is how many bytes a name can have there on most servers, or 0 for LongestName. Only an encrypted folder says that, because it is
+	// less there.
+	Longest int
 }
+
+// isEncrypted reports whether the place is in an encrypted folder. There a file without a size is damaged, and otherwise it can be an online
+// document.
+func (r Room) isEncrypted() bool { return r.Longest > 0 }
+
+func (r Room) longest() int { return cmp.Or(r.Longest, LongestName) }
 
 const (
 	// FirstPart is what a stream asks for at first. Many programs want no more at one place.

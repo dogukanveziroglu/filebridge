@@ -28,6 +28,9 @@ func (s *Service) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.Con
 	if err := s.tidy(c.Type, &change); err != nil {
 		return none, err
 	}
+	if c.Type == encrypted && len(change.Options) > 0 {
+		return none, wire.Errorf(wire.CodeOptionDenied, "a copy of an encrypted folder has the same files, and so the same password and settings").WithField("options")
+	}
 	r, whole, err := s.check(ctx, c, change)
 	if err == nil {
 		err = s.prepare(ctx, &r, whole)
@@ -62,6 +65,9 @@ func (s *Service) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.Con
 	if err := s.checkWay(c); err != nil {
 		return none, err
 	}
+	if err := s.checkBases(c); err != nil {
+		return none, err
+	}
 	if len(r.keys) == 0 {
 		err = s.store.Add(c)
 	} else if err = s.store.AddAll([]store.Connection{c}, r.keys[:1]); err == nil { // no server is behind the copy
@@ -70,6 +76,6 @@ func (s *Service) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.Con
 	if err != nil {
 		return none, err
 	}
-	copied.Connection = s.view(c)
+	copied.Connection = s.withUsers(s.view(c))
 	return copied, nil
 }

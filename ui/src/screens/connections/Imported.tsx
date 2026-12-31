@@ -5,6 +5,7 @@ import type { Ways } from '../../engine/jump'
 import { lacksSignIn } from '../../engine/signin'
 import type { Connection } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
+import { checkText } from '../encrypted/words'
 import { challengeIn, type Checked, type Checks, isStillAWay, reachedOf } from './checks'
 import styles from './Imported.module.css'
 import { programName } from './importWords'
@@ -52,11 +53,11 @@ export function Imported({
   const ready = connections.filter((each) => !needsSignIn(each))
   // A server without files is all right if it leads to at least one of the others.
   const isFine = (id: string) => isStillAWay(checks[id], ways.get(id)) && reachedOf(ways.get(id), checks).length > 0
-  const states = ready.map(({ id }) => (isFine(id) ? 'works' : stateOf(checks[id])))
+  const states = ready.map((each) => (isFine(each.id) ? 'works' : stateOf(checks[each.id], each)))
   const count = (state: ReturnType<typeof stateOf>) => states.filter((each) => each === state).length
-  const [works, waits, failed] = [count('works'), count('waits'), count('failed')]
-  const done = works + waits + failed
-  const open = ready.filter((_, n) => states[n] === undefined)
+  const [works, waits, failed, unsure] = [count('works'), count('waits'), count('failed'), count('unsure')]
+  const done = works + waits + failed + unsure
+  const open = ready.filter((_, n) => states[n] === undefined || states[n] === 'unsure')
   return (
     <div ref={box} tabIndex={-1} role="group" aria-label="Imported connections" aria-describedby={text} className={styles['imported']}>
       <div id={text}>
@@ -67,14 +68,14 @@ export function Imported({
               ? 'They are saved, but filebridge has not tried them yet.'
               : done < ready.length
                 ? `${formatCount(done)} of ${formatCount(ready.length)} checked`
-                : outcome(works, waits, failed))}{' '}
+                : outcome(works, waits, failed, unsure))}{' '}
           {unsigned > 0 &&
             `${unsigned === connections.length ? (unsigned === 1 ? 'It still needs' : 'They still need') : `${formatCount(unsigned)} of them still ${unsigned === 1 ? 'needs' : 'need'}`} a sign-in. The list has a button for that.`}
         </p>
       </div>
       {(running || open.length > 0) && (
         <Button icon="refresh" busy={running} onClick={() => onCheck(open.map(({ id }) => id))}>
-          {running ? 'Checking…' : done > 0 ? 'Check the others' : ready.length === 1 ? 'Check it' : 'Check all'}
+          {running ? 'Checking…' : open.length < ready.length ? 'Check the others' : ready.length === 1 ? 'Check it' : 'Check all'}
         </Button>
       )}
       <IconButton icon="close" label="Close this message" onClick={onClose} />
@@ -83,21 +84,26 @@ export function Imported({
 }
 
 /** The state of a check. A server that nobody has approved yet is a question, and nothing that is wrong. */
-function stateOf(checked: Checked | undefined) {
+function stateOf(checked: Checked | undefined, connection: Connection) {
+  // An encrypted folder gives an answer also if nothing can be written there, or if nothing is encrypted.
+  if (checked?.state === 'works' && checkText(checked.encryption, connection) !== null) return checked.encryption === 'unknown' ? 'unsure' : 'failed'
   const challenge = challengeIn(checked)
   return challenge && challenge.old_fingerprint === undefined ? 'waits' : checked?.state
 }
 
-/** What has come out for all of them. */
-function outcome(works: number, waits: number, failed: number): string {
-  const all = works + waits + failed
+/** What has come out for all of them. Those that are `unsure` have a password that no file was found for yet, and the next check looks further. */
+function outcome(works: number, waits: number, failed: number, unsure: number): string {
+  const all = works + waits + failed + unsure
   if (works === all) return all === 1 ? 'It works.' : 'All of them work.'
   const wait = 'for your approval of the server. The list has a button for that.'
   if (waits === all) return all === 1 ? `It waits ${wait}` : `They wait ${wait}`
+  const look = 'no file was found yet on which the password could be tried. Check'
+  if (unsure === all) return all === 1 ? `So far, ${look} it once more.` : `So far, ${look} them once more.`
   return [
-    `${works === 0 ? 'None' : formatCount(works)} of ${formatCount(all)} ${works > 1 ? 'work' : 'works'}.`,
+    (works > 0 || unsure === 0) && `${works === 0 ? 'None' : formatCount(works)} of ${formatCount(all)} ${works > 1 ? 'work' : 'works'}.`,
     waits > 0 && `${formatCount(waits)} ${waits === 1 ? 'waits' : 'wait'} ${wait}`,
-    failed > 0 && (waits > 0 ? `${formatCount(failed)} ${failed === 1 ? 'does' : 'do'} not work: the list says why.` : 'The list says what is wrong.'),
+    unsure > 0 && `For ${formatCount(unsure)}, ${look} ${unsure === 1 ? 'it' : 'them'} once more.`,
+    failed > 0 && (waits + unsure > 0 ? `${formatCount(failed)} ${failed === 1 ? 'does' : 'do'} not work: the list says why.` : 'The list says what is wrong.'),
   ]
     .filter(Boolean)
     .join(' ')

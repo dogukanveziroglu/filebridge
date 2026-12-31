@@ -60,7 +60,8 @@ func compareWithRclone(t *testing.T, text string, theirs *configfile.Storage, ou
 		if bad := slices.ContainsFunc(c.Notes, func(n found.Note) bool { return n.Code == found.BadName }); bad != (fspath.CheckConfigName(name) != nil) {
 			t.Errorf("[%s] has a bad name: %v, and rclone says something else", name, bad)
 		}
-		builtOn := slices.ContainsFunc(c.Notes, func(n found.Note) bool { return n.Code == found.BuiltOn })
+		isBlocked := slices.ContainsFunc(c.Notes, func(n found.Note) bool { return n.Code == found.BuiltOn && n.Blocks })
+		builtOn := isBlocked || len(c.BuiltOn) > 0
 		var keys []string
 		for _, other := range names { // some values come from other sections
 			keys = append(keys, theirs.GetKeyList(other)...)
@@ -184,7 +185,7 @@ func TestReaderOfEncryptedRcloneSettings(t *testing.T) {
 func TestReaderFindsWhereAConnectionLeads(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 6))
 	pick := func(s ...string) string { return s[r.IntN(len(s))] }
-	leads := 0
+	leads, plain := 0, 0
 	for range 5000 {
 		var target strings.Builder
 		for range 1 + r.IntN(4) {
@@ -201,10 +202,14 @@ func TestReaderFindsWhereAConnectionLeads(t *testing.T) {
 			targets = list
 		}
 		var want []string
-		readable := true
+		var folders []found.Folder
+		readable, isPlain := true, true
 		for _, one := range targets {
 			parsed, err := fspath.Parse(one)
 			readable = readable && err == nil
+			// Those that say how to sign in, or lead to where rclone runs, cannot come.
+			isPlain = isPlain && len(parsed.Config) == 0 && !strings.HasPrefix(parsed.Name, ":") && (parsed.Name != "" || filepath.IsAbs(parsed.Path))
+			folders = append(folders, found.Folder{Key: parsed.Name, Path: parsed.Path})
 			if parsed.Name != "" && parsed.Name[0] != ':' && !slices.Contains(want, parsed.Name) {
 				want = append(want, parsed.Name)
 			}
@@ -212,19 +217,28 @@ func TestReaderFindsWhereAConnectionLeads(t *testing.T) {
 		if !readable {
 			continue // rclone cannot use it, and it is blocked anyway
 		}
-		all, _, err := rcloneconf.Read([]byte("[a]\ntype = "+provider+"\n"+key+" = "+value+"\n"), "")
+		all, _, err := rcloneconf.Read([]byte("[a]\ntype = "+provider+"\n"+key+" = "+value+"\n[nas]\ntype = memory\n"), "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(all[0].LeadsTo, want) {
 			t.Errorf("%s %q leads to %q, want %q as rclone", provider, value, all[0].LeadsTo, want)
 		}
-		if _, ok := all[0].Options[key]; ok || !slices.ContainsFunc(all[0].Notes, func(n found.Note) bool { return n.Code == found.BuiltOn && n.Blocks }) {
-			t.Errorf("%s %q is not blocked", provider, value)
+		isMissing := slices.ContainsFunc(want, func(name string) bool { return name != "nas" })
+		if isPlain = isPlain && !isMissing; !isPlain {
+			folders = nil
 		}
-		leads += len(want)
+		if _, ok := all[0].Options[key]; ok || !slices.Equal(all[0].BuiltOn, folders) {
+			t.Errorf("%s %q is built on %q, want %q as rclone", provider, value, all[0].BuiltOn, folders)
+		}
+		if isBlocked := slices.ContainsFunc(all[0].Notes, func(n found.Note) bool { return n.Code == found.BuiltOn && n.Blocks }); isBlocked == isPlain {
+			t.Errorf("%s %q is blocked: %t", provider, value, isBlocked)
+		}
+		if leads += len(want); isPlain {
+			plain++
+		}
 	}
-	if leads < 100 {
-		t.Errorf("only %d of these lead anywhere", leads)
+	if leads < 100 || plain < 100 {
+		t.Errorf("only %d of these lead anywhere, and %d could come", leads, plain)
 	}
 }

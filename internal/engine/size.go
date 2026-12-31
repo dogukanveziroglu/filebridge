@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
@@ -9,8 +10,10 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
+	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -40,15 +43,16 @@ func (c *realCore) listShown(ctx context.Context, id, path string) (listing wire
 			c.uses.now(id)
 		}
 	}()
+	at := wire.Location{Connection: id, Path: path}
 	listing, err = c.Service.Files(ctx, id, path)
-	c.hasRead(id, err)
+	c.hasRead(at, err)
 	if err != nil || len(listing.Entries) > 0 || path == "" {
+		return listing, c.files.orFile(ctx, at, err)
+	}
+	if known, p, err := c.serverOf(ctx, at); err != nil || !known.Counts || p.IsPart { // that is there without a question, like a root
 		return listing, err
 	}
-	if known, err := c.Get(id); err != nil || !known.Counts {
-		return listing, err
-	}
-	switch isThere, err := c.objects.HasFolder(ctx, wire.Location{Connection: id, Path: path}); {
+	switch isThere, err := c.files.HasFolder(ctx, at); {
 	case errors.Is(err, errors.ErrUnsupported):
 	case err != nil:
 		return wire.Listing{}, err
@@ -56,6 +60,15 @@ func (c *realCore) listShown(ctx context.Context, id, path string) (listing wire
 		return wire.Listing{}, queue.NoFolder(path)
 	}
 	return listing, nil
+}
+
+// serverOf returns the connection whose server has a place, and the place there. For the root of a combine it is that connection itself.
+func (c *realCore) serverOf(ctx context.Context, at wire.Location) (server wire.Connection, p lens.Place, err error) {
+	if p, err = c.files.Below(ctx, at, wire.Folder); err != nil {
+		return server, p, err
+	}
+	server, err = c.Get(cmp.Or(p.Connection, at.Connection))
+	return server, p, err
 }
 
 // Size implements api.Backend.
@@ -71,9 +84,12 @@ func (c *realCore) Size(ctx context.Context, id, path string, kind wire.EntryKin
 		return wire.Size{}, err
 	}
 	at := wire.Location{Connection: id, Path: path}
+	if known, _, err = c.serverOf(ctx, at); err != nil {
+		return wire.Size{}, wire.AboutField(err, "path")
+	}
 	size, err := wire.Size{}, errors.ErrUnsupported
 	if known.Counts {
-		size, err = c.objects.Size(ctx, at, kind, operation)
+		size, err = c.files.Size(ctx, at, kind, operation)
 	}
 	if errors.Is(err, errors.ErrUnsupported) { // the server renames, or filebridge can do nothing there
 		size = wire.Size{Way: wire.WayFolder, Complete: true}
@@ -109,13 +125,15 @@ func refusal(err error) *wire.ErrorPayload {
 // hasRead lets go on what waits for a connection, after a check could not list the root, but then somebody could read a folder. Many
 // servers let nobody list their root, and the page and the command look at a folder then. The error for the root alone is no proof that
 // the server has let the user in: a locked account can have the same one. And without a check before, a list proves nothing about the
-// password, because it can go over a connection from before that was changed at the server.
-func (c *realCore) hasRead(id string, err error) {
+// password, because it can go over a connection from before that was changed at the server. All of that is about the server that has the
+// folder, also if the check and the list go through two connections that are built on the one to it.
+func (c *realCore) hasRead(at wire.Location, err error) {
 	if err != nil && wire.CodeOf(err) != wire.CodePathNotFound && wire.CodeOf(err) != wire.CodeNotAFolder { // these two come from a list too
 		return
 	}
-	if _, isWaiting := c.closedRoots.LoadAndDelete(id); isWaiting && c.queue.Shut(wire.Location{Connection: id}) != nil {
-		c.queue.Changed(id)
+	server := c.files.serverAt(at)
+	if _, isWaiting := c.closedRoots.LoadAndDelete(server); isWaiting && c.queue.Shut(wire.Location{Connection: server}) != nil {
+		c.queue.Works(server)
 	}
 }
 
@@ -124,6 +142,30 @@ const anyName = "filebridge-check"
 
 // moreLimit is how long a check waits for more than the news that the connection works.
 const moreLimit = 15 * time.Second
+
+// beside returns the connections that sign in to the same servers as a look at the root of this one: those on the way there, and those behind.
+// For an encrypted folder, that is the way to the server below it, with all others that lead there. And rclone opens all parts of a union.
+func (c *realCore) beside(known wire.Connection, root wire.Location) (before, behind []string, err error) {
+	servers := []string{c.files.serverAt(root)}
+	if policy.IsReadOnly(known.Type) && len(known.BuildsOn) > 0 {
+		for _, at := range c.files.Covers(root, wire.Folder) {
+			servers = append(servers, at.Connection)
+			before = append(before, at.Connection)
+		}
+	}
+	for _, server := range servers {
+		way, err := c.Before(server)
+		if err != nil {
+			return nil, nil, err
+		}
+		others, err := c.Dependents(server)
+		if err != nil {
+			return nil, nil, err
+		}
+		before, behind = append(before, way...), append(behind, others...)
+	}
+	return before, behind, nil
+}
 
 // Check also says how things are deleted there, as far as somebody knows. It changes nothing at the server, and a
 // connection that works does not fail because of that. To a server that only leads to others it signs in, because that has
@@ -139,11 +181,8 @@ func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
 			return wire.Check{}, err
 		}
 	}
-	before, err := c.Before(id)
-	if err != nil {
-		return wire.Check{}, err
-	}
-	behind, err := c.Dependents(id)
+	root := wire.Location{Connection: id}
+	before, behind, err := c.beside(known, root)
 	if err != nil {
 		return wire.Check{}, err
 	}
@@ -155,28 +194,32 @@ func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
 		err := c.runtime.UseSoon(ctx, id, func(context.Context, *rcl.Backend) error { return nil })
 		return wire.Check{Complete: err == nil}, err
 	}
-	renewed, failed := c.queue.Renewed(id), c.queue.Past(id)
+	renewed, failed := c.queue.Renewed(root), c.queue.Past(id)
 	check, err := c.Service.Check(ctx, id)
 	at := wire.Location{Connection: id, Path: anyName}
-	if c.queue.Renewed(id) != renewed {
+	if c.queue.Renewed(root) != renewed {
 		return check, err // it can be about the password from before, and each more question would send the new one
 	}
-	isShut := c.queue.Shut(at) != nil
-	c.closedRoots.Delete(id)
+	isShut, below := c.queue.Shut(at) != nil, c.files.serverAt(at)
+	c.closedRoots.Delete(below)
 	switch code := wire.CodeOf(err); {
 	case err == nil, code == wire.CodePathNotFound: // the second one is an answer to somebody who has signed in, as in hasRead
-		if isShut {
-			c.queue.Changed(id) // or what waits for this connection would go on waiting beside the news that it works
+		if isShut || c.queue.IsAwaited(id) {
+			c.queue.Works(id) // or what waits for this connection would go on waiting beside the news that it works
 		}
 	case code == wire.CodeRemoteDenied, code == wire.CodeRemoteError:
 		if isShut {
-			c.closedRoots.Store(id, true)
+			c.closedRoots.Store(below, true)
 		}
 	case ctx.Err() == nil, code == wire.CodeRemoteAuthFailed: // and not if the user did not wait for the answer
-		failed(err) // or what uses this connection would look as if it worked
+		failed(c.files.blame(at, err)) // or what uses this connection would look as if it worked
 	}
 	if err != nil {
 		return check, err
+	}
+	server, p, err := c.serverOf(ctx, at)
+	if err != nil { // a combine, where each part can have another way
+		return check, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, moreLimit)
 	defer cancel()
@@ -196,8 +239,8 @@ func (c *realCore) Check(ctx context.Context, id string) (wire.Check, error) {
 		// An option of the connection is in the way, and the user can do something about it.
 		check.Trash = wire.WayNone
 		check.Warnings = append(check.Warnings, refusal(err).Message)
-	case err == nil && !listsBuckets(known): // where each bucket can have another way
-		check.Trash, check.Conditions = store.Way, c.objects.Conditions(id, anyName)
+	case err == nil && (!listsBuckets(server) || p.Base != ""): // where each bucket can have another way
+		check.Trash, check.Conditions = store.Way, c.files.Conditions(id, anyName)
 		days := store.Days
 		if !store.Date.IsZero() {
 			if left := max(1, int(math.Ceil(time.Until(store.Date).Hours()/24))); days == nil || *days == 0 || left < *days {

@@ -151,6 +151,68 @@ func wantRefused(t *testing.T, what any, err error) {
 	}
 }
 
+// Each step asks where links lead. As long as a disk does not answer, only the first one waits for it, and a slow answer counts for a while. The
+// engine does not wait for it when it stops.
+func TestNobodyWaitsTwiceForALink(t *testing.T) {
+	d := newDisk(t)
+	link, there := at(filepath.Join(d.home, "link to other", "docs")), at(filepath.Join(d.folder, "docs"))
+	known := func() (found leads, ok bool) {
+		value, ok := d.files.slow.Load(link)
+		if ok {
+			found = value.(leads)
+		}
+		return found, ok
+	}
+	// The question stops there, as at a network drive whose server is off. On a slow computer it has not even begun when nobody waits any more.
+	d.files.shown.mu.Lock()
+	isSilent := false
+	for wait := time.Millisecond; !isSilent && wait < 10*time.Second; wait *= 2 {
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
+		if got := d.files.withoutLinks(ctx, link); got != link {
+			t.Errorf("got %+v", got)
+		}
+		cancel()
+		_, isSilent = known()
+	}
+	if !isSilent {
+		d.files.shown.mu.Unlock()
+		t.Fatal("nobody remembers that the disk is silent")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	for _, silent := range []wire.Location{link, {Connection: link.Connection, Path: link.Path + "/deep/er"}} {
+		if got := d.files.withoutLinks(ctx, silent); got != silent || ctx.Err() != nil {
+			t.Errorf("got %+v, %v", got, ctx.Err())
+		}
+	}
+	time.Sleep(time.Second) // so the answer to each of these questions is a slow one
+	d.files.shown.mu.Unlock()
+	for end := time.Now().Add(time.Minute); ; time.Sleep(time.Millisecond) {
+		if found, ok := known(); ok && found.to == there && !found.until.IsZero() {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("the disk has answered, and nobody knows it: %+v, %v", found, ok)
+		}
+	}
+	if got := d.files.withoutLinks(t.Context(), link); got != there {
+		t.Errorf("got %+v", got)
+	}
+
+	other := at(filepath.Join(d.folder, "docs", "deep"))
+	d.files.shown.mu.Lock()
+	defer d.files.shown.mu.Unlock()
+	for _, isSilent := d.files.slow.Load(other); !isSilent; _, isSilent = d.files.slow.Load(other) {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		d.files.withoutLinks(ctx, other)
+		cancel()
+	}
+	stopping, cancelStop := context.WithTimeout(t.Context(), time.Minute)
+	defer cancelStop()
+	if err := d.runtime.Close(stopping); err != nil {
+		t.Errorf("a disk does not answer: %v", err)
+	}
+}
+
 // Nothing is copied or moved from the folders of the engine or to them, whatever they are called.
 func TestOwnFiles(t *testing.T) {
 	d := newDisk(t)

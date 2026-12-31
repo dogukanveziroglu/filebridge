@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from 'react'
 import { type EngineError, givesNoFiles, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import type { Ways } from '../../engine/jump'
+import { isBuilt } from '../../engine/lens'
 import { hasKey } from '../../engine/signin'
 import type { Check, Connection } from '../../engine/types'
 
@@ -77,7 +78,7 @@ export function useChecks(): Checks {
 const onlyThere: EngineError['code'][] = ['remote_denied', 'path_not_found', 'not_a_folder', 'remote_error']
 
 /** What a check says without the root. What is missing in the folder stands in its own line. */
-const noMore: Check = { complete: true, warnings: [], trash: '', days: null, conditions: null }
+const noMore: Check = { complete: true, warnings: [], trash: '', days: null, conditions: null, encryption: '' }
 
 /**
  * Lets only so many work at the same time, whoever has sent them, and the others wait for their turn. One that is `urgent`,
@@ -109,7 +110,7 @@ export function challengeIn(checked: Checked | undefined) {
 
 /** Whether a server that others are reached through only has no files to give. That can be as it should, so it must not look broken. */
 export function isStillAWay(checked: Checked | undefined, ways: Ways | undefined): boolean {
-  return checked?.state === 'failed' && Boolean(ways?.dependents.length) && givesNoFiles(checked.error)
+  return checked?.state === 'failed' && (ways?.dependents.some((each) => !isBuilt(each)) ?? false) && givesNoFiles(checked.error)
 }
 
 /**
@@ -119,6 +120,7 @@ export function isStillAWay(checked: Checked | undefined, ways: Ways | undefined
  */
 export function reachedOf(ways: Ways | undefined, last: Checks['last']): Connection[] {
   return (ways?.dependents ?? []).filter((each) => {
+    if (isBuilt(each)) return false // it needs the files of this one
     const checked = last[each.id]
     if (checked?.state !== 'failed') return checked?.state === 'works'
     const { code, details } = checked.error

@@ -38,6 +38,8 @@ type Runtime interface {
 	OtherSecrets(typ string, one, other map[string]string) []string
 	ServerAddress(options map[string]string) (string, error)
 	KeysAdded(addresses []string)
+	Begins(ctx context.Context, id, absolute string) (begin, written string, err error)
+	IsEmptySecret(typ, name, value string) bool
 }
 
 // Catalog is the part of catalog.Catalog this package uses.
@@ -51,6 +53,8 @@ type Catalog interface {
 type Connections interface {
 	Classes(typ string) map[string]policy.Class
 	Show(typ string, options map[string]string) map[string]wire.OptionValue
+	CheckBases(c store.Connection, together []store.Connection) error
+	Below(folders []wire.Reference, together []store.Connection) []wire.Reference
 	AddAll(all []store.Connection, keys []store.TrustedKey) ([]wire.Connection, error)
 }
 
@@ -63,6 +67,8 @@ type Config struct {
 	Redactor    *redact.Redactor // of the engine; it learns only what is taken over
 	// MayOpen, if set, refuses a file in a folder that the engine shows itself, see rcl.Config.
 	MayOpen func(path string) error
+	// MayBuildOn, if set, refuses a folder of the engine itself, or one that shows a volume. It returns the folder as it has to be saved.
+	MayBuildOn func(ctx context.Context, at wire.Reference) (wire.Reference, error)
 }
 
 // Service implements the import routes of the API.
@@ -148,6 +154,7 @@ func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import,
 		Service: s, source: n.Source, own: path != "", saved: saved, labels: labelsOf(saved),
 		keyFiles: map[string]keyFile{}, forms: map[string]form{}, clean: secrets.String,
 		raws: map[string]raw{}, made: map[string]*entry{}, ways: map[string]place{},
+		ctx: ctx, silent: map[string]error{},
 	}
 	p.entries = b.made
 	// All secrets first, so that no text about one entry has the one of another.

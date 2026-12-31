@@ -102,7 +102,7 @@ func (s *Service) mayLeave(ctx context.Context, r *run, t transfer, it item, bef
 	if what := unknownOf(e); what != "" {
 		return cannotGo{format: what, reason: shown(at)}.about(at)
 	}
-	err := s.ask(ctx, r, func() error { return s.files.CanMove(ctx, at, e.Kind) }, at.Connection)
+	err := s.ask(ctx, r, func() error { return s.files.CanMove(ctx, at, e.Kind) }, at)
 	if err != nil {
 		return cannotLeave(at, err)
 	}
@@ -182,6 +182,8 @@ func allCanGo(it item, listing wire.Listing) error {
 		switch {
 		case e.Kind == wire.Link:
 			return cannotCopy(takeOut, "%q is a symbolic link", path)
+		case e.Kind == wire.Foreign:
+			return cannotCopy(takeOut, "%q %s", path, whyForeign(e.Name))
 		case e.Kind != wire.File && e.Kind != wire.Folder:
 			return cannotCopy(takeOut, "%q is neither a file nor a folder", path)
 		case e.Kind == wire.Folder && IsTrash(e.Name):
@@ -413,7 +415,7 @@ func missingCopies(s *Service, err error) []statement {
 // copyIsThere looks for everything that was copied. It is an error if the target folder is not proven, or if something is
 // missing or has another size.
 func (s *Service) copyIsThere(ctx context.Context, r *run, t transfer, it, copied item) error {
-	rules, err := s.rules(ctx, r, t.target.Connection)
+	rules, err := s.rules(ctx, r, t.target)
 	if err != nil {
 		return err
 	}
@@ -720,7 +722,7 @@ func incomplete(at wire.Location, l wire.Listing) error {
 // isAsCopied compares an original with what was copied of it. It fills in what the item is and how large, for its entry in
 // the trash.
 func (s *Service) isAsCopied(ctx context.Context, r *run, t transfer, it *item, copied item) error {
-	rules, err := s.rules(ctx, r, it.source.Connection)
+	rules, err := s.rules(ctx, r, it.source)
 	if err != nil {
 		return err
 	}
@@ -1146,14 +1148,13 @@ func (s *Service) seesCopy(r *run, t transfer, copied item) (bool, error) {
 	at := wire.Location{Connection: t.target.Connection, Path: copied.targetPath}
 	if t.state == cancelled { // nobody wants to wait for a connection that is known not to answer
 		s.mu.Lock()
-		g := s.gates[at.Connection]
-		isShut := g != nil && g.reason != nil
+		isShut := slices.ContainsFunc(s.places.Depends(at), func(c string) bool { return s.gates[c] != nil && s.gates[c].reason != nil })
 		s.mu.Unlock()
 		if isShut {
 			return false, wire.Errorf(wire.CodeRemoteUnreachable, "the target does not answer")
 		}
 	}
-	rules, err := s.rules(s.ctx, r, at.Connection)
+	rules, err := s.rules(s.ctx, r, at)
 	if err != nil || rules.VirtualFolders && copied.kind != file {
 		return err == nil, err
 	}
@@ -1171,7 +1172,7 @@ func (s *Service) seesCopy(r *run, t transfer, copied item) (bool, error) {
 // has it, and a relative link that leads out of the folder leads nowhere from there. It fills in the seal, or a warning if
 // the server shows nothing.
 func (s *Service) lookInTrash(r *run, it, copied item, u upload, p *proof) (first *difference, err error) {
-	rules, err := s.rules(s.ctx, r, u.Target.Connection)
+	rules, err := s.rules(s.ctx, r, u.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -1442,7 +1443,7 @@ type sealed struct {
 func (s *Service) readSeals(ctx context.Context, r *run, g group) (map[int64]sealed, error) {
 	e := erasure{group: g}
 	err := s.read(r, func(tx *sql.Tx) error {
-		_, err := e.read(tx, "state = 'queued'")
+		_, err := s.readErase(tx, &e, "state = 'queued'")
 		return err
 	})
 	if err != nil {
@@ -1507,7 +1508,7 @@ func (s *Service) readSeal(ctx context.Context, r *run, at wire.Location) (now s
 		hash.add("", wire.Listing{}, err)
 		return sealed{kind: unknown, seal: sql.NullString{String: hash.String(), Valid: true}}, nil
 	case found.Kind == wire.Link:
-		rules, err := s.rules(ctx, r, at.Connection)
+		rules, err := s.rules(ctx, r, at)
 		now = sealOf(found)
 		now.isBare = rules.isBareLink(found)
 		return now, err

@@ -347,7 +347,7 @@ func TestVolumeKeepsAConflictPrivate(t *testing.T) {
 			t.Fatal(err)
 		}
 		all, err := v.List(t.Context(), folder)
-		if i := slices.IndexFunc(all, func(one volume.Named) bool { return changes.IsConflict(one.Name, "a") }); i < 0 || all[i].Mode != 0o600 {
+		if i := slices.IndexFunc(all, func(one volume.Named) bool { return changes.IsConflict(longestName, one.Name, "a") }); i < 0 || all[i].Mode != 0o600 {
 			t.Errorf("programs see %+v, %v", all, err)
 		}
 		time.Sleep(time.Minute)

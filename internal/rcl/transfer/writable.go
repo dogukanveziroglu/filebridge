@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"time"
 
@@ -85,6 +86,19 @@ func (t *Files) KnowsModes(at wire.Location) bool {
 // SHA256 implements queue.Files.
 func (t *Files) SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (string, error) {
 	hasher := sha256.New()
+	err := t.Read(ctx, at, seen, func(content io.Reader) error {
+		_, err := io.Copy(hasher, content)
+		return err
+	})
+	if err != nil {
+		return "", err // the function may still be running
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// Read gives a whole file to a function, which has to read it to its end. The error is changed if it is another one than seen, or if it
+// changes meanwhile. After an error, what the function has read says nothing, and if ctx has ended, it may still be running.
+func (t *Files) Read(ctx context.Context, at wire.Location, seen wire.Entry, read func(content io.Reader) error) error {
 	err := t.runtime.Use(ctx, []string{at.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
 		f, err := findFile(ctx, b[0], at.Path)
 		if err != nil {
@@ -99,23 +113,44 @@ func (t *Files) SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (
 		if f.in, err = f.whole(ctx); err != nil {
 			return err
 		}
-		size, err := io.Copy(hasher, alive{ctx, f.in})
-		if err != nil {
+		content := &counted{Reader: alive{ctx, f.in}}
+		readErr := read(content)
+		if err = content.failed; err != nil {
 			return err
 		}
 		if err = f.stop(); err != nil && f.ftp != nil {
 			return err
 		}
-		if f.now.Size != nil && *f.now.Size != size {
-			err = errIsAnother
+		if err = f.isStillThere(ctx); err != nil {
 			return err
 		}
-		err = f.isStillThere(ctx)
+		// A function that has got less than the whole file can take that for a damaged one.
+		if err = readErr; (err == nil || content.hasEnded) && f.now.Size != nil && *f.now.Size != content.size {
+			err = errIsAnother
+		}
 		return err
 	})
-	if err != nil {
-		return "", err // the function may still be running
+	if err == nil {
+		t.hasAnswered(at.Connection)
 	}
-	t.hasAnswered(at.Connection)
-	return hex.EncodeToString(hasher.Sum(nil)), nil
+	return err
+}
+
+// counted notes how many bytes were read, and why nothing more comes, unless that is the end.
+type counted struct {
+	io.Reader
+	size     int64
+	hasEnded bool
+	failed   error
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.size += int64(n)
+	if errors.Is(err, io.EOF) {
+		c.hasEnded = true
+	} else if err != nil {
+		c.failed = err
+	}
+	return n, err
 }

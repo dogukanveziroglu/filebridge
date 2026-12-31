@@ -316,8 +316,26 @@ const forAWay = [
   'use_insecure_cipher', 'ciphers', 'key_exchange', 'macs', 'socks_proxy', 'http_proxy', 'jump', 'description',
 ]
 
+const one = { least: 1, most: 1, named: false }
+
+/** Those that are built on folders of others. What names these folders is no option, except where the engine does not know them. */
+const builtForms: Provider[] = [
+  { type: 'alias', title: 'Alias for an existing remote', fields: [], builds_on: one },
+  { type: 'hasher', title: 'Better checksums for other remotes', fields: [], builds_on: one },
+  { type: 'combine', title: 'Combine several remotes into one', fields: [], builds_on: { least: 1, most: 0, named: true } },
+  { type: 'union', title: 'Union merges the contents of several upstream fs', fields: [], builds_on: { least: 2, most: 0, named: false } },
+  { type: 'chunker', title: 'Transparently chunk/split large files', fields: [], builds_on: one },
+  { type: 'compress', title: 'Compress a remote', fields: [], builds_on: one },
+  {
+    type: 'archive',
+    title: 'Read archives',
+    fields: [{ name: 'remote', kind: 'connection_ref', help: 'Remote to wrap to read archives from.', default: '', required: true, advanced: false, class: 'reference', only_choices: false }],
+  },
+]
+
 export const forms: Provider[] = [
-  ...ownForms,
+  ...ownForms.map((each) => (each.type === 'crypt' ? { ...each, builds_on: one } : each)),
+  ...builtForms,
   {
     type: 'ssh',
     title: 'SSH server that only leads to others',

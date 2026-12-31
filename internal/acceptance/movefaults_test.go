@@ -9,7 +9,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path"
 	"strings"
 	"sync"
@@ -433,7 +432,7 @@ func TestMoveToAServerWithoutItsDisk(t *testing.T) {
 		p.whole(move("home/c.mkv", "usb", "films"), 1)
 		withDisk = p.want(withDisk.after(t, nil, rename{"home/c.mkv", "usb/c.mkv"}))
 
-		if err := errors.Join(os.Rename(disk, below), os.Mkdir(disk, 0o700)); err != nil {
+		if err := errors.Join(plain.Rename(disk, below), plain.Mkdir(disk, 0o700)); err != nil {
 			t.Fatal(err)
 		}
 		without := inventory(t, p.root)
@@ -447,7 +446,7 @@ func TestMoveToAServerWithoutItsDisk(t *testing.T) {
 		time.Sleep(time.Second)
 		p.want(without) // also no new folder
 		// In one step, as a disk is mounted. This is only possible because the folder is still empty.
-		if err := syscall.Rename(below, disk); err != nil {
+		if err := plain.Rename(below, disk); err != nil {
 			t.Fatal(err)
 		}
 		for _, id := range ids {
@@ -456,7 +455,7 @@ func TestMoveToAServerWithoutItsDisk(t *testing.T) {
 		p.want(withDisk.after(t, nil, rename{"home/a.mkv", "usb/a.mkv"}, rename{"home/b.mkv", "usb/films/b.mkv"}))
 
 		// Perhaps the user has deleted that thing on purpose. A pause and "resume" say so.
-		if err := os.Rename(p.disk("usb/films"), p.disk("films")); err != nil {
+		if err := plain.Rename(p.disk("usb/films"), p.disk("films")); err != nil {
 			t.Fatal(err)
 		}
 		now := inventory(t, p.root)

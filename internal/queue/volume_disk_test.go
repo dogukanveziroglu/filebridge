@@ -46,6 +46,8 @@ type modelThing struct {
 	// whole is the last version whose last writer has gone, or nil.
 	whole *modelVersion
 	since time.Time // when it was closed
+	// earlier are the contents of the versions that were whole before.
+	earlier []string
 }
 
 // secret are the permissions of a file that nobody else may read.
@@ -60,13 +62,14 @@ type modelVersion struct {
 // modelHandle is an open file of a program.
 type modelHandle struct {
 	volume.File
-	n     int
-	thing *modelThing
-	user  *modelUser
-	view  int // through which it was opened
-	how   volume.Access
-	path  string // where its program knows it; after something else has replaced the file, that is another one
-	names int    // modelThing.names when it was opened
+	n      int
+	thing  *modelThing
+	user   *modelUser
+	view   int // through which it was opened
+	how    volume.Access
+	path   string // where its program knows it; after something else has replaced the file, that is another one
+	names  int    // modelThing.names when it was opened
+	number string // its Node.File then
 	// weakly is what it has read first, if the server had just got that: with the same size and the same time it can be another content a moment
 	// later, so nobody can say that it is what a program changes then, and whoever has only read it goes on with it.
 	weakly   string
@@ -191,6 +194,9 @@ func (t *modelThing) writes(h *modelHandle, text string) {
 }
 
 func (t *modelThing) isWhole() {
+	if t.whole != nil {
+		t.earlier = append(t.earlier, t.whole.text)
+	}
 	t.whole, t.since = &modelVersion{t.text, t.time, t.isOurs}, time.Now()
 	clear(t.writers)
 }
@@ -223,7 +229,7 @@ func (t *modelThing) hasMode(is fs.FileMode) bool {
 }
 
 // hasSize reports whether programs may see a size.
-func (t *modelThing) hasSize(is int64) bool { return is == int64(len(t.text)) || t.noSize && is == 0 }
+func (t *modelThing) hasSize(is int64) bool { return is == plainSize(t.text) || t.noSize && is == 0 }
 
 // replaces says that it takes the place of another file.
 func (t *modelThing) replaces(other *modelThing) {

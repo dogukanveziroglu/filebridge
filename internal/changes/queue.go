@@ -248,7 +248,7 @@ func Moved(tx *sql.Tx, from, to wire.Location, ignoreCase bool, last int64, now 
 			return err
 		}
 	}
-	return forgetNeighbour(tx, from)
+	return TookAway(tx, from)
 }
 
 // Follow gives a change another place whose file at the server is gone, so nothing changes there. In its own folder, somebody has to say that this is
@@ -283,7 +283,7 @@ func Follow(tx *sql.Tx, change int64, to New, now time.Time) error {
 	if err := save(tx, c); err != nil {
 		return err
 	}
-	return forgetNeighbour(tx, from)
+	return TookAway(tx, from)
 }
 
 // Removed follows a deletion at the server, as Moved does for a rename. item is the deletion.
@@ -309,7 +309,7 @@ func Removed(tx *sql.Tx, at wire.Location, ignoreCase bool, last, item int64, no
 	if err := exec(tx, "DELETE FROM sent WHERE "+inside, insideOf(at, ignoreCase)...); err != nil {
 		return nil, err
 	}
-	return gone, forgetNeighbour(tx, at)
+	return gone, TookAway(tx, at)
 }
 
 // Touched is for a place where a step of people has put something else, or from which it has taken something: what is there now is no file of ours, even if
@@ -350,8 +350,24 @@ func rebase(path, from, to string) string {
 	return strings.TrimSuffix(to+"/"+strings.Join(names, "/"), "/")
 }
 
-// forgetNeighbour is for a name that we have taken away ourselves. That it is not there any more says nothing about the folder.
-func forgetNeighbour(tx *sql.Tx, at wire.Location) error {
+// WasTaken is in front of a name in Change.Neighbours that we have taken away ourselves. No name has it in it.
+const WasTaken = "/"
+
+// TookAway is for such a name. That it is not there any more says nothing about the folder. But if it is there again, that is the right one. The same is so
+// for the base of a change, if a program has the file open.
+func TookAway(tx *sql.Tx, at wire.Location) error {
+	for _, ignoreCase := range []bool{false, true} { // each by its own rule
+		all, err := find(tx, placed+" AND ignore_case = ? AND connection = ? AND path_key = ? AND base IS NOT NULL", ignoreCase, at.Connection, names.Key(at.Path, ignoreCase))
+		if err != nil {
+			return err
+		}
+		for _, c := range all {
+			c.Base.WasTaken = true
+			if err := save(tx, c); err != nil {
+				return err
+			}
+		}
+	}
 	folder, name := split(at.Path)
 	all, err := find(tx, "connection = ? AND instr(neighbours, ?) > 0", at.Connection, packJSON(name)) // thousands can wait, and few of them know the name
 	if err != nil {
@@ -361,7 +377,7 @@ func forgetNeighbour(tx *sql.Tx, at wire.Location) error {
 		if own, _ := split(c.At.Path); own != folder || !slices.Contains(c.Neighbours, name) {
 			continue
 		}
-		c.Neighbours = slices.DeleteFunc(c.Neighbours, func(other string) bool { return other == name })
+		c.Neighbours[slices.Index(c.Neighbours, name)] = WasTaken + name
 		if err := save(tx, c); err != nil {
 			return err
 		}
@@ -452,23 +468,29 @@ func NameBefore(name string) string {
 // ConflictName is the name of a file whose own name has the version of somebody else. The first one has the number 1. The file of a conflict
 // gets another time or number, and no second note.
 func ConflictName(name string, at time.Time, number int) string {
+	return ConflictNameUpTo(longestName, name, at, number)
+}
+
+const longestName = 255 // bytes, on most disks and servers
+
+// ConflictNameUpTo is ConflictName for a place where a name can have only so many bytes, as in an encrypted folder.
+func ConflictNameUpTo(longest int, name string, at time.Time, number int) string {
 	note := " (conflict " + at.Format("2006-01-02 15.04")
 	if number > 1 {
 		note += fmt.Sprintf(" %d", number)
 	}
-	return withNote(name, note+")")
+	return withNote(longest, name, note+")")
 }
 
-// IsConflict reports whether ConflictName has made a name of another one. That can be the name of a conflict too.
-func IsConflict(name, of string) bool {
+// IsConflict reports whether ConflictNameUpTo has made a name of another one. That can be the name of a conflict too.
+func IsConflict(longest int, name, of string) bool {
 	stem, ext := cutName(name)
 	note := strings.TrimSuffix(strings.TrimPrefix(name, stem), ext)
-	return note != "" && withNote(of, note) == name
+	return note != "" && withNote(longest, of, note) == name
 }
 
-func withNote(name, note string) string {
+func withNote(longest int, name, note string) string {
 	stem, ext := cutName(name)
-	const longest = 255 // bytes, on most disks and servers
 	for len(stem)+len(note)+len(ext) > longest && stem != "" {
 		letters := []rune(stem)
 		stem = string(letters[:len(letters)-1])
