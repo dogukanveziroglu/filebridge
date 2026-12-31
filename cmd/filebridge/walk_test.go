@@ -211,14 +211,14 @@ func TestSizeOfFolders(t *testing.T) {
 		errOut  string
 		code    int
 	}{
-		"all":      {[]wire.Walk{{State: wire.WalkWorking, IsProven: true}, whole}, "12.4 GiB in 3,210 files and 118 folders\n", "", 0},
+		"all":      {[]wire.Walk{{State: wire.WalkWorking, IsProven: true}, whole}, "13.3 GB in 3,210 files and 118 folders\n", "", 0},
 		"one file": {[]wire.Walk{single}, "1 B in 1 file and 0 folders\n", "", 0},
-		"documents": {[]wire.Walk{bare}, "At least 12.4 GiB in 3,210 files and 118 folders\n",
+		"documents": {[]wire.Walk{bare}, "At least 13.3 GB in 3,210 files and 118 folders\n",
 			"Warning: The server does not show the size of 2 files, such as documents of Google\nfilebridge: it can be more than what was counted\n", 1},
-		"unread":                           {[]wire.Walk{unread}, "At least 12.4 GiB in 3,210 files and 118 folders\n", "Warning: 3 folders were not read, or not wholly\nfilebridge: it can be more than what was counted\n", 1},
+		"unread":                           {[]wire.Walk{unread}, "At least 13.3 GB in 3,210 files and 118 folders\n", "Warning: 3 folders were not read, or not wholly\nfilebridge: it can be more than what was counted\n", 1},
 		"an empty folder of an FTP server": {[]wire.Walk{{State: wire.WalkDone}}, "At least 0 B in 0 files and 0 folders\n", "Warning: This server never says whether a list is complete\n" + mayBeMore, 1},
 		"no folder at all":                 {[]wire.Walk{{State: wire.WalkDone, IsProven: true, Unread: 1}}, "", "Warning: 1 folder was not read, or not wholly\n" + mayBeMore, 1},
-		"many requests": {[]wire.Walk{asks}, "At least 12.4 GiB in 3,210 files and 118 folders\n",
+		"many requests": {[]wire.Walk{asks}, "At least 13.3 GB in 3,210 files and 118 folders\n",
 			"filebridge: This has sent 10,000 requests, and the service may charge for them. It ends here; to go on without a question, use --yes\n", 1},
 	} {
 		f := startFake(t)

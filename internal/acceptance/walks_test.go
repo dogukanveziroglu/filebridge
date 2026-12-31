@@ -92,7 +92,7 @@ func TestFindAndSize(t *testing.T) {
 	if out, _ = run(0, "size", id+":docs/2025/notes.txt"); out != "5 B in 1 file and 0 folders\n" {
 		t.Errorf("the size of a file is %s", out)
 	}
-	if out, _ = run(0, "size", id+":photos", id+":docs/.config"); out != "2.9 KiB in 3 files and 1 folder\n" {
+	if out, _ = run(0, "size", id+":photos", id+":docs/.config"); out != "3.01 kB in 3 files and 1 folder\n" {
 		t.Errorf("the size of two folders is %s", out)
 	}
 	for _, command := range []string{"find", "size"} {
@@ -106,7 +106,7 @@ func TestFindAndSize(t *testing.T) {
 	if err := errors.Join(plain.Symlink(filepath.Join(folder, "photos"), filepath.Join(links, "photos")), plain.Symlink(filepath.Join(folder, "readme"), filepath.Join(links, "readme"))); err != nil {
 		t.Fatal(err)
 	}
-	if out, _ = run(0, "size", filepath.Join(links, "photos")); out != "2.9 KiB in 2 files and 1 folder\n" {
+	if out, _ = run(0, "size", filepath.Join(links, "photos")); out != "3.00 kB in 2 files and 1 folder\n" {
 		t.Errorf("the size of a folder behind a link is %s", out)
 	}
 	for command, want := range map[string]string{"find": "this is a link to a file\n", "size": "this is a link to a file; name that file\n"} {
@@ -118,7 +118,7 @@ func TestFindAndSize(t *testing.T) {
 	if err := errors.Join(plain.Symlink(filepath.Join(folder, "photos"), filepath.Join(folder, "bin/link")), plain.Mkfifo(filepath.Join(folder, "bin/pipe"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	if out, _ = run(0, "size", folder+"/bin/link", folder+"/bin"); out != "2.9 KiB in 2 files and 1 folder\n" {
+	if out, _ = run(0, "size", folder+"/bin/link", folder+"/bin"); out != "3.00 kB in 2 files and 1 folder\n" {
 		t.Errorf("the size of a folder and of a link in it is %s", out)
 	}
 	for name, why := range map[string]string{"gone": "does not exist", "pipe": "this is neither a file nor a folder"} {
@@ -130,7 +130,7 @@ func TestFindAndSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The outer folder first, and then what is in it.
-	if out, _ = run(0, "size", folder+"/photos", folder+"/photos/İSTANBUL gezisi", folder+"/photos/."); out != "2.9 KiB in 2 files and 1 folder\n" {
+	if out, _ = run(0, "size", folder+"/photos", folder+"/photos/İSTANBUL gezisi", folder+"/photos/."); out != "3.00 kB in 2 files and 1 folder\n" {
 		t.Errorf("the size of a folder that is named three times is %s", out)
 	}
 
@@ -156,7 +156,7 @@ func TestFindAndSize(t *testing.T) {
 		if out != "" || !strings.Contains(errOut, "private: ") || !strings.Contains(errOut, "Warning: 1 folder was not read, or not wholly\n") {
 			t.Errorf("%s with a private folder: %s%s", place, out, errOut)
 		}
-		if out, _ = run(1, "size", place); !strings.HasPrefix(out, "At least 3.0 KiB in 7 files and ") {
+		if out, _ = run(1, "size", place); !strings.HasPrefix(out, "At least 3.04 kB in 7 files and ") {
 			t.Errorf("%s with a private folder has a size of %s", place, out)
 		}
 	}
@@ -369,7 +369,7 @@ func TestFindWithManyRequests(t *testing.T) {
 		t.Errorf("without an answer, the service has got %d requests", n)
 	}
 	out, errOut, code = e.run("", "size", id+":", "--yes")
-	if code != 0 || out != "29.3 KiB in 9,990 files and 10,000 folders\n" || errOut != "" {
+	if code != 0 || out != "30.0 kB in 9,990 files and 10,000 folders\n" || errOut != "" {
 		t.Errorf("with --yes: code %d, %s%s", code, out, errOut)
 	}
 	// The files were stored on the first of January 2026.

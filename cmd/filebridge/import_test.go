@@ -440,7 +440,7 @@ func TestImportOfAnotherFile(t *testing.T) {
 		{"the name wins", variable, []string{"rclone", named}, content, "From " + named + "\n"},
 		{"the variable is not for SSH", variable, []string{"ssh"}, "", "From \n"},
 		{"the largest", "", []string{"rclone", largest}, strings.Repeat("#", api.MaxImport), "From "},
-		{"too large", "", []string{"rclone", larger}, "-", "the file has more than 1.0 MiB"},
+		{"too large", "", []string{"rclone", larger}, "-", "the file has more than 1.05 MB"},
 		{"empty", "", []string{"rclone", empty}, "-", "the file is empty: " + empty},
 		{"missing", "", []string{"rclone", folder + "/none"}, "-", "cannot read the file: open " + folder + "/none"},
 		{"missing in the variable", folder + "/none", []string{"rclone"}, "-", "cannot read the file that RCLONE_CONFIG names: open " + folder + "/none"},

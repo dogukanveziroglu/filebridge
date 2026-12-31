@@ -544,7 +544,7 @@ func TestUnsentSendIsTooLate(t *testing.T) {
 	log := c.opens("log", "one")
 	c.spool.Set(func(s *testspool.Spool) { s.Most = 4 })
 	_, err := c.Send(t.Context(), log.ID)
-	c.want(err, wire.CodeInternal, "it keeps 1 GiB of the disk of this computer free, and at most 10 GiB can wait")
+	c.want(err, wire.CodeInternal, "it keeps 1 GB of the disk of this computer free, and at most 10 GB can wait")
 	c.spool.Set(func(s *testspool.Spool) {
 		s.Most, s.Fail = 0, func(call string, _ int64) error {
 			if call == "sync" {

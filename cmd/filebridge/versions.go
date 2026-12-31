@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -108,7 +109,7 @@ func (a *app) listVersions(ctx context.Context, at wire.Location) error {
 				at = v.Time.Local().Format(timeFormat)
 			}
 			if v.Size != nil {
-				size = formatSize(*v.Size)
+				size = units.Size(*v.Size)
 			}
 			say(w, "%s\t%s\t%s\t%s\n", v.ID, at, size, whatVersion(v))
 		}

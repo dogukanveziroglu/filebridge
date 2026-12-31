@@ -45,12 +45,12 @@ func TestQuestionBeforeManyCopies(t *testing.T) {
 		question      string // empty: nobody is asked
 		refused       string // what it says after a no
 	}{
-		{"mv", "mv c_1:x/photos c_1:archive", large, "\"photos\" has 100,000 files, 5.0 TiB." + how + requests + end, "nothing was moved"},
-		{"rename", "rename c_1:x/photos new", large, "\"photos\" has 100,000 files, 5.0 TiB." + how + requests + end, "it was not renamed"},
-		{"rm", "rm c_1:x/photos", large, "\"photos\" has 100,000 files, 5.0 TiB." + toTrash + requests + end, "nothing was deleted"},
-		{"counted in part", "rm c_1:x/photos", part, "\"photos\" has at least 100,000 files, 5.0 TiB." + toTrash + "That is at least 100,700 requests, ", "nothing was deleted"},
+		{"mv", "mv c_1:x/photos c_1:archive", large, "\"photos\" has 100,000 files, 5.50 TB." + how + requests + end, "nothing was moved"},
+		{"rename", "rename c_1:x/photos new", large, "\"photos\" has 100,000 files, 5.50 TB." + how + requests + end, "it was not renamed"},
+		{"rm", "rm c_1:x/photos", large, "\"photos\" has 100,000 files, 5.50 TB." + toTrash + requests + end, "nothing was deleted"},
+		{"counted in part", "rm c_1:x/photos", part, "\"photos\" has at least 100,000 files, 5.50 TB." + toTrash + "That is at least 100,700 requests, ", "nothing was deleted"},
 		{"the first number", "rm c_1:x/photos", first, "\"photos\" has 1,000 files, ", "nothing was deleted"},
-		{"the first number of requests", "rm c_1:x/photos", single, "\"photos\" has 667 files, 5.0 TiB." + toTrash + "That is about 10,005 requests, ", "nothing was deleted"},
+		{"the first number of requests", "rm c_1:x/photos", single, "\"photos\" has 667 files, 5.50 TB." + toTrash + "That is about 10,005 requests, ", "nothing was deleted"},
 		{"few", "rm c_1:x/photos", few, "", ""},
 		{"kept as versions", "rm c_1:x/photos", wire.Size{Way: wire.WayVersions}, "", ""},
 	} {
@@ -222,7 +222,7 @@ func TestCountingManyFiles(t *testing.T) {
 	}
 	f.queue.set(transferIn(wire.TransferFinished, 10))
 	r := f.at(t, "y\n", args...)
-	contains(t, "the question", r.errOut, "602 things have 1,101 files, 1.6 MiB.", "That is about 5,919 requests, ")
+	contains(t, "the question", r.errOut, "602 things have 1,101 files, 1.66 MB.", "That is about 5,919 requests, ")
 	if want := []string{"x/docs folder delete", "x/both  delete", "x/0 file delete"}; r.code != exitOK || !slices.Equal(f.sized, want) || f.lists != 1 {
 		t.Errorf("code %d, asked for %q and read %d lists, want %q", r.code, f.sized, f.lists, want)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/address"
 	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -424,7 +425,7 @@ func (a *app) sayWhereOriginalsAre(ctx context.Context, t wire.Transfer, found o
 	if o := t.Originals; o.Unclear > 0 {
 		say(a.out, "%s\n", originalsInTrash(max(0, t.InTrash-o.Unclear), o.Unclear, o.Total))
 	}
-	size, empty := formatSize(t.Originals.Bytes), a.command("trash", "empty", "--transfer", t.ID)
+	size, empty := units.Size(t.Originals.Bytes), a.command("trash", "empty", "--transfer", t.ID)
 	switch {
 	case len(found.unproven) > 0:
 		// The advice would be to delete what somebody has to look at first.

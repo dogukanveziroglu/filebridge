@@ -58,7 +58,7 @@ func TestInfoLines(t *testing.T) {
 		return strings.Join(all, "\n")
 	}
 	got := lines(wire.Info{Entry: wire.Entry{Name: "a", Kind: wire.File, Size: new(int64(2048)), MTime: &at}, Shown: "/srv/a", Owner: "1000", Mode: "rw-------", Hashes: map[string]string{"MD5": "x"}, More: map[string]string{"tier": "COLD", "sha-256": "y"}})
-	want := "Name: a\nPlace: /srv/a\nKind: File\nSize: 2.0 KiB (2,048 bytes)\nChanged: 2026-12-01 10:00:00\nPermissions: rw-------\nOwner: 1000\nMD5: x\nService says: sha-256: y\nService says: tier: COLD\nNot known: created"
+	want := "Name: a\nPlace: /srv/a\nKind: File\nSize: 2.05 kB (2,048 bytes)\nChanged: 2026-12-01 10:00:00\nPermissions: rw-------\nOwner: 1000\nMD5: x\nService says: sha-256: y\nService says: tier: COLD\nNot known: created"
 	if got != want {
 		t.Errorf("got %s\nwant %s", got, want)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -103,7 +104,7 @@ answers of the engine follow each other, one in a line, each with up to 500 hits
 	}
 	c.Flags().BoolVar(&files, "files", false, "only files")
 	c.Flags().BoolVar(&folders, "folders", false, "only folders")
-	c.Flags().StringVar(&larger, "larger", "", "only files with more than this `size`, such as 10M")
+	c.Flags().StringVar(&larger, "larger", "", "only files with more than this `size`, such as 10M; a K is 1024 bytes here, as in find and ls")
 	c.Flags().StringVar(&newer, "newer", "", "only what was changed on this `day` or later, such as 2026-12-01")
 	c.Flags().BoolVar(&long, "long", false, "also print the size and the time of the last change")
 	yesFlag(c, &yes)
@@ -163,7 +164,7 @@ servers and web pages, which do not tell everything.`,
 				if err != nil || len(missing) > 0 {
 					least = "At least "
 				}
-				if _, err := fmt.Fprintf(a.out, "%s%s in %s and %s\n", least, formatSize(w.Bytes), countLarge(w.Files, "file", "files"), countLarge(w.Folders, "folder", "folders")); err != nil {
+				if _, err := fmt.Fprintf(a.out, "%s%s in %s and %s\n", least, units.Size(w.Bytes), countLarge(w.Files, "file", "files"), countLarge(w.Folders, "folder", "folders")); err != nil {
 					return err
 				}
 			}
@@ -346,7 +347,8 @@ func placeOfHit(hit wire.Hit) string {
 	return printPlace(wire.Location{Connection: hit.Connection, Path: hit.Path})
 }
 
-// parseSize reads a size as this program prints it, such as 10M, 1.5G or 300.
+// parseSize reads a size such as 10M, 1.5G or 300. Its units are those of find and ls, with 1024 bytes in a K, and scripts have them, so they stay
+// although this program prints units of 1000.
 func parseSize(text string) (*int64, error) {
 	number := strings.TrimRight(strings.ToUpper(text), "KMGTPIB ")
 	unit := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(strings.ToUpper(text)[len(number):]), "B"), "I")

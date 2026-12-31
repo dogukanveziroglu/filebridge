@@ -14,6 +14,8 @@ import (
 
 	"golang.org/x/crypto/scrypt"
 	"golang.org/x/text/unicode/norm"
+
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 )
 
 // This file reads and writes KeyFile (security/architecture, "Masterkey File"): the two master keys, wrapped with a key that scrypt makes of
@@ -58,7 +60,7 @@ func readKeyFile(content []byte) (keyFile, error) {
 		return damaged("its numbers for scrypt cannot be right")
 	case k.Block > mostBlock || isMoreThan(mostMemory, 128, k.Cost, k.Block):
 		// This is no damage, but nobody can tell the two apart.
-		return damaged(fmt.Sprintf("scrypt would need more than %d MiB of memory", mostMemory>>20))
+		return damaged(fmt.Sprintf("scrypt would need more than %s of memory", units.Size(mostMemory)))
 	case len(k.Salt) == 0 || len(k.Salt) > mostSalt:
 		return damaged("its salt is missing or too long")
 	case len(k.Content) != keySize+wrapped || len(k.MAC) != keySize+wrapped:

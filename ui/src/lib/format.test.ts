@@ -21,6 +21,8 @@ test.each([
   [99_960, '100 kB'],
   [999_499, '999 kB'],
   [999_500, '1.00 MB'],
+  [81_300_000, '81.3 MB'],
+  [1536 * 2 ** 20, '1.61 GB'],
   [5_000_000_000_000, '5.00 TB'],
 ])('%d bytes are %s', (bytes, text) => {
   expect(formatBytes(bytes)).toBe(text)

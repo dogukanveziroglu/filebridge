@@ -42,7 +42,7 @@ func TestInfoAndCat(t *testing.T) {
 		out, _ = run(0, "info", p.connection+":up")
 		wantTexts(t, "info of a link to a folder", out, folder+"\n", "Leads to: ", "docs\n")
 		out, _ = run(0, "info", "--hash", p.connection+":large.bin")
-		wantTexts(t, "info --hash", out, "9.2 MiB (9,600,000 bytes)\n", "SHA-256: ", fmt.Sprintf("%x", sha256.Sum256([]byte(large))))
+		wantTexts(t, "info --hash", out, "9.60 MB (9,600,000 bytes)\n", "SHA-256: ", fmt.Sprintf("%x", sha256.Sum256([]byte(large))))
 		if _, errOut := run(1, "info", p.connection+":nothing"); !strings.Contains(errOut, `"nothing" does not exist`) {
 			t.Errorf("info of nothing: %s", errOut)
 		}

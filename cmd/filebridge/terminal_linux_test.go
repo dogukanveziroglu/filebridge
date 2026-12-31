@@ -263,17 +263,17 @@ func TestEraseAtTheTerminal(t *testing.T) {
 		question   string
 	}{
 		{"everything", "empty", wire.TrashTotals{Things: 43, Replaced: 42, Bytes: 12 << 20, Unsized: 40, Holds: 12, Left: 5},
-			"This deletes 43 things of all connections for good: 1 that was deleted or moved and 42 old versions of files. The files have 12.0 MiB; nobody has counted what is in 40 more things, such as folders.\n" +
+			"This deletes 43 things of all connections for good: 1 that was deleted or moved and 42 old versions of files. The files have 12.6 MB; nobody has counted what is in 40 more things, such as folders.\n" +
 				"12 more things of the list are inside of that and go too. Old versions of files go with their folder as well.\n" +
 				"5 things stay in the trash: another transfer works with them, nobody knows whether all of them is there, or something in them may have been written after they were copied to another connection.\n" + end},
-		{"only files", "empty c_1", wire.TrashTotals{Things: 1, Bytes: 2048}, "This deletes 1 thing of c_1 for good. The files have 2.0 KiB.\n" + end},
+		{"only files", "empty c_1", wire.TrashTotals{Things: 1, Bytes: 2048}, "This deletes 1 thing of c_1 for good. The files have 2.05 kB.\n" + end},
 		{"only folders", "empty --older-than 2w", wire.TrashTotals{Things: 2, Unsized: 2, Holds: 1},
 			"This deletes 2 things of all connections for good, only what was deleted, moved or replaced more than 2 weeks ago. Nobody has counted how much that is.\n1 more thing of the list is inside of that and goes too. Old versions of files go with their folder as well.\n" + end},
 		{"of this computer", "empty local --older-than 1d", wire.TrashTotals{Things: 1, Bytes: 2048},
-			"This deletes 1 thing of this computer for good, only what was deleted, moved or replaced more than 1 day ago. The files have 2.0 KiB.\n" + end},
-		{"an old version", "empty local --replaced", wire.TrashTotals{Things: 1, Replaced: 1, Bytes: 2048}, "This deletes 1 old version of a file of this computer for good. The files have 2.0 KiB.\n" + end},
+			"This deletes 1 thing of this computer for good, only what was deleted, moved or replaced more than 1 day ago. The files have 2.05 kB.\n" + end},
+		{"an old version", "empty local --replaced", wire.TrashTotals{Things: 1, Replaced: 1, Bytes: 2048}, "This deletes 1 old version of a file of this computer for good. The files have 2.05 kB.\n" + end},
 		{"chosen ones", "delete e_1 e_3 e_2 e_1", wire.TrashTotals{},
-			"This deletes 3 things for good: 2 that were deleted or moved and 1 old version of a file. The files have 4.0 KiB; nobody has counted what is in 1 more thing, such as folders.\n" +
+			"This deletes 3 things for good: 2 that were deleted or moved and 1 old version of a file. The files have 4.10 kB; nobody has counted what is in 1 more thing, such as folders.\n" +
 				"  c_1:docs/, deleted 2026-12-24 17:00:00 (2 more things of this list are inside of it)\n  c_1:a\\u202e.txt, replaced 2026-12-24 17:00:00\n" +
 				"  c_1:c, deleted 2026-12-23 17:00:00 (nobody knows whether all of it is there)\n" +
 				"2 more things of the list are inside of that and go too. Old versions of files go with their folder as well.\n" + end},
@@ -576,7 +576,7 @@ func TestQuestionWhereNothingCanGo(t *testing.T) {
 			t.Errorf("%s, %s: the question is\n%s\nwant before its end\n%s", test.typ, test.args, r.errOut, test.want)
 		}
 		if len(test.entries) == 2 {
-			contains(t, test.typ+", "+test.args, r.errOut, "This deletes 2 things ", "The files have 49.0 GiB.\n", "!Nobody has counted")
+			contains(t, test.typ+", "+test.args, r.errOut, "This deletes 2 things ", "The files have 52.6 GB.\n", "!Nobody has counted")
 		}
 	}
 }

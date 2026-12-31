@@ -106,7 +106,7 @@ test('files that are too large together are not sent', async () => {
     return file
   })
   await user.upload(await screen.findByLabelText('Files with the settings of another program'), large)
-  await screen.findByText(/larger than 4 MiB together/)
+  await screen.findByText(/larger than 4.19 MB together/)
   expect(requests('POST /v1/imports')).toHaveLength(0)
 })
 

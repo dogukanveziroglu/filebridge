@@ -36,7 +36,7 @@ moment later. If the server is away, it waits: "filebridge unsent" lists what is
 an encrypted connection wait there without encryption. The version before it goes to the trash of the
 connection, and so does what programs delete. If somebody else has changed the file meanwhile, both are kept,
 and yours gets another name. A program that is killed while it saves leaves its file in that list, and not at
-the server. At most 10 GiB can wait, and 1 GiB of the disk of this computer stays free: after that, programs
+the server. At most 10 GB can wait, and 1 GB of the disk of this computer stays free: after that, programs
 hear that no space is left on the device. Where filebridge cannot keep the old version of a file, such as in
 object stores, programs can only read. --write=false ends that programs can save. On a Mac, tags and other
 attributes of a file stay on this computer, and are gone when you remove the folder from the list.

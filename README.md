@@ -150,7 +150,7 @@ Files from another program, such as the file manager of your desktop, can be dro
 folder in it, or pasted with Ctrl+V. *Upload…* below each pane does the same without a mouse. If names
 are in use there, you are asked what shall happen before anything is sent. The browser hands the files to
 filebridge, which keeps them on the computer that it runs on until they are copied, so there has to be room for
-them, and 1 GiB more. If the target is on the same disk, they need twice their room until the copy has ended.
+them, and 1 GB more. If the target is on the same disk, they need twice their room until the copy has ended.
 Leave the page open until everything is handed over. Browsers leave out links, and hand over 100,000 files at a
 time at most. To copy a folder exactly, open it in a pane.
 
@@ -501,7 +501,7 @@ like one on your disk. To change that later, unmount the folder first.
   give it up.
 - **A program that never closes its file,** such as a database, keeps it from being sent. *Send now* in the
   list sends a copy.
-- **Up to 10 GiB can wait on this computer,** as long as 1 GiB of your disk stays free. After that, programs get
+- **Up to 10 GB can wait on this computer,** as long as 1 GB of your disk stays free. After that, programs get
   "No space left on device", also if your disk has some room, and the folder has a warning under *Connections*
   and in `./filebridge mounts`. So file managers and `df` show no more free space than that, also for a large
   server that is nearly empty. The files are in the folder `spool` beside the database of filebridge, which can

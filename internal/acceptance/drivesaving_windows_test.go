@@ -493,7 +493,7 @@ subprocess.run(["taskkill", "/F", "/PID", str(os.getpid())])`)
 	if len(left) != 1 || left[0].State != wire.ChangeInterrupted || left[0].Size != 5000 || left[0].Since.Before(before) {
 		t.Fatalf("after taskkill, the list has %+v", left)
 	}
-	wantTexts(t, "the list", e.must("unsent"), "4.9 KiB")
+	wantTexts(t, "the list", e.must("unsent"), "5.00 kB")
 	if got := savedTree(t, dir); len(got) != 0 {
 		t.Errorf("the server has a part of a file: %d files", len(got))
 	}

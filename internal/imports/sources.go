@@ -20,6 +20,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/imports/found"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/rcloneconf"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/winscp"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -88,7 +89,7 @@ func (s *Service) content(ctx context.Context, n wire.NewImport) (files []file, 
 		if together += len(data); len(data) > maxFile {
 			return nil, "", tooLarge("the file")
 		} else if together > maxTogetherSent {
-			return nil, "", wire.Errorf(wire.CodeFileInvalid, "the files are larger than 4 MiB together; choose fewer of them")
+			return nil, "", wire.Errorf(wire.CodeFileInvalid, "the files are larger than %s together; choose fewer of them", units.Size(maxTogetherSent))
 		}
 		files = append(files, file{name: found.Shown(one.Name), data: data})
 	}

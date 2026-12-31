@@ -8,6 +8,7 @@ import { Loading } from '../../components/States'
 import { EngineError, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import type { Connection, Import } from '../../engine/types'
+import { formatBytes } from '../../lib/format'
 import styles from './Import.module.css'
 import { ImportPreview } from './ImportPreview'
 import { ImportSources } from './ImportSources'
@@ -195,8 +196,8 @@ const invalid = (message: string) => new EngineError({ code: 'file_invalid', mes
 /** Reads the files of the user, if there are any. Its errors are about these files and not about filebridge. */
 async function bodyOf({ source, files }: Origin, password: string, without: boolean) {
   const large = files.find(({ size }) => size > mostBytes)
-  if (large) throw invalid(`“${large.name}” is larger than 1 MiB, so it cannot be a file with the settings of another program`)
-  if (files.reduce((sum, { size }) => sum + size, 0) > mostTogether) throw invalid('these files are larger than 4 MiB together; choose fewer of them')
+  if (large) throw invalid(`“${large.name}” is larger than ${formatBytes(mostBytes)}, so it cannot be a file with the settings of another program`)
+  if (files.reduce((sum, { size }) => sum + size, 0) > mostTogether) throw invalid(`these files are larger than ${formatBytes(mostTogether)} together; choose fewer of them`)
   // Without content, the engine would read the usual file, and the user would take it for this one.
   const [only] = files
   if (files.length === 1 && only?.size === 0) throw invalid(`“${only.name}” is empty`)
