@@ -115,21 +115,29 @@ func apart(run func()) {
 	<-done
 }
 
-var errGone = errors.New("nothing is mounted there any more")
+var (
+	errGone   = errors.New("nothing is mounted there any more")
+	errSilent = errors.New("nobody answers there")
+)
 
-// asks asks one of our mounts whether somebody is at work there. That is so if it answers, or lets the question wait. A dead one says ENOTCONN
-// at once, and errGone is for a path that leads to something else by now. The caller has looked that nothing is on top of it.
+// statfs is another one in a test.
+var statfs = unix.Statfs
+
+// asks asks one of our mounts whether somebody is at work there. That is so if it answers. A dead one says ENOTCONN at once, and errGone is for a
+// path that leads to something else by now. If it lets the question wait, errSilent, it is not dead, or a folder above it is on a server that does not
+// answer. The caller has looked that nothing is on top of it.
 func asks(e entry) error {
+	ask := statfs
 	says, ok := within(statLimit, func() (err error) {
 		var is unix.Statfs_t
-		apart(func() { err = unix.Statfs(e.at, &is) })
+		apart(func() { err = ask(e.at, &is) })
 		if err == nil && is.Type != unix.FUSE_SUPER_MAGIC || err == unix.ENOENT {
 			return errGone
 		}
 		return err
 	}, nil)
 	if !ok {
-		return nil
+		return errSilent
 	}
 	return says
 }
@@ -150,7 +158,7 @@ func (f *front) CleanUp(place string, number uint32) error {
 		switch says := asks(e); says {
 		case errGone: // here too
 			continue
-		case nil:
+		case nil, errSilent:
 			isUsed = wire.Errorf(wire.CodeInUse, "Another engine of filebridge shows a server at %s", e.at)
 			continue // the dead one can be elsewhere
 		case unix.ENOTCONN:

@@ -456,6 +456,27 @@ func TestCleanUpLeavesOthersAlone(t *testing.T) {
 	}
 }
 
+// The folder with a dead mount can be on a server that does not answer. Then nobody knows whose mount it is, and a file that a program was just
+// writing must not count as whole.
+func TestNobodyCanAskAMount(t *testing.T) {
+	f, place := testFront(t), newPlace(t)
+	e := startEngine(t, place)
+	e.c.Process.Kill()
+	soon(t, "the engine is gone", func() bool { return isClosed(e.gone) })
+	t.Cleanup(func() { f.CleanUp(place, 0) })
+	was, goesOn := statfs, make(chan struct{})
+	statfs = func(path string, is *unix.Statfs_t) error {
+		<-goesOn
+		return was(path, is)
+	}
+	isAway := (&mounted{number: e.number}).isAway()
+	statfs = was
+	close(goesOn)
+	if isAway {
+		t.Error("nobody has said whose mount it is, and it counts as one that somebody has unmounted")
+	}
+}
+
 // Somebody has mounted a server of his own on top of a dead mount, and that one is dead too. Whoever takes away what is at the place would
 // hit the wrong one.
 func TestCleanUpBelowAnotherMount(t *testing.T) {

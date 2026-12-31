@@ -53,6 +53,11 @@ func (f *silentFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, e
 	return wire.Entry{}, f.wait(ctx, "look "+at.Path)
 }
 
+// Space is asked for by everybody who looks at a mount, also by a front that asks whose it is.
+func (f *silentFiles) Space(ctx context.Context, at wire.Location) (wire.Space, error) {
+	return wire.Space{}, f.wait(ctx, "space "+at.Path)
+}
+
 func (f *silentFiles) Room(at wire.Location) volume.Room {
 	return volume.Room{Connection: at.Connection, Streams: 1, Lists: 1}
 }

@@ -1612,3 +1612,9 @@
 - **Found** in the CI: `TestProgramRenamesOverAFileThatIsBeingSent` tried again at once, and a volume waits a moment before that, because the queue tells of a new version a moment later. `TestDiscardLeavesWhatSomebodyHasJustSaved` changed the source while it was still being read, so sometimes nothing got to the store. Two tests in a browser took the moving part of a bar without an end for something that is wider than the window.
 - **Result:** the first failed within some hundred runs beside load, and passes 3,000 now. The second passes 20 of 20.
 - **Files:** `internal/queue/over_test.go`, `internal/rcl/transfer/failure_test.go`, `internal/queue/volume_model_test.go`, `ui/e2e/fake.details.spec.ts`
+
+## 2026-12-31 17:40 — A mount that nobody can ask
+- **Found** by a review: after its connection was cut, a mount that did not answer within 3 seconds counted as one that somebody has unmounted. A dead one answers at once, but the folder in which it is can be on a server that is away. Then a file that a program was just writing counted as whole, and was sent.
+- **Done:** if nobody answers, the mount counts as one that is still there, and the file stays on this computer until somebody decides (`isAway`).
+- **Result:** `TestNobodyCanAskAMount` fails without it.
+- **Files:** `internal/volume/fusefront/{front,mount}_linux.go`, `docs/design/volumes.md`
