@@ -332,6 +332,35 @@ func TestAskAgainIsNotRemembered(t *testing.T) {
 	}
 }
 
+// refusing is a handler that says no to everybody.
+type refusing struct{ puppet }
+
+func (*refusing) May(*nfs3.Caller, string) bool { return false }
+
+// Whoever may not ask for something hears that from the server, and no method of the handler has to look.
+func TestGateBeforeTheHandler(t *testing.T) {
+	h := &refusing{}
+	c := start(t, h, nfs3.Limits{}).client(t)
+	c.By = &nfs3.Caller{}
+	ctx := t.Context()
+	_, attrErr := c.GetAttr(ctx, "h")
+	_, removeErr := c.Remove(ctx, "h", "a")
+	_, _, renameErr := c.Rename(ctx, "h", "a", "h", "b")
+	_, readErr := c.Read(ctx, "h", 0, 1)
+	_, listErr := c.ReadDir(ctx, "h", 0, nfs3.Verifier{}, true, 100)
+	for what, err := range map[string]error{"GETATTR": attrErr, "REMOVE": removeErr, "RENAME": renameErr, "READ": readErr, "READDIRPLUS": listErr} {
+		if err != nfs3.ErrAcces {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if got := h.asked(); got != nil {
+		t.Errorf("the handler was asked for %v", got)
+	}
+	if err := c.Null(ctx); err != nil {
+		t.Errorf("a call that asks for nothing: %v", err)
+	}
+}
+
 // Reads that take long hold nobody else up, and those that are too many hear that they should come again. Nobody waits without an answer.
 func TestSlowHandler(t *testing.T) {
 	s, w, c, root, file := mounted(t, nfs3.Limits{Calls: 8, Content: 4000}, "Read", "GetAttr")

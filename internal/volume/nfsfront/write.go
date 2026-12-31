@@ -86,7 +86,8 @@ func (t *thing) source() volume.File {
 	return t.held
 }
 
-// mayChange is an error if programs can only read, or if somebody else asks, such as root. He has no rights here, see Access, and the client goes by that.
+// mayChange is an error if programs can only read, or if somebody else asks, such as root. The server has asked May before, so this is for whoever has only the
+// handler.
 func (h *handler) mayChange(by *nfs3.Caller) error {
 	switch {
 	case h.writes == nil:

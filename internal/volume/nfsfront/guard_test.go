@@ -329,6 +329,14 @@ func TestGuardSaysNothingOfAFileBeforeItsWrites(t *testing.T) {
 	if err := <-done; err != nil { // its close asks for this, and has nothing to write
 		t.Errorf("about a file without a write: %v", err)
 	}
+	// To root, the engine says "denied" where he may not ask. The guard knows of nothing whether it is there, and must not say to anybody that it is not.
+	over, end := context.WithCancel(t.Context())
+	end()
+	_, lookErr := r.Lookup(over, "folder", "a")
+	_, attrErr := r.GetAttr(over, "folder")
+	if lookErr != nfs3.ErrIO || attrErr != nfs3.ErrIO {
+		t.Errorf("about what it does not know: %v, %v", lookErr, attrErr)
+	}
 }
 
 // The system starts the writes of all files each half minute, does not wait for them, and takes the errors that are there by then. So those come a moment later. But

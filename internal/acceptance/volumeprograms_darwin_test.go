@@ -2,6 +2,7 @@ package acceptance
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,18 +127,23 @@ func TestVolumeWithProgramsOfMacOS(t *testing.T) {
 	}
 }
 
-// Finder copies, renames, moves and replaces. Before it deletes something, it asks somebody, because no volume in the network has a trash.
+// Finder copies, renames, moves, replaces and deletes, also whole folders: into a folder of the volume, and out of it. For that, a program of root looks at each
+// folder first.
 func TestVolumeInFinder(t *testing.T) {
 	e, _ := startAtHome(t)
 	dir, source := t.TempDir(), t.TempDir()
 	v := e.mounted(e.addTrustedWith(testssh.Start(t, testssh.Config{Dir: dir}).Options()), "--name", "NAS", "--write")
 	put(t, source, map[string]string{"letter": "Dear Ada\n", "tree/one": "1\n", "tree/two/three": strings.Repeat("3\n", 100_000)})
-	finder := func(what string) {
+	finder := func(what string) string {
 		t.Helper()
 		out, err := exec.Command("/usr/bin/osascript", "-e", "with timeout of 60 seconds", "-e", `tell application "Finder" to `+what, "-e", "end timeout").CombinedOutput()
 		if err != nil {
 			t.Errorf("%s: %v: %s", what, err, out)
 		}
+		return strings.TrimSpace(string(out))
+	}
+	if name := finder(`get displayed name of disk "NAS"`); name != "NAS" { // in the title of its window
+		t.Errorf("the disk is called %q", name)
 	}
 	file := func(path string) string { return `(POSIX file "` + path + `" as alias)` }
 	finder("duplicate " + file(source+"/letter") + " to " + file(v.Place))
@@ -146,11 +152,27 @@ func TestVolumeInFinder(t *testing.T) {
 	finder("move " + file(v.Place+"/letter") + " to " + file(v.Place+"/new"))
 	finder("set name of " + file(v.Place+"/new/letter") + ` to "for Ada"`)
 	finder("duplicate " + file(source+"/letter") + " to " + file(v.Place) + " with replacing")
+	finder("duplicate " + file(source+"/tree") + " to " + file(v.Place+"/new"))
+	finder("set name of " + file(v.Place+"/new/tree") + ` to "trees"`)
+	back := t.TempDir()
+	finder("duplicate " + file(v.Place+"/new/trees") + " to " + file(back))
+	if left := e.sent(); len(left) > 0 { // what is deleted before that is in no trash
+		t.Errorf("not sent before the deletion: %+v", left)
+	}
+	finder("delete " + file(v.Place+"/tree"))
 	if left := e.sent(); len(left) > 0 {
 		t.Errorf("not sent: %+v", left)
 	}
-	want := map[string]string{"letter": "Dear Ada\n", "new/": "", "new/for Ada": "Dear Ada\n", "tree/": "", "tree/one": "1\n", "tree/two/": "", "tree/two/three": strings.Repeat("3\n", 100_000)}
-	compareTrees(t, "the server", texts(t, dir), want)
+	three := strings.Repeat("3\n", 100_000)
+	compareTrees(t, "the server", texts(t, dir), map[string]string{
+		"letter": "Dear Ada\n", "new/": "", "new/for Ada": "Dear Ada\n", "new/trees/": "", "new/trees/one": "1\n", "new/trees/two/": "", "new/trees/two/three": three,
+	})
+	copied := texts(t, back)
+	maps.DeleteFunc(copied, func(name, _ string) bool { return strings.HasSuffix(name, ".DS_Store") }) // of Finder itself
+	compareTrees(t, "the copy", copied, map[string]string{"trees/": "", "trees/one": "1\n", "trees/two/": "", "trees/two/three": three})
+	if trash, _, _ := e.run("", "trash"); !strings.Contains(trash, "tree/two/three") {
+		t.Errorf("what Finder has deleted is not in the trash: %s", trash)
+	}
 }
 
 // A program that thinks before it writes, or in the middle, has the file open. So nothing of it is sent, however long that takes.

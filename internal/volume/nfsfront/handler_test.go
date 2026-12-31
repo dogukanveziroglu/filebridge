@@ -15,6 +15,29 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
+// Finder shows the last part of the path as the name of the disk. A random word stood there.
+func TestNameOfTheDiskInFinder(t *testing.T) {
+	for name, want := range map[string]string{
+		"NAS": "/WORD/NAS", "Büro (2)": "/WORD/Büro (2)", "a:b, c/d <e>": "/WORD/a-b- c-d -e-", "写真": "/WORD/写真", "": "/WORD", " .. ": "/WORD", "\n": "/WORD/-",
+		"👩\u200d💻 100%": "/WORD/👩\u200d💻 100-", strings.Repeat("ü", 200): "/WORD/" + strings.Repeat("ü", 127),
+	} {
+		if got := exportPath("WORD", name); got != want {
+			t.Errorf("%q is %q, and not %q", name, got, want)
+		}
+	}
+	all := []line{
+		{kind: "nfs", from: "</private/tmp/filebridge-7-1/nfs>:/WORD2/B\u00fcro", isOurs: true},
+		{kind: "nfs", from: "</private/tmp/filebridge-7-1/nfs>:/WORD/Bu\u0308ro", isOurs: true},
+	}
+	for from, want := range map[string]int{
+		"</private/tmp/filebridge-7-1/nfs>:/WORD/B\u00fcro": 1, "</private/tmp/filebridge-7-1/nfs>:/WORD2/B\u00fcro": 0, "</private/tmp/filebridge-7-2/nfs>:/WORD/B\u00fcro": -1, "</private/tmp/filebridge-7-1/nfs>:/OTHER": -1,
+	} {
+		if got := indexOf(all, from); got != want {
+			t.Errorf("%q is the mount %d, and not %d", from, got, want)
+		}
+	}
+}
+
 func TestFilesAndFolders(t *testing.T) {
 	v := newMemory("docs/a.txt", "b.txt")
 	m := mounted(t, v)
@@ -96,10 +119,14 @@ func TestSpace(t *testing.T) {
 
 // The kernel asks for the mount as root, and only this user and root can come to the server.
 func TestWhoMayMount(t *testing.T) {
-	is, path := NewHandler(newMemory("a.txt"), volume.Mount{Volume: "v_test"})
+	is, path := NewHandler(newMemory("a.txt"), volume.Mount{Volume: "v_test", Name: "B\u00fcro"})
 	h := is.(*handler)
 	defer h.Close()
-	for _, other := range []string{"", "/", path[:len(path)-1], path + "/", strings.ToLower(path)} {
+	word := strings.TrimSuffix(path, "/B\u00fcro")
+	if len(word) < 20 || word == path {
+		t.Fatalf("the path is %q", path)
+	}
+	for _, other := range []string{"", "/", "/B\u00fcro", word, word + "/", word + "/other", word[:len(word)-1] + "/B\u00fcro", path + "/", strings.ToLower(word) + "/B\u00fcro"} {
 		if root, err := h.Mount(t.Context(), ours, other); root != "" || err != nfs3.ErrAcces {
 			t.Errorf("%q: %q, %v", other, root, err)
 		}
@@ -136,6 +163,11 @@ func TestWhoMayRead(t *testing.T) {
 			if may, _, err := m.handler.Access(t.Context(), by, h, all); may != 0 || err != nil {
 				t.Errorf("%s: another user may %x, %v", path, may, err)
 			}
+		}
+		// Finder has a program of root look at the path of a folder. That may go through folders, and neither list one nor read a file.
+		want := map[string]nfs3.Access{"docs": nfs3.AccessLookup}[path]
+		if may, attr, err := m.handler.Access(t.Context(), &nfs3.Caller{}, h, all); may != want || attr != nil || err != nil {
+			t.Errorf("%s: root may %x, with %+v, %v", path, may, attr, err)
 		}
 	}
 }
