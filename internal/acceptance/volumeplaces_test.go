@@ -68,11 +68,7 @@ func TestVolumesOverOnePlace(t *testing.T) {
 			views = append(views, &view{connection: builds("combine", wire.Reference{Connection: alias, Name: "part"}, wire.Reference{Connection: wire.LocalID, Path: strings.TrimPrefix(t.TempDir(), "/"), Name: "other"}),
 				shows: func(at string) string { return "part/" + strings.TrimPrefix(at, "docs/") }})
 			for i, v := range views {
-				how := []string{"--name", fmt.Sprintf("view %d", i)}
-				if !isMac { // where programs only read so far
-					how = append(how, "--write")
-				}
-				v.place = e.mounted(v.connection, how...)
+				v.place = e.mounted(v.connection, "--name", fmt.Sprintf("view %d", i), "--write")
 			}
 			reads := func(v *view) []string {
 				return strings.Split(sh(t, v.place, `cd "$M"; for f; do cksum <"$f" 2>&1; done`, v.shows("docs/a"), v.shows("docs/b")), "\n")[:2]
@@ -94,7 +90,7 @@ func TestVolumesOverOnePlace(t *testing.T) {
 				for i, v := range views {
 					for end := time.Now().Add(patience); ; time.Sleep(100 * time.Millisecond) { // the news goes to the volumes on its own
 						now := reads(v)
-						if isRight(v, now) {
+						if isStale := strings.Contains(strings.Join(now, ""), "Stale"); !isStale && isRight(v, now) { // on a Mac, the first one who reads a new version can hear that
 							was[v] = now
 							break
 						} else if time.Now().After(end) {
@@ -112,7 +108,7 @@ func TestVolumesOverOnePlace(t *testing.T) {
 					e.complete(e.begin(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(from), Target: &folder, Name: path.Base(step[1]), Unencrypted: v.isSealed}))
 				}
 				shows(fmt.Sprintf("people swap them in view %d", i), swapped)
-				if v.isSealed || isMac { // where programs only read
+				if v.isSealed { // where programs only read
 					continue
 				}
 				if out := sh(t, v.place, `cd "$M"; mv "$1" "$3" && mv "$2" "$1" && mv "$3" "$2"`, a, b, other); out != "" {
@@ -126,9 +122,6 @@ func TestVolumesOverOnePlace(t *testing.T) {
 				}
 				shows(fmt.Sprintf("a program saves in view %d", i), func(v *view, now []string) bool { return now[0] != was[v][0] && now[1] == was[v][1] })
 			}
-			if isMac {
-				return
-			}
 			// A shell has a file open in one of them, while a program in another one lets two files swap their names. What the shell adds then goes
 			// into its own file, or that gets another name. The other one is never replaced.
 			writable := slices.DeleteFunc(slices.Clone(views), func(v *view) bool { return v.isSealed })
@@ -139,13 +132,17 @@ func TestVolumesOverOnePlace(t *testing.T) {
 					t.Fatalf("view %d: %s, not sent: %+v", i, out, left)
 				}
 				time.Sleep(1100 * time.Millisecond)
-				out = sh(t, other.place, `cd "$M/$2" && cat a b && exec 3>>a && cd "$1" && mv a t && mv b a && mv t b && echo " more" >&3; exec 3>&-`,
+				// On a Mac nobody hears that the shell has it open, and for another connection the file has another number. Then what is added is an error.
+				adds := here(`echo " more" >&3`, `{ python3 -c 'import os; os.write(3, b" more\n"); os.fsync(3)' 2>/dev/null || echo refused; }`)
+				out = sh(t, other.place, `cd "$M/$2" && cat a b && exec 3>>a && cd "$1" && mv a t && mv b a && mv t b && `+adds+`; exec 3>&-`,
 					path.Join(v.place.Place, v.shows(fmt.Sprintf("docs/%d", i))), other.shows(fmt.Sprintf("docs/%d", i)))
-				if left := e.sent(); out != "9091" || len(left) > 0 {
+				isRefused := isMac && strings.HasSuffix(out, "refused\n")
+				if left := e.sent(); !isRefused && out != "9091" || len(left) > 0 {
 					t.Fatalf("view %d: %s, not sent: %+v", i, out, left)
 				}
 				time.Sleep(5 * time.Second) // until a list from before is too old
-				if out := sh(t, v.place, `cd "$M/$1"; for f in *; do printf "%s: " "$f"; cat "$f"; echo; done`, v.shows(fmt.Sprintf("docs/%d", i))); !strings.Contains(out, "a: 91\n") || !strings.Contains(out, ": 90 more\n") {
+				if out := sh(t, v.place, `cd "$M/$1"; for f in *; do printf "%s: " "$f"; cat "$f"; echo; done`, v.shows(fmt.Sprintf("docs/%d", i))); !strings.Contains(out, "a: 91\n") || !strings.Contains(out, here(": 90 more\n", ": 90")) ||
+					isMac && isRefused == strings.Contains(out, ": 90 more\n") {
 					t.Errorf("while a shell in view %d had a file open, a program in the next one has made this of two: %s", i, out)
 				}
 			}
@@ -165,7 +162,7 @@ func TestVolumesWhereFilesChangePlaces(t *testing.T) {
 	for seed := first; seed < first+runs; seed++ {
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 			t.Parallel()
-			e, _ := startToSave(t)
+			e, _ := startAtHome(t)
 			p := &changingPlaces{engine: e, random: rand.New(rand.NewPCG(uint64(seed), 12)), folders: []string{t.TempDir(), t.TempDir()},
 				names: []string{"d1/a", "d1/b", "d2/a", "d2/b"}}
 			p.connects(seed)

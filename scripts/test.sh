@@ -267,36 +267,52 @@ TestUnmountRightAfterASave TestWriterOfADeadEngine TestFileKeepsItsNumber TestFi
 TestFoldersThatChangePlaces TestOpenFolderBelowARenamedOne TestOpenWhileAnotherProgramReads TestReadWhileAFileIsCut TestWriteWhileAnotherProgramReads
 TestProgramsThatSave TestManyProgramsAtOnce TestRightsThatProgramsSee
 TestVolumeWithProgramsThatSave TestVolumeIsLikeADisk TestVolumeOfAnEngineKilledWhileProgramsSave
-TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithAProgramThatGoesOn TestVolumeWithAKilledProgram TestVolumeStopsAtLinks TestVolumeWithLinks
+TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithOutagesWhileProgramsSave TestVolumeWithAProgramThatGoesOn TestVolumeWithAKilledProgram
+TestVolumeStopsAtLinks TestVolumeWithLinks
 TestEndedSaverIsGone TestLockedWhileTheDiskIsBusy TestCreateOfWhatIsThere TestNamesThatAreTooLong TestRoomToSave TestVolumeWithALargeFile
 TestVolumeKeepsRights TestVolumeWithoutRights TestVolumeWithASlashInAName TestVolumeOnAnFTPServer TestVolumeOfAServerThatMoves TestVolumeWithDamagedFiles TestVolumeWhereFilesChangePlaces TestVolumesOverOnePlace TestVolumesWhereFilesChangePlaces
 '
 
-# programs_on_a_mac has only those tests in which programs read, and skips the others. After them comes an engine that stands still: as long as a server on the
-# Mac does not answer, nobody can say which program uses a folder, and others want to know that.
-programs_on_a_mac() {
-	local result=0
-	packages -run '^TestVolume' ./internal/acceptance || result=1
-	packages -run '^TestMacEngineThatStandsStill$' ./internal/volume/nfsfront || result=1
-	return $result
-}
-
 # mounts_on_a_mac is mounts for macOS. A user may mount there without more rights, and there is no world of its own, so on the Mac of a person they
 # run only if somebody wants that: what they mount is there for all programs, for some seconds, and Finder shows it.
-mounts_on_a_mac() {
+#
+# The first half has the front by itself, and the second one the whole program. Without a number, one half begins when the other one has ended: a computer of the
+# CI has three processors, and with both side by side programs wait so long that they hear "Host is down".
+mounts_on_a_mac() { # [1 | 2]
 	if [ -z "${GITHUB_ACTIONS:-}${FILEBRIDGE_TEST_MOUNTS:-}" ]; then
 		echo "the tests that mount something are left out; if you want them, set FILEBRIDGE_TEST_MOUNTS=1"
 		return
 	fi
-	FILEBRIDGE_TEST_MOUNTS=1 start mounts packages -skip '^TestMacEngineThatStandsStill$' ./internal/volume/nfsfront ./internal/volume/fusefront ./internal/nfs3/...
-	FILEBRIDGE_TEST_MOUNTS=1 start mounts-programs programs_on_a_mac
-	need mounts TestMacReads TestMacUnmountWhileInUse TestMacSomebodyElseUnmounts TestMacDeadEngine TestMacSlowServer TestMacFolderAboveIsRenamed \
-		TestMacNamesInTwoForms TestMacRefusesAPlace TestMacTellsEverybodyTheHandle TestMacConnectsAgain TestMacFolderWithoutAList \
-		TestMacWhileAnotherProgramWaits TestMacWhileSomebodyUnmounts TestMacOtherVolumeIsSilent TestMacEngineThatStandsStill TestMacProgramsHearOfIt TestClientOfMacOS \
-		TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine TestVolumeOfAnEngineKilledWhileItMounts \
-		TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror TestVolumeInABackup \
-		TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside TestVolumeOfAHiddenFolder TestVolumeOfAServerThatIsBack TestVolumeWithANewStore \
-		TestVolumeNeedsItsOwnFolder TestVolumeOnAnotherDisk TestVolumesOverOnePlace
+	FILEBRIDGE_TEST_MOUNTS=1 start mounts halves_on_a_mac ${1:-1 2}
+	[ "${1:-1}" != 1 ] || need mounts TestMacReads TestMacUnmountWhileInUse TestMacSomebodyElseUnmounts TestMacDeadEngine TestMacSlowServer \
+		TestMacFolderAboveIsRenamed TestMacNamesInTwoForms TestMacRefusesAPlace TestMacTellsEverybodyTheHandle TestMacConnectsAgain \
+		TestMacFolderWithoutAList TestMacWhileAnotherProgramWaits TestMacWhileSomebodyUnmounts TestMacOtherVolumeIsSilent TestMacManyWaitForASilentServer TestMacEngineThatStandsStill TestMacProgramsHearOfIt \
+		TestMacSaveWhileAnUnmountComes TestMacSaveWhileAProgramHasNoAnswer TestMacErrorIsToldOnce TestMacProgramIsKilledWhileItWaits \
+		TestMacKilledProgramHasGoneBeforeItsFiles TestMacWhoChangesWhat TestClientOfMacOS
+	[ "${1:-2}" != 2 ] || need mounts TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine \
+		TestVolumeOfAnEngineKilledWhileItMounts TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror \
+		TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside TestVolumeOfAHiddenFolder TestVolumeOfAServerThatIsBack \
+		TestVolumeWithANewStore TestVolumeNeedsItsOwnFolder TestVolumeOnAnotherDisk TestVolumesOverOnePlace \
+		TestVolumeWithProgramsThatSave TestVolumeWithProgramsOfMacOS TestVolumeInFinder TestVolumeWithAProgramThatThinks TestVolumeWithAKilledProgram \
+		TestVolumeOfAnEngineKilledWhileProgramsSave TestVolumeOfAKilledEngineWithOpenFiles TestVolumeGuard TestVolumeWithOutagesWhileProgramsSave \
+		TestVolumeOfAnEngineThatStandsStill TestVolumeOfAnEngineStoppedWhileProgramsSave TestVolumeWithAProgramOfRoot \
+		TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithProgramsThatTakeTurns TestVolumeIsLikeADisk TestVolumeWithDamagedFiles \
+		TestVolumeStopsAtLinks TestVolumeWhereFilesChangePlaces TestVolumesWhereFilesChangePlaces TestVolumeWithAProgramThatGoesOn
+}
+
+# The last ones have a server that stands still: as long as one on the Mac does not answer, nobody can look into a program that has something open there, and others
+# want to know that.
+halves_on_a_mac() { # 1 | 2 | 1 2
+	local half result=0
+	for half; do
+		if [ "$half" = 1 ]; then
+			packages -skip '^(TestMacEngineThatStandsStill|TestMacManyWaitForASilentServer|TestMacSaveWhileAProgramHasNoAnswer)$' ./internal/volume/nfsfront ./internal/volume/fusefront ./internal/nfs3/... || result=1
+			packages -run '^(TestMacEngineThatStandsStill|TestMacManyWaitForASilentServer|TestMacSaveWhileAProgramHasNoAnswer)$' ./internal/volume/nfsfront || result=1
+		else
+			packages -run '^TestVolume' ./internal/acceptance || result=1
+		fi
+	done
+	return $result
 }
 
 # mounts has the tests that show a connection as a folder, first alone and then with the whole program. They mount only
@@ -380,7 +396,13 @@ engine() {
 others() {
 	local all unformatted
 	somewhere sign-in
-	if windows; then somewhere drives; else somewhere mounts; fi
+	if windows; then
+		somewhere drives
+	elif [ "$(uname)" = Darwin ]; then
+		all_shares mounts 1 2
+	else
+		somewhere mounts
+	fi
 	if linux; then somewhere people && somewhere engine; fi
 	unformatted=$(gofmt -l cmd internal) || exit 1
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
@@ -429,6 +451,12 @@ for part; do
 		number=${part%-of-?} number=${number##*-}
 		all_shares "$name" "$number" "$of"
 		"${name/-/_}" "$number" "$of"
+		;;
+	mounts-[12]-of-2)
+		[ "$(uname)" = Darwin ] || { echo "only macOS needs two halves" >&2 && exit 2; }
+		all_shares mounts 1 2
+		number=${part%-of-2}
+		mounts_on_a_mac "${number##*-}"
 		;;
 	lens-alias | lens-crypt | lens-readable) lens "${part#lens-}" ;;
 	rcl) rcl_rest && rcl_files 1 1 ;;

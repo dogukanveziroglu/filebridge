@@ -49,14 +49,12 @@ func isError(err, want error) bool {
 	return errors.Is(err, want) || isMac && err != nil && !errors.Is(err, fs.ErrNotExist)
 }
 
-// startToSave is startAtHome for a test in which programs save.
-func startToSave(t *testing.T) (e *engine, home string) {
-	t.Helper()
-	if isMac {
-		t.Skip("on a Mac, programs can only read so far")
-	}
-	return startAtHome(t)
-}
+// asOnLinux are the programs of Linux in terms of those of macOS, for a script. Only those that the scripts use, with what they use of them.
+const asOnLinux = `stat() { if [ "$1" = -c ]; then shift; how=$(echo "$1" | /usr/bin/sed 's/%s/%z/; s/%Y/%m/; s/%y/%Sm/; s/%n/%N/; s/%a/%Lp/'); shift; /usr/bin/stat -t '%F %T' -f "$how" "$@"; else /usr/bin/stat "$@"; fi; }
+sed() { if [ "$1" = -i ]; then shift; /usr/bin/sed -i '' "$@"; else /usr/bin/sed "$@"; fi; }
+sha256sum() { shasum -a 256 "$@"; }
+touch() { if [ "$1" = -d ]; then at=$(echo "$2" | /usr/bin/sed -E 's/^([0-9-]{10}) ([0-9:]{8}).*/\1T\2/; s/^([0-9-]{10})$/\1T00:00:00/'); shift 2; /usr/bin/touch -d "$at" "$@"; else /usr/bin/touch "$@"; fi; }
+`
 
 // startAtHome runs an engine of a user with a home folder, in which volumes are.
 func startAtHome(t *testing.T, env ...string) (e *engine, home string) {
@@ -122,7 +120,7 @@ func (e *engine) get(v wire.Volume) wire.Volume {
 
 // programAt is a script for which $M is the folder of a volume.
 func programAt(v wire.Volume, script string, args ...string) *exec.Cmd {
-	c := exec.Command("sh", append([]string{"-c", script, "sh"}, args...)...)
+	c := exec.Command("sh", append([]string{"-c", here("", asOnLinux) + script, "sh"}, args...)...)
 	c.Env = append(os.Environ(), "M="+v.Place, "LC_ALL="+here("C.UTF-8", "en_US.UTF-8"), "COPYFILE_DISABLE=1") // the last one is for tar on a Mac
 	testssh.EndWithTests(c)
 	return c
@@ -137,7 +135,7 @@ func sh(t *testing.T, v wire.Volume, script string, args ...string) string {
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	wantEnd(t, c, script, 3*time.Minute)
+	wantEnd(t, c, script, here(3*time.Minute, 8*time.Minute)) // a Mac waits longer for its disk
 	return out.String()
 }
 
@@ -260,15 +258,6 @@ func TestVolume(t *testing.T) {
 	out, errOut, code := e.run("", "mount", id+":")
 	if code != 0 || out != "“NAS” is in "+place+". Programs can only read there.\n" || len(e.volumes()) != 1 {
 		t.Fatalf("the same once more: code %d, %s%s, %+v", code, out, errOut, e.volumes())
-	}
-
-	if isMac {
-		for _, args := range [][]string{{"--write"}, {"--write", "--name", "other"}} { // for the same folder, and for another one
-			_, errOut, code := e.run("", append([]string{"mount", id + ":"}, args...)...)
-			if code != 1 || len(e.volumes()) != 1 || !strings.Contains(errOut, "On a Mac, programs can only read") {
-				t.Errorf("%v: code %d, %s, %+v", args, code, errOut, e.volumes())
-			}
-		}
 	}
 
 	wantTree(t, place, want)
@@ -495,6 +484,7 @@ func TestVolumeFollowsTheServer(t *testing.T) {
 	// soon runs a script until it prints something. Before that it may only print one of the others.
 	soon := func(script, want string, before ...string) {
 		t.Helper()
+		// On a Mac, the last list can count for as long as the client remembers that it may read the folder, and then for a minute "Permission denied".
 		for deadline := time.Now().Add(here(time.Minute, 4*time.Minute)); ; time.Sleep(100 * time.Millisecond) {
 			got := strings.ReplaceAll(sh(t, v, script), v.Place, "")
 			if strings.Contains(got, want) {
