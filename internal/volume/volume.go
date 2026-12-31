@@ -174,6 +174,36 @@ type Limited interface {
 	MakesFolders() bool
 }
 
+// Lettered is a Front whose places are drives with a letter, such as S:, as on Windows. Then nothing is made or closed on a disk. None of its
+// functions asks a disk or a server.
+type Lettered interface {
+	// Drives says what has a letter, and what the system keeps one for, by the drive.
+	Drives() (map[string]Drive, error)
+	// Leads returns the path for which a drive stands, such as S:\docs for T: after "subst T: S:\docs", or "" if it is one of its own.
+	Leads(drive string) string
+	// Notes are what the user has to know about a drive that was just made, although it works.
+	Notes(drive string) []string
+	// OnNetwork returns the second path of a mount, such as \\filebridge\NAS, for programs that do not see the letter. It is in Places too.
+	OnNetwork(m Mounted) string
+}
+
+// Drive is what has the letter of a drive.
+type Drive struct {
+	What string // for the user, in the middle of a sentence
+	// IsAway says that it is only kept for something that is not there now. Nobody gets such a letter unless he asks for it.
+	IsAway bool
+	// IsKept says that not even then: the system would give it to that at any moment.
+	IsKept bool
+}
+
+// Finder is a Mounted at which programs can see a file under another name than the one at the server, as on Windows, where two names that
+// differ only in case are one.
+type Finder interface {
+	// Find returns the path of something, relative to the folder of the volume, from the names by which programs find it. It can wait for the
+	// server.
+	Find(ctx context.Context, names []string) (path string, err error)
+}
+
 // Mount says what a front shows and where.
 type Mount struct {
 	Volume, Name, Place string // Volume is the id

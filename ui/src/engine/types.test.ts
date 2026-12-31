@@ -16,6 +16,7 @@ const narrower: Record<string, string> = {
   'Check.trash': "Way | ''",
   'Check.encryption': "LookState | ''",
   'FileVersions.kept': "'yes' | 'no' | ''",
+  'VolumeSupport.drives': 'string[] | null',
   'TrustDecision.decision': "'accept' | 'replace'",
 }
 
