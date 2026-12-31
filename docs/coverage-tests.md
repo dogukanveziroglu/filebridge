@@ -64,10 +64,11 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - P110: internal/acceptance: `TestTakeOverFromRcloneAndSSH`, `TestServerBehindABastion`; internal/connection: `TestPassphraseEndsTheUseOfTheAgent`
 - P112: internal/rcl: `TestCertificateAtOpenSSH`; internal/imports: `TestCertificates`
 - P113: internal/engine: `TestTransferWaitsForTheAgent`; internal/imports: `TestImportedConnectionsWork`
+- P118: internal/acceptance: `TestCodeForEverythingAtOnce`, `TestVolumeWithACode`; cmd/filebridge: `TestCodeAtTheTerminal`, `TestPhoneAtTheTerminal`; internal/rcl: `TestOneCodeForAll`, `TestWaysToACode`, `TestCodesOnTheWay`, `TestWrongCodeIsSentOnce`, `TestOneConnectionToOpenSSH`; internal/rcl/way: `TestIsForPassword`, `TestMoreUsersThanSessions`; ui/src/screens/connections/code.test.tsx: `one code signs in, and everything that waits for that server goes on`
 - P119: internal/acceptance: `TestTakeOverFromRcloneAndSSH`, `TestImportOfTheUsualFileByItsName`; internal/imports/sshconfig: `TestConnections`, `TestSameAsSSH`
 - P120: internal/acceptance: `TestServerBehindABastion`, `TestServerBehindTwoOthers`, `TestImportOfAServerBehindABastion`, `TestKilledServerOnTheWay`, `TestServerOnTheWayMoves`; internal/imports/sshconfig: `TestWays`
 - P168: internal/imports/sshconfig: `TestConnections`; internal/imports: `TestChoiceOfAKey`
-- P169: internal/rcl: `TestCodeAfterTheKeyOnTheWay`
+- P169: internal/rcl: `TestWaysToACode`, `TestCodeAfterTheKeyOnTheWay`
 - P123: internal/acceptance: `TestRoundTripOnGuardedServers`, `TestUploadsBreakOffOnGuardedServers`
 - P170: internal/acceptance: `TestGuardsOfRealServers`, `TestRoundTripOnGuardedServers`
 - P128: internal/rcl/transfer: `TestHiddenFolder`, `TestEraseOnFTPWithoutMLSD`

@@ -43,12 +43,12 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 
 | Heading | Rows | rclone: full | part | nothing | other | Status: yes | partial | form |
 |---|---|---|---|---|---|---|---|---|
-| 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 68 | 37 |
+| 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 69 | 37 |
 | 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 8 | 52 | 0 |
 | 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 22 | 52 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 6 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 51 | 185 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 51 | 186 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -251,13 +251,13 @@ A provider is only covered when its users can sign in the way they do today.
 | P115 FIDO2 security key and Secure Enclave key (`sk-*`) | yes, documented for version 6 ([sftp-fido2]) | yes, 9.7 | part: through an SSH agent (unverified) | no | 4? |
 | P116 Smartcard key through PKCS#11 | yes, documented for version 6 ([sftp-pkcs11]) | yes, 9.7 | nothing | no | 4? |
 | P117 Kerberos (GSSAPI), with a realm per bookmark | yes, documented for version 6 ([sftp-kerberos]) | yes, 9.7 (see section 7) | nothing in the built-in SSH client | no | 4? |
-| P118 One-time code as a second question (2FA) | yes ([sftp]) | yes | nothing usable: the built-in client answers every question with the same password (`backend/sftp/sftp.go:1532-1560`) | no: filebridge says what the server has asked, but nobody can answer | 1? |
+| P118 One-time code as a second question (2FA) | yes ([sftp]) | yes | nothing usable: the built-in client answers every question with the same password (`backend/sftp/sftp.go:1532-1560`), and signs in again for each connection. So filebridge signs in itself, once, and rclone gets channels in that connection (`design/engine.md`, section 5) | partial: only tried with a server made for the tests, never with PAM, Duo, Synology or QNAP | 1? |
 | P119 `~/.ssh/config`: `HostName`, `Port`, `User`, `IdentityFile`, `IdentitiesOnly`, `PreferredAuthentications`, `Include`, `Match`, tokens such as `%h`, `SecurityKeyProvider`, `PKCS11Provider` | yes ([sftp]); tokens since 5.5.0 (changelog) | yes; tokens since 9.7.0 (changelog) | nothing: the built-in client does not read the file | partial: read once, by the import (T98); no `SecurityKeyProvider` and `PKCS11Provider` | 1 |
-| P120 `ProxyJump` and `ProxyCommand` (bastion hosts) | yes ([sftp]) | yes | part: `ssh` option runs the system `ssh`, which reads the user's config (`backend/sftp/sftp.go:558`); it cannot ask for a password. So filebridge goes there itself (`design/engine.md`, section 5) | partial: no one-time codes; no FTP, WebDAV, S3 and SMB servers behind another one; of `ProxyCommand` only `ssh -W` and `nc`; the way to a saved connection cannot be changed | 1 |
+| P120 `ProxyJump` and `ProxyCommand` (bastion hosts) | yes ([sftp]) | yes | part: `ssh` option runs the system `ssh`, which reads the user's config (`backend/sftp/sftp.go:558`); it cannot ask for a password. So filebridge goes there itself (`design/engine.md`, section 5) | partial: no FTP, WebDAV, S3 and SMB servers behind another one; of `ProxyCommand` only `ssh -W` and `nc`; the way to a saved connection cannot be changed | 1 |
 | P121 Post-quantum key exchange, choice of algorithms | yes ([sftp]) | yes | full: `key_exchange`, `ciphers`, `macs`; the Go SSH library has `mlkem768x25519-sha256` | no | 1 |
 | P167 Host certificates (`@cert-authority`) in `known_hosts` | yes, 4.8.0 (changelog) | yes, 8.0.0 (changelog) | full with `known_hosts_file`; `pin_host_key` refuses certificates (`backend/sftp/sftp.go:1146`) | no | 1 |
 | P168 Try the usual keys in `~/.ssh` when none is chosen | expert setting ([sftp]) | expert setting | nothing: without a key or password rclone only asks the agent (`backend/sftp/sftp.go:1393`) | partial: only an import looks for them, and no sign-in with such a key was tried | 1? |
-| P169 Servers that ask for two methods in a row, for example a key and then a password, code or Kerberos ticket | yes ([sftp-kerberos]); fix in 5.5.0 (changelog) | yes; fix in 9.7.0 (changelog) | part: key plus password can be set together and the Go SSH library goes on after a partial success (unverified); no code and no Kerberos, as in the rows above | partial: no code and no Kerberos; a key and then a password was only tried at a server on the way, without the whole program | 1? |
+| P169 Servers that ask for two methods in a row, for example a key and then a password, code or Kerberos ticket | yes ([sftp-kerberos]); fix in 5.5.0 (changelog) | yes; fix in 9.7.0 (changelog) | part: key plus password can be set together and the Go SSH library goes on after a partial success (unverified); no code and no Kerberos, as in the rows above | partial: no Kerberos; a key or a password and then a code was only tried with a server made for the tests, and all but the password and the code without the whole program | 1? |
 | P178 Set a new password when the SFTP server says that the old one has expired | not stated | 4.9.1 (changelog) | nothing: the Go SSH library has no answer to that request | no | 4? |
 | P122 SSH compression | yes ([sftp]) | yes | nothing: the Go SSH library supports only "none" | no | none: rarely useful, revisit with speed work |
 
