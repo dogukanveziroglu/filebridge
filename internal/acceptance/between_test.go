@@ -1018,7 +1018,7 @@ func TestInterruptedMoveBetweenConnections(t *testing.T) {
 			t.Errorf("code %d, want 1\n%s%s", code, printed, problems)
 		}
 		wantLines(t, "after Ctrl+C", problems.String(), "The transfer is paused. Go on with: filebridge transfers resume "+id,
-			"The originals are all where they were. Files that were only half copied begin anew.")
+			"The originals are all where they were. Files that were only half copied go on where they were, or begin anew if the server cannot do that.")
 		if tr := r.transfer(http.MethodGet, id, ""); tr.State != wire.TransferPaused || tr.Originals.Done+tr.Originals.Failed != 0 {
 			t.Errorf("%s, %s", summary(tr), inJSON(tr.Originals))
 		}

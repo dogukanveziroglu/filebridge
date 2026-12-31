@@ -149,7 +149,7 @@ test('pause, resume and cancel, which asks first', async () => {
   await step()
   show()
   const row = rowOf('2024 Lisbon')
-  expect(row.getByRole('button', { name: 'Pause' }).dataset['tip']).toContain('begin again from the start')
+  expect(row.getByRole('button', { name: 'Pause' }).dataset['tip']).toContain('go on where they were')
   await user.click(row.getByRole('button', { name: 'Pause' }))
   expect(await row.findByText('Paused')).toBeTruthy()
   // The same button, so that the keyboard can go on from there.
@@ -248,16 +248,16 @@ test('a server key that needs an approval can be approved right there', async ()
   expect(screen.getByText('Copied')).toBeTruthy()
 })
 
-test('a paused transfer says that half-copied files begin again', async () => {
+test('a paused transfer says what becomes of half-copied files', async () => {
   fake.transfers.create({ sources: [small], target: usb })
   await step()
   show()
   await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
-  expect(detail()).not.toContain('begin again')
+  expect(detail()).not.toContain('half copied')
   const pause = screen.getByRole('button', { name: 'Pause' })
-  expect(pause.getAttribute('aria-description')).toBe('Files that are only half copied begin again from the start.')
+  expect(pause.getAttribute('aria-description')).toBe('Files that are only half copied go on where they were, or begin anew if the server cannot do that.')
   await user.click(pause)
-  await waitFor(() => expect(detail()).toContain('Files that are only half copied begin again from the start.'))
+  await waitFor(() => expect(detail()).toContain('Files that are only half copied go on where they were, or begin anew if the server cannot do that.'))
 })
 
 test('all that ended well is removed at once, and what somebody has to look at stays', async () => {

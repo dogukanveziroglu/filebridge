@@ -677,7 +677,7 @@ func TestInterruptedCopy(t *testing.T) {
 	if r.code != exitError || !f.queue.called("pause t_1") || f.queue.called("cancel t_1") {
 		t.Errorf("got %+v after the calls %q", r, f.queue.calls)
 	}
-	contains(t, "errors", r.errOut, "The transfer is paused", "transfers resume t_1\n", "transfers cancel t_1\n", "half copied begin anew", "interrupted")
+	contains(t, "errors", r.errOut, "The transfer is paused", "transfers resume t_1\n", "transfers cancel t_1\n", "half copied go on where they were", "interrupted")
 	contains(t, "summary", r.out, "t_1: paused, 3 of 10 files copied")
 
 	// It has ended before the engine could pause it.
@@ -970,4 +970,24 @@ func (q *fakeQueue) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Trans
 func (q *fakeQueue) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
 	q.forget = &f
 	return wire.ForgottenTrash{Removed: 2, Entries: q.forgotten}, q.fail["forget"]
+}
+
+// Whoever has paused a film of 50 GB sees that its first half is not lost.
+func TestTransferSaysWhereAFileGoesOn(t *testing.T) {
+	f := startFake(t)
+	paused := transferIn(wire.TransferPaused, 3)
+	paused.Bytes = wire.ByteCounts{Total: 50_000_000_000, Done: 31_200_000_000}
+	f.queue.set(paused)
+	film := func(path string, at *int64) wire.TransferItem {
+		return wire.TransferItem{Kind: new(wire.File), Source: wire.Location{Connection: wire.LocalID, Path: path}, State: wire.ItemQueued, ResumedAt: at}
+	}
+	f.queue.pages = map[string]wire.TransferItems{
+		"queued":  {Items: []wire.TransferItem{film("home/film.mkv", new(int64(31_200_000_000))), film("home/other.mkv", nil)}},
+		"copying": {Items: []wire.TransferItem{}},
+	}
+	r := f.run(t, "", "transfers", "t_1")
+	contains(t, "output", r.out, "/home/film.mkv goes on at 31.2 GB\n", "!other.mkv")
+	if r.code != exitOK {
+		t.Errorf("got %+v", r)
+	}
 }

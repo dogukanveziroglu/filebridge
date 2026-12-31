@@ -76,8 +76,10 @@ resume" goes on with it, and "filebridge transfers cancel" gives it up. If a ser
 code or an answer about its key and nobody is at a terminal, the command ends with 1 at once.
 
 The engine does the work. Ctrl+C pauses the transfer. If the engine is stopped or crashes, the
-transfer goes on when it is started again. In each case, a file that was only half copied begins
-anew.
+transfer goes on when it is started again. A file that was only half copied goes on where it was, also
+after a lost connection: from this computer to SFTP, SMB and S3, and to this computer from these, from
+FTP, WebDAV and most online services. It begins anew if the server cannot do that, if the file has
+changed, if it takes less than ten seconds, and after a crash if it goes into an encrypted folder.
 
 The exit code is 0 if everything was copied or, with --update, is unchanged. It is 4 if nothing has
 failed, but something was skipped, and 5 if the time of --give-up-after was too short. It is 1 if

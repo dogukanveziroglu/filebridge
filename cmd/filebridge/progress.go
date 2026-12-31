@@ -105,7 +105,7 @@ func wordsFor(t wire.Transfer) words {
 		return words{"deleted for good", "entries deleted for good",
 			mayBeFinished + "What is not gone by then stays in the trash; of a folder that is just being deleted, a part can be gone."}
 	}
-	return words{"copied", "files copied", "Files that were only half copied begin anew."}
+	return words{"copied", "files copied", "Files that were only half copied go on where they were, or begin anew if the server cannot do that."}
 }
 
 // isCopy is also true for an engine that does not say what a transfer does.
@@ -174,7 +174,7 @@ func whereOriginalsAre(t wire.Transfer) string {
 	}
 	switch {
 	case !hasCopied(t) && !hasEnded(t):
-		text += " Files that were only half copied begin anew."
+		text += " Files that were only half copied go on where they were, or begin anew if the server cannot do that."
 	case isLate:
 		text += " " + strings.TrimSpace(mayBeFinished)
 	}
