@@ -21,6 +21,7 @@ import (
 	pkgsftp "github.com/pkg/sftp"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
+	"github.com/rclone/rclone/backend/smb"
 	rclone "github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/lib/file"
 )
@@ -42,14 +43,20 @@ type NewFile struct {
 	// Shuts are bits for others that the file must not have, not even while it arrives, because a program does not want them to read it. A
 	// server or a disk that keeps no permissions gets the file all the same.
 	Shuts fs.FileMode
+	// From is an unfinished file that Content is the rest of, or nil. If it is no good, the error is ErrNoHalf or that of its Check, and nothing was
+	// written.
+	From *Begun
+	// Flushed is called now and then with how much of the file is on the disk of the target for certain, and with what Begun.Mode has to be. If it was
+	// called, or with From, the file stays after an error. nil: nobody goes on with it, so nothing stays.
+	Flushed func(size int64, mode fs.FileMode)
 }
 
 // PutNew makes a file and writes it. made describes the file, so that IsStill, SetMode and TakeRights know it again, or is nil if the
 // server does not show it. mode is what SetMode needs to give the file the permissions that every new file gets there, or 0 if it has
 // them already. If something has the name, that stays, the error is os.ErrExist, and nobody has read the content. If the file would be
 // open to more people than it may be, the error is ErrTooOpen, and if something else has got its name meanwhile,
-// ErrOther. After a lost connection, a part of the file can be there. For backends other than the local disk and SFTP, the error is
-// errors.ErrUnsupported.
+// ErrOther. After a lost connection, a part of the file can be there. For backends other than the local disk, SFTP and SMB, the error is
+// errors.ErrUnsupported. Over SMB the caller sets the time.
 func (b *Backend) PutNew(ctx context.Context, n NewFile) (made os.FileInfo, mode fs.FileMode, err error) {
 	var first, now fs.FileMode // of every new file there, and of this one
 	switch f := b.Fs.(type) {
@@ -57,6 +64,8 @@ func (b *Backend) PutNew(ctx context.Context, n NewFile) (made os.FileInfo, mode
 		made, first, now, err = b.putOnDisk(ctx, f, n)
 	case *sftp.Fs:
 		made, first, now, err = putOnSFTP(ctx, f, n)
+	case *smb.Fs:
+		made, err = putOnSMB(ctx, f, n)
 	default:
 		err = errors.ErrUnsupported
 	}
@@ -241,16 +250,29 @@ func (a allowed) forUpload(gid int) fs.FileMode {
 
 func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made os.FileInfo, first, now fs.FileMode, err error) {
 	name := pathOnDisk(f, n.Name)
-	out, first, err := makeOnDisk(name, n.Replaces != "", n.Shuts != 0)
+	var out *os.File
+	if n.From != nil {
+		out, first, err = goOnOnDisk(ctx, f, n)
+	} else {
+		out, first, err = makeOnDisk(name, n.Replaces != "", n.Shuts != 0)
+	}
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	written, last, every := int64(0), int64(0), first
 	mine, err := statOnDisk(out)
 	defer func() {
 		if err == nil {
 			return
 		}
+		if n.Flushed != nil && written > 0 && Sync(out) == nil { // so a pause loses nothing
+			last = n.Size - n.rest() + written
+			n.Flushed(last, every)
+		}
 		_ = out.Close()
+		if last > 0 || n.From != nil {
+			return
+		}
 		// Somebody else can have given the name to something else by now.
 		if info, lookErr := os.Lstat(name); lookErr == nil && (mine == nil || isSameOnDisk(mine, fileOnDisk{FileInfo: info})) {
 			_ = os.Remove(name)
@@ -259,7 +281,7 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 	if made = mine; err != nil {
 		return nil, 0, 0, err
 	}
-	if n.Replaces != "" {
+	if n.Replaces != "" && n.From == nil {
 		took, err := takeAccess(out, pathOnDisk(f, n.Replaces))
 		// It can be another file then, also after an error, and only a file that is known here is deleted.
 		info, statErr := statOnDisk(took)
@@ -268,6 +290,13 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 		}
 		if err = cmp.Or(err, statErr); err != nil {
 			return nil, 0, 0, err
+		}
+	}
+	if n.Replaces != "" && n.From != nil {
+		if isWider, err := isWiderThan(name, pathOnDisk(f, n.Replaces)); err != nil {
+			return nil, 0, 0, err
+		} else if isWider {
+			return nil, 0, 0, ErrTooOpen
 		}
 	}
 	now = made.Mode().Perm()
@@ -284,13 +313,24 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 			return nil, 0, 0, ErrTooOpen
 		}
 	}
-	if !isOn(f, "NoPreAllocate") {
+	if !isOn(f, "NoPreAllocate") && n.From == nil {
 		if err := file.PreAllocate(n.Size, out); errors.Is(err, file.ErrDiskFull) {
 			return nil, 0, 0, err
 		}
 	}
-	in := &sized{Reader: n.Content, size: n.Size}
-	if _, err := io.CopyBuffer(struct{ io.Writer }{out}, in, make([]byte, 256<<10)); err != nil {
+	in, buffer, isNamed := &sized{Reader: n.Content, size: n.rest()}, make([]byte, 256<<10), false
+	last, err = n.writeFlushed(ctx, in, first, func(in io.Reader) error {
+		n, err := io.CopyBuffer(struct{ io.Writer }{out}, in, buffer)
+		written += n
+		return err
+	}, func() error {
+		err := Sync(out)
+		if err == nil && !isNamed { // its name has to be there too
+			isNamed, err = true, b.Flush(folderOnDisk(n.Name))
+		}
+		return err
+	})
+	if err != nil {
 		return nil, 0, 0, err
 	}
 	setsTime := !isOn(f, "NoSetModTime")
@@ -302,20 +342,20 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 		return nil, 0, 0, err
 	}
 	// Some systems set the time once more when a file on another computer is closed, so this comes last.
-	last, info, err := openToRead(ctx, name, false)
+	again, info, err := openToRead(ctx, name, false)
 	if err != nil {
 		return nil, 0, 0, err
 	}
 	if !isSameOnDisk(made, info) { // then its content has to prove that it is the same one
-		err = in.isEndOf(last, info.Size(), n.Name)
+		err = in.isEndOf(again, info.Size()-n.Size+n.rest(), info.Size(), n.Name)
 	}
 	if err == nil && setsTime && !hasTime(info, n.Time) {
-		err = setTimeOnDisk(last, n.Time)
+		err = setTimeOnDisk(again, n.Time)
 	}
 	if err == nil {
-		made, err = statOnDisk(last)
+		made, err = statOnDisk(again)
 	}
-	return made, first, now, errors.Join(err, last.Close())
+	return made, first, now, errors.Join(err, again.Close())
 }
 
 func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, first, now fs.FileMode, err error) {
@@ -332,23 +372,45 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 	if n.Replaces != "" {
 		replaces = pathOnSFTP(f, n.Replaces)
 	}
-	o, every, err := makeForUpload(client, name, replaces, n.Shuts)
+	var o *openedOnSFTP
+	var every *Rights
+	if n.From != nil {
+		o, err = goOnOnSFTP(ctx, client, name, n)
+	} else {
+		o, every, err = makeForUpload(client, name, replaces, n.Shuts)
+	}
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	if o.path != name { // nobody finds it again in a folder of its own
+		n.Flushed = nil
+	}
+	last := int64(0)
 	defer func() {
 		o.close()
-		if err != nil && !errors.Is(err, ErrOther) {
+		if err != nil && !errors.Is(err, ErrOther) && last == 0 && n.From == nil {
 			_ = RemoveOnSFTP(client, o.path)
 		}
 	}()
 	Progress(ctx)
 
 	// rclone does the same. With the size, the library sends many parts at once.
-	in := &sized{Reader: n.Content, size: n.Size}
-	size, err := o.file.ReadFrom(in)
+	in, mode := &sized{Reader: n.Content, size: n.rest()}, fs.FileMode(0)
+	if every != nil && o.born != nil {
+		mode = modeOfNew(every, rightsOnSFTP(o.born))
+	} else if n.From != nil {
+		mode = n.From.Mode
+	}
+	last, err = n.writeFlushed(ctx, in, mode, func(in io.Reader) error {
+		_, err := o.file.ReadFrom(in)
+		return err
+	}, o.flush)
 	if err != nil {
 		return nil, 0, 0, err
+	}
+	size := in.read
+	if n.From != nil {
+		size += n.From.At
 	}
 	then, setsTime := n.Time, isOn(f, "SetModTime")
 	if setsTime {
@@ -376,7 +438,7 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 		// Some servers set the time once more when a file is complete, or do not set that of an open file. But this can also be another
 		// file by now, so the end of its content has to prove that it is the same one.
 		if err = o.open(); err == nil {
-			err = in.isEndOf(o.file, size, name)
+			err = in.isEndOf(o.file, in.read, size, name)
 		}
 		proven := o.info.ModTime()
 		if err == nil && setsTime {
@@ -399,10 +461,18 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 		return nil, 0, 0, err
 	}
 	has := rightsOnSFTP(o.info)
-	if first = has.mode; every != nil && every.uid == has.uid { // else somebody else has shown a file of their own
-		first = every.mode&0o700 | every.forNew(every.gid == has.gid)
+	if first = modeOfNew(every, has); n.From != nil && n.From.Mode != 0 {
+		first = n.From.Mode
 	}
 	return o.info, first, has.mode, nil
+}
+
+// modeOfNew returns the mode of a file as every new one gets it there. every is what makeForUpload has returned, and has what the file has now.
+func modeOfNew(every *Rights, has Rights) fs.FileMode {
+	if every == nil || every.uid != has.uid { // else somebody else has shown a file of their own
+		return has.mode
+	}
+	return every.mode&0o700 | every.forNew(every.gid == has.gid)
 }
 
 // makeForUpload makes an empty file and leaves it open. With replaces, nobody can read what is written into it who cannot read that
@@ -666,12 +736,12 @@ func (s *sized) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// isEndOf returns an error if an open file has another size or another end than what was read here.
-func (s *sized) isEndOf(file io.ReaderAt, size int64, name string) error {
-	if size != s.read {
+// isEndOf returns an error if an open file of a size has another end than what was read here. own is how much of that size was not there before.
+func (s *sized) isEndOf(file io.ReaderAt, own, size int64, name string) error {
+	if own != s.read {
 		return errOther(name)
 	}
-	end := s.end[len(s.end)-int(min(size, int64(len(s.end)))):]
+	end := s.end[len(s.end)-int(min(own, int64(len(s.end)))):]
 	found := make([]byte, len(end))
 	_, err := file.ReadAt(found, size-int64(len(end)))
 	if err == nil && !bytes.Equal(found, end) || errors.Is(err, io.EOF) {

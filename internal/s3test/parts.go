@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -67,6 +69,22 @@ func (s *Server) parts(w http.ResponseWriter, r *http.Request, name, key, body s
 		}
 		u.parts[number] = part
 		answer(w, "<CopyPartResult><LastModified>%s</LastModified><ETag>%s</ETag></CopyPartResult>", when(*from), escaped(etagOf(part)))
+	case "ListParts":
+		if s.switches.RefusesListOfParts {
+			refuse(w, http.StatusForbidden, "AccessDenied")
+			return
+		}
+		after, _ := strconv.Atoi(q.Get("part-number-marker"))
+		var list strings.Builder
+		numbers := slices.Sorted(maps.Keys(u.parts))
+		numbers = slices.DeleteFunc(numbers, func(n int) bool { return n <= after })
+		page := numbers[:min(len(numbers), cmp.Or(s.switches.Page, 1000))]
+		for _, n := range page {
+			after = n
+			fmt.Fprintf(&list, "<Part><PartNumber>%d</PartNumber><ETag>%s</ETag><Size>%d</Size></Part>", n, escaped(etagOf(u.parts[n])), len(u.parts[n]))
+		}
+		answer(w, "<ListPartsResult><Bucket>%s</Bucket><Key>%s</Key><UploadId>%s</UploadId><NextPartNumberMarker>%d</NextPartNumberMarker><IsTruncated>%t</IsTruncated>%s</ListPartsResult>",
+			Bucket, escaped(key), id, after, len(page) < len(numbers), list.String())
 	case "AbortMultipartUpload":
 		delete(s.uploads, id)
 		w.WriteHeader(http.StatusNoContent)

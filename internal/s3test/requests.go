@@ -75,6 +75,8 @@ func operation(r *http.Request, key string) string {
 		return "GetObjectRetention"
 	case "POST uploads":
 		return "CreateMultipartUpload"
+	case "GET uploadId":
+		return "ListParts"
 	case "PUT uploadId":
 		if isCopy {
 			return "UploadPartCopy"

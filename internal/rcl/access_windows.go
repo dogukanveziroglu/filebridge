@@ -114,6 +114,32 @@ func takeAccess(made *os.File, old string) (took *os.File, err error) {
 	return made, errors.Join(ErrTooOpen, err)
 }
 
+// isWiderThan reports whether more people can use a half than the file that it will replace. The old one can have got another list since takeAccess, and to
+// give the half that one now would not keep out whoever has it open.
+func isWiderThan(half, old string) (bool, error) {
+	was, list, err := accessTo(old, 0)
+	switch {
+	case isMissing(err), errors.Is(err, windows.ERROR_NOT_SUPPORTED), errors.Is(err, windows.ERROR_INVALID_FUNCTION):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	_ = windows.CloseHandle(was)
+	if acl, _, err := list.DACL(); err == nil && acl == nil { // everybody may do everything with the old one
+		return false, nil
+	}
+	is, now, err := accessTo(half, 0)
+	if err != nil {
+		return false, err
+	}
+	_ = windows.CloseHandle(is)
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return false, err
+	}
+	return !isNoWider(list.String(), now.String(), user.User.Sid.String()), nil
+}
+
 // makeAgain puts a new file of makeOnDisk in the place of one in which nothing is yet.
 func makeAgain(made *os.File) (*os.File, error) {
 	n, err := nodeOf(windows.Handle(made.Fd()))
