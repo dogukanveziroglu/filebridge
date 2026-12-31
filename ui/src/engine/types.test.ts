@@ -6,8 +6,8 @@ import ours from './types.ts?raw'
 const sources = import.meta.glob<string>('../../../internal/wire/*.go', { query: '?raw', import: 'default', eager: true })
 const go = Object.values(sources).join('\n')
 
-// Types that only programs outside of the browser need.
-const notForBrowsers = ['RuntimeFile', 'Ticket', 'Error']
+// Types that only programs outside of the browser need, and one that is no JSON but a part of an address.
+const notForBrowsers = ['RuntimeFile', 'Ticket', 'Error', 'Content', 'Seen']
 
 // Where this side says more than a plain "string".
 const narrower: Record<string, string> = {
@@ -17,6 +17,7 @@ const narrower: Record<string, string> = {
   'Check.encryption': "LookState | ''",
   'FileVersions.kept': "'yes' | 'no' | ''",
   'VolumeSupport.drives': 'string[] | null',
+  'Preview.kind': "'picture' | 'text' | 'nothing'",
   'TrustDecision.decision': "'accept' | 'replace'",
 }
 

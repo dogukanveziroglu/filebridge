@@ -44,6 +44,7 @@ type realCore struct {
 	front    volume.Front
 	walks    *walk.Service
 	drops    *drops.Service
+	glances  *glances
 	sleeper  *sleeper
 	uses     *uses
 	trusted  *trusted
@@ -74,7 +75,7 @@ func startCore(cfg rcl.Config, home, stateDir, mounts string, own func() []strin
 }
 
 func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts string, own func() []string) (*realCore, error) {
-	c, shown := &realCore{front: front}, &shown{}
+	c, shown := &realCore{front: front, glances: newGlances()}, &shown{}
 	cfg.MayOpen, cfg.Spool = shown.mayOpen, spoolFolder(stateDir)
 	forRclone := cfg
 	forRclone.Logger = slog.New(calmer{cfg.Logger.Handler()})

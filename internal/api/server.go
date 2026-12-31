@@ -11,6 +11,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -299,7 +300,11 @@ func (p patient) Write(body []byte) (int, error) {
 func (s *server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	e, ok := errors.AsType[*wire.Error](err)
 	if !ok {
-		s.Logger.Error("internal error", "method", r.Method, "route", r.Pattern, "error", err)
+		level := slog.LevelError
+		if r.Context().Err() != nil { // the client has left, as somebody does who goes through a list of files, and nothing is wrong
+			level = slog.LevelDebug
+		}
+		s.Logger.Log(context.WithoutCancel(r.Context()), level, "internal error", "method", r.Method, "route", r.Pattern, "error", err)
 		e = wire.Errorf(wire.CodeInternal, "internal error; the engine's log has the details")
 	}
 	// The path and the query stay out of the log: a client may have put a token there.

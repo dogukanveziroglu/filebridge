@@ -2613,7 +2613,7 @@ func TestRoom(t *testing.T) {
 		id := connect(t, test.typ, "", map[string]string{test.option: test.value})
 		want := volume.Room{Connection: id, Streams: test.want[0], Lists: test.want[1]}
 		if most, _ := strconv.Atoi(test.value); most > 0 {
-			want.IsLimited, want.Together = true, max(1, most-1)
+			want.IsLimited, want.Together, want.Most = true, max(1, most-1), most
 		}
 		if got := files.Room(wire.Location{Connection: id, Path: "a/b"}); got != want {
 			t.Errorf("%s with %s=%s: got %+v, want %+v", test.typ, test.option, test.value, got, want)
@@ -2648,7 +2648,7 @@ func TestRoom(t *testing.T) {
 	}
 	few := connect(t, "sftp", "", map[string]string{"connections": "4"})
 	union = connect(t, "union", "", map[string]string{"upstreams": dav + ": " + few + ": " + connect(t, "ftp", "", map[string]string{"concurrency": "9"}) + ":"})
-	if got, want := files.Room(wire.Location{Connection: union}), (volume.Room{Connection: union, Streams: 3, Lists: 1, IsLimited: true, Together: 3}); got != want {
+	if got, want := files.Room(wire.Location{Connection: union}), (volume.Room{Connection: union, Streams: 3, Lists: 1, IsLimited: true, Together: 3, Most: 4}); got != want {
 		t.Errorf("a union with limits: got %+v, want %+v", got, want)
 	}
 	// Two that lead to each other cannot be opened, but nobody has to wait for ever because of them.

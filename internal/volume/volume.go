@@ -44,6 +44,8 @@ type Room struct {
 	// to 0, while there are calls that have ended for the volume and still keep their connection.
 	IsLimited bool
 	Together  int
+	// Most is how many connections that option allows, without those that such calls keep, or 0 if there is no limit.
+	Most int
 	// Longest is how many bytes a name can have there on most servers, or 0 for LongestName. Only an encrypted folder says that, because it is
 	// less there.
 	Longest int

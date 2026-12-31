@@ -146,6 +146,7 @@ type Config struct {
 	Services    Services
 	Walks       Walks
 	Drops       Drops
+	Contents    Contents
 	AtSignIn    AtSignIn
 	Speeds      Speeds
 	Credentials []Credentials
@@ -189,7 +190,7 @@ func New(cfg Config) http.Handler {
 }
 
 func (s *server) allRoutes() []route {
-	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.walkRoutes(), s.dropRoutes(), s.atSignInRoutes(), s.speedRoutes())
+	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.walkRoutes(), s.dropRoutes(), s.contentRoutes(), s.atSignInRoutes(), s.speedRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

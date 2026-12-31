@@ -53,7 +53,14 @@ func TestTimesThatJSONCannotHave(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			for how, e := range map[string]wire.Entry{"a look": onDisk, "a list": looked, "the open file": b[0].EntryOf(ctx, o, name)} {
+			details, err := b[0].Info(ctx, name, wire.File)
+			if err != nil {
+				return err
+			}
+			if name == "good" && details.Read == nil {
+				t.Error("nobody says when the good one was read")
+			}
+			for how, e := range map[string]any{"a look": onDisk, "a list": looked, "the open file": b[0].EntryOf(ctx, o, name), "the details": details} {
 				if _, err := json.Marshal(e); err != nil {
 					t.Errorf("%s of %s: %v", how, name, err)
 				}

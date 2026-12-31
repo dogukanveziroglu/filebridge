@@ -981,7 +981,8 @@ func (t *Files) Room(at wire.Location) volume.Room {
 	room := t.room(at, 0)
 	if room.IsLimited {
 		// Each connection to a server belongs to the lens through which it was opened.
-		room.Together = max(0, room.Together-t.runtime.Left(at.Connection))
+		left := t.runtime.Left(at.Connection)
+		room.Together, room.Most = max(0, room.Together-left), max(0, room.Most-left)
 	}
 	return room
 }
@@ -1001,7 +1002,7 @@ func (t *Files) room(at wire.Location, depth int) volume.Room {
 			one := t.room(place, depth+1)
 			room.Streams, room.Lists = min(room.Streams, one.Streams), min(room.Lists, one.Lists)
 			if one.IsLimited && (!room.IsLimited || one.Together < room.Together) {
-				room.IsLimited, room.Together = true, one.Together
+				room.IsLimited, room.Together, room.Most = true, one.Together, one.Most
 			}
 		}
 		return room
@@ -1014,7 +1015,7 @@ func (t *Files) room(at wire.Location, depth int) volume.Room {
 	if most, err := strconv.Atoi(limit); err == nil && most > 0 {
 		room.Streams = max(1, min(room.Streams, most-1))
 		room.Lists = max(1, min(room.Lists, most-room.Streams))
-		room.IsLimited, room.Together = true, max(1, most-1)
+		room.IsLimited, room.Together, room.Most = true, max(1, most-1), most
 	}
 	return room
 }

@@ -433,6 +433,7 @@ type room struct {
 	isLimited      bool // see Room
 	together       int
 	heard          time.Time // when the gate was last told that something has come
+	guests         map[*Guest]bool
 }
 
 // roomOf returns the room for a place, and what the gates on the way there have said.
