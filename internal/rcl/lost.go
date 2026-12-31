@@ -524,11 +524,15 @@ func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) 
 func httpClient(backend any, fields ...string) *http.Client {
 	value := reflect.ValueOf(backend)
 	for _, name := range fields {
-		if value = value.Elem().FieldByName(name); value.Kind() != reflect.Pointer {
-			return nil
+		for value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
+			value = value.Elem()
 		}
+		if value.Kind() != reflect.Struct {
+			return nil // one of them is nil, or something else by now
+		}
+		value = value.FieldByName(name)
 	}
-	if value.Type() != reflect.TypeFor[*http.Client]() {
+	if !value.IsValid() || value.Type() != reflect.TypeFor[*http.Client]() {
 		return nil
 	}
 	return (*http.Client)(value.UnsafePointer())

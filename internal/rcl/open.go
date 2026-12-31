@@ -105,6 +105,8 @@ type opening struct {
 	// showsCertificate says that an SSH connection was opened with the certificate of its key, see Runtime.signInWith.
 	showsCertificate bool
 	hasReadKeys      bool // see readsKeys
+
+	sending sending
 }
 
 // acquire starts a call on the open backend of a connection. The caller must release it.

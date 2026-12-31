@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -137,7 +138,7 @@ func errNotSame(name string) error { return fmt.Errorf("%q %w", name, rcl.ErrOth
 func readBack(ctx context.Context, b *rcl.Backend, o fs.Object, look looker) (content, error) {
 	hasParts := b.Any(isComposed)
 	for range mostReadings {
-		file := &watched{Object: o, look: look, hasParts: hasParts}
+		file := &watched{Object: o, look: look, hasParts: hasParts, flow: pace.In(ctx)}
 		got, err := readOnce(ctx, file)
 		if err != nil || !file.wasAway {
 			return got, err
@@ -191,6 +192,7 @@ type watched struct {
 	file      os.FileInfo // what look has said last
 	// hasParts says that a wrapper opens the parts of the file by itself, and nobody hears of a second try.
 	hasParts bool
+	flow     *pace.Flow // of the call: what waits for a limit is not away
 	opened   int
 	last     io.Reader // what was opened last
 	isKnown  bool      // look has said something
@@ -230,9 +232,9 @@ func (w *watched) Read(p []byte) (int, error) {
 	if w.hasParts {
 		p = p[:min(len(p), 64<<10)] // which also a slow line brings in time, so that the time alone tells enough
 	}
-	opened, begin := w.opened, wallClock()
+	opened, begin, waited := w.opened, wallClock(), w.flow.Waited()
 	n, err := w.Reader.Read(p)
-	if (w.hasParts || w.opened > opened) && isOld(begin) {
+	if (w.hasParts || w.opened > opened) && isOld(begin.Add(w.flow.Waited()-waited)) {
 		w.wasAway = true
 	}
 	return n, err

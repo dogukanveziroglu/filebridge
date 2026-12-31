@@ -21,6 +21,7 @@ import (
 
 	_ "github.com/dogukanveziroglu/filebridge/internal/rcenv"
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/signin"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
@@ -83,6 +84,7 @@ type Runtime struct {
 	// certificates has the questions about certificates.
 	certificates *certificates
 	ways         *way.Ways // to servers behind others
+	pacer        *pace.Pacer
 	// openings finds the opening a nested backend belongs to: *fs.ConfigInfo to *opening.
 	openings sync.Map
 	// refusedCertificates says of a certificate whether its server has refused it and taken the key alone, see usedCertificate.
@@ -165,6 +167,7 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 		callback:    signin.NewCallback(),
 		generations: make(map[string]*generation),
 		looks:       looks{all: make(map[string]*looked)},
+		pacer:       pace.New(),
 		ends:        endedSessions{last: make(map[string]time.Time)},
 	}
 	if r.drives == nil {

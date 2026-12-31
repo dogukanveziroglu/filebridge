@@ -179,6 +179,7 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 			}
 			if err == nil || err == fs.ErrorIsFile {
 				r.certificates.watchTrust(f, servers)
+				r.paceRequests(o, provider, f)
 				if watchErr := watchLists(provider, f); watchErr != nil {
 					return watchErr
 				}

@@ -131,7 +131,7 @@ func (b *Backend) OpenDAVVersion(ctx context.Context, v DAVVersion) (io.ReadClos
 		_ = resp.Body.Close()
 		return nil, wire.Errorf(wire.CodeChanged, "the server has sent something else than this version; look at the list again")
 	}
-	return resp.Body, nil
+	return Comes(ctx, resp.Body), nil
 }
 
 // ErrVersionGone is about a version that was in a list.

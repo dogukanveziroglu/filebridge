@@ -360,7 +360,7 @@ func beginOf(ctx context.Context, o fs.Object, most int64) ([]byte, error) {
 	if most == 0 { // a range cannot say that
 		return []byte{}, nil
 	}
-	in, err := operations.Open(ctx, o, &fs.RangeOption{Start: 0, End: most - 1})
+	in, err := operations.Open(ctx, rcl.Paced(o), &fs.RangeOption{Start: 0, End: most - 1})
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +376,10 @@ func beginOf(ctx context.Context, o fs.Object, most int64) ([]byte, error) {
 // describes it. old is the file that it will replace, or "", and shuts are the bits of others that it must not have, see rcl.NewFile.
 func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, shuts iofs.FileMode, direct bool, i *item, say func(queue.Progress)) (fs.Object, error) {
 	src.again() // nothing is sent with a random number that something else has
-	stop := follow(ctx, src.Size(), say)
+	isStore := direct && to.Fs.Features().BucketBased && !to.ShowsUploads()
+	isS3 := to.Any(func(f fs.Fs) bool { _, ok := f.(*s3.Fs); return ok }) // which is looked at once more before an upload in parts gets its name
+	ctx, sending := to.Sending(ctx, isStore && !isS3)
+	stop := follow(ctx, src.Size(), sending.Sent, say)
 	defer stop()
 	ctx, ci := fs.AddConfig(ctx)
 	ci.Inplace = true // no temporary name of rclone's own
@@ -387,10 +390,12 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, sh
 	ci.LowLevelRetries = 1
 	ci.MultiThreadStreams = 0 // source needs the data in its order
 	ci.Metadata = direct && keepsMarker(to)
+	ci.BufferSize, src.readsAhead = 0, true // see ahead
+	defer func() { src.readsAhead = false }()
 	// The name can be taken after we have looked, and an upload can last for hours.
-	if direct && to.Fs.Features().BucketBased && !to.ShowsUploads() { // or this could see our own unfinished upload
+	if isStore { // or this could see our own unfinished upload
 		ctx = rcl.NewName(ctx)
-		ci.BufferSize = 0 // or rclone would read the end of the file long before it sends it
+		src.readsAhead = false // or the last look would come long before the end is sent
 		src.last = func() error {
 			ctx := rcl.LastLook(ctx)
 			o, err := lookAt(ctx, to, name)
@@ -402,18 +407,25 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, sh
 			return err
 		}
 	}
-	if direct && to.Any(func(f fs.Fs) bool { _, ok := f.(*s3.Fs); return ok }) {
+	if direct && isS3 {
 		// The server refuses the upload if the name is taken when it ends. That is not enough by
 		// itself: chunker sends such a condition with its parts, but not with the object that
 		// gets the name.
 		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
 	}
 	target := newFiles(to, old, shuts, i)
+	src.goes = sending.Leaves
+	defer func() { src.goes = nil }()
 	o, err := operations.Copy(ctx, target, nil, name, src)
 	if status(err) == http.StatusNotImplemented && ci.UploadHeaders != nil {
 		ci.UploadHeaders = nil // some servers do not know such conditions, and with some the last look gets no answer then
 		src.again()
 		o, err = operations.Copy(ctx, to.Fs, nil, name, src)
+	}
+	if err == nil {
+		if err = sending.Done(src.Size()); err != nil {
+			return nil, err
+		}
 	}
 	if direct && (status(err) == http.StatusPreconditionFailed || status(err) == http.StatusConflict) {
 		// Also if the answer to our own upload was lost and rclone has sent it again.
@@ -476,7 +488,10 @@ func status(err error) int {
 
 // follow reports how much the target has taken, until stop is called. That is also what
 // tells a slow copy from one that hangs.
-func follow(ctx context.Context, size int64, say func(queue.Progress)) (stop func()) {
+//
+// sent says how much of what was read has gone. A backend can collect a part of a file before it sends it, and with a limit for the speed that takes
+// far longer than to read it.
+func follow(ctx context.Context, size int64, sent func(read int64) int64, say func(queue.Progress)) (stop func()) {
 	stats := accounting.Stats(ctx)
 	done := make(chan struct{})
 	var wg sync.WaitGroup
@@ -492,7 +507,7 @@ func follow(ctx context.Context, size int64, say func(queue.Progress)) (stop fun
 				return
 			case <-tick.C:
 			}
-			now := stats.GetBytes()
+			now := sent(stats.GetBytes())
 			if now == last {
 				continue
 			}

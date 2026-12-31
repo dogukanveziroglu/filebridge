@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -40,6 +41,11 @@ type source struct {
 	kind    string // the type that the target hears, or "" for that of the file
 	// last runs before the target gets the end of the file. Its error ends the upload.
 	last func() error
+
+	// goes makes what is read keep the limit for what goes out, or is nil: nothing is sent, or the requests count it. See rcl.Backend.Sending.
+	goes func(content io.ReadCloser) io.ReadCloser
+	// readsAhead says that the target need not wait for the source. The end of the file can be read long before it is sent then.
+	readsAhead bool
 
 	turn *queue.Turn // how the bytes are changed on their way, or nil
 	size int64       // with turn: of what the target gets, or -1
@@ -118,11 +124,11 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 			if s.turn != nil {
 				return nil, errNoRange
 			}
-			in, err := s.Object.Open(ctx, options...)
+			in, err := rcl.Paced(s.Object).Open(ctx, options...)
 			if err != nil {
 				return nil, err
 			}
-			return &noted{ReadCloser: in}, nil
+			return s.leaves(&noted{ReadCloser: in}), nil
 		}
 	}
 	ctx, ci := fs.AddConfig(ctx)
@@ -132,7 +138,7 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 		// may not fit.
 		ci.LowLevelRetries = 1
 	}
-	opened, err := operations.Open(ctx, s.Object, options...)
+	opened, err := operations.Open(ctx, rcl.Paced(s.Object), options...)
 	if err != nil {
 		return nil, err
 	}
@@ -146,10 +152,14 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 		_ = in.Close()
 		return nil, err
 	}
-	r := &reading{ReadCloser: in, want: s.Size(), hasher: hasher}
+	from := io.ReadCloser(in)
+	if s.readsAhead && (s.Object.Size() < 0 || s.Object.Size() > smallPart) {
+		from = newAhead(in, func() int { return pace.In(ctx).Piece(pace.Down) })
+	}
+	r := &reading{ReadCloser: s.leaves(from), want: s.Size(), hasher: hasher}
 	if s.turn != nil {
 		if err := s.change(r); err != nil {
-			_ = in.Close()
+			_ = from.Close()
 			return nil, err
 		}
 	}
@@ -162,11 +172,20 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 	if r.want == 0 && r.last != nil {
 		// Encrypted, an empty file has a beginning, and that is all of it. The target has a whole file before anybody reads on.
 		if _, err := r.Read(nil); !r.hasEnded() { // it looks for the end, and then runs last
-			_ = in.Close()
+			_ = from.Close()
 			return nil, err
 		}
 	}
 	return r, nil
+}
+
+// leaves returns content for the target. It waits here for its turn, and not behind last: between the last look at a name and the end of the
+// upload, somebody else can take that name.
+func (s *source) leaves(in io.ReadCloser) io.ReadCloser {
+	if s.goes == nil {
+		return in
+	}
+	return s.goes(in)
 }
 
 var errDamaged = wire.Errorf(wire.CodeRemoteError, "the file is damaged at the source: its content is not what was stored there")

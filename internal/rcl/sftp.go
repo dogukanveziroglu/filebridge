@@ -16,6 +16,7 @@ import (
 	"time"
 	"unsafe" // also for go:linkname
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	pkgsftp "github.com/pkg/sftp"
@@ -171,6 +172,7 @@ func (i usable) Mode() os.FileMode {
 // SFTPFile is a file on an SFTP server that is open to read it. It stays the same file, also if another one gets its name.
 type SFTPFile struct {
 	*pkgsftp.File
+	ctx      context.Context // of the call, for the limits
 	path     string
 	size     int64           // as the server has said it, if it is known
 	giveBack func(err error) // the connection
@@ -199,7 +201,7 @@ func openOnSFTP(ctx context.Context, f *sftp.Fs, path string) (*SFTPFile, error)
 	if err != nil {
 		return nil, err
 	}
-	file := &SFTPFile{path: path, giveBack: lend(ctx, f, c)}
+	file := &SFTPFile{ctx: ctx, path: path, giveBack: lend(ctx, f, c)}
 	if file.File, err = c.sftpClient.Open(pathOnSFTP(f, path)); err != nil {
 		file.giveBack(err)
 		return nil, err
@@ -342,6 +344,9 @@ func (f *SFTPFile) ReadAt(p []byte, at int64) (n int, err error) {
 		if n += more; more == 0 {
 			return n, err
 		}
+		if err := takeTurn(f.ctx, pace.Down, more); err != nil {
+			return 0, err
+		}
 	}
 	return n, nil
 }
@@ -354,7 +359,7 @@ func (f *SFTPFile) WriteTo(to io.Writer) (written int64, err error) {
 	if err != nil {
 		return 0, err
 	}
-	w := &withoutGaps{to: to, file: f.File, at: from}
+	w := &withoutGaps{to: to, file: f.File, at: from, ctx: f.ctx}
 	_, err = f.File.WriteTo(w)
 	if hasGap := errors.Is(err, errGap) || err == nil && w.at < f.size; !hasGap {
 		return w.at - from, err
@@ -370,15 +375,26 @@ type withoutGaps struct {
 	to   io.Writer
 	file *pkgsftp.File
 	at   int64
+	ctx  context.Context
 }
 
 func (w *withoutGaps) Write(p []byte) (int, error) {
 	if end := reflect.ValueOf(w.file).Elem().FieldByName("offset").Int(); end != w.at+int64(len(p)) {
 		return 0, errGap
 	}
-	n, err := w.to.Write(p)
-	w.at += int64(n)
-	return n, err
+	written := 0
+	for written < len(p) { // with a slow limit, all of it at once would look like a server that says nothing
+		part := p[written:min(len(p), written+min(pace.In(w.ctx).Piece(pace.Down), len(p)))]
+		if err := takeTurn(w.ctx, pace.Down, len(part)); err != nil {
+			return written, err
+		}
+		n, err := w.to.Write(part)
+		written, w.at = written+n, w.at+int64(n)
+		if err != nil {
+			return written, err
+		}
+	}
+	return written, nil
 }
 
 // Done closes the file. err is what has ended the reading, or nil.

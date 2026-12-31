@@ -90,6 +90,7 @@ func (b *Backend) IsSingle() bool { return b.Any(isLimited) }
 // second kind, rclone reads the list of the whole folder before it opens a file. Here everything about the file goes over one
 // connection, which belongs to the caller until Done, and which is cut like that of an SFTPFile. So only one thing can be done at a time.
 type FTPFile struct {
+	ctx      context.Context // of the call, for the limits
 	conn     *ftplib.ServerConn
 	giveBack func(err error)
 	path     string // as listings write it
@@ -113,7 +114,7 @@ func (b *Backend) OpenOnFTP(ctx context.Context, path string) (*FTPFile, wire.En
 	if err != nil {
 		return nil, wire.Entry{}, err
 	}
-	file := &FTPFile{conn: conn, giveBack: lendFTP(ctx, f, conn), path: path, remote: b.FTPPath(path), hasFacts: hasExactTimes(f)}
+	file := &FTPFile{ctx: ctx, conn: conn, giveBack: lendFTP(ctx, f, conn), path: path, remote: b.FTPPath(path), hasFacts: hasExactTimes(f)}
 	entry, err := file.Describe()
 	switch {
 	case errors.Is(err, errors.ErrUnsupported):
@@ -179,7 +180,7 @@ func (f *FTPFile) Open(from int64) (io.ReadCloser, error) {
 		return nil, err
 	}
 	f.content = content
-	return ftpContent{f}, nil
+	return Comes(f.ctx, ftpContent{f}), nil
 }
 
 type ftpContent struct{ *FTPFile }
@@ -216,7 +217,7 @@ func (f *FTPFile) Done(err error) { f.giveBack(err) }
 // of a lens, it changes nothing.
 func Below(o fs.Object, other func(o fs.Object) fs.Object) (isLens bool) {
 	value := reflect.ValueOf(o)
-	if value.Kind() != reflect.Pointer || value.Elem().Kind() != reflect.Struct {
+	if _, isPaced := o.(*pacedObject); isPaced || value.Kind() != reflect.Pointer || value.Elem().Kind() != reflect.Struct {
 		return false
 	}
 	replaced := func(o fs.Object) fs.Object {
@@ -264,7 +265,10 @@ func OpenAlone(ctx context.Context, o fs.Object, options ...fs.OpenOption) (io.R
 	case *ftp.Object:
 		in, err = openFTPObject(ctx, is, from)
 	default:
-		return o.Open(ctx, options...)
+		if isLens(o) { // what it reads from is another one, see underLens in internal/rcl/transfer, and counts by itself
+			return o.Open(ctx, options...)
+		}
+		return Paced(o).Open(ctx, options...)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
@@ -323,7 +327,7 @@ func openFTPObject(ctx context.Context, o *ftp.Object, from int64) (io.ReadClose
 	if err != nil {
 		return nil, err
 	}
-	file := &FTPFile{conn: conn, giveBack: lendFTP(ctx, f, conn), remote: encodingOf(reflect.ValueOf(f)).FromStandardPath(path.Join(f.Root(), o.Remote()))}
+	file := &FTPFile{ctx: ctx, conn: conn, giveBack: lendFTP(ctx, f, conn), remote: encodingOf(reflect.ValueOf(f)).FromStandardPath(path.Join(f.Root(), o.Remote()))}
 	in, err := file.Open(from)
 	if err != nil {
 		file.Done(err)
