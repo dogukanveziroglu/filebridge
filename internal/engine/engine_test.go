@@ -20,6 +20,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/client"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/speed"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -62,7 +63,8 @@ func (f *fakeCore) Services() api.Services { return nil }
 
 func (f *fakeCore) Walks() api.Walks { return nil }
 
-func (f *fakeCore) Drops() api.Drops { return nil }
+func (f *fakeCore) Drops() api.Drops   { return nil }
+func (f *fakeCore) Speeds() api.Speeds { return &speed.Service{} }
 
 func (f *fakeCore) VolumeSupport() wire.VolumeSupport { return wire.VolumeSupport{} }
 

@@ -24,6 +24,7 @@ function transfer(change: Partial<Transfer>): Transfer {
     objects: null,
     speed: 10,
     eta: null,
+    speed_limit: 0,
     warnings: [],
     created_at: '',
     finished_at: null,

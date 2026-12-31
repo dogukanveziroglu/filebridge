@@ -280,6 +280,9 @@ func describeTransfer(t wire.Transfer) string {
 	if t.State == wire.TransferActive && t.Speed > 0 {
 		parts = append(parts, formatSize(t.Speed)+"/s")
 	}
+	if t.SpeedLimit > 0 && !hasEnded(t) {
+		parts = append(parts, "limit "+formatSpeed(t.SpeedLimit))
+	}
 	if t.State == wire.TransferActive && t.ETA != nil {
 		parts = append(parts, (time.Duration(*t.ETA)*time.Second).String()+" left")
 	}

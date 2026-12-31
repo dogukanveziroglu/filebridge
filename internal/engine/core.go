@@ -20,6 +20,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/catalog"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/share"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
+	"github.com/dogukanveziroglu/filebridge/internal/speed"
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
@@ -46,6 +47,7 @@ type realCore struct {
 	sleeper  *sleeper
 	uses     *uses
 	trusted  *trusted
+	speeds   *speed.Service
 	// using makes sure that no connection is deleted or led somewhere else while a new transfer or a volume begins to use it.
 	using sync.RWMutex
 	// left is what the last engine has left behind, see volume.CleanUp.
@@ -90,6 +92,9 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	c.runtime.Remember(c.trusted)
+	if c.speeds, err = speed.Open(context.Background(), c.db, c.runtime.Pacer()); err != nil { // before the first step of the queue
+		return nil, errors.Join(err, c.Close())
+	}
 	files := transfer.New(c.runtime)
 	c.versions = files
 	onDisks := withDrives(files, c.runtime)
@@ -135,6 +140,9 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	})
 	return c, nil
 }
+
+// Speeds returns the limits for the speed.
+func (c *realCore) Speeds() api.Speeds { return c.speeds }
 
 // news is the queue as the connections see it. The volumes have to hear of the same.
 type news struct {
@@ -513,6 +521,9 @@ func (c *realCore) Close() error {
 	var errs []error
 	if c.Service != nil {
 		errs = append(errs, limited(c.CloseDrafts))
+	}
+	if c.speeds != nil {
+		c.speeds.Close()
 	}
 	if c.sleeper != nil {
 		c.sleeper.close()

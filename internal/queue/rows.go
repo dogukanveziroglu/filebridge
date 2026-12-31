@@ -108,12 +108,13 @@ type transfer struct {
 	asked *wire.Location
 	// unencrypted says that its things may go into an encrypted folder as they are, see staysReadable.
 	unencrypted bool
+	speedLimit  int64 // for each of the two ways, in bytes per second, or 0
 }
 
 const transferColumns = `n, id, operation, connections, target_connection, target_path, name, target_has, target_mount, emptied, on_conflict, state,
 	warnings, more_warnings, outdated, created_at, finished_at, total, done, skipped, failed, bytes_total, bytes_done,
 	coalesce((SELECT target_path FROM uploads WHERE transfer = transfers.n AND item = 0 AND receipt IS NOT NULL), ''),
-	time_step, replaced, unchanged, volume, origin, apart, asked, unencrypted`
+	time_step, replaced, unchanged, volume, origin, apart, asked, unencrypted, speed_limit`
 
 // scanner is a sql.Row or sql.Rows.
 type scanner interface{ Scan(dest ...any) error }
@@ -127,7 +128,7 @@ func scanTransfer(row scanner) (transfer, error) {
 	err := row.Scan(&t.n, &t.id, &t.operation, &connections, &t.target.Connection, &t.target.Path, &t.name, &t.targetHas, &t.mount, &t.emptied, &t.onConflict, &t.state,
 		&warnings, &t.moreWarnings, &t.outdated, &createdAt, &finishedAt,
 		&t.files.Total, &t.files.Done, &t.files.Skipped, &t.files.Failed, &t.bytes.Total, &t.bytes.Done, &t.marker,
-		&t.timeStep, &t.files.Replaced, &t.files.Unchanged, &t.volume, &t.origin, &t.apart, &asked, &t.unencrypted)
+		&t.timeStep, &t.files.Replaced, &t.files.Unchanged, &t.volume, &t.origin, &t.apart, &asked, &t.unencrypted, &t.speedLimit)
 	if err != nil {
 		return transfer{}, err
 	}

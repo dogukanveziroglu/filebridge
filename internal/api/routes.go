@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/speed"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -265,6 +266,9 @@ func (s *server) transfers(r *http.Request) (any, error) {
 func (s *server) createTransfer(r *http.Request) (any, error) {
 	var n wire.NewTransfer
 	if err := decode(r, &n); err != nil {
+		return nil, err
+	}
+	if err := speed.CheckLimit(n.SpeedLimit, wire.LeastUp, "speed_limit"); err != nil {
 		return nil, err
 	}
 	t, err := s.Transfers.Create(r.Context(), n)

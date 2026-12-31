@@ -52,6 +52,10 @@ type fakeChanges struct{ api.Changes }
 
 func (fakeChanges) Subscribe(func(wire.Change), func(string)) {}
 
+type fakeSpeeds struct{ api.Speeds }
+
+func (fakeSpeeds) Subscribe(func(wire.Speed)) {}
+
 // startEngine serves the real API with a fake backend.
 func startEngine(t *testing.T) *httptest.Server { return startWith(t, http.NotFoundHandler()) }
 
@@ -63,6 +67,7 @@ func startWith(t *testing.T, screens http.Handler) *httptest.Server {
 		Transfers:   fakeTransfers{},
 		Volumes:     fakeVolumes{},
 		Changes:     fakeChanges{},
+		Speeds:      fakeSpeeds{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
