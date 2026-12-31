@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables, trustTable}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -436,4 +436,16 @@ ALTER TABLE items ADD COLUMN server TEXT NOT NULL DEFAULT '';
 DROP INDEX items_to_do;
 CREATE INDEX items_to_do ON items (transfer, state, source_connection, server, not_before)
 	WHERE state = 'scan' OR state = 'make' OR state = 'queued'; -- as before, SQLite would not use it with IN
+`
+
+// trustTable is for certificates, see docs/design/engine.md, section 6.
+const trustTable = `
+-- The servers whose certificate this computer has trusted without a question, each as one connection leads there. If one of them shows
+-- another certificate later, the question about that says so. Without a row, it is the usual question about a server at home.
+CREATE TABLE trusted_servers (
+	connection TEXT NOT NULL,
+	server     TEXT NOT NULL, -- the SHA-256 of host:port, because this file is not encrypted and the addresses of connections are
+	key        TEXT NOT NULL, -- the SHA-256 of the public key in the last certificate, in hexadecimal digits
+	PRIMARY KEY (connection, server)
+) STRICT;
 `

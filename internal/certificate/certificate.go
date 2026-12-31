@@ -44,6 +44,12 @@ func Fingerprint(content []byte) string {
 	return strings.Join(parts, ":")
 }
 
+// KeyOf names the key in a certificate. A server that gets a new certificate can keep it.
+func KeyOf(c *x509.Certificate) string {
+	sum := sha256.Sum256(c.RawSubjectPublicKeyInfo)
+	return hex.EncodeToString(sum[:])
+}
+
 // maxNames is how many names of a certificate a client gets. A server can put thousands into one.
 const maxNames = 20
 
@@ -51,7 +57,7 @@ const maxNames = 20
 func Describe(c *x509.Certificate, address string) wire.Certificate {
 	names := namesOf(c)
 	return wire.Certificate{
-		Address: address, Fingerprint: Fingerprint(c.Raw), Names: names[:min(len(names), maxNames)], SignedBy: signerOf(c),
+		Address: address, Fingerprint: Fingerprint(c.Raw), Names: names[:min(len(names), maxNames)], MoreNames: max(0, len(names)-maxNames), SignedBy: signerOf(c),
 		SelfSigned: isSelfSigned(c), ValidFrom: c.NotBefore.UTC(), ValidUntil: c.NotAfter.UTC(),
 	}
 }
@@ -119,12 +125,18 @@ var weak = map[x509.SignatureAlgorithm]string{
 // Who is trusted is for the system to say, and Go asks it on Windows and on a Mac. But it names one reason at most, and calls nearly everything an
 // unknown authority on Windows. So what is wrong is read from the certificate itself, and the answer of the system only says whether there is more.
 func Why(chain []*x509.Certificate, host string) []string {
+	why, _ := explain(chain, host)
+	return why
+}
+
+// explain is Why, and reports whether each of the reasons is one that servers at home often have.
+func explain(chain []*x509.Certificate, host string) (why []string, isUsual bool) {
 	if len(chain) == 0 {
-		return []string{"The server has shown no certificate."}
+		return []string{"The server has shown no certificate."}, false
 	}
 	refused := Check(chain, host)
 	if refused == nil {
-		return nil
+		return nil, true
 	}
 	return reasons(chain[0], host, refused, func(at time.Time) error { return check(chain, "", at) }, runtime.GOOS == "darwin")
 }
@@ -135,8 +147,8 @@ var strictOnAMac = time.Date(2019, 7, 1, 0, 0, 0, 0, time.UTC)
 
 const longestOnAMac = 825 * 24 * time.Hour
 
-// reasons is Why after the system has refused a certificate. ask asks it once more, about another day and for no name.
-func reasons(c *x509.Certificate, host string, refused error, ask func(at time.Time) error, isMac bool) (why []string) {
+// reasons is explain after the system has refused a certificate. ask asks it once more, about another day and for no name.
+func reasons(c *x509.Certificate, host string, refused error, ask func(at time.Time) error, isMac bool) (why []string, isUsual bool) {
 	at := time.Now() // or everything else about an old certificate would be a question of its date too
 	switch {
 	case at.After(c.NotAfter):
@@ -155,7 +167,7 @@ func reasons(c *x509.Certificate, host string, refused error, ask func(at time.T
 	}
 	if len(why) > 0 {
 		if refused = ask(at); refused == nil {
-			return why // nothing else is wrong
+			return why, true // nothing else is wrong
 		}
 	}
 	found := len(why)
@@ -180,19 +192,26 @@ func reasons(c *x509.Certificate, host string, refused error, ask func(at time.T
 		why = append(why, "It is valid for more than 825 days, and a Mac takes no such certificate from a server.")
 	}
 	if len(why) > found {
-		return why
+		return why, true
 	}
 	invalid, isInvalid := errors.AsType[x509.CertificateInvalidError](refused)
 	switch {
 	case errors.As(refused, new(x509.UnknownAuthorityError)):
-		return append(why, fmt.Sprintf("It says that “%s” has signed it. Anybody can write that, and nothing that the server has shown leads to somebody whom this computer trusts.", signerOf(c)))
+		return append(why, fmt.Sprintf("It says that “%s” has signed it. Anybody can write that, and nothing that the server has shown leads to somebody whom this computer trusts.", signerOf(c))), true
 	case isInvalid && invalid.Reason == x509.Expired && len(why) == 0: // and not this one, see above
-		return []string{"It is valid, but one of the certificates behind it, of those who have signed it, has run out."}
+		return []string{"It is valid, but one of the certificates behind it, of those who have signed it, has run out."}, true
 	case isInvalid && invalid.Reason == x509.Expired:
-		return append(why, "One of the certificates behind it, of those who have signed it, has run out.")
+		return append(why, "One of the certificates behind it, of those who have signed it, has run out."), true
 	}
-	// A Mac says that nobody whom it trusts has signed it in the same way as anything else, and in words of its own.
-	return append(why, fmt.Sprintf("It says that “%s” has signed it, and this computer says only this about it: “%s”.", signerOf(c), cut(strings.TrimPrefix(refused.Error(), "x509: "), 300)))
+	// A Mac says that nobody whom it trusts has signed it in the same way as anything else, and in words of its own. On the other systems, this is
+	// for example an authority that Go trusts nowhere because of what was done with its key.
+	isUsual = isMac && !strings.Contains(refused.Error(), "revoked")
+	return append(why, fmt.Sprintf("It says that “%s” has signed it, and this computer says only this about it: “%s”.", signerOf(c), cut(strings.TrimPrefix(refused.Error(), "x509: "), 300))), isUsual
+}
+
+// hasOnlyRunOut reports whether this computer would trust a certificate if it were still the last day on which that is valid.
+func hasOnlyRunOut(chain []*x509.Certificate, host string) bool {
+	return time.Now().After(chain[0].NotAfter) && check(chain, host, chain[0].NotAfter) == nil
 }
 
 func day(t time.Time) string { return t.UTC().Format("2 January 2006") }
@@ -213,49 +232,126 @@ func list(names []string) string {
 	return parts[0]
 }
 
-// Ask returns the question about a certificate that a server has shown. before is the one that the user has accepted for the same connection
-// and address, or nil. All clients ask with these words.
-func Ask(chain []*x509.Certificate, address, host string, before *wire.Certificate) wire.Certificate {
+// Word is what somebody has to type if a server was trusted before. It is the one for a key that has changed, too.
+const Word = "replace"
+
+// Before is what is known about a server from the time before its question.
+type Before struct {
+	// Accepted is the certificate that the user has accepted for the same connection and address, or nil.
+	Accepted *wire.Certificate
+	// Key is that of the last certificate there that this computer has trusted, see KeyOf, or "".
+	Key string
+}
+
+// Ask returns the question about a certificate that a server has shown. All clients ask with these words.
+func Ask(chain []*x509.Certificate, address, host string, before Before) wire.Certificate {
 	c := Describe(chain[0], address)
-	c.Why = Why(chain, host)
-	const nothing = "Nothing was sent to whoever shows it: no password and no file."
-	compare := "To be sure, compare the SHA-256 with that of the certificate in the settings of the server itself, often under “Security”. Many " +
+	why, isUsual := explain(chain, host)
+	c.Why = why
+	var q wire.CertificateQuestion
+	switch {
+	case before.Accepted != nil:
+		q = anotherThanAccepted(address, *before.Accepted)
+	case before.Key == "":
+		q = firstQuestion(address, isUsual)
+	case before.Key == KeyOf(chain[0]) && hasOnlyRunOut(chain, host):
+		q = hasRunOut(address, chain[0].NotAfter)
+	default:
+		q = notTrustedAnyMore(address)
+	}
+	c.Question = &q
+	return c
+}
+
+const (
+	nothing = "Nothing was sent to whoever shows it: no password and no file."
+	compare = "To be sure, compare the SHA-256 with that of the certificate in the settings of the server itself, often under “Security”. Many " +
 		"servers do not show it there, but let you download the certificate. This command says it then: openssl x509 -noout -fingerprint -sha256 -in FILE. " +
 		"If it is another one, somebody can be between you and the server."
-	q := wire.CertificateQuestion{
+	onlyHere = "If you say yes, filebridge takes exactly this certificate, only for this connection and only at this address."
+)
+
+func firstQuestion(address string, isUsual bool) wire.CertificateQuestion {
+	begin := "If this is your own server or a NAS at home, that is usual. If somebody else runs it, ask that person first."
+	if !isUsual { // the system knows more than that nobody has signed it, for example that it was called back
+		begin = "The reason is none of those that are usual if somebody has made a certificate for a server of their own. A certificate can also have been called back, " +
+			"because somebody has stolen its key. So say no, and ask whoever runs the server first."
+	}
+	return wire.CertificateQuestion{
 		Title: "Is this your server " + address + "?",
 		Text: []string{
 			"A server shows a certificate to say who it is, as people show a passport. This computer does not trust the one of this server. " + nothing,
 		},
 		Advice: []string{
-			"If this is your own server or a NAS at home, that is usual. If somebody else runs it, ask that person first.",
-			"If this connection has worked before without this question, do not say yes until you know what has changed. The network of a hotel, a café " +
-				"or an office can answer in place of your server, and it would get your password.",
+			begin,
+			"The network of a hotel, a café or an office can also answer in place of your server, and after a yes it would get your password. So if you " +
+				"are in one, or if this connection has worked before without this question, say no until you know more.",
 			compare,
-			"If you say yes, filebridge takes exactly this certificate, only for this connection and only at this address. If the server shows " +
-				"another one later that this computer does not trust, filebridge asks again.",
+			onlyHere + " If the server shows another one later that this computer does not trust, filebridge asks again.",
 		},
 		Yes: "Trust this certificate",
 	}
-	if before != nil {
-		when := ""
-		if before.AcceptedAt != nil {
-			when = " on " + day(*before.AcceptedAt)
-		}
-		q = wire.CertificateQuestion{
-			Title: "The server " + address + " shows another certificate than before",
-			Text: []string{
-				"You have accepted a certificate of this server" + when + ". Now it shows another one, and this computer does not trust that either. " + nothing,
-				"Servers get a new certificate now and then, usually once a year, so this can be right. But it can also be somebody between you and " +
-					"the server who wants to have your password and your files.",
-			},
-			Advice: []string{
-				compare,
-				"If you say yes, filebridge takes the new certificate and forgets the old one, only for this connection and only at this address.",
-			},
-			Yes: "Trust the new certificate",
-		}
+}
+
+func anotherThanAccepted(address string, accepted wire.Certificate) wire.CertificateQuestion {
+	when := ""
+	if accepted.AcceptedAt != nil {
+		when = " on " + day(*accepted.AcceptedAt)
 	}
-	c.Question = &q
-	return c
+	return wire.CertificateQuestion{
+		Title: "The server " + address + " shows another certificate than before",
+		Text: []string{
+			"You have accepted a certificate of this server" + when + ". Now it shows another one, and this computer does not trust that either. " + nothing,
+			"Servers get a new certificate now and then, usually once a year, so this can be right. But it can also be somebody between you and " +
+				"the server who wants to have your password and your files.",
+		},
+		Advice: []string{
+			compare,
+			"If you say yes, filebridge takes the new certificate and forgets the old one, only for this connection and only at this address.",
+		},
+		Yes:  "Trust the new certificate",
+		Word: Word,
+	}
+}
+
+// notTrustedAnyMore is for a server that this computer has trusted without asking anybody. That is the moment in which people lose a password:
+// whoever has got used to the question about a NAS at home says yes to somebody else.
+func notTrustedAnyMore(address string) wire.CertificateQuestion {
+	return wire.CertificateQuestion{
+		Title: "This computer does not trust " + address + " any more",
+		Text: []string{
+			"Before, this server had a certificate that this computer trusts, so nobody had to ask you. What answers there now shows one that it does not trust. " + nothing,
+			"That can be the server itself, if something is wrong with its new certificate, or if the old one has run out. It can be a program that reads everything " +
+				"on the way, such as a virus scanner on this computer or the network of a company. And it can be somebody between you and the server who wants to " +
+				"have your password and your files.",
+		},
+		Advice: []string{
+			"Say no first, and try it in another network, for example with the internet of your phone. If there is no question there, something in this network " +
+				"answers in place of the server that you know.",
+			"If the question comes there too, ask whoever runs the server what has changed.",
+			compare,
+			onlyHere + " Whoever shows it can read your password and your files then.",
+		},
+		Yes:  "Trust this certificate",
+		Word: Word,
+	}
+}
+
+// hasRunOut is for a certificate that this computer has trusted until its last day, with the key of before. Who does not have that key cannot
+// use it, so it is the server that the user knows. That is why a button is enough here.
+func hasRunOut(address string, until time.Time) wire.CertificateQuestion {
+	return wire.CertificateQuestion{
+		Title: "The certificate of " + address + " has run out",
+		Text: []string{
+			"This computer trusted it until " + day(until) + ". Every certificate has a last day, and this server has no new one yet. " + nothing,
+			"It has the same key as before, and nobody can use it without that key. So this is the server that you know, unless somebody has stolen the key.",
+		},
+		Advice: []string{
+			"If it is your server, give it a new certificate. Then nobody has to ask you. If somebody else runs it, tell that person.",
+			"If " + day(until) + " is not over yet, the clock of this computer is wrong. Set it, and say no here.",
+			"Until it has a new one, you can say yes. What speaks against it: a certificate has a last day so that a stolen key does not work for ever, and your yes has none.",
+			onlyHere + " As soon as the server has one again that this computer trusts, that one counts too.",
+		},
+		Yes: "Trust it although it has run out",
+	}
 }

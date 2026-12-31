@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -137,7 +138,12 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	servers := tlsServers(provider, id, seen)
 	o.addTLSServers(servers)
 	accepts := r.certificates.acceptedAt(servers)
+	if provider == "s3" {
+		downloads, _ := seen.Get("download_url")
+		o.addDownloads(downloads)
+	}
 	var f fs.Fs
+	var trusted seenAt
 	open := func(managed configmap.Simple) (err error) {
 		// Union and combine open their members in new goroutines, where a fatal error would
 		// end the process. A job of its own for each backend turns it into an error.
@@ -154,7 +160,12 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 			m := managedMapper{m, managed, access}
 			switch {
 			case slices.Contains(sharesTransport, provider):
-				err = withOwnTransport(ctx, accepts.put, func(ctx context.Context) error {
+				change := func(t *http.Transport) {
+					if accepts.put(t); len(accepts.certificates) == 0 {
+						trusted.watch(t.TLSClientConfig)
+					}
+				}
+				err = withOwnTransport(ctx, change, func(ctx context.Context) error {
 					f, err = original(ctx, remote, root, m)
 					return err
 				})
@@ -167,6 +178,7 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 				err = digestAtTheRoot(ctx, err, root, m, accepts.put)
 			}
 			if err == nil || err == fs.ErrorIsFile {
+				r.certificates.watchTrust(f, servers)
 				if watchErr := watchLists(provider, f); watchErr != nil {
 					return watchErr
 				}
@@ -189,17 +201,20 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		// taken before them, so there it has to be the library or the folder that is forbidden.
 		return nil, signInEnded(err, "", withPassword, []*opening{o})
 	}
-	if err == fs.ErrorIsFile && len(accepts.certificates) == 0 && provider == "http" {
-		// This one takes the root for a file if it gets no answer about it, also if that is because of the certificate.
-		if asked := r.untrusted(ctx, servers); asked != nil {
-			o.refuse(asked)
-			return nil, asked
+	if err == fs.ErrorIsFile && provider == "http" {
+		if err := hasAnswered(ctx, f); err != nil {
+			return nil, err
 		}
 	}
 	if err != nil && err != fs.ErrorIsFile {
 		return nil, err
 	}
 	o.add(f)
+	for _, server := range servers {
+		if shown := trusted.at(server); shown != nil {
+			r.certificates.trusts(server, shown)
+		}
+	}
 	if provider == "sftp" {
 		r.ways.Forgive(remote) // whoever has repaired the sign-in at the server itself has not changed the connection
 	}

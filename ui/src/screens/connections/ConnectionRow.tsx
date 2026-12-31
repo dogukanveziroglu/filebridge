@@ -1,16 +1,16 @@
-import { type ReactNode, useEffectEvent, useLayoutEffect, useRef } from 'react'
+import { Fragment, type ReactNode, useEffectEvent, useLayoutEffect, useRef } from 'react'
 import { Badge } from '../../components/Badge'
 import { Button, IconButton } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { MenuButton } from '../../components/Menu'
 import { Name } from '../../components/Name'
 import { toast } from '../../components/Toast'
-import { type EngineError, errorTitle, fromPayload, toEngineError } from '../../engine/errors'
+import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
-import { askedServer, isOnlyAWay, type Ways } from '../../engine/jump'
+import { askedServer, isAnother, isOnlyAWay, type Ways } from '../../engine/jump'
 import { baseText, encrypts, isBuilt, isEncrypted, leavesFiles } from '../../engine/lens'
 import { canSignInAgain, hasKey, hasOnlyPassword, hasPassword, lacksSignIn, needsOtherClient, repairOf } from '../../engine/signin'
-import type { Certificate, Challenge, Connection, Volume } from '../../engine/types'
+import type { Challenge, Connection, Volume } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatTime } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
@@ -333,7 +333,7 @@ function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefi
             Works, but not all is shown
           </Badge>
         )
-      ) : challenge && challenge.old_fingerprint === undefined ? (
+      ) : challenge && !isAnother(challenge) ? (
         <Badge tone="warn" icon="key">
           {challenge.certificate ? 'Certificate not approved' : 'Server not approved'}
         </Badge>
@@ -343,7 +343,7 @@ function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefi
         </Badge>
       ) : (
         <Badge tone="danger" icon={challenge ? 'warning' : 'error'}>
-          {challenge ? (challenge.certificate ? 'Certificate has changed' : 'Server key has changed') : 'Does not work'}
+          {!challenge ? 'Does not work' : !challenge.certificate ? 'Server key has changed' : challenge.old_fingerprint === undefined ? 'Certificate not trusted any more' : 'Certificate has changed'}
         </Badge>
       )}
       <span className={styles['muted']}>Checked {formatTime(checked.at)}</span>
@@ -408,19 +408,14 @@ function KeyNotice({
   // The servers are asked one after the other, and this one is still on the way.
   const isBetween = (challenge.via?.length ?? 0) < way.length
   if (challenge.certificate) {
-    const isAnother = challenge.old_fingerprint !== undefined
+    const isAlarm = isAnother(challenge)
+    const { title = `This computer does not trust the certificate of ${address}`, text = [] } = challenge.certificate.question ?? {}
     return (
-      <Notice
-        tone={isAnother ? 'danger' : 'warn'}
-        title={isAnother ? `${address} shows another certificate than before` : `This computer does not trust the certificate of ${address}`}
-      >
-        <p>
-          {isAnother
-            ? 'A server gets a new one now and then, but it can also be somebody between you and the server.'
-            : 'That is usual for a server at home, but not if this connection has worked before without the question.'}{' '}
-          filebridge sends nothing there until you have decided.
-        </p>
-        <Button icon={isAnother ? 'warning' : 'key'} busy={busy} onClick={onAsk}>
+      <Notice tone={isAlarm ? 'danger' : 'warn'} title={visibleText(title)}>
+        {text.slice(0, 1).map((each) => (
+          <p key={each}>{visibleText(each)}</p>
+        ))}
+        <Button icon={isAlarm ? 'warning' : 'key'} busy={busy} onClick={onAsk}>
           Review the certificate
         </Button>
       </Notice>
@@ -457,29 +452,43 @@ function Notice({ tone, title, children }: { tone: 'warn' | 'danger'; title: str
   )
 }
 
-/** A certificate that the user has accepted for a connection, and the way to take that back. */
-function Accepted({ connection, certificate }: { connection: Connection; certificate: Certificate }) {
+/** The certificates that the user has accepted for a connection, one for each address, and the way to take all of that back. */
+function Accepted({ connection }: { connection: Connection }) {
+  const all = connection.certificates
+  const addresses = all.map(({ address }) => visibleText(address)).join(', ')
+  const isOne = all.length === 1
   const engine = useEngine()
   const takeBack = async () => {
     try {
       await engine.distrust(connection.id)
-      toast({ text: `filebridge has forgotten the certificate of “${connection.label}”. The next use of the connection asks again.`, tone: 'ok' })
+      const what = isOne ? 'the certificate' : `all ${all.length} certificates`
+      toast({ text: `filebridge has forgotten ${what} of “${connection.label}”${isOne ? '' : `: ${addresses}`}. The next use of the connection asks again.`, tone: 'ok' })
     } catch (err) {
-      toast({ text: `${errorTitle(toEngineError(err))}. The certificate still counts.`, tone: 'danger' })
+      const failure = toEngineError(err)
+      const isGone = failure.code === 'not_found' // somebody else was faster
+      if (isGone || isUnsure(failure)) engine.refresh()
+      const still = isOne ? 'The certificate still counts' : 'The certificates still count'
+      const now = isGone ? 'Nothing is accepted for this connection any more' : isUnsure(failure) ? 'It may be taken back all the same, so look at the settings again' : still
+      toast({ text: `${errorTitle(failure)}. ${now}.`, tone: 'danger' })
     }
   }
   return (
     <div className={styles['certificate']}>
-      <h4>Certificate that you have accepted</h4>
-      <p>
-        This computer does not trust the certificate of {visibleText(certificate.address)}, and you have accepted it
-        {certificate.accepted_at && ` on ${formatTime(certificate.accepted_at)}`}, for this connection only. It is signed by “
-        {visibleText(certificate.signed_by)}” and valid until {formatTime(certificate.valid_until)}.
-      </p>
-      <p>
-        SHA-256: <code>{visibleText(certificate.fingerprint)}</code>
-      </p>
-      <Button onClick={() => void takeBack()}>Take it back</Button>
+      <h4>{isOne ? 'Certificate that you have accepted' : 'Certificates that you have accepted'}</h4>
+      {all.map((certificate) => (
+        <Fragment key={certificate.address}>
+          <p>
+            This computer does not trust the certificate of {visibleText(certificate.address)}, and you have accepted it
+            {certificate.accepted_at && ` on ${formatTime(certificate.accepted_at)}`}, for this connection only. It says that “
+            {visibleText(certificate.signed_by)}” has signed it, and that it is valid until {formatTime(certificate.valid_until)}.
+          </p>
+          <p>
+            SHA-256: <code>{visibleText(certificate.fingerprint)}</code>
+          </p>
+        </Fragment>
+      ))}
+      {!isOne && <p>You can only take all of them back at once: those for {addresses}.</p>}
+      <Button onClick={() => void takeBack()}>{isOne ? 'Take it back' : `Take all ${all.length} back`}</Button>
     </div>
   )
 }
@@ -513,9 +522,7 @@ function Settings({ connection, way, below, provider }: { connection: Connection
         <dt>Added</dt>
         <dd>{formatTime(connection.created_at)}</dd>
       </dl>
-      {connection.certificates.map((each) => (
-        <Accepted key={each.address} connection={connection} certificate={each} />
-      ))}
+      {connection.certificates.length > 0 && <Accepted connection={connection} />}
     </details>
   )
 }

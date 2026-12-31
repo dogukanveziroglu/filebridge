@@ -1,7 +1,7 @@
 import { type ReactNode, useState } from 'react'
 import { type EngineError, errorTitle, toEngineError } from '../engine/errors'
 import { useEngine } from '../engine/hooks'
-import { askedServer } from '../engine/jump'
+import { askedServer, isAnother } from '../engine/jump'
 import type { Certificate, Challenge } from '../engine/types'
 import { Icon } from '../icons/Icon'
 import { certificateGroups, fingerprintGroups, keyTypeName } from '../lib/fingerprint'
@@ -159,13 +159,14 @@ function ChangedKey({ challenge, onAnswered, onClose }: TrustDialogProps) {
 function AboutCertificate({ challenge, certificate, onAnswered, onClose }: TrustDialogProps & { certificate: Certificate }) {
   const { refresh } = useEngine()
   const old = challenge.old_fingerprint
-  const { busy, error, outdated, send } = useAnswer(challenge, old === undefined ? 'accept' : 'replace', () => {
+  const isAlarm = isAnother(challenge)
+  const { busy, error, outdated, send } = useAnswer(challenge, isAlarm ? 'replace' : 'accept', () => {
     refresh() // the connection has it now
     onAnswered()
   })
   const isOwnClick = useOwnClick(!busy)
   const [typed, setTyped] = useState('')
-  const confirmed = old === undefined || typed.trim().toLowerCase() === word
+  const confirmed = !isAlarm || typed.trim().toLowerCase() === word
   const { title = 'Is this your server?', text = [], advice = [], yes = 'Trust this certificate' } = certificate.question ?? {}
   return (
     <Dialog
@@ -174,7 +175,7 @@ function AboutCertificate({ challenge, certificate, onAnswered, onClose }: Trust
       onClose={onClose}
       onSubmit={() => {
         // Only the dialog with the word has a field, in which Enter means it.
-        if (old !== undefined && confirmed && !busy && !outdated) void send()
+        if (isAlarm && confirmed && !busy && !outdated) void send()
       }}
       footer={
         <>
@@ -187,7 +188,7 @@ function AboutCertificate({ challenge, certificate, onAnswered, onClose }: Trust
             </Button>
           ) : (
             <Button
-              variant={old === undefined ? 'primary' : 'danger'}
+              variant={isAlarm ? 'danger' : 'primary'}
               busy={busy}
               disabled={!confirmed}
               onClick={(event) => {
@@ -213,8 +214,8 @@ function AboutCertificate({ challenge, certificate, onAnswered, onClose }: Trust
       </div>
       {old !== undefined && <Fingerprint title="SHA-256 of the one that you have accepted" groups={certificateGroups(visibleText(old))} />}
       <Fingerprint
-        alarming={old !== undefined}
-        title={old === undefined ? 'SHA-256' : 'SHA-256 of the one that the server shows now'}
+        alarming={isAlarm}
+        title={isAlarm ? 'SHA-256 of the one that the server shows now' : 'SHA-256'}
         groups={certificateGroups(visibleText(challenge.fingerprint))}
       />
       {advice.map((each) => (
@@ -223,7 +224,7 @@ function AboutCertificate({ challenge, certificate, onAnswered, onClose }: Trust
       {/* Last, because whoever shows the certificate writes the names. They must not push the SHA-256 and the advice out of sight. */}
       <dl className={styles['facts']}>
         <dt>For</dt>
-        <dd>{certificate.names.length > 0 ? visibleText(certificate.names.join(', ')) : 'It does not say that'}</dd>
+        <dd>{certificate.names.length > 0 ? visibleText(certificate.names.join(', ')) + (certificate.more_names ? ` and ${certificate.more_names} more` : '') : 'It does not say that'}</dd>
         <dt>Signed by</dt>
         <dd>
           “{visibleText(certificate.signed_by)}”{certificate.self_signed && ', the server itself'}
@@ -233,10 +234,10 @@ function AboutCertificate({ challenge, certificate, onAnswered, onClose }: Trust
           from {formatTime(certificate.valid_from)} to {formatTime(certificate.valid_until)}
         </dd>
       </dl>
-      {old !== undefined && (
+      {isAlarm && (
         <TextField
-          label={`To trust the new certificate from now on, type "${word}"`}
-          hint="The old one is forgotten then."
+          label={`To trust ${old === undefined ? 'this' : 'the new'} certificate from now on, type "${word}"`}
+          {...(old !== undefined && { hint: 'The old one is forgotten then.' })}
           value={typed}
           onChange={setTyped}
         />

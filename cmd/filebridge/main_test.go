@@ -301,7 +301,7 @@ func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
 		return wire.Errorf(wire.CodeNotFound, "no such challenge")
 	}
 	f.decision = decision
-	if f.challenge.OldFingerprint != "" && decision != wire.DecisionReplace {
+	if f.challenge.NeedsReplace() && decision != wire.DecisionReplace {
 		return &wire.Error{Code: wire.CodeTrustRequired, Message: "the server key has changed",
 			Details: &wire.Details{Challenge: f.challenge}}
 	}

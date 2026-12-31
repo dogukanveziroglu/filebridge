@@ -175,8 +175,10 @@ is wrong with it.
    `openssl x509 -noout -fingerprint -sha256 -in FILE`.
 2. If it is the same, press *Trust this certificate*. Enter alone is never a yes.
 
-If a connection has worked before without this question, find out what has changed before you say yes. In a hotel, a café or
-an office, the network can answer in place of your server, and after a yes it would get your password.
+If your computer has trusted the server until now, filebridge says so and wants you to type `replace`. Do not do that before
+you know what has changed: in a hotel, a café or an office, the network can answer in place of your server, and after a yes it
+would get your password. Try it in another network first, for example with the internet of your phone. Only if the certificate
+of before has run out, and nothing else is wrong with it, is a button enough.
 
 Your answer counts for exactly this certificate, for this one connection and this address. Another connection to the same
 server asks again. If the server shows another certificate later, everything that uses the connection waits, and
@@ -771,7 +773,7 @@ can only be removed after those. As soon as a connection leads through another o
 filebridge cannot open your connections any more: it says so and changes nothing.
 
 `ls` asks in the same way about a certificate that this computer does not trust, see "Servers with a certificate of their
-own". Type `yes`, or `replace` if the server had another one before. `filebridge connections certificates ID` shows what
+own". Type `yes`, or `replace` if the server had another one before or your computer has trusted it until now. `filebridge connections certificates ID` shows what
 you have accepted for a connection, and with `--forget` it asks again. As soon as you have accepted one, an older version
 of filebridge cannot open your connections any more.
 

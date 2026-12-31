@@ -1,3 +1,8 @@
+// On Windows and on a Mac the system says which servers this computer trusts, also if another program has set SSL_CERT_FILE for itself. Go would
+// ask the system for nothing then.
+//
+//go:debug x509sslcertoverrideplatform=0
+
 // Command filebridge is the engine and its command line client.
 package main
 

@@ -1,4 +1,5 @@
 import { visibleText } from '../lib/text'
+import { isAnother } from './jump'
 import { refusesClient } from './signin'
 import type { Code, Connection, Details, ErrorPayload } from './types'
 
@@ -113,14 +114,16 @@ function isBase(id: string | undefined, connections: readonly Connection[] | nul
  */
 export function errorTitle(error: { code: string; message?: string; details?: Details | undefined }, connections?: readonly Connection[] | null): string {
   // A server that is new to filebridge is normal. One with another key than before is not.
-  const isChanged = error.details?.challenge?.old_fingerprint !== undefined
+  const challenge = error.details?.challenge
+  const isChanged = challenge !== undefined && isAnother(challenge)
+  const change = challenge?.certificate && challenge.old_fingerprint === undefined ? 'is not trusted any more' : 'has changed'
   const thing = error.details?.challenge?.certificate === undefined ? 'key' : 'certificate'
   const between = error.details?.connection
   const label = connections?.find(({ id }) => id === between)?.label
   if (error.code === 'wrong_password' && label !== undefined) return `“${visibleText(label)}” cannot be used with its password`
   if (label !== undefined && isBase(between, connections)) {
     const name = `“${visibleText(label)}”`
-    if (isChanged) return `The ${thing} of ${name} has changed`
+    if (isChanged) return `The ${thing} of ${name} ${change}`
     if (error.code === 'trust_required') return `The ${thing} of ${name} needs your approval`
     if (error.code === 'remote_auth_failed') return refusesClient(error) ? `${name} does not accept the client id` : `${name} refused the sign-in`
     if (error.code === 'remote_unreachable') return `${name} cannot be reached`
@@ -128,13 +131,13 @@ export function errorTitle(error: { code: string; message?: string; details?: De
   } else if (between !== undefined) {
     // Without the list, it can also be the one below a connection that is built on it.
     const server = label === undefined ? 'server on the way' : `jump server “${visibleText(label)}”`
-    if (isChanged) return `The key of the ${server} has changed`
-    if (error.code === 'trust_required') return `The key of the ${server} needs your approval`
+    if (isChanged) return `The ${thing} of the ${server} ${change}`
+    if (error.code === 'trust_required') return `The ${thing} of the ${server} needs your approval`
     if (error.code === 'remote_auth_failed') return `The ${server} refused the sign-in`
     // It can be away, forbid it, or not reach the next one. The message says which.
     if (error.code.startsWith('remote_')) return `The way through the ${server} does not work`
   }
-  if (isChanged) return `The ${thing} of this server has changed`
+  if (isChanged) return `The ${thing} of this server ${change}`
   if (error.code === 'trust_required' && thing === 'certificate') return 'The certificate of the server needs your approval'
   // The server can have answered everything else, for example when the engine has begun anew.
   if (error.message?.startsWith(waitsText)) return 'Waiting for the last request'

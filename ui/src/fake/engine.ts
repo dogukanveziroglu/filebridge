@@ -1,6 +1,6 @@
 import type { Fetch } from '../engine/client'
 import { givesNoFiles } from '../engine/errors'
-import { dependentsOf, isOnlyAWay, wayTo } from '../engine/jump'
+import { dependentsOf, isAnother, isOnlyAWay, wayTo } from '../engine/jump'
 import { isBuilt } from '../engine/lens'
 import { askingTypes, canSignInAgain, refusesClient, usesBrowser } from '../engine/signin'
 import type {
@@ -966,7 +966,7 @@ export class FakeEngine {
       throw new Failure('not_found', 'no such challenge, or it is too old')
     }
     if (decision !== 'accept' && decision !== 'replace') throw new Failure('bad_request', 'unknown decision')
-    if (open.challenge.old_fingerprint && decision === 'accept') {
+    if (isAnother(open.challenge) && decision === 'accept') {
       throw new Failure('trust_required', 'the key has changed', { challenge: open.challenge })
     }
     this.challenges.delete(id)

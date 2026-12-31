@@ -59,14 +59,14 @@ func startToSave(t *testing.T) (e *engine, home string) {
 }
 
 // startAtHome runs an engine of a user with a home folder, in which volumes are.
-func startAtHome(t *testing.T) (e *engine, home string) {
+func startAtHome(t *testing.T, env ...string) (e *engine, home string) {
 	t.Helper()
 	testssh.NeedMounts(t)
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	e = start(t, "HOME="+home)
+	e = start(t, append(env, "HOME="+home)...)
 	var about wire.Engine
 	if err := e.do(http.MethodGet, "/v1/engine", nil, &about); err != nil {
 		t.Fatal(err)

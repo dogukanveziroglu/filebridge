@@ -1,7 +1,7 @@
 import { useEffectEvent, useId, useLayoutEffect, useRef } from 'react'
 import { Button, IconButton } from '../../components/Button'
 import { EmptyState } from '../../components/States'
-import type { Ways } from '../../engine/jump'
+import { isAnother, type Ways } from '../../engine/jump'
 import { lacksSignIn } from '../../engine/signin'
 import type { Connection } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
@@ -88,7 +88,7 @@ function stateOf(checked: Checked | undefined, connection: Connection) {
   // An encrypted folder gives an answer also if nothing can be written there, or if nothing is encrypted.
   if (checked?.state === 'works' && checkText(checked.encryption, connection) !== null) return checked.encryption === 'unknown' ? 'unsure' : 'failed'
   const challenge = challengeIn(checked)
-  return challenge && challenge.old_fingerprint === undefined ? 'waits' : checked?.state
+  return challenge && !isAnother(challenge) ? 'waits' : checked?.state
 }
 
 /** What has come out for all of them. Those that are `unsure` have a password that no file was found for yet, and the next check looks further. */

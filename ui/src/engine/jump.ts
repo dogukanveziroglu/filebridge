@@ -74,6 +74,12 @@ export function askedServer({ address, via = [] }: Challenge): string {
 }
 
 /**
+ * Whether the server has shown something else before: another key, a certificate that the user has accepted, or one that this computer has
+ * trusted. Somebody else can answer there now, so nobody may say yes out of habit, and only "replace" is a yes.
+ */
+export const isAnother = ({ old_fingerprint: old, certificate }: Challenge): boolean => old !== undefined || certificate?.question?.word !== undefined
+
+/**
  * Whether the answer to one question is that to another one too: they are about the key of the same server on the same way. The same address can
  * be another server behind another one, and the answer about a certificate counts for one connection.
  */

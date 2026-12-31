@@ -81,7 +81,7 @@ func (d *disk) through() *through {
 }
 
 func (d *disk) core() (*realCore, *transfers, *asked) {
-	c := &realCore{Service: connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), runtime: d.runtime, files: d.through(), uses: d.uses}
+	c := &realCore{Service: connection.New(d.connections, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{}), runtime: d.runtime, files: d.through(), uses: d.uses, trusted: d.trusted}
 	a := &asked{during: func() {}}
 	return c, &transfers{core: c, behind: a}, a
 }

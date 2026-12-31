@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/textproto"
@@ -24,6 +25,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
+	pkgsftp "github.com/pkg/sftp"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/fshttp"
@@ -44,6 +46,23 @@ type tlsServer struct {
 	proxyOfThisSystem string // over which HTTP goes there, or ""
 	hasBuckets        bool   // S3 can have the name of a bucket in front of the address
 }
+
+// TrustedServers remembers the servers whose certificate this computer has trusted, each as one connection leads there. If one shows another
+// certificate later, the question about that is not the usual one of a server at home. What is lost only makes a question milder.
+type TrustedServers interface {
+	// KeyAt returns the key of the last certificate, see certificate.KeyOf, or "" if this computer has never trusted one there.
+	KeyAt(connection, address string) string
+	// Trusts notes the key of one, and reports whether it is the first there. It is called for each request, so it must not wait for a disk.
+	Trusts(connection, address, key string) (isFirst bool)
+}
+
+// Remember says who does that. Call it before the first call that opens a connection.
+func (r *Runtime) Remember(known TrustedServers) { r.certificates.known = known }
+
+type nobodyRemembers struct{}
+
+func (nobodyRemembers) KeyAt(string, string) string        { return "" }
+func (nobodyRemembers) Trusts(string, string, string) bool { return false }
 
 // tlsServers returns the servers for which the user can accept a certificate: those that the options of the connection name. A server to which
 // one of them sends us on is not among them, and neither is one that signs people in.
@@ -106,7 +125,14 @@ func tlsServers(provider, connection string, m configmap.Getter) []tlsServer {
 // are "" for all other addresses.
 func httpsAddress(address string) (at, host string) {
 	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+	if err != nil {
+		return "", ""
+	}
+	return httpsPlace(u)
+}
+
+func httpsPlace(u *url.URL) (at, host string) {
+	if u.Scheme != "https" || u.Hostname() == "" {
 		return "", ""
 	}
 	host = u.Hostname()
@@ -121,6 +147,7 @@ func httpsAddress(address string) (at, host string) {
 type certificates struct {
 	store  store.Store
 	limits limits
+	known  TrustedServers
 
 	mu   sync.Mutex
 	open map[place]*certificateQuestion
@@ -135,7 +162,17 @@ type certificateQuestion struct {
 }
 
 func newCertificates(s store.Store, l limits) *certificates {
-	return &certificates{store: s, limits: l, open: map[place]*certificateQuestion{}}
+	return &certificates{store: s, limits: l, known: nobodyRemembers{}, open: map[place]*certificateQuestion{}}
+}
+
+// trusts notes that this computer has trusted the certificate of a server. An open question about another one was the usual one, and it is not
+// usual any more.
+func (c *certificates) trusts(server tlsServer, shown *x509.Certificate) {
+	if c.known.Trusts(server.connection, server.address, certificate.KeyOf(shown)) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		delete(c.open, place{server.connection, server.address})
+	}
 }
 
 // acceptedAt returns the certificates that the user has accepted for the servers of one connection.
@@ -181,14 +218,15 @@ func (c *certificates) ask(server tlsServer, chain []*x509.Certificate) error {
 	if q := c.open[where]; q != nil && bytes.Equal(q.content, chain[0].Raw) && time.Now().Before(q.challenge.ExpiresAt) {
 		return certificateRequired(q.challenge)
 	}
+	maps.DeleteFunc(c.open, func(_ place, q *certificateQuestion) bool { return !time.Now().Before(q.challenge.ExpiresAt) })
 	q := &certificateQuestion{content: chain[0].Raw, challenge: wire.Challenge{
 		ID: strings.ToLower(rand.Text()), Address: server.address,
 		ExpiresAt: time.Now().Add(c.limits.challenge).UTC().Truncate(time.Second),
 	}}
-	var before *wire.Certificate
+	before := certificate.Before{Key: c.known.KeyAt(server.connection, server.address)}
 	if hasOld {
 		described := certificate.DescribeStored(old.Content, old.Address, old.AcceptedAt)
-		before, q.challenge.OldFingerprint = &described, described.Fingerprint
+		before.Accepted, q.challenge.OldFingerprint = &described, described.Fingerprint
 	}
 	shown := certificate.Ask(chain, server.address, server.host, before)
 	q.challenge.Certificate, q.challenge.Fingerprint = &shown, shown.Fingerprint
@@ -198,8 +236,11 @@ func (c *certificates) ask(server tlsServer, chain []*x509.Certificate) error {
 
 func certificateRequired(c wire.Challenge) error {
 	format := "this computer does not trust the certificate of %s. %s"
-	if c.OldFingerprint != "" {
+	switch {
+	case c.OldFingerprint != "":
 		format = "%s shows another certificate than the one that you have accepted, and this computer does not trust it. %s"
+	case c.NeedsReplace():
+		format = "this computer does not trust %s any more. %s"
 	}
 	e := wire.Errorf(wire.CodeTrustRequired, format, c.Address, strings.Join(c.Certificate.Why, " "))
 	e.Details = &wire.Details{Challenge: &c}
@@ -218,7 +259,7 @@ func (c *certificates) answer(id string, replace bool) (connection string, isOur
 			delete(c.open, where)
 			return "", true, errQuestionIsOver
 		}
-		if q.challenge.OldFingerprint != "" && !replace {
+		if q.challenge.NeedsReplace() && !replace {
 			return "", true, certificateRequired(q.challenge)
 		}
 		err := c.store.Edit(where.connection, nil, func(saved *store.Connection) error {
@@ -244,17 +285,6 @@ func (c *certificates) answer(id string, replace bool) (connection string, isOur
 }
 
 var errQuestionIsOver = wire.Errorf(wire.CodeNotFound, "this question about a certificate is unknown, answered or expired")
-
-// forget ends the open questions of a connection that has changed.
-func (c *certificates) forget(connection string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for where := range c.open {
-		if where.connection == connection {
-			delete(c.open, where)
-		}
-	}
-}
 
 // withoutOld leaves out the accepted certificates of servers to which a connection does not lead any more.
 func withoutOld(c *store.Connection) {
@@ -289,7 +319,24 @@ func isAboutCertificate(err error) bool {
 		return false
 	}
 	return errors.As(err, new(*tls.CertificateVerificationError)) ||
-		httpStatus(err) == 0 && strings.Contains(err.Error(), "tls: failed to verify certificate: ")
+		!isAnswer(err) && strings.Contains(err.Error(), "tls: failed to verify certificate: ")
+}
+
+// isAnswer reports whether a server has said what is in an error: over HTTP, FTP or SFTP.
+func isAnswer(err error) bool {
+	return httpStatus(err) != 0 || errors.As(err, new(*textproto.Error)) || errors.As(err, new(*pkgsftp.StatusError))
+}
+
+// isUnreadable reports whether a server has shown a certificate that the TLS library cannot even read. It has no type for that.
+func isUnreadable(err error) bool {
+	return err != nil && !isAnswer(err) && strings.Contains(err.Error(), "tls: failed to parse certificate from server: ")
+}
+
+// unreadableAt says what helps then. Nobody can be asked, because nobody can say what is in that certificate. What waits goes on by itself as soon
+// as the server has another one.
+func unreadableAt(name string, err error) error {
+	return wire.Errorf(wire.CodeRemoteUnreachable, "%s shows a certificate that is made in a wrong way, so nobody can read it, and filebridge cannot ask you about it. "+
+		"Nothing was sent there. Let the server make a new one: on a NAS, that is in its settings, often under “Security”: %w", name, err)
 }
 
 // aboutCertificate returns what to say if the certificate of a server was refused, or nil if that is not the problem. Nothing was sent to that
@@ -299,10 +346,21 @@ func isAboutCertificate(err error) bool {
 // the certificate nor the address, and a question that nobody shows any more helps nobody. If all is well now, somebody has shown another one a
 // moment ago. If none of them can be the one, it was a server for which there is no exception.
 func (r *Runtime) aboutCertificate(ctx context.Context, err error, openings []*opening) error {
-	if !isAboutCertificate(err) {
+	failed, shown := failedServer(err)
+	switch {
+	case isUnreadable(err):
+		name := failed.address
+		if all := serversOf(openings); name == "" && len(all) > 0 && !hasTwoServers(openings) {
+			name = all[0].address
+		}
+		return unreadableAt(cmp.Or(name, "the server"), err)
+	case !isAboutCertificate(err):
 		return nil
 	}
-	failed, shown := failedServer(err)
+	if on, ok := errors.AsType[*net.OpError](err); ok && on.Op == "proxyconnect" { // the one of the proxy itself, also for the services
+		return wire.Errorf(wire.CodeRemoteUnreachable, "this computer does not trust the certificate of the proxy that HTTPS_PROXY names, over which the way to %s goes. Nothing was sent there, and filebridge makes no exception for a proxy; if the server is in your own network, add it to NO_PROXY: %w",
+			cmp.Or(failed.address, "the server"), err)
+	}
 	proxy, proxyOfFTP, isSame, hasServers, isBucket, isUnseen := "", "", false, false, false, false
 	// FTP does not say whose certificate was refused. With two servers in one step, it must not become a question about the other one.
 	isKnown := failed.address != "" || !hasTwoServers(openings)
@@ -353,40 +411,38 @@ func (r *Runtime) aboutCertificate(ctx context.Context, err error, openings []*o
 		return text("this computer does not trust the certificate of %s. %sfilebridge makes no exception there, because the way to it goes over the proxy %s; if the server is in your own network, add it to NO_PROXY", name, why, proxy)
 	case isBucket:
 		return text("this computer does not trust the certificate of %s. %sThe name of the bucket is in front of the address there, and filebridge only makes an exception for the address in the connection; switch on force_path_style, which leaves the bucket out of the name", name, why)
+	case slices.ContainsFunc(openings, func(o *opening) bool { return failed.address != "" && failed.address == o.downloadsFrom() }):
+		return text("this computer does not trust the certificate of %s, from which this connection downloads its files, see its setting download_url. %sNothing was sent there. filebridge asks only about the server in the setting endpoint; without download_url, the files come from that one", name, why)
+	case hasServers && slices.ContainsFunc(openings, r.hasNoTLSServer):
+		return text("this computer does not trust the certificate of %s. %sNothing was sent there. filebridge only makes an exception for a server whose address is in a connection over FTP, WebDAV, HTTP, S3 or Swift. What helps is a certificate from an authority that computers know, or, if one of the connections leads to that server under another address, to enter this one there", name, why)
 	case hasServers:
 		return text("the server of this connection has sent filebridge on to another one, %s, and this computer does not trust the certificate there. %sNothing was sent, and there is no exception for a server that is not in the connection; if it is the right one, enter its address in the connection", name, why)
 	}
 	return text("this computer does not trust the certificate of %s. %sfilebridge makes no exception for this kind of connection. What helps is a certificate from an authority that computers know, such as Let's Encrypt, or to add the one who has signed it to those that this computer trusts", name, why)
 }
 
+// hasNoTLSServer reports whether an opening leads to a server for which there is no exception. If one of several has failed there, it was perhaps
+// this one, and nobody has sent us on.
+func (r *Runtime) hasNoTLSServer(o *opening) bool {
+	return len(o.tlsServers()) == 0 && !r.IsLocal(o.id)
+}
+
 // hasTwoServers reports whether more than one server with a certificate is behind some connections.
 func hasTwoServers(openings []*opening) bool {
-	var all []tlsServer
+	all := serversOf(openings)
+	return slices.ContainsFunc(all, func(s tlsServer) bool { return s.address != all[0].address })
+}
+
+func serversOf(openings []*opening) (all []tlsServer) {
 	for _, o := range openings {
 		all = append(all, o.tlsServers()...)
 	}
-	return slices.ContainsFunc(all, func(s tlsServer) bool { return s.address != all[0].address })
+	return all
 }
 
 // isDirect reports whether nobody else can have shown a certificate on the way there, such as a proxy that is reached with TLS.
 func (s tlsServer) isDirect() bool {
 	return s.way == nil || s.way.SocksProxy == "" && s.way.HTTPProxy == ""
-}
-
-// untrusted looks at the certificates of servers and returns the question about the first one that is not trusted, or nil.
-func (r *Runtime) untrusted(ctx context.Context, servers []tlsServer) error {
-	for _, server := range servers {
-		if server.proxyOfThisSystem != "" {
-			continue // the way there is another one than ours
-		}
-		progress(ctx)
-		if chain, err := r.certificates.look(ctx, server); err == nil {
-			if asked := r.certificates.ask(server, chain); asked != nil {
-				return about(asked, server.connection)
-			}
-		}
-	}
-	return nil
 }
 
 // failedServer returns the server whose certificate was refused, and what it has shown, as far as an error has that.

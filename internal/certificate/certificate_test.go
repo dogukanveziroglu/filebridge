@@ -2,7 +2,13 @@ package certificate_test
 
 import (
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +16,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/certificate"
 	"github.com/dogukanveziroglu/filebridge/internal/testtls"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 // Whoever shows a certificate writes the names in it, and can put sentences there. In the question they have to look like names and not like
@@ -24,6 +31,14 @@ func TestNamesAreNoSentences(t *testing.T) {
 		why[0] != `It is for another address: for “`+right+`”, “b”, “c”, “d” and 2 others, and not for nas.example.` {
 		t.Errorf("%q", why)
 	}
+	many := parsed(t, testtls.Certificate(t, nil, func(c *x509.Certificate) {
+		for i := range 25 {
+			c.DNSNames = append(c.DNSNames, fmt.Sprintf("host%d", i))
+		}
+	}).Certificate[0])
+	if d := certificate.Describe(many, "nas.example:443"); len(d.Names) != 20 || d.MoreNames != 7 { // two are the addresses of every certificate here
+		t.Errorf("%d names, and %d more", len(d.Names), d.MoreNames)
+	}
 	for _, name := range certificate.Describe(leaf, "nas.example:443").Names {
 		if strings.ContainsAny(name, "“”") || len(name) > 110 {
 			t.Errorf("a name is %q", name)
@@ -33,6 +48,34 @@ func TestNamesAreNoSentences(t *testing.T) {
 	if why := certificate.Why([]*x509.Certificate{signed}, "127.0.0.1"); len(why) != 1 || // a Mac ends the sentence in words of its own
 		!strings.HasPrefix(why[0], `It says that “Let's Encrypt" has signed it, and all is well. "x” has signed it`) {
 		t.Errorf("%q", why)
+	}
+}
+
+// Whoever makes a certificate also writes who has signed it. That can be the name of somebody whom this computer trusts, or its own although somebody
+// else has signed it, so the sentences only say what stands there.
+func TestSignerIsOnlyAName(t *testing.T) {
+	known := testtls.NewAuthority("An authority that everybody knows")
+	file := filepath.Join(t.TempDir(), "authority")
+	if err := os.WriteFile(file, known.PEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", file)
+	for name, test := range map[string]struct {
+		by   *testtls.Authority
+		want string
+		self bool
+	}{
+		"the name of a known authority": {testtls.NewAuthority("An authority that everybody knows"), "It says that “An authority that everybody knows” has signed it. Anybody can write that", false},
+		"its own name":                  {testtls.NewAuthority("the NAS of somebody"), "It says that “the NAS of somebody” has signed it. Anybody can write that", false},
+		"itself":                        {nil, "The server has signed it itself", true},
+	} {
+		leaf := parsed(t, testtls.Certificate(t, test.by, nil).Certificate[0])
+		if why := certificate.Why([]*x509.Certificate{leaf}, "127.0.0.1"); len(why) != 1 || runtime.GOOS == "linux" && !strings.HasPrefix(why[0], test.want) {
+			t.Errorf("%s: %q", name, why)
+		}
+		if d := certificate.Describe(leaf, "127.0.0.1:443"); d.SelfSigned != test.self {
+			t.Errorf("%s: signed by itself: %t", name, d.SelfSigned)
+		}
 	}
 }
 
@@ -88,19 +131,60 @@ func TestReasonsWhateverTheSystemSays(t *testing.T) {
 					change(c)
 				}
 			}).Certificate[0])
-			why := certificate.Reasons(leaf, "127.0.0.1", test.says, func(time.Time) error { return test.then }, test.isMac)
+			why, isUsual := certificate.Reasons(leaf, "127.0.0.1", test.says, func(time.Time) error { return test.then }, test.isMac)
 			if len(why) != len(test.want) || slices.ContainsFunc(test.want, func(text string) bool { return !strings.Contains(strings.Join(why, "\n"), text) }) {
 				t.Errorf("%q", why)
+			}
+			if isUsual != (title != "nobody knows why") { // such as a certificate that was called back
+				t.Errorf("usual for a server at home: %t", isUsual)
 			}
 		})
 	}
 }
 
-// A connection that has worked before because this computer trusted the server asks its first question when somebody else answers there. So
-// that one has to say when it is no usual question, and how somebody can compare whose server does not show the SHA-256.
+// If the system refuses a certificate for a reason that has nothing to do with who has made it, nobody may hear that this is usual at home.
+func TestUnusualReason(t *testing.T) {
+	leaf := parsed(t, testtls.Certificate(t, nil, func(c *x509.Certificate) {
+		c.ExtraExtensions = []pkix.Extension{{Id: asn1.ObjectIdentifier{1, 2, 3, 4}, Critical: true, Value: []byte{5, 0}}}
+		c.Subject.CommonName = "a name"
+	}).Certificate[0])
+	leaf.RawIssuer = []byte("somebody else")
+	asked := certificate.Ask([]*x509.Certificate{leaf}, "127.0.0.1:443", "127.0.0.1", certificate.Before{})
+	if advice := strings.Join(asked.Question.Advice, "\n"); runtime.GOOS == "linux" && (strings.Contains(advice, "that is usual") || !strings.Contains(advice, "So say no")) || len(asked.Why) != 1 {
+		t.Errorf("%q\n%s", asked.Why, advice)
+	}
+}
+
+// What is usual for a server at home stands only in the first question. If the server was trusted before, that would calm people in the wrong moment.
+func TestOnlyTheFirstQuestionIsCalm(t *testing.T) {
+	leaf := parsed(t, testtls.Certificate(t, nil, nil).Certificate[0])
+	for name, test := range map[string]struct {
+		before certificate.Before
+		isCalm bool
+		word   string
+	}{
+		"first":            {certificate.Before{}, true, ""},
+		"trusted before":   {certificate.Before{Key: "another one"}, false, "replace"},
+		"the same key":     {certificate.Before{Key: certificate.KeyOf(leaf)}, false, "replace"},
+		"accepted before":  {certificate.Before{Accepted: &wire.Certificate{}}, false, "replace"},
+		"both, one by one": {certificate.Before{Accepted: &wire.Certificate{}, Key: "another one"}, false, "replace"},
+	} {
+		c := certificate.Ask([]*x509.Certificate{leaf}, "nas.example:443", "nas.example", test.before)
+		text := strings.Join(slices.Concat(c.Why, c.Question.Text, c.Question.Advice), "\n")
+		if isCalm := strings.Contains(text, "at home"); isCalm != test.isCalm || c.Question.Word != test.word {
+			t.Errorf("%s: the word is %q, and the text\n%s", name, c.Question.Word, text)
+		}
+		if test.word != "" && !strings.Contains(text, "somebody between you and") {
+			t.Errorf("%s does not say what can have happened:\n%s", name, text)
+		}
+	}
+}
+
+// The engine does not always know that a connection has worked before, for example if that was with an older one. So the first question has to say
+// when it is not usual, and how somebody can compare whose server does not show the SHA-256.
 func TestFirstQuestionSaysWhenItIsNotUsual(t *testing.T) {
 	leaf := parsed(t, testtls.Certificate(t, nil, nil).Certificate[0])
-	asked := certificate.Ask([]*x509.Certificate{leaf}, "nas.example:443", "nas.example", nil)
+	asked := certificate.Ask([]*x509.Certificate{leaf}, "nas.example:443", "nas.example", certificate.Before{})
 	advice := strings.Join(asked.Question.Advice, "\n")
 	for _, text := range []string{"has worked before without this question", "The network of a hotel", "openssl x509 -noout -fingerprint -sha256"} {
 		if !strings.Contains(advice, text) {

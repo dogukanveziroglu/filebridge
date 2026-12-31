@@ -181,6 +181,25 @@ func watchLists(provider string, f fs.Fs) error {
 	return nil
 }
 
+// hasAnswered asks the server of a web page once more. rclone takes the root for a file if it gets no answer about it, also if that is because of
+// the certificate, and says why only in its log (backend/http/http.go:264). What waits would hear then that something is wrong with its path.
+func hasAnswered(ctx context.Context, f fs.Fs) error {
+	if isOn(f, "NoHead") {
+		return nil // rclone has not asked either
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, f.String(), nil) // its folder, because any answer will do
+	if err != nil {
+		return err
+	}
+	client := *httpClient(f, "httpClient")
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	return err
+}
+
 var (
 	errNoList      = final{wire.Errorf(wire.CodeRemoteError, "the server did not answer with a list of files; the address may be wrong, or a sign-in page may be in the way")}
 	errOtherList   = final{wire.Errorf(wire.CodeRemoteError, "the server mixed up the list of buckets and the list of files; the address of the connection must not contain the name of a bucket")}

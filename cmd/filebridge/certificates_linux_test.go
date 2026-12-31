@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +43,23 @@ func TestCertificateAtTheTerminal(t *testing.T) {
 	}
 }
 
+// If the server was trusted before, the engine wants the word, and the commands ask for it.
+func TestCertificateThatWasTrustedBefore(t *testing.T) {
+	f := startFake(t)
+	for typed, decision := range map[string]string{"\n": "", "yes\n": "", "replace\n": wire.DecisionReplace} {
+		f.challenge, f.decision = aboutCertificate("ch1", ""), ""
+		f.challenge.Certificate.Question.Word, f.challenge.Certificate.MoreNames = "replace", 3
+		r := f.typed(t, typed, "ls", "c_1")
+		if (r.code == exitOK) != (decision != "") || f.decision != decision {
+			t.Errorf("%q: %+v, decision %q", typed, r, f.decision)
+		}
+		contains(t, "screen", r.errOut, `To trust this certificate from now on, type "replace"`, "192.0.2.7 and 3 more\n", "!the one before")
+	}
+	f.challenge = aboutCertificate("ch1", "")
+	f.challenge.Certificate.Question.Word = "replace"
+	contains(t, "errors", f.run(t, "", "ls", "c_1").errOut, "trust ch1 --replace\n")
+}
+
 func TestCertificateInScripts(t *testing.T) {
 	f := startFake(t)
 	f.challenge = aboutCertificate("ch1", "CC:DD")
@@ -61,9 +79,13 @@ func TestAcceptedCertificates(t *testing.T) {
 	r := f.run(t, "", "connections", "certificates", "NAS")
 	contains(t, "one", r.out, "nas.example:5006, accepted on 2026-03-04", "SHA-256:   AA:BB\n")
 	contains(t, "none", f.run(t, "", "connections", "certificates", "other").errOut, "You have accepted no certificate for this connection.")
-	if r := f.run(t, "", "connections", "certificates", "NAS", "--forget"); r.code != exitOK {
+	if r := f.run(t, "", "connections", "certificates", "NAS", "--forget"); r.code != exitOK || !strings.Contains(r.out, "Forgotten. The next use") {
 		t.Errorf("%+v", r)
 	}
+	other := accepted
+	other.Address = "files.example:443"
+	f.listed[0].Certificates = []wire.Certificate{accepted, other}
+	contains(t, "two", f.run(t, "", "connections", "certificates", "NAS", "--forget").out, "Forgotten, for all 2 addresses: nas.example:5006 and files.example:443. The next use")
 	if slices.ContainsFunc(f.listed, func(c wire.Connection) bool { return len(c.Certificates) > 0 }) {
 		t.Error("it is still accepted")
 	}

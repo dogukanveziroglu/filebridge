@@ -6,6 +6,7 @@ import { FolderWarnings } from '../../components/FolderWarnings'
 import { EmptyState, Loading } from '../../components/States'
 import { type EngineError, errorTitle } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
+import { isAnother } from '../../engine/jump'
 import { wrongPasswordOf } from '../../engine/lens'
 import { canSignInAgain, hasPassword, lacksSignIn, needsOtherClient, repairAt, repairOf } from '../../engine/signin'
 import type { Location } from '../../engine/types'
@@ -248,7 +249,7 @@ export function ListNotes({ pane: { place, view } }: { pane: PaneState }) {
   if (!folder) return null
   if (error) {
     // The more important news of the two comes first.
-    const alarm = error.details?.challenge?.old_fingerprint !== undefined
+    const alarm = error.details?.challenge !== undefined && isAnother(error.details.challenge)
     const title = alarm ? `${errorTitle(error, connections)}, and this list is old` : 'This list is old or not complete'
     return (
       <div className={styles['notes']}>
