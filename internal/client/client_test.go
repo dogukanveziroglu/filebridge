@@ -351,3 +351,91 @@ func TestBadRuntimeFile(t *testing.T) {
 		}
 	}
 }
+
+// eventServer proves that it is the engine, and then sends what the test wants as events.
+func eventServer(t *testing.T, send func(w http.ResponseWriter, r *http.Request)) *Client {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/events", send)
+	front := httptest.NewUnstartedServer(mux)
+	mux.HandleFunc("GET /v1/hello", func(w http.ResponseWriter, r *http.Request) { // for its own address
+		key, _ := hex.DecodeString(proofKey)
+		io.WriteString(w, `{"product":"filebridge","api":1,"proof":"`+api.Proof(key, r.URL.Query().Get("nonce"), r.Host)+`"}`)
+	})
+	front.Start()
+	t.Cleanup(func() { front.CloseClientConnections(); front.Close() })
+	c, err := Connect(t.Context(), runtimeFile(t, front.URL, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestEvents(t *testing.T) {
+	large := strings.Repeat("x", 3<<20)
+	sends := "id: a-1\n\n:\n\nid: a-2\nevent: transfer\ndata: {\"id\":\"t: 1\"}\n\nid: a-3\nevent: resync\ndata:\n\nid: a-4\nevent: run\ndata: " + large + "\n\nevent: cut"
+	c := eventServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("the stream has no token")
+		}
+		io.WriteString(w, sends)
+	})
+	var got []string
+	began := 0
+	err := c.Events(t.Context(), func() error { began++; return nil }, func(e Event) error {
+		if began != 1 {
+			t.Error("an event has come before the stream has begun")
+		}
+		got = append(got, e.Name+" "+string(e.Data))
+		return nil
+	})
+	if want := []string{"transfer {\"id\":\"t: 1\"}", "resync ", "run " + large}; err == nil || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got %d events, %.200q, %v", len(got), got, err)
+	}
+	stop := errors.New("enough")
+	if err := c.Events(t.Context(), func() error { return nil }, func(Event) error { return stop }); err != stop {
+		t.Errorf("got %v", err)
+	}
+	if err := c.Events(t.Context(), func() error { return stop }, nil); err != stop {
+		t.Errorf("got %v", err)
+	}
+}
+
+// An engine that stands still keeps its connections open, and says nothing.
+func TestSilentEvents(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	old := silentFor
+	silentFor = limit
+	defer func() { silentFor = old }()
+	c := eventServer(t, func(w http.ResponseWriter, r *http.Request) {
+		for range 5 {
+			io.WriteString(w, ":\n\n")
+			w.(http.Flusher).Flush()
+			time.Sleep(limit / 2)
+		}
+		<-r.Context().Done()
+	})
+	begin := time.Now()
+	if err := c.Events(t.Context(), func() error { return nil }, func(Event) error { return nil }); err == nil {
+		t.Error("the stream has ended without an error")
+	}
+	if lasted := time.Since(begin); lasted < 2*limit || lasted > 20*time.Second {
+		t.Errorf("it lasted %s", lasted)
+	}
+
+	// It can also stand still before the stream has begun.
+	c = eventServer(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := c.Events(ctx, func() error { t.Error("it has begun"); return nil }, nil); err == nil || ctx.Err() != nil {
+		t.Errorf("an engine that never answers: %v", err)
+	}
+}
+
+func TestOtherVersion(t *testing.T) {
+	dirs := runtimeFile(t, startEngine(t).URL, func(f *wire.RuntimeFile) { f.API = 7 })
+	_, err := Connect(t.Context(), dirs)
+	if e, ok := errors.AsType[OtherVersionError](err); !ok || e != 7 || !strings.Contains(err.Error(), "version 7 of the API, this program speaks version 1") {
+		t.Errorf("got %v", err)
+	}
+}
