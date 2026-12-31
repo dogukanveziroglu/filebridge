@@ -1,0 +1,125 @@
+package tray
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+// fakeExplorer has room for one icon, and can be busy. Nothing of it can be seen.
+type fakeExplorer struct {
+	mu     sync.Mutex
+	has    bool
+	isBusy bool
+	tip    string // that it shows
+}
+
+func newFakeExplorer(t *testing.T) *fakeExplorer {
+	if taskbar() == 0 {
+		t.Skip("without a taskbar, the icon waits for one")
+	}
+	e := &fakeExplorer{}
+	old, oldAgain := tellExplorer, tryAgain
+	t.Cleanup(func() { tellExplorer, tryAgain = old, oldAgain })
+	tryAgain = 50 * time.Millisecond
+	tellExplorer = func(what uintptr, d *iconData) bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.isBusy || what == nimAdd && e.has || what != nimAdd && !e.has {
+			return false
+		}
+		switch what {
+		case nimAdd, nimModify:
+			e.has, e.tip = true, windows.UTF16ToString(d.tip[:])
+		case nimDelete:
+			e.has = false
+		}
+		return true
+	}
+	return e
+}
+
+func (e *fakeExplorer) busy(is bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.isBusy = is
+}
+
+func (e *fakeExplorer) shows(t *testing.T, tip string) {
+	t.Helper()
+	for begin := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		e.mu.Lock()
+		now := e.tip
+		e.mu.Unlock()
+		if now == tip {
+			return
+		}
+		if time.Since(begin) > 10*time.Second {
+			t.Fatalf("the Explorer shows %q and not %q", now, tip)
+		}
+	}
+}
+
+func says(mark Mark, tip string) View {
+	return View{Mark: mark, Tip: tip, Lines: []Line{{ID: 1, Text: "a & b"}, {ID: 2, IsRule: true}, {ID: 3, Text: "More", Under: []Line{{ID: 4, Text: "x", IsOff: true}}}}}
+}
+
+// What an Explorer has not taken because it was busy is told once more. Otherwise the icon would say that all is well until something else happens. And
+// everything that Windows has lent is given back: it has 10,000 handles for a program, and an icon can be there for months.
+func TestExplorerThatIsBusy(t *testing.T) {
+	e := newFakeExplorer(t)
+	icon, err := NewIcon(Options{Patience: time.Second, Asks: Asks{Shown: func() {}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	icon.Show(says(MarkWell, "well"))
+	end, ended := make(chan struct{}), make(chan error, 1)
+	go func() { ended <- icon.Run(end) }()
+	e.shows(t, "well")
+	e.busy(true)
+	icon.Show(says(MarkNeedsYou, "needs you"))
+	time.Sleep(1500 * time.Millisecond) // longer than an icon waits for its first taskbar
+	e.busy(false)
+	e.shows(t, "needs you")
+
+	// Every program can send messages to the window. None of these says that the icon shall go.
+	window := uintptr(icon.(*windowIcon).window)
+	created, _, _ := registerMessage.Call(uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("TaskbarCreated"))))
+	for _, m := range [][3]uintptr{{created}, {wmTimer, timerPatience}, {wmTimer, 77}, {wmEndSession}, {wmIcon, ^uintptr(0), 5}, {0xffff, 1, 1}} {
+		if ok, _, err := postMessage.Call(window, m[0], m[1], m[2]); ok == 0 {
+			t.Errorf("the message %#x was not taken: %v", m[0], err)
+		}
+	}
+
+	resources := user32.NewProc("GetGuiResources")
+	count := func() (all uintptr) {
+		for _, kind := range []uintptr{0, 1} { // GR_GDIOBJECTS and GR_USEROBJECTS
+			n, _, _ := resources.Call(uintptr(windows.CurrentProcess()), kind)
+			all += n
+		}
+		return all
+	}
+	var before uintptr
+	for n := range 400 {
+		if n == 20 {
+			before = count()
+		}
+		tip := fmt.Sprint(n)
+		icon.Show(says(Mark(n%5), tip))
+		e.shows(t, tip)
+		var ids []int32
+		destroyMenu.Call(newMenu(says(MarkWell, "").Lines, &ids))
+	}
+	after := count()
+	if t.Logf("%d handles after 20 pictures, and %d after 400", before, after); before == 0 || after > before+20 {
+		t.Error("some of them are not given back")
+	}
+	close(end)
+	if err := <-ended; err != nil || e.has {
+		t.Errorf("the icon is still there: %v, %v", e.has, err)
+	}
+}
