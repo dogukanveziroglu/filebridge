@@ -1889,3 +1889,8 @@
 - **Found by it at once:** `TestLinksOfTheEngine` made a folder for a volume in the real home folder. It has one of its own now.
 - **Result:** `TestTestsOnlyReadThisComputer` names every place that a test could still write to, and fails with the script as it was. The small packages, the mounts and most of `internal/acceptance` pass. The CI does not use the script: there each part has a computer of its own.
 - **Files:** `scripts/alone.sh`, `internal/policy/alone_linux_test.go`, `internal/engine/services_test.go`
+
+## 2026-12-31 13:31 — A file with a time after the year 9999
+- **Done:** one file with a time before the year 0 or after 9999 made the list of its whole folder fail with "internal error", because JSON has no such years. Such a time counts as unknown now, like the start of 1970, everywhere a time comes in.
+- **Found by:** the hostile reader of the preview. A disk that is damaged can show such times, and so can the metadata of an object in S3.
+- **Files:** `internal/rcl/listing.go` (`SaysTime`)

@@ -488,7 +488,10 @@ func (d *smbErase) isAnother(t *smbThing, info os.FileInfo) error {
 		return errCame(t.name)
 	}
 	size, mtime := info.Size(), info.ModTime()
-	found := wire.Entry{Kind: wire.File, Size: &size, MTime: &mtime}
+	found := wire.Entry{Kind: wire.File, Size: &size}
+	if rcl.SaysTime(mtime) {
+		found.MTime = &mtime
+	}
 	if info.IsDir() {
 		found.Kind = wire.Folder
 	}

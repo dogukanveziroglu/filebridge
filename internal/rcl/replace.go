@@ -99,7 +99,7 @@ func (b *Backend) LookAtSelf(ctx context.Context, name string, isOurs bool) (ent
 	case mode.IsRegular():
 		size, t := info.Size(), info.ModTime().UTC()
 		entry.Kind, entry.Size = wire.File, &size
-		if t.Unix() != 0 { // as in modTime
+		if SaysTime(t) {
 			entry.MTime = &t
 		}
 		if rights != nil {

@@ -30,8 +30,8 @@ import (
 )
 
 // EntryOf describes an object that the backend has just found or opened. Unlike a listing, it also has the time of a file
-// whose backend needs a question of its own for that, because the object has asked it already. And it has the beginning of 1970, which
-// lists take for "unknown": if the file has had another time before, this one says that it is another file.
+// whose backend needs a question of its own for that, because the object has asked it already. And it has the beginning of 1970, also for a time
+// that says nothing, which lists take for "unknown": if the file has had another time before, this one says that it is another file.
 func (b *Backend) EntryOf(ctx context.Context, o fs.Object, path string) wire.Entry {
 	start := time.Now()
 	entry := newEntry(ctx, b.Fs, o, path[strings.LastIndex(path, "/")+1:], start)
@@ -39,8 +39,8 @@ func (b *Backend) EntryOf(ctx context.Context, o fs.Object, path string) wire.En
 		entry.MTime = modTime(ctx, b.Fs, o, start)
 	}
 	if entry.MTime == nil {
-		if t := o.ModTime(ctx).UTC(); t.Unix() == 0 {
-			entry.MTime = &t
+		if t := o.ModTime(ctx); !t.IsZero() && !SaysTime(t) {
+			entry.MTime = new(time.Unix(0, 0).UTC())
 		}
 	}
 	return entry

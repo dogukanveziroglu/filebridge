@@ -408,7 +408,7 @@ func (s *source) Hash(ctx context.Context, t hash.Type) (string, error) {
 // ModTime returns the current time if the source has none. Backends say so with the zero time
 // or the start of 1970, which nobody wants to see at the copy.
 func (s *source) ModTime(ctx context.Context) time.Time {
-	if t := s.Object.ModTime(ctx); !t.IsZero() && t.Unix() != 0 {
+	if t := s.Object.ModTime(ctx); rcl.SaysTime(t) {
 		return t
 	}
 	return time.Now()
