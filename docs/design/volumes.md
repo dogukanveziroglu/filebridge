@@ -11,7 +11,7 @@ Every program can then open, search and copy the files of a server, as if they w
 4. One table of names, one gate for each server. A volume asks through the same functions as the queue, so every rule about names, passwords, links and places of the engine holds without being written again.
 5. What a program has saved is not lost: it is at the server, or in a list of the engine that says why not. (Part 2.)
 
-**Built:** reading and saving on Linux, and reading on macOS. **Not yet:** saving on macOS, Windows, a cache on the disk, files without a server.
+**Built:** reading and saving on Linux, and reading on macOS. **Not yet:** saving on macOS, Windows (section 13: a front for reading that nothing uses yet), a cache on the disk, files without a server.
 
 *Rejected:* the cache of rclone (`vfs`). After a crash it sent a mix of two files, it replaced a file that somebody else had changed, and a program that waited could not be ended (*tried*). It also needs an `fs.Fs`, and an encrypted folder of filebridge will have none.
 
@@ -1407,7 +1407,7 @@ A folder can be another one, unless the user has said no (`IsForced`), if it is 
 - *The last moment:* no server compares and renames in one step. If somebody saves in between, their version is in the trash. Over FTP, and on the SFTP servers that replace files or look first and then rename, what they save while the name is free is overwritten, as with every replacement ([engine.md](engine.md), "Accepted risks"). If its size is another one, the transfer has a warning with its place; if only the time is, nobody can tell, because some servers change that with a rename.
 - *An erase in the trash of this hour* gets its folders for itself: the next step belongs to a new transfer.
 
-## 12. The front for macOS, and what Windows needs from the core
+## 12. The front for macOS
 
 macOS has no door for file systems without a driver that people have to allow, but it has a client for NFS. So the engine is a server for NFS 3 on this computer, and `mount_nfs` shows a volume as a folder, without root (*tried*, 0.1 seconds). Programs can only read there so far.
 
@@ -1543,9 +1543,93 @@ NFS has no login. The user in a call is only what the client says, and what coun
 5. **More than 1024 calls at once,** or reads of more than 128 MiB: then the server itself says "ask again", and does not know whether a call hears that for the second time, see "A slow server". Nobody has seen macOS ask for so much.
 6. **Saving.** A version is whole after 10 seconds without a write, and `COMMIT` is what `fsync` is here. NFS does not say which program asks, so what a program has opened (`Noter`) is not known; the version that was shown with the handle is the base there. And a file that a program renames keeps its number (section 11), so the same handle has to get the new name and folder (`thing`): today they never change, because nobody can rename anything there but people, and what they rename gets another number.
 
-### Windows
+## 13. Windows
 
-`Node` has no permissions and no numbers, and paths have `/`. `Shown` has to change names that Windows refuses, and the core gets a second function that compares names without case; of two names that differ only in case, one is shown with another name. Whether Cloud Files or a drive letter comes first is for phase 6; both can be built on `View`.
+A server is a drive there, such as `S:`, through the driver WinFsp, which an administrator has to install once. That is the decision, and this section says what was tried, how the front works and what is missing. The front can only read so far, and nothing uses it yet: neither the engine, nor the commands, nor the screens.
+
+*Tried* means in this section: on Windows Server 2025 of GitHub (build 26100, which is also that of Windows 11 24H2), on NTFS, by an administrator. *Read* means: in the documentation or the source, with the addresses at the end of the section. Nobody has tried Windows 10 or 11 themselves, the edition Home, ARM, or the Explorer with a person in front of it.
+
+### The ways
+
+The question that decides is rule 2: does any program take a folder for empty because the engine or the server is gone? So programs mirrored a volume into a copy that had everything already: `robocopy /MIR`, and a careless one in Python that prints the errors of `os.walk` and goes on.
+
+| | Cloud Files | ProjFS | **WinFsp** | SMB |
+|---|---|---|---|---|
+| What it is | placeholders on NTFS that fill when somebody reads them, as with OneDrive | the same, but the program is asked for each list | a file system in the program | a server in the engine, for the client of Windows |
+| An administrator | no (*read*) | once, to switch it on | once, for the installer | no (*tried* as a user without rights) |
+| A driver; a restart | that of Windows; no | that of Windows; no (*tried*, 8 seconds) | its own, signed; no (*tried*, 2 seconds) | none; no |
+| Which Windows | 10 since 1709, only NTFS (*read*) | 10 since 1809 (*read*); whether Home has it, nobody says | 7 to 11, also on ARM (*read*) | only 11 since 24H2, because older ones know no other port than 445 (*read*), and that one is taken (*tried*) |
+| The engine was killed. A folder that nobody had opened before | **empty and no error,** for Python, Go and `dir`. Only `robocopy` hears one (*tried*) | an error (*tried*) | the drive is gone: an error for everybody (*tried*) | an error for everybody, the first one after 6 seconds (*tried*) |
+| … a folder that somebody had opened | the names from then. A file that nobody has read is an error (*tried*) | **only what is on the disk by chance, and no error. `robocopy /MIR` took 25 of 27 files out of the mirror and ended with 2, which means that all is well** (*tried*) | the same as above (*tried*) | the same as above (*tried*) |
+| The server is away, and the engine says so | **empty and no error,** as above (*tried*) | an error (*tried*) | an error (*tried*) | not tried; it can be an error |
+| The engine stands still | after one minute an error for `robocopy`, and for Python after two an **empty folder** (*tried*) | programs wait (*tried*, 4 minutes) | programs wait until it goes on or is killed, and nothing ends them before (*tried*, *read*) | after 3 to 5 minutes an error, or what the client remembers (*tried*) |
+| What the engine can refuse | deletions and renames. Of new files and of changes it only hears later (*tried*) | also changes, but no new files (*tried*) | everything (*tried*) | everything |
+| A change at the server | a folder that is whole is never asked for again. If the engine never says that it is whole, Windows asks at each look and for each name: 50,000 names needed 287 seconds, and git and a mapped file ended with an error (*tried*) | the next list has it, but a file that somebody has read stays the old one (*tried*) | the next look has it (*tried*) | not tried |
+| 1 MiB from the middle of 2 GiB | that MiB, and the disk keeps it (*tried*) | **all 2 GiB, and the disk keeps them** (*tried*) | that MiB in 3 ms, and nothing is kept (*tried*) | that MiB in 0.1 seconds (*tried*) |
+| 50,000 names | 10.7 seconds, and 0.1 the second time (*tried*) | 0.1 seconds (*tried*) | 0.4 seconds, and 0.05 the second time (*tried*) | 1.1 seconds (*tried*) |
+| `git status`; a mapped file | not tried on whole folders; right | right, with a warning; right (*tried*) | right; right (*tried*) | not tried; right (*tried*) |
+| What stays after a kill | the folder with its placeholders and all that was read, also after a restart (*tried*, but no restart) | the same | nothing (*tried*) | the letter, "Disconnected". It leads nowhere, also when the next engine is there (*tried*) |
+| Another user of the computer | what NTFS allows | what NTFS allows | "Access is denied" (*tried*) | needs the password |
+
+Paths of 443 characters worked on the first three, also with `robocopy`, and so did names such as `aux` and `con.txt`. A name with a dot or a space at its end can only be opened with `\\?\` in front (*tried*).
+
+- **Cloud Files** is made for a list that is always whole on the disk, and as far as is known OneDrive uses it like that. Then an engine that is gone leaves all names, and a file that nobody has read is an error. That can become a second kind of volume, one that keeps the names of a server here and the files that somebody has opened. It needs no administrator, and it would also work without the server. But until every folder has its names, one without them looks empty as soon as the engine is gone, so nobody may see it before that, and a server with millions of files needs hours for it. A program that asks for a folder itself does not help: a developer found that only programs in the folder of Windows made it fill (*read*), and here others did too, but they heard no error (*tried*).
+- **ProjFS** is out. It was made for the source code of large projects, where a missing file stops a build and deletes nothing.
+- **SMB** is the nicest one for people: nothing to install, and Windows treats it as what it is. Against it: only the newest Windows has it. The client needs a password, and without Kerberos, for which a server on this computer has nobody who gives tickets, it takes NTLM for that. Microsoft wants to switch NTLM off in the next large version of Windows (*read*), and with it switched off the drive could not be made (*tried*). A second engine at the same address is refused, because all shares of a server need one port (*tried*). And we would have to write the server: the one in Go that was tried is under the AGPL and has 7,000 lines without its messages. If the client learns to use a server of the same computer without NTLM, it is worth another look.
+- **The NFS client of Windows** has to be switched on by an administrator, with a restart on this Windows (*tried*). It knows version 3, and `mount` has no option for a port (*read*), so it asks the portmapper at 111. **Its WebDAV client** was given up in November 2023, and is not started by itself (*read*). On this Windows it needs a restart too (*tried*), and it takes no file of more than 50,000,000 bytes without a change in the registry (*read*, only the title of the article of Microsoft).
+
+**What speaks against WinFsp:** a person has to install something as an administrator, and a company can forbid that. It is a driver, so a fault in it is one of the whole system: with versions before 2.2 of November 2026, a program of any user could get the rights of the system (CVE-2026-3006, *read*). The front refuses those. Behind it is one person, although rclone, Cryptomator and others stand on it too.
+
+**Its licence** is the GPL 3 with an exception for free software (*read*, `License.txt`): a program may use the library, and may hand out the unchanged installer, if its own licence is free by the definition of the FSF or the OSI, if it names WinFsp and its author with a link in its screens and its manual, and if nothing proprietary is linked with it. MIT, Apache 2.0, GPL and AGPL are all free by both, so each of them would do. The difference is for others: whoever makes a proprietary program out of an MIT or Apache version of filebridge has to leave this front out, or buy a licence from its author. With GPL or AGPL nobody could do that anyway. This is what a reader understands, and no advice of a lawyer. There is no file of WinFsp in filebridge: it loads the library from where its installer has put it.
+
+### The front
+
+`internal/volume/winfspfront`: `names.go` is for every system, the rest for Windows. It calls the library itself, without cgo and without a new dependency.
+
+- **A letter and not a folder.** WinFsp can show a volume in a folder too, but that goes away together with the engine, and whoever mirrors the folder above it loses the copy of everything in it. For `robocopy /MIR` such a folder was a link: it copied nothing and ended with 0. And git could not find its own files there (*tried*, all of it with a trial program). A letter has nothing above it. *The price:* the letter can belong to something else later, such as a USB stick.
+- **A drive of the network,** so that Windows and its programs know that it is far away (`WinFsp.Net`). It has a second name, `\\filebridge\NAS`, for programs that do not see the letter. If somebody has a share with this name already, such as another user of the computer, the number of the volume comes behind it.
+- **The error of a list is one of the open.** When a program opens a folder to read it, the front takes the list and gives out the names from that. If something is certainly missing in it, the open is an error too, as on macOS, because many programs do not look at an error at the end. So a list never changes in its middle, and never ends early because the server or the engine is gone.
+- **Names.** For Windows, `a.txt` and `A.TXT` are one file. If a server has both, the one whose bytes come first keeps its name, and the other one is shown as `a (2).txt`. Otherwise a program would open the wrong one. The front compares names with the table of Windows and not with that of Unicode, for which `ı` is an `I`. It also says how a name is really written, or a program that asks for the path of an open file gets it in capital letters, as git did (*tried*). A name that Windows cannot have, or one of more than 255 letters, is certainly missing, so its folder has an error and no list.
+- **Versions.** If a file has changed since the list, the open looks once more and gets the new one. A program that has it open hears an error at its next read, and never gets bytes of the new one. Windows keeps nothing of a file, because it only does that for file systems of which it may remember size and time for ever. So nothing old can come back. *The price:* each read is a question to the engine, which was still 2 GiB in 3.5 seconds (*tried*, with a server in memory).
+- **Nobody can change anything.** The driver refuses only new files. Without an answer of the front, a deletion had no error, and the file stayed (*tried*). So the front refuses every change, and also each open with the right to write or to delete: a program that writes into its memory of a file would hear nothing later. It reads what a program wants from the request, because one that asks for everything that is possible gets it.
+- **Rights.** Only this user may do anything, also through the second name and past the letter (*tried*). Files cannot be started. Folders belong to nobody, for the reason in section 5, and git refuses them until the user names them in `safe.directory` (*tried*).
+- **Waiting.** What the driver has given to the front, it cannot take back (*read*, `FSP_IOQ_PROCESS_NO_CANCEL`). So nothing ends a program that waits, and each call has an answer after 45 seconds at the latest; mostly the core gives up after 30. 64 calls can wait at the same time. A call for which no thread is free ends after a minute.
+- **Unmount** says which programs have something open, because the driver tells the front who asks. With `force` they get an error for it.
+- **After a kill** there is nothing to clean up. A program that waits gets an error at once.
+- **The engine never asks its own drive,** as in section 6, and here that is worse: an engine that was killed while it waited for itself had not ended after 30 seconds, and its drive was still there, with nobody behind it (*tried*). Nothing like `abort` on Linux is known. So the front answers the process of the engine at once with "Access is denied", and the log has an error. Most tests are one process with the drive that they use, so if one of them crashes, that process can stay until the computer is thrown away.
+
+| What happened | What programs print |
+|---|---|
+| the server cannot be reached | The network location cannot be reached |
+| it does not answer | The semaphore timeout period has expired |
+| a wrong password, a closed store, no right | Access is denied |
+| the file has changed while it was open | The volume for a file has been externally altered so that the opened file is no longer valid |
+| something should be changed | The media is write protected |
+| the engine was killed | The system cannot find the path specified |
+| everything else, also a list with a gap | The request could not be performed because of an I/O device error |
+
+`dir` does not print the first of these: it says "File Not Found" and ends with 1 (*tried*).
+
+**The tests** in `front_windows_test.go` mount the real core over a server in memory, and need WinFsp 2.2: without it they are skipped, or fail if `FRONT_TEST_NEEDS_WINFSP` is set. In the CI they are the part `drives`, on a computer of their own. They use `dir`, `type`, `copy`, `robocopy`, PowerShell, git and Python. They let the server go, make an engine stand still, kill one while somebody lists its folders, at twelve moments, and try the drive as another user.
+
+### What a person has to be told
+
+1. WinFsp has to be installed once, by an administrator, from winfsp.dev. If that is forbidden, there is no drive.
+2. The drive is only there while filebridge runs. A backup of the drive ends with an error then and deletes nothing.
+3. A program that was started as an administrator does not see the letter (*read*). `\\filebridge\NAS` is for that.
+4. A search or a backup that goes through all drives reads the whole server. Those that leave out drives of the network leave this one out.
+5. On Windows 10, most programs are said to be unable to open files with names such as `aux` or `con.txt`.
+
+### What is open on Windows
+
+1. **The place.** The service looks for a folder, makes it and closes it (section 2). Here it is a letter: which one is free, also of those that Windows remembers for a server that is away, and what happens if it belongs to somebody else by now. `Behind` has to know `S:\…` and `\\filebridge\NAS\…`, in any case, and the list of the drives of this computer must not ask ours.
+2. **Names that Windows cannot have.** `Shown` is `rcl.PathToDisk`, which takes the name `a:b` for something on the drive `a:`. It needs a function for one name. Until then, a folder with such a name has no list.
+3. **The Explorer.** Does it fetch every picture for its small images? Does a window that shows the drive keep it from being unmounted? And a drive that is mounted while the Explorer runs has to show up in it.
+4. **Sleep, and the end of the session,** as in section 6.
+5. **Saving.** `Writable` has what is needed, and the driver says which program asks. Not looked at: files that several programs have open, and a new file whose name differs only in case from one at the server.
+6. **Scanners and the search.** Defender read nothing of a drive by itself: with its settings as they are here, neither a scan of the drive and of one folder, nor its watching while a list, a read and a copy went on, asked for a file (*tried*). Its settings on other computers can be different. Nobody has tried the search of Windows, which this Windows does not have, or another scanner.
+
+*Read:* Cloud Files: [the overview](https://learn.microsoft.com/en-us/windows/win32/cfapi/build-a-cloud-file-sync-engine), [the registration](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/nf-cfapi-cfregistersyncroot), [what it asks](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/ne-cfapi-cf_callback_type), [whole folders](https://learn.microsoft.com/en-us/windows/win32/api/cfapi/ne-cfapi-cf_operation_transfer_placeholders_flags), [who makes a folder fill](https://learn.microsoft.com/en-us/answers/questions/5644572/how-can-i-enable-my-software-to-trigger-cloud-filt). ProjFS: [how to switch it on](https://learn.microsoft.com/en-us/windows/win32/projfs/enabling-windows-projected-file-system), [its versions](https://learn.microsoft.com/en-us/windows/win32/api/projectedfslib/nf-projectedfslib-prjstartvirtualizing). [WinFsp](https://github.com/winfsp/winfsp): `License.txt`, `inc/winfsp`, `src/dll/mount.c`, `src/sys/ioq.c`, [its questions and answers](https://winfsp.dev/doc/Frequently-Asked-Questions/), [the hole](https://www.tenable.com/cve/CVE-2026-3006). SMB: [other ports](https://learn.microsoft.com/en-us/windows-server/storage/file-server/smb-ports), [the end of NTLM](https://techcommunity.microsoft.com/blog/windows-itpro-blog/advancing-windows-security-disabling-ntlm-by-default/4489526). NFS: [its versions](https://learn.microsoft.com/en-us/windows-server/storage/nfs/nfs-overview), [`mount`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/mount). WebDAV: [what Windows gives up](https://learn.microsoft.com/en-us/windows/whats-new/deprecated-features).
 
 # At the end
 
