@@ -1,0 +1,48 @@
+# The packages for Linux. scripts/release.sh fills in the words between the @ signs. What this can have: https://nfpm.goreleaser.com/docs/configuration/
+name: filebridge
+arch: @ARCH@
+platform: linux
+version: v@VERSION@
+release: "1"
+section: net
+priority: optional
+maintainer: dogukanveziroglu <dogukanveziroglu@users.noreply.github.com>
+homepage: @PAGE@
+license: @LICENCE@
+mtime: @DATE@
+changelog: "@CHANGES@"
+description: |-
+  Client for remote storage
+  filebridge moves, copies, saves and shows files over SFTP, FTP, SMB, WebDAV
+  and S3, at online services and on this computer. It has screens in the browser
+  and a command line, and can show a server as a folder.
+  .
+  Each user starts it for himself. The package starts nothing.
+# Without fuse3 everything works but the folders that show a server, and without the certificates only servers with a key.
+recommends:
+  - fuse3
+  - ca-certificates
+scripts:
+  postinstall: packaging/after-install.sh
+  postremove: packaging/after-remove.sh
+contents:
+  - { src: "@TREE@/bin/filebridge", dst: /usr/bin/filebridge, file_info: { mode: 0755 } }
+  - { src: "@TREE@/share/applications/filebridge.desktop", dst: /usr/share/applications/filebridge.desktop, file_info: { mode: 0644 } }
+  - { src: "@TREE@/share/icons/hicolor/scalable/apps/filebridge.svg", dst: /usr/share/icons/hicolor/scalable/apps/filebridge.svg, file_info: { mode: 0644 } }
+  - { src: "@TREE@/share/man/man1/filebridge.1.gz", dst: /usr/share/man/man1/filebridge.1.gz, packager: deb, file_info: { mode: 0644 } }
+  - { src: "@TREE@/share/man/man1/filebridge.1.gz", dst: /usr/share/man/man1/filebridge.1.gz, packager: rpm, type: doc, file_info: { mode: 0644 } } # a DEB leaves out what has this type
+  - { src: "@TREE@/share/bash-completion/completions/filebridge", dst: /usr/share/bash-completion/completions/filebridge, file_info: { mode: 0644 } }
+  - { src: "@TREE@/share/fish/vendor_completions.d/filebridge.fish", dst: /usr/share/fish/vendor_completions.d/filebridge.fish, file_info: { mode: 0644 } }
+  - { src: "@TREE@/share/zsh/site-functions/_filebridge", dst: /usr/share/zsh/vendor-completions/_filebridge, packager: deb, file_info: { mode: 0644 } }
+  - { src: "@TREE@/share/zsh/site-functions/_filebridge", dst: /usr/share/zsh/site-functions/_filebridge, packager: rpm, file_info: { mode: 0644 } }
+  - { src: "@TREE@/LICENCES.txt", dst: /usr/share/doc/filebridge/LICENCES.txt, packager: deb, file_info: { mode: 0644 } }
+  - { src: "@COPYRIGHT@", dst: /usr/share/doc/filebridge/copyright, packager: deb, file_info: { mode: 0644 } }
+  - { dst: /usr/share/licenses/filebridge, packager: rpm, type: dir, file_info: { mode: 0755 } } # or it stays behind, empty
+  - { src: "@TREE@/LICENCES.txt", dst: /usr/share/licenses/filebridge/LICENCES.txt, packager: rpm, type: license, file_info: { mode: 0644 } }
+deb:
+  compression: xz
+rpm:
+  summary: Client for remote storage
+  group: Applications/Internet
+  compression: xz
+  buildhost: reproducible
