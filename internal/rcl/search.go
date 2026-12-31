@@ -71,7 +71,7 @@ func (r *Runtime) newSearch(folder wire.Location) *search {
 // Without keys it only finds out whether something is encrypted.
 func (s *search) run(ctx context.Context, keys []*lens.Key, owner []int) error {
 	s.reads, s.others = 0, 0
-	for lists := 0; lists < mostLists && len(s.todo) > 0 && !s.isFound && (s.opener < 0 || s.oddFiles(keys) > 0); lists++ {
+	for lists := 0; lists < mostLists && len(s.todo) > 0 && !s.saysAll(keys); lists++ {
 		folder := s.todo[len(s.todo)-1]
 		found, err := s.list(ctx, folder)
 		if err != nil {
@@ -105,13 +105,20 @@ func (s *search) run(ctx context.Context, keys []*lens.Key, owner []int) error {
 	return s.leaveOutGrowing(ctx)
 }
 
-// until goes on with run for up to a time, as long as nothing says whether the first key is right and there are folders left.
+// saysAll reports whether nothing that is still to come can say more: something is encrypted, if that was the question, or a password has
+// opened a file, and a name says that it belongs to this folder.
+func (s *search) saysAll(keys []*lens.Key) bool {
+	return s.isFound || s.opener >= 0 && s.oddFiles(keys) == 0
+}
+
+// until goes on with run for up to a time, as long as nothing says whether the first key is right and there are folders left. It also ends when
+// another key has settled it: run does nothing any more then, and this would ask it again and again until the time is over.
 func (s *search) until(ctx context.Context, limit time.Duration, keys []*lens.Key, owner []int) (wire.LookState, error) {
 	for begun := time.Now(); ; {
 		if err := s.run(ctx, keys, owner); err != nil {
 			return "", err
 		}
-		if state := s.judge(keys[0], s.opener >= 0).state; state != wire.LookUnknown || len(s.todo) == 0 || time.Since(begun) >= limit {
+		if state := s.judge(keys[0], s.opener >= 0).state; state != wire.LookUnknown || len(s.todo) == 0 || s.saysAll(keys) || time.Since(begun) >= limit {
 			return state, nil
 		}
 	}

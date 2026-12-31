@@ -493,6 +493,39 @@ func TestMadePasswordAsPeopleWriteIt(t *testing.T) {
 	}
 }
 
+// What fits is said at once, also if it is not the first thing that was tried: the password in another form than it was typed, or names in
+// another encoding than the usual one. As long as there was a folder left to look into, the look went on with nothing until its time was over.
+func TestLookEndsWithAnyKeyThatFits(t *testing.T) {
+	const made = "K7QM2-XVA2F-ABCDE-FGHIJ-KLMNO"
+	for name, test := range map[string]struct {
+		typed    string
+		settings []string
+	}{
+		"in small letters":       {typed: "k7qm2 xva2f abcde fghij klmno"},
+		"names in another form":  {typed: made, settings: []string{"filename_encoding", "base64"}},
+		"with both of them":      {typed: "k7qm2xva2fabcdefghijklmno", settings: []string{"filename_encoding", "base32768"}},
+		"as filebridge has made": {typed: made},
+	} {
+		t.Run(name, func(t *testing.T) {
+			const long = 8 * time.Second // with the race detector and one core, the right answer takes less than half of it
+			r, s := testRuntime(t, func(l *limits) { l.growing, l.typed = time.Millisecond, long })
+			root := t.TempDir()
+			s.addDisk(t, "c_disk", root)
+			v := newVault(t, root, made, test.settings...)
+			v.write("letter.txt", 100)
+			v.write("photos/2026/a.jpg", 100)
+			begun := time.Now()
+			l, err := r.TryPassword(t.Context(), wire.NewLook{Connection: "c_disk", Password: test.typed})
+			if err != nil || l.State != wire.LookFits {
+				t.Errorf("got %+v, %v", l, err)
+			}
+			if took := time.Since(begun); took >= long {
+				t.Errorf("it has found the password, and went on for %v", took)
+			}
+		})
+	}
+}
+
 // Older versions of rclone have changed what somebody had typed, such as ² to 2. Then that is the password.
 func TestOldFormOfAPassword(t *testing.T) {
 	r, s := testRuntime(t, nil)
