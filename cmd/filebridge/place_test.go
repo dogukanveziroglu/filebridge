@@ -113,6 +113,23 @@ func TestNamesAndAddressesInCommands(t *testing.T) {
 	}
 }
 
+// The trash of a connection has its name as every other place has it.
+func TestTrashByName(t *testing.T) {
+	f, _ := startWithAddresses(t)
+	for _, name := range []string{"NAS", "NAS:", nasID} {
+		if r := f.run(t, "", "trash", name, "--json"); r.code != exitOK {
+			t.Errorf("%s: got %+v", name, r)
+		}
+	}
+	for name, want := range map[string]string{"nas": `perhaps you mean "NAS"`, "two": "2 connections have the name", "": "the ID of the connection is empty"} {
+		for _, args := range [][]string{{"trash", name}, {"trash", "empty", name, "--yes"}, {"trash", "forget", "--missing", name}} {
+			if r := f.run(t, "", args...); r.code == exitOK || !strings.Contains(r.errOut, want) {
+				t.Errorf("%q: got %+v", args, r)
+			}
+		}
+	}
+}
+
 func TestPlacesThatNameNoConnection(t *testing.T) {
 	f, asked := startWithAddresses(t)
 	for _, test := range []struct {
@@ -123,7 +140,8 @@ func TestPlacesThatNameNoConnection(t *testing.T) {
 		{"two:x", exitUsage, []string{"2 connections have the name", otherID + ", c_eeeeeeeeeeee"}},
 		{"Music: old:x", exitUsage, []string{"ends at the first colon", colonID + ", c_ffffffffffff"}},
 		{"Music: old", exitUsage, []string{colonID + ", c_ffffffffffff"}},
-		{"Nobody:x", exitError, []string{`no connection has the ID or the name "Nobody"`, "connections"}},
+		{"Nobody:x", exitError, []string{`no connection has the ID or the name "Nobody"`, "connections", "!perhaps"}},
+		{"nas:x", exitError, []string{`no connection has the ID or the name "nas"; perhaps you mean "NAS"; to see all of them, use: `}},
 		{"nas.example:2222", exitError, []string{`no connection has the ID or the name "nas.example"`, "write sftp://"}},
 		{"anna:geheim@nas.example:x", exitError, []string{`the name "anna"`, "!geheim"}},
 		{"sftp://nowhere.example/x", exitError, []string{"the name of the server is not right", "option_invalid"}},

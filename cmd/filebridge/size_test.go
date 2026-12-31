@@ -477,6 +477,20 @@ func TestMoveIntoAFolderThatHasGone(t *testing.T) {
 	}
 }
 
+// A copy goes into a folder that is there, and people forget to make it. On most servers a name with another case is another folder.
+func TestCopyIntoAFolderThatIsNotThere(t *testing.T) {
+	f := startFake(t)
+	ended := taking(wire.OperationCopy, wire.TransferFinished, 0)
+	ended.Sources, ended.Target = ended.Sources[:1], &wire.Location{Connection: "c_1", Path: "backup"}
+	ended.Files = wire.FileCounts{Total: 1, Failed: 1}
+	f.queue.set(ended)
+	f.queue.pages = map[string]wire.TransferItems{"failed": {Items: []wire.TransferItem{{Source: ended.Sources[0], State: wire.ItemFailed,
+		Error: &wire.ErrorPayload{Code: wire.CodePathNotFound, Message: `the target cannot be used: "backup" does not exist`, Details: &wire.Details{Field: "target"}}}}}}
+	for _, command := range [][]string{{"cp", "c_1:docs", "c_1:backup"}, {"transfers", "t_1"}} {
+		contains(t, command[0], f.run(t, "", command...).out, "To make the folder, use: filebridge", " mkdir -p c_1:backup\nTry the failed ")
+	}
+}
+
 // What a service has copied to the trash can have older versions elsewhere, and to delete for good does not touch those.
 func TestErasingACopySaysWhatCanStay(t *testing.T) {
 	const stays = "older ones can stay in it under the old names.\n"

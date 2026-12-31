@@ -409,6 +409,27 @@ func contains(t *testing.T, what, got string, texts ...string) {
 	}
 }
 
+// Somebody who begins sees what comes first, and whoever forgets something sees how the command is written.
+func TestWordsForBeginners(t *testing.T) {
+	f := startFake(t)
+	if err := os.Mkdir(filepath.Join(f.home, "Documents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(f.home)
+	for args, want := range map[string][]string{
+		"":                                 {"engine start ", "filebridge ui ", "a command is missing"},
+		"ls":                               {"something is missing; the command is written like this: filebridge ls ID[:PATH]\n"},
+		"ls c_1: c_2:":                     {`"c_2:" is one too many; the command is written like this: filebridge ls ID[:PATH]` + "\n"},
+		"ls c_1: sftp://ada:hunter2@nas/x": {"the address is one too many; the command is written like this: filebridge ls ID[:PATH]", "!hunter2"}, // it can end in a log
+		"rename c_1:a":                     {"this does not fit; the command is written like this: filebridge rename "},
+		"nonsense":                         {`unknown command "nonsense"`},
+		"ls Documents":                     {`no connection has the ID or the name "Documents"; for the folder or file of this computer with that name, write ` + quote("."+string(filepath.Separator)+"Documents")},
+		"ls Nothing-of-that":               {`no connection has the ID or the name "Nothing-of-that"; to see all of them, use: `},
+	} {
+		contains(t, args, f.run(t, "", strings.Fields(args)...).errOut, append(want, "!arg(s)")...)
+	}
+}
+
 func TestExitCodes(t *testing.T) {
 	f := startFake(t)
 	for _, test := range []struct {

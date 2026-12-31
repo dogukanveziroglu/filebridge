@@ -105,7 +105,11 @@ func (a *app) startEngine(ctx context.Context, e autostart.Engine, dirs home.Dir
 		c, err := client.Connect(ctx, dirs)
 		if err == nil {
 			a.client = c
-			return a.sayRunning(ctx, "The engine runs in the background (process %d). Stop it with: %s\n")
+			if err := a.sayRunning(ctx, "The engine runs in the background (process %d). Stop it with: %s\n"); err != nil || a.json {
+				return err
+			}
+			say(a.out, "Open the screens with: %s\n", a.command("ui"))
+			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()

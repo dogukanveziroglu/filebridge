@@ -583,6 +583,9 @@ func (r *importRun) choose(ctx context.Context, preview wire.Import) ([]wire.Imp
 		if err := r.sayBefore(ctx, preview, preview.Entries); err != nil {
 			return nil, err
 		}
+		if !r.json && len(withState(preview.Entries, wire.ImportNeeds)) > 0 {
+			say(r.errOut, "This leaves out what has something missing. Without --all, the command asks for that; in a script, --secret gives it.\n")
+		}
 		return suggested(preview.Entries), nil
 	case len(r.only) > 0:
 		return r.chooseOnly(ctx, preview)

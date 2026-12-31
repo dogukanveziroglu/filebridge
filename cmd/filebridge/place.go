@@ -155,6 +155,9 @@ func (a *app) parseConnection(ctx context.Context, arg string) (at wire.Location
 		}
 	}
 	at.Connection, err = a.idOf(ctx, name)
+	if _, missing := os.Stat(arg); missing == nil && wire.CodeOf(err) == wire.CodeNotFound {
+		return at, usageError{fmt.Errorf("no connection has the ID or the name %q; for the folder or file of this computer with that name, write %s", name, quote("."+string(filepath.Separator)+arg))}
+	}
 	if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeNotFound && strings.ContainsAny(name, "@.") {
 		err = wire.Errorf(wire.CodeNotFound, "no connection has the ID or the name %q; if it is a server, write sftp:// or its other kind in front of it; to see all connections, use: %s", name, a.command("connections"))
 	}

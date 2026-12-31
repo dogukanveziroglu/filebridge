@@ -90,6 +90,12 @@ func (a *app) rootCommand() *cobra.Command {
 		Use:     "filebridge",
 		Short:   "A client for remote storage",
 		Version: engine.Version,
+		// With so many commands, nobody can see where to begin.
+		Example: "  filebridge engine start                 this comes first: it does the work, in the background\n" +
+			"  filebridge ui                           opens the screens in your browser, where you can do everything\n" +
+			"  filebridge connections add sftp://ada@nas.example.com --label NAS --secret pass\n" +
+			"  filebridge ls NAS:                      what is there; the first time, it asks about the key of the server\n" +
+			"  filebridge cp ~/Pictures NAS:backup     into a folder that is there; \"filebridge mkdir NAS:backup\" makes it",
 		// Errors are printed by report, which escapes them.
 		SilenceErrors:     true,
 		SilenceUsage:      true,
@@ -122,13 +128,24 @@ func (a *app) group(c *cobra.Command, commands ...*cobra.Command) *cobra.Command
 	return c
 }
 
-// usage marks the errors of an argument check as usage errors.
+// usage marks the errors of an argument check as usage errors. The library only counts, as in "accepts 1 arg(s), received 0", which says
+// neither what is missing nor where it goes.
 func usage(check cobra.PositionalArgs) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
-		if err := check(cmd, args); err != nil {
-			return usageError{err}
+		err := check(cmd, args)
+		if err == nil {
+			return nil
 		}
-		return nil
+		if text := err.Error(); strings.HasPrefix(text, "accepts ") || strings.HasPrefix(text, "requires ") {
+			what := "something is missing"
+			if len(args) > 0 && check(cmd, args[:len(args)-1]) == nil {
+				what = shown(args[len(args)-1]) + " is one too many"
+			} else if len(args) > 0 {
+				what = "this does not fit"
+			}
+			err = fmt.Errorf("%s; the command is written like this: %s", what, strings.TrimSuffix(cmd.UseLine(), " [flags]"))
+		}
+		return usageError{err}
 	}
 }
 
