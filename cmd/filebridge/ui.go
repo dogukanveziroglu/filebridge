@@ -92,7 +92,7 @@ func (a *app) signInByFile(ctx context.Context, address string, enter <-chan err
 	if err != nil {
 		return false, err
 	}
-	p, err := a.openPage(address+"#ticket="+url.QueryEscape(t.Ticket), "Open filebridge")
+	p, err := a.openPage(ctx, address+"#ticket="+url.QueryEscape(t.Ticket), "Open filebridge")
 	if err != nil {
 		return false, err
 	}
@@ -114,11 +114,11 @@ type page struct {
 
 // openPage opens a page in the browser whose address has a secret in it. The address is in a file and not in the
 // command, where other users of the computer could read it. The text is for a browser that does not go on by itself.
-func (a *app) openPage(target, text string) (*page, error) {
+func (a *app) openPage(ctx context.Context, target, text string) (*page, error) {
 	if !isWebPage(target) {
 		return nil, errors.New("the address does not lead to an encrypted page, nor to this computer")
 	}
-	dirs, err := a.dirs()
+	dirs, err := a.engineDirs(ctx) // its folder is there
 	if err != nil {
 		return nil, err
 	}

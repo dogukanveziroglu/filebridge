@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/dogukanveziroglu/filebridge/internal/usersession"
 )
 
 // systemdLimit is the time that systemd has for all that one call here asks of it, and the bus of the user to let us in. Tests change it.
@@ -57,7 +59,11 @@ func connect() (*userManager, error) {
 	open, end := context.WithCancel(context.Background())
 	isLate := time.AfterFunc(systemdLimit, end)
 	defer isLate.Stop()
-	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(open))
+	var conn *dbus.Conn
+	address, err := usersession.Bus()
+	if err == nil {
+		conn, err = dbus.Dial(address, dbus.WithContext(open))
+	}
 	if err != nil {
 		end()
 		return nil, err

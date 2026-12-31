@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -319,6 +320,48 @@ func example(token string) wire.RuntimeFile {
 		API: 1, URL: "http://127.0.0.1:41733", Client: "owner", Token: token, ProofKey: "proof",
 		PID: 1234, EngineVersion: "0.1.0", StartedAt: time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC),
 	}
+}
+
+// An engine that was started without XDG_RUNTIME_DIR has its file in the config folder. One of another Config, such as that of a test, is not ours.
+func TestElsewhere(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has two places")
+	}
+	dirs := testDirs(t)
+	dirs.Root = ""
+	other := dirs
+	other.Runtime = filepath.Join(dirs.Config, "run")
+	is := func(when string, want ...Dirs) {
+		t.Helper()
+		if got := dirs.Elsewhere(); !slices.Equal(got, want) {
+			t.Errorf("%s: got %+v, want %+v", when, got, want)
+		}
+	}
+	is("nothing is there")
+	if err := os.MkdirAll(other.Runtime, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for config, isOurs := range map[string]bool{"": false, "/home/other/.config/filebridge": false, dirs.Config: true} {
+		f := example("token")
+		f.Config = config
+		if err := other.WriteRuntime(f); err != nil {
+			t.Fatal(err)
+		}
+		if isOurs {
+			is("ours", other)
+		} else {
+			is("of " + config)
+		}
+	}
+	f := example("token")
+	f.Config = dirs.Config
+	if err := other.WriteRuntime(f); err != nil {
+		t.Fatal(err)
+	}
+	dirs.Runtime = other.Runtime
+	is("the place where everybody looks first")
+	dirs.Runtime, dirs.Root = "/nowhere", "/chosen"
+	is("whoever has chosen a folder means that one")
 }
 
 func TestRuntimeFile(t *testing.T) {

@@ -590,7 +590,7 @@ func (s *Sealed) unlock(ctx context.Context, slot slot) ([]byte, *wire.Error) {
 	case errors.Is(err, vault.ErrLocked):
 		return nil, wire.Errorf(wire.CodeStoreLocked, "the key of the store is in %s, which is locked or has refused access. Unlock it and try again", place)
 	case errors.Is(err, vault.ErrUnavailable):
-		return nil, wire.Errorf(wire.CodeStoreLocked, "the key of the store is in %s, which does not answer. Start it, for example by logging in to the desktop, and try again", place)
+		return nil, wire.Errorf(wire.CodeStoreLocked, "the key of the store is in %s, which does not answer. That is so as long as nobody has signed in to the desktop. Sign in, or start it: filebridge asks again by itself, and at once if somebody needs a connection", place)
 	default:
 		return nil, wire.Errorf(wire.CodeStoreLocked, "cannot get the key of the store: %w", err)
 	}

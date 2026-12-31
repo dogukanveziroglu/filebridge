@@ -29,6 +29,7 @@ type RuntimeFile struct {
 	PID           int       `json:"pid"`
 	EngineVersion string    `json:"engine_version"`
 	StartedAt     time.Time `json:"started_at"`
+	Config        string    `json:"config"` // the folder with the connections
 }
 
 // Engine answers GET /v1/engine.

@@ -73,7 +73,7 @@ On a server, "loginctl enable-linger" lets it go on.`,
 }
 
 func (a *app) startEngine(ctx context.Context, e autostart.Engine, dirs home.Dirs) error {
-	before, err := client.Connect(ctx, dirs)
+	before, _, err := client.Find(ctx, dirs)
 	if err == nil {
 		a.client = before
 		return a.sayRunning(ctx, "The engine runs already (process %d). Stop it with: %s\n")
@@ -102,7 +102,7 @@ func (a *app) startEngine(ctx context.Context, e autostart.Engine, dirs home.Dir
 	begin, isSlow := time.Now(), false
 	for {
 		hasEnded := begun.Ended(ctx) // first, or it could have come up and ended in between
-		c, err := client.Connect(ctx, dirs)
+		c, _, err := client.Find(ctx, dirs)
 		if err == nil {
 			a.client = c
 			if err := a.sayRunning(ctx, "The engine runs in the background (process %d). Stop it with: %s\n"); err != nil || a.json {
@@ -208,7 +208,7 @@ func (a *app) runUnattended(ctx context.Context, e autostart.Engine, dirs home.D
 	case errors.Is(err, engine.ErrAlreadyRunning):
 		// The attempts are those of the other one now.
 		say(a.errOut, "filebridge: %s\n", err)
-		if _, unreachable := client.Connect(ctx, dirs); unreachable != nil {
+		if _, _, unreachable := client.Find(ctx, dirs); unreachable != nil {
 			log(attempts.Failed(err.Error()))
 		}
 		return nil
