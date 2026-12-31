@@ -39,7 +39,7 @@ func (c *realCore) openVolumes(logger *slog.Logger, mounts string, unsent spool.
 		Folder: volumesFolder(),
 		Mounts: mounts,
 		Left:   c.left,
-		Shown:  rcl.PathToDisk,
+		Shown:  nameShown,
 		Listed: rcl.PathFromDisk,
 		Label: func(id string) (string, error) {
 			connection, err := c.Get(id)
@@ -176,6 +176,12 @@ func (c *realCore) VolumeSupport() wire.VolumeSupport {
 	support := wire.VolumeSupport{Folder: volumesFolder()}
 	if err := c.front.Problem(); err != nil {
 		support.Problem = refusal(err)
+	}
+	if limited, ok := c.front.(volume.Limited); ok {
+		support.ClosesFiles, support.MakesFolders = limited.ClosesFiles(), limited.MakesFolders()
+		if err := limited.MayWrite(); err != nil {
+			support.OnlyRead = refusal(err).Message
+		}
 	}
 	return support
 }
@@ -339,7 +345,7 @@ func asListed(path string, first int, other string) string {
 	names, others := strings.Split(path, "/"), strings.Split(other, "/")
 	for at := len(path); at > first && len(names) > 0 && len(others) > 0; names, others = names[:len(names)-1], others[:len(others)-1] {
 		name, listed := names[len(names)-1], others[len(others)-1]
-		if rcl.PathToDisk(name) != rcl.PathToDisk(listed) {
+		if nameShown(name) != nameShown(listed) {
 			break
 		}
 		at -= len(name) + len("/")

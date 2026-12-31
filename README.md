@@ -31,7 +31,7 @@ What it can do now:
   and the originals go to the trash,
 - delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
   FTP and WebDAV,
-- show a server or a service as a folder of this computer, on Linux, so that every program can read
+- show a server or a service as a folder of this computer, on Linux and on a Mac, so that every program can read
   what is there, and also save there if you want that,
 - make a link with which others can open a file in S3, for up to 7 days,
 - list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
@@ -159,8 +159,9 @@ folder that they are in, nor your home folder.
 
 ### A server as a folder of this computer
 
-On Linux, every program can read the files of a server as if they were here. That needs the package
-`fuse3`, for example with `sudo apt install fuse3`. Press *Use as a folder…* next to the connection and
+On Linux and on a Mac, every program can read the files of a server as if they were here. On Linux that needs the
+package `fuse3`, for example with `sudo apt install fuse3`. A Mac needs nothing for it, see
+[On a Mac](#on-a-mac). Press *Use as a folder…* next to the connection and
 choose everything or one folder, or use the command line:
 
 ```
@@ -237,6 +238,37 @@ Only you can look into the folder, but every program that you start can. filebri
 with your computer yet. When you start the engine after that, the folders with `--at-start` come back. If the
 engine was killed, all folders come back that were there. Until then, programs say "Transport endpoint is not
 connected".
+
+#### On a Mac
+
+macOS shows the folder with its own client for NFS, and filebridge is the server, for this Mac alone. You
+need no driver and no password of an administrator. The folder is in `~/filebridge`, and Finder also shows it
+beside the disks. Most of the above holds there too. This is different:
+
+- **Programs can only read there so far.** `--write` is refused.
+- **macOS can ask for each program** whether it may look at files on a network volume. That is this folder. If you
+  have said no, change it in *System Settings*, *Privacy & Security*, *Files & Folders*.
+- **With `--force`, or with *Eject* in Finder,** a program gets an error for the files that it has open there. On
+  Linux it could go on reading them. A program that stands in the folder, such as a terminal, hears "No such file
+  or directory" about everything in it.
+- **If the engine was killed,** programs that use the folder stand still for some seconds and then get an error.
+  After about 10 seconds macOS takes the folder away by itself, and the next engine does it at once. If the engine
+  only stands still, for example in a debugger, that happens after half a minute to a minute, and you have to turn
+  the folder on again.
+- **filebridge makes the folder itself.** A folder that is there already is refused, also an empty one, and nothing
+  of it is changed: choose another name, or delete the empty folder first. If the engine was killed, macOS takes the
+  volume away, and programs see the folder below it. One that filebridge has made is closed then. In your own,
+  `rsync --delete` would find nothing and delete all copies. If you open the folder with `chmod` while it is not
+  mounted, it counts as yours too. A disk that cannot close a folder, such as one with exFAT, is refused as well, and so
+  is a place where an access list lets programs look into every new folder.
+- **If a folder has no complete list,** because the server does not answer or something is missing in it, programs
+  get an error when they open it, and see nothing of it. They can still open a file in it by its name. For up to
+  about a minute after an outage has begun, they can see the last list that was complete, but read nothing new.
+- **`ls -la` in the folder itself** says "..: Permission denied". That does no harm.
+- **An error says less.** NFS knows only a few of them, so a program can say "Input/output error" where it would name
+  the reason on Linux. *Connections* and `./filebridge mounts` say what is wrong.
+- **You cannot choose a place in `/Volumes`,** because only macOS itself makes folders there.
+- To find out in a script whether something is mounted: `mount | grep -qF " on $HOME/filebridge/NAS ("`
 
 ### Saving in such a folder
 

@@ -725,6 +725,30 @@ test('without fuse3 the dialog says how to get it, and goes on when it is there'
   await screen.findByRole('textbox', { name: 'Name' })
 })
 
+test('where programs can only read so far, as on a Mac, the screens say so before anybody tries it', async () => {
+  const why = 'On a Mac, programs can only read in such a folder so far, and not save there'
+  Object.assign(fake.info.volumes, { only_read: why, closes_files: true, makes_folders: true })
+  await mounted('Backup server', { name: 'NAS' })
+  fake.volumes.users.set('NAS', [{ pid: 4711, name: 'LibreOffice' }])
+  await show()
+  const there = await line('/home/user/filebridge/NAS')
+  const change = within(there).getByRole<HTMLInputElement>('switch', { name: 'Programs can save, rename and delete there' })
+  expect(change.disabled).toBe(true)
+  expect(there.textContent).toContain(`${why}.`)
+  await user.click(button('Unmount', there))
+  const question = await dialog()
+  await within(question).findByText('LibreOffice uses this folder. Close it and try again.')
+  expect(question.textContent).toContain('that happens at once, and they get errors for the files that they have open.')
+  await user.click(button('Cancel', question))
+
+  const box = await use('Backup server')
+  const save = within(box).getByRole<HTMLInputElement>('checkbox', { name: 'Programs can save, rename and delete there' })
+  expect(save.disabled).toBe(true)
+  expect(box.textContent).toContain(`${why}.`)
+  expect(box.textContent).toContain('A folder that is not there yet. On a Mac, filebridge makes it itself, so that')
+  expect(box.textContent).not.toContain('An empty folder')
+})
+
 test('what goes missing while the form is open takes its place', async () => {
   await show()
   await use('Backup server')
