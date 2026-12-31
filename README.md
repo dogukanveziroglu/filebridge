@@ -31,8 +31,8 @@ What it can do now:
   and the originals go to the trash,
 - delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
   FTP and WebDAV,
-- show a server or a service as a folder of this computer, on Linux and on a Mac, so that every program can read
-  what is there, and on Linux also save there if you want that,
+- show a server or a service as a folder of this computer, or as a drive with a letter on Windows, so that every program can
+  read what is there, and on Linux also save there if you want that,
 - make a link with which others can open a file in S3, for up to 7 days,
 - list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
   of them to this computer,
@@ -63,8 +63,7 @@ What it cannot do yet:
 - open or preview a file on the screens,
 - share a file at another service than S3, share a folder, or take back a link,
 - put an old version that S3 or Nextcloud has kept back in its place, or list those of another service,
-- show a server as a folder on Windows, and let programs save in the folder of a server on a Mac, or of an object
-  store anywhere,
+- let programs save in the folder of a server on macOS and on the drive of one on Windows, and in the folder of an object store,
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
 - write to what rclone keeps in several places (`union`, `chunker` and `compress`), and open a vault of Cryptomator,
@@ -160,9 +159,10 @@ folder that they are in, nor your home folder.
 
 ### A server as a folder of this computer
 
-On Linux and on a Mac, every program can read the files of a server as if they were here. On Linux that needs the
+Every program can read the files of a server as if they were here. On Linux that needs the
 package `fuse3`, for example with `sudo apt install fuse3`. A Mac needs nothing for it, see
-[On a Mac](#on-a-mac). Press *Use as a folder…* next to the connection and
+[On a Mac](#on-a-mac). On Windows the server is a drive with a letter, which needs a driver, see
+[On Windows](#on-windows). Press *Use as a folder…* next to the connection and
 choose everything or one folder, or use the command line:
 
 ```
@@ -271,6 +271,56 @@ beside the disks. Most of the above holds there too. This is different:
   the reason on Linux. *Connections* and `./filebridge mounts` say what is wrong.
 - **You cannot choose a place in `/Volumes`,** because only macOS itself makes folders there.
 - To find out in a script whether something is mounted: `mount | grep -qF " on $HOME/filebridge/NAS ("`
+
+#### On Windows
+
+There a server is a drive with a letter, such as `S:`, and not a folder. Windows needs the free driver WinFsp for that:
+
+1. Get it from [winfsp.dev](https://winfsp.dev), version 2.2 or newer, and install it. That needs an administrator, once,
+   and no restart of the computer. filebridge never downloads or installs it by itself.
+2. Press *Use as a drive…* next to the connection and choose a letter, or use the command line. If filebridge runs
+   already, it finds WinFsp without a new start.
+
+```
+filebridge mount c_abcdefghijkl:                  # all of it, at the last free letter
+filebridge mount c_abcdefghijkl:photos S:         # one folder, at a letter of your choice
+filebridge mount c_abcdefghijkl: --at-start       # and whenever filebridge starts
+filebridge mounts                                 # all of them, and what they wait for
+filebridge unmount S:                             # takes it away, and keeps it and its letter in the list
+```
+
+What is said above about servers that do not answer, about changes at the server and about links holds here too. This is
+different:
+
+- **Programs can only read there so far.** `--write` is refused, and every change ends with "The media is write protected".
+- **The drive keeps its letter.** If you name none, it gets the last one that is free, from `Z:` on, because Windows gives the
+  first free one to a disk or a stick. A letter that Windows keeps for a shared folder is refused, also if that is not
+  connected. If something else has the letter when filebridge starts, the drive stays off, and *Connections* and
+  `filebridge mounts` say why. It never moves to another letter by itself.
+- **A folder is refused in the place of a letter.** It would go away together with filebridge, and a program that mirrors the
+  folder above it would delete its copy of everything in it.
+- **The drive is only there while filebridge runs.** Without it, programs hear that there is no such path, so
+  `robocopy /MIR S:\ COPY` deletes nothing in the copy. But if a stick or a disk has got the letter meanwhile, the program takes
+  that for the server. No disk ever gets the second path, so let a script mirror `\\filebridge\NAS` and not `S:\`.
+- **A program that was started as an administrator does not see the letter.** It finds the same files at a second path, such
+  as `\\filebridge\NAS`. If you start filebridge itself as an administrator, only such programs see the drive.
+- **A backup or a search that goes through all drives** also reads everything at the server, and downloads it for that. Leave
+  the drive out there. For Windows it is a drive of the network, and many programs leave those out by themselves.
+- **Names.** For Windows, names that differ only in case are one. If a folder at the server has `README` and `readme`, the second one
+  is shown as `readme (2)`. A character that Windows cannot have is shown as one that looks like it, such as `a：b` for `a:b`,
+  and a name that is too long is cut. filebridge finds the right file for each of these names, also if you copy it from the
+  drive. On Windows 10, most programs cannot open names such as `aux` or `con.txt`.
+- **With `unmount --force`,** a program gets an error for the files that it has open. A terminal on the drive counts as a program
+  that uses it, and so does a window of the Explorer that shows it.
+- **Only you can use the drive,** and nothing can be started from it. `git` does not trust a repository there until you name it in
+  `safe.directory`.
+
+The drive was tried on Windows Server 2025, which has the kernel of Windows 11, with programs of the command line. Nobody has
+tried the Explorer, Windows 10 or an ordinary Windows 11 yet.
+
+The drives come from WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
+<https://github.com/winfsp/winfsp>. It is free software of its own, under the GPL 3 with an exception for free software, and
+no part of it is in filebridge.
 
 ### Saving in such a folder
 
