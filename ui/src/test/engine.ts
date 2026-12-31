@@ -28,8 +28,8 @@ export async function signedIn(options: Partial<StoreOptions> = {}): Promise<{ f
   await store.signIn(fake.ticket())
   await new Promise<void>((resolve) => {
     const check = () => {
-      const { engine, connections, transfers, volumes, changes } = store.getState()
-      if (engine.data && connections.data && transfers.data && volumes.data && changes.data) resolve()
+      const { engine, connections, transfers, volumes, changes, jobs } = store.getState()
+      if (engine.data && connections.data && transfers.data && volumes.data && changes.data && jobs.data) resolve()
     }
     store.subscribe(check)
     check()

@@ -15,6 +15,7 @@ import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { isWithin } from '../../lib/paths'
 import { visibleText } from '../../lib/text'
+import { CompareDialog } from '../jobs/CompareDialog'
 import { useClipboard } from './clipboard'
 import { type Drag, fromOutside, useOutside } from './drag'
 import styles from './Files.module.css'
@@ -133,6 +134,11 @@ export function FilesScreen() {
   /** A drop with Shift, as long as nobody has said what to do with it. */
   const [dropped, setDropped] = useState<{ picked: Picked; target: Location; to: string; note: string | undefined; seen: readonly Entry[] } | null>(null)
   useMoved([dropped?.picked.from.connection, dropped?.target.connection], () => setDropped(null))
+  /** The two folders that somebody wants to compare, as long as nobody has said what for. */
+  const [compared, setCompared] = useState<readonly [Location, Location] | null>(null)
+  useMoved(compared?.map(({ connection }) => connection) ?? [], () => setCompared(null))
+  const [here, there] = sides.map((side) => panes[side].place)
+  const notCompared = !here || !there ? 'Open a folder in both panes first' : samePlace(here, there) ? 'Both panes show the same folder. Open the other one beside it first' : undefined
 
   const pickedIn = (side: Side): Picked | null => {
     const { place, chosen, growing } = panes[side]
@@ -423,6 +429,9 @@ export function FilesScreen() {
         >
           {uploads.lines}
         </Lines>
+        <Button variant="quiet" icon="panes" className={styles['compare']} off={notCompared} onClick={() => here && there && setCompared([here, there])}>
+          Compare…
+        </Button>
         <span className={cx(styles['rule'], note !== undefined && styles['replaces'])}>
           <MenuButton
             label={`If a name exists: ${short}`}
@@ -439,6 +448,7 @@ export function FilesScreen() {
       {tasks.question}
       {uploads.question}
       {look.window}
+      {compared && <CompareDialog folders={compared} first={active === 'left' ? 0 : 1} onClose={() => setCompared(null)} />}
       {dropped && (
         <MoveQuestion
           picked={dropped.picked}

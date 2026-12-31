@@ -11,13 +11,13 @@ import { toast } from '../../components/Toast'
 import { CodeDialog } from '../../components/CodeDialog'
 import { TrustDialog } from '../../components/TrustDialog'
 import { isUnsure, toEngineError } from '../../engine/errors'
-import { useChanges, useConnections, useEngine, useEngineState, useTransfers, useVolumes } from '../../engine/hooks'
+import { useChanges, useConnections, useEngine, useEngineState, useJobs, useTransfers, useVolumes } from '../../engine/hooks'
 import { asksTheSame, dependentsOf, type Ways, waysOf } from '../../engine/jump'
 import { isBuilt, isEncrypted, serverTypes } from '../../engine/lens'
 import { untilText } from '../../engine/links'
 import { lacksSignIn, repairAt } from '../../engine/signin'
 import { canErase } from '../../engine/trash'
-import type { Address, Connection, ConnectionCopy, Match, Transfer } from '../../engine/types'
+import type { Address, Connection, ConnectionCopy, Job, Match, Transfer } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { placeText, startOf } from '../files/place'
@@ -911,8 +911,9 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
   const [mounted, off] = [placesOf(false), placesOf(true)]
   const changes = useChanges().data?.filter((change) => change.connection === id) ?? null
   const unsent = changes?.filter(isUnsent).length ?? 0
+  const { saved, atWork } = jobsWith(id, useJobs().data)
   const reading = useReading()
-  if (all.length > 0 || mounted.length > 0 || unsent > 0) {
+  if (all.length > 0 || mounted.length > 0 || unsent > 0 || saved.length > 0 || atWork) {
     return (
       <Dialog
         title={`“${visibleText(label)}” is still needed`}
@@ -946,6 +947,17 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
             <a {...linkTo('unsent', {}, onClose)}>Look at {unsent === 1 ? 'it' : 'them'}</a> first.
           </p>
         )}
+        {saved.length > 0 && (
+          <p>
+            {saved.length === 1 ? 'The job' : 'The jobs'} {someOf(saved.map((job) => job.name))} {saved.length === 1 ? 'compares' : 'compare'} a folder of it.{' '}
+            <a {...linkTo('jobs', saved.length === 1 ? { id: saved[0]?.id } : {}, onClose)}>Remove {saved.length === 1 ? 'it' : 'them'}</a> first.
+          </p>
+        )}
+        {atWork && saved.length === 0 && (
+          <p>
+            A comparison with a folder of it has not ended yet. <a {...linkTo('jobs', { id: atWork.id }, onClose)}>Look at it</a>, and end it or give up its plan first.
+          </p>
+        )}
       </Dialog>
     )
   }
@@ -964,7 +976,7 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
           const { code, details } = error
           // Nothing gets past a transfer that has not ended, a connection that is reached through this one, a folder that shows it, a file that
           // was not sent, or files that a page is still handing over.
-          if (code === 'in_use' && (details?.connections || details?.volumes || details?.changes)) engine.refresh()
+          if (code === 'in_use' && (details?.connections || details?.volumes || details?.changes || details?.jobs || details?.run)) engine.refresh()
           else if (code === 'in_use' && details?.transfer === undefined && !details?.uses && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
           // Another program was faster, so the list is old, or nobody knows whether it is. After an error of its own, the engine can have
           // deleted the connection all the same, but not its folders.
@@ -988,6 +1000,12 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
       <InTrash id={id} types={serverTypes(id, data)} onLeave={onClose} />
     </ConfirmDialog>
   )
+}
+
+/** The saved jobs that have a side in a connection, and a comparison there that has not ended: also one whose plan still waits for somebody. */
+function jobsWith(id: string, all: readonly Job[] | null): { saved: readonly Job[]; atWork: Job | undefined } {
+  const using = (all ?? []).filter(({ a, b }) => a.connection === id || b.connection === id)
+  return { saved: using.filter(({ name }) => name !== ''), atWork: using.find((job) => job.last_run !== null && job.last_run.state !== 'ended') }
 }
 
 /** Says that the links to its files go on working. Without the connection, no list has them. */

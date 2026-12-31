@@ -417,9 +417,18 @@
   background: var(--sunken);
 }
 
+.compare {
+  flex: none;
+  margin-left: auto;
+}
+
 .rule {
   min-width: 0;
   margin-left: auto;
+}
+
+.compare + .rule {
+  margin-left: 0;
 }
 
 /* The next copy can give files the names of others. The words and the icon say it too. */

@@ -1,13 +1,15 @@
 import { Activity, type ReactNode, useEffect, useRef } from 'react'
 import { Toasts } from '../components/Toast'
 import { Tooltips } from '../components/Tooltip'
-import { useEngineState } from '../engine/hooks'
+import { useEngineState, useJobs } from '../engine/hooks'
+import { needing } from '../engine/jobs'
 import { cx } from '../lib/cx'
 import { focusTitle, useKeptFocus } from '../lib/focus'
 import { ConnectionsScreen } from '../screens/connections'
 import { useHiddenDraft } from '../screens/connections/useDraft'
 import { FilesScreen } from '../screens/files'
 import { HiddenHandOvers } from '../screens/files/useUploads'
+import { JobsScreen } from '../screens/jobs'
 import { SharedScreen } from '../screens/shared'
 import { TransfersScreen } from '../screens/transfers'
 import { TrashScreen } from '../screens/trash'
@@ -22,6 +24,7 @@ import { useEngineWarnings, WarningStrip } from './Warnings'
 const names: Record<ScreenName, string> = {
   files: 'Files',
   transfers: 'Transfers',
+  jobs: 'Jobs',
   trash: 'Trash',
   unsent: 'Not sent',
   shared: 'Shared',
@@ -74,6 +77,7 @@ function Shell() {
         <nav ref={nav} aria-label="Screens">
           <ScreenLink name="files" />
           <ScreenLink name="transfers" />
+          <JobsLink />
           <ScreenLink name="trash" />
           {(hasUnsent || screen === 'unsent') && <ScreenLink name="unsent" />}
           <ScreenLink name="shared" />
@@ -88,6 +92,9 @@ function Shell() {
         </Pane>
         <Pane name="transfers">
           <TransfersScreen />
+        </Pane>
+        <Pane name="jobs">
+          <JobsScreen />
         </Pane>
         <Pane name="trash">
           <TrashScreen />
@@ -108,12 +115,19 @@ function Shell() {
   )
 }
 
-function ScreenLink({ name }: { name: ScreenName }) {
+/** Says how many jobs need somebody, also while nobody looks at them. */
+function JobsLink() {
+  const n = needing(useJobs().data).length
+  return <ScreenLink name="jobs" more={n > 0 ? ` (${n})` : ''} />
+}
+
+function ScreenLink({ name, more = '' }: { name: ScreenName; more?: string }) {
   const current = useScreen() === name
   useQuery(name) // the link leads to the last address of the screen, which changes
   return (
     <a {...linkTo(name)} aria-current={current ? 'page' : undefined} className={cx(styles['link'])}>
       {names[name]}
+      {more}
     </a>
   )
 }

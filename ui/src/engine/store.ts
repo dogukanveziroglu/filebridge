@@ -8,6 +8,7 @@ import { type HeldSession, markUsed, type SessionStore, wasUsed } from './sessio
 import { isInTrash } from './trash'
 import type {
   Change,
+  Choose,
   ClearedTransfers,
   Connection,
   Contact,
@@ -19,17 +20,23 @@ import type {
   ForgetTrash,
   ForgottenTrash,
   ImportChoice,
+  Job,
+  JobChange,
   NewConnection,
   NewCopy,
+  NewJob,
   NewTransfer,
   NewVolume,
   RemovedChange,
+  RemovedJob,
   RemovedTransfer,
   RemovedVolume,
   Shown,
   RetryChange,
   Speed,
   SpeedLimits,
+  Run,
+  StartRun,
   Transfer,
   Volume,
   VolumeChange,
@@ -68,6 +75,8 @@ export interface State {
   speed: Loaded<Speed>
   /** Where the last window was. It is only read once, for the beginning of this one: null without an answer, and undefined before that. */
   shown: Shown | null | undefined
+  /** The jobs that compare two folders, by name, and then the comparisons that nobody has saved. */
+  jobs: Loaded<Job[]>
 }
 
 export interface StoreOptions {
@@ -100,10 +109,11 @@ const signedOut: State = {
   changes: nothing,
   speed: nothing,
   shown: undefined,
+  jobs: nothing,
 }
 
 /**
- * The one copy of what the engine says about itself, the connections, the transfers, the volumes and the changes.
+ * The one copy of what the engine says about itself, the connections, the transfers, the volumes, the changes and the jobs.
  *
  * It keeps an event stream open and reads all of them again whenever the stream opens. Events
  * are only hints and the GET routes are the truth, so nothing depends on events that were
@@ -386,6 +396,29 @@ export class EngineStore {
     return this.replaying(() => this.client.controlTransfer(id, action, signal), this.putTransfer)
   }
 
+  /** Without a name, it is the comparison of the same two folders again if there is one. */
+  createJob = (job: NewJob): Promise<Job> => this.replaying(() => this.client.createJob(job), this.putJob)
+
+  changeJob = (id: string, change: JobChange): Promise<Job> => this.replaying(() => this.client.changeJob(id, change), this.putJob)
+
+  /** Forgets a job. It touches no file. */
+  async removeJob(id: string): Promise<void> {
+    await this.client.deleteJob(id)
+    this.dropJob(id)
+  }
+
+  askAgain = (id: string): Promise<Job> => this.replaying(() => this.client.askAgain(id), this.putJob)
+
+  /** Begins to read both folders of a job. */
+  compare = (id: string): Promise<Run> => this.replaying(() => this.client.compare(id), this.putRun)
+
+  choose = (run: string, choice: Choose): Promise<Run> => this.replaying(() => this.client.choose(run, choice), this.putRun)
+
+  startRun = (run: string, answer: StartRun): Promise<Run> => this.replaying(() => this.client.startRun(run, answer), this.putRun)
+
+  controlRun = (run: string, action: 'pause' | 'resume' | 'cancel'): Promise<Run> =>
+    this.replaying(() => this.client.controlRun(run, action), this.putRun)
+
   private connect(): void {
     this.running?.abort()
     this.running = new AbortController()
@@ -437,7 +470,7 @@ export class EngineStore {
     // Every request for the connections makes the engine ask for the key of a locked store, which
     // can be a window that asks the user for a password.
     if (data.store !== 'ready' && this.state.connections.error !== null) {
-      await Promise.all([this.loadTransfers(signal), this.loadVolumes(signal), this.loadChanges(signal)])
+      await Promise.all([this.loadTransfers(signal), this.loadVolumes(signal), this.loadChanges(signal), this.loadJobs(signal)])
     } else await this.sync()
   }
 
@@ -577,6 +610,15 @@ export class EngineStore {
       } else if (event.name === 'speed') {
         const speed: Speed = JSON.parse(event.data)
         this.putSpeed(speed)
+      } else if (event.name === 'job') {
+        const job: Job = JSON.parse(event.data)
+        this.putJob(job)
+      } else if (event.name === 'job_removed') {
+        const removed: RemovedJob = JSON.parse(event.data)
+        this.dropJob(removed.id)
+      } else if (event.name === 'run') {
+        const run: Run = JSON.parse(event.data)
+        this.putRun(run)
       } else if (event.name === 'resync') {
         void this.sync()
       }
@@ -591,9 +633,8 @@ export class EngineStore {
       this.syncAgain = true
       return this.syncing
     }
-    this.syncing = this.syncOnce().finally(() => {
-      this.syncing = null
-    })
+    if (!this.running) return Promise.resolve()
+    this.syncing = this.syncOnce()
     return this.syncing
   }
 
@@ -601,7 +642,7 @@ export class EngineStore {
     do {
       // Not once for the whole loop: a new session can begin in the middle of it.
       const signal = this.running?.signal
-      if (!signal) return
+      if (!signal) break
       this.syncAgain = false
       await Promise.all([
         this.loadEngine(signal),
@@ -611,8 +652,11 @@ export class EngineStore {
         this.loadChanges(signal),
         this.loadSpeed(signal),
         this.loadShown(signal),
+        this.loadJobs(signal),
       ])
     } while (this.syncAgain)
+    // At once, and not when the promise has settled: a call in between would find a reading that does not look for it any more.
+    this.syncing = null
   }
 
   private async loadTransfers(signal: AbortSignal): Promise<void> {
@@ -655,6 +699,13 @@ export class EngineStore {
   }
 
   private putSpeed = (data: Speed): void => this.set({ speed: { data, error: null } })
+
+  private async loadJobs(signal: AbortSignal): Promise<void> {
+    await this.replaying(
+      () => this.client.jobs(signal),
+      (data) => this.set({ jobs: { data, error: null } }),
+    ).catch((err: unknown) => this.failed('jobs', err))
+  }
 
   private async loadEngine(signal: AbortSignal): Promise<void> {
     try {
@@ -708,7 +759,7 @@ export class EngineStore {
     }
   }
 
-  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes' | 'speed', err: unknown): void {
+  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes' | 'speed' | 'jobs', err: unknown): void {
     if (isAbort(err) || this.state.link.state === 'signed_out') return
     this.set({ [what]: { data: this.state[what].data, error: toEngineError(err) } })
   }
@@ -809,6 +860,23 @@ export class EngineStore {
     return volumes.data?.some(({ connection }) => !known.has(connection) && !gone.has(connection)) ?? false
   }
 
+  private putJob = (job: Job): void => {
+    const { data, error } = this.state.jobs
+    if (data !== null) this.set({ jobs: { data: inOrder([...data.filter(({ id }) => id !== job.id), job]), error } })
+  }
+
+  private dropJob(id: string): void {
+    const { data, error } = this.state.jobs
+    if (data?.some((job) => job.id === id)) this.set({ jobs: { data: data.filter((job) => job.id !== id), error } })
+  }
+
+  /** The list of the jobs has the newest run of each. News of an older one changes nothing there. */
+  private putRun = (run: Run): void => {
+    const { data, error } = this.state.jobs
+    const isNewest = ({ id, last_run: last }: Job) => id === run.job && (last === null || last.id === run.id || Date.parse(last.started_at) <= Date.parse(run.started_at))
+    if (data?.some(isNewest)) this.set({ jobs: { data: data.map((job) => (isNewest(job) ? { ...job, last_run: run } : job)), error } })
+  }
+
   private putChange = (change: Change): void => this.hear(change.id, change)
 
   private hear(id: string, change: Change | null): void {
@@ -840,6 +908,11 @@ export class EngineStore {
     this.state = { ...this.state, ...change }
     for (const listener of this.listeners) listener()
   }
+}
+
+/** As the engine sends them: by name, and then what nobody has saved, the newest first. */
+function inOrder(jobs: Job[]): Job[] {
+  return jobs.toSorted((a, b) => Number(a.name === '') - Number(b.name === '') || a.name.localeCompare(b.name, 'en') || b.created_at.localeCompare(a.created_at))
 }
 
 const isHidden = () => document.visibilityState === 'hidden'

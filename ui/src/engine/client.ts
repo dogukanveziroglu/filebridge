@@ -2,11 +2,13 @@ import { EngineError, isAbort } from './errors'
 import { type Glance, readGlance } from './preview'
 import type {
   Address,
+  AskAgain,
   AtSignIn,
   AtSignInChange,
   Change,
   Check,
   Checksum,
+  Choose,
   ClearedTransfers,
   Connection,
   ConnectionChange,
@@ -34,6 +36,9 @@ import type {
   ImportSource,
   Info,
   ItemState,
+  Job,
+  JobChange,
+  JobCheck,
   LinksAt,
   Listing,
   Location,
@@ -47,6 +52,7 @@ import type {
   NewFile,
   NewFolder,
   NewImport,
+  NewJob,
   NewLink,
   NewLook,
   NewSession,
@@ -57,16 +63,23 @@ import type {
   ProviderSummary,
   RestoreTrash,
   RetryChange,
+  Run,
+  RunEntries,
+  RunEntry,
+  RunGroup,
+  Runs,
   SavedVersion,
   SaveVersion,
   SendDrop,
   Session,
   SharedLink,
+  Side,
   Size,
   Shown,
   Speed,
   SpeedLimits,
   SpeedOff,
+  StartRun,
   Transfer,
   TransferItems,
   TransferSpeed,
@@ -436,7 +449,7 @@ export class EngineClient {
 
   /** One page of the trash of a connection, or of all of them. `replaced` and `transfer` are as in TrashFilter. */
   trash(
-    query: { connection?: string | null; replaced?: boolean; transfer?: string; cursor?: string | null } = {},
+    query: { connection?: string | null; replaced?: boolean; transfer?: string; run?: string; cursor?: string | null } = {},
     signal?: AbortSignal,
   ): Promise<Trash> {
     return this.json('GET', '/v1/trash', { query: { ...query, replaced: query.replaced?.toString() }, signal })
@@ -455,6 +468,76 @@ export class EngineClient {
   /** Takes entries off the list of the trash. It touches no file. */
   forgetTrash(body: ForgetTrash): Promise<ForgottenTrash> {
     return this.json('POST', '/v1/trash/forget', { body })
+  }
+
+  /** By name, and then the comparisons that nobody has saved, the newest first. An engine without jobs answers with `bad_request`. */
+  jobs(signal?: AbortSignal): Promise<Job[]> {
+    return this.list('/v1/jobs', signal)
+  }
+
+  /** Without a name, it is the comparison of the same two folders again if there is one, with the new options. */
+  createJob(body: NewJob): Promise<Job> {
+    return this.json('POST', '/v1/jobs', { body })
+  }
+
+  /** What a new job could rely on. It asks both servers and changes nothing. */
+  checkJob(body: NewJob, signal?: AbortSignal): Promise<JobCheck> {
+    return this.json('POST', '/v1/jobs/check', { body, signal })
+  }
+
+  changeJob(id: string, body: JobChange): Promise<Job> {
+    return this.json('PATCH', path`/v1/jobs/${id}`, { body })
+  }
+
+  /** Forgets a job with its memory and its runs. It touches no file, also none in the trash. */
+  async deleteJob(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/jobs/${id}`)
+  }
+
+  /** Asks again about what somebody has once left as it is. */
+  askAgain(id: string, body: AskAgain = {}): Promise<Job> {
+    return this.json('POST', path`/v1/jobs/${id}/ask`, { body })
+  }
+
+  /** Begins to read both folders. A plan that waits is given up for it. */
+  compare(id: string): Promise<Run> {
+    return this.json('POST', path`/v1/jobs/${id}/compare`, { body: { unseen: false } })
+  }
+
+  /** The runs of a job, the newest first. */
+  runs(job: string, cursor: string | null = null, signal?: AbortSignal): Promise<Runs> {
+    return this.json('GET', '/v1/runs', { query: { job, cursor }, signal })
+  }
+
+  run(id: string, signal?: AbortSignal): Promise<Run> {
+    return this.json('GET', path`/v1/runs/${id}`, { signal })
+  }
+
+  /** One page of the plan of a run, folder by folder. */
+  runEntries(
+    id: string,
+    query: { group?: RunGroup; to?: Side; folder?: string; state?: RunEntry['state']; cursor?: string | null } = {},
+    signal?: AbortSignal,
+  ): Promise<RunEntries> {
+    return this.json('GET', path`/v1/runs/${id}/entries`, { query, signal })
+  }
+
+  /** The parts of a run that are at work now. No other list has them. */
+  runParts(id: string, signal?: AbortSignal): Promise<Transfer[]> {
+    return this.list('/v1/transfers', signal, { run: id })
+  }
+
+  choose(id: string, body: Choose): Promise<Run> {
+    return this.json('POST', path`/v1/runs/${id}/choose`, { body })
+  }
+
+  /** From here on, files go and come. `seen` stands for the plan that the user has seen. */
+  startRun(id: string, body: StartRun): Promise<Run> {
+    return this.json('POST', path`/v1/runs/${id}/start`, { body })
+  }
+
+  controlRun(id: string, action: 'pause' | 'resume' | 'cancel'): Promise<Run> {
+    return this.json('POST', path`/v1/runs/${id}/${action}`)
   }
 
   async deleteTransfer(id: string): Promise<void> {
