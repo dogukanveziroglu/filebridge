@@ -43,6 +43,7 @@ type thing struct {
 	shown   shown     // of a folder
 
 	isUnreadable bool // nobody knows its size, and the last try to find it out has failed
+	isOver       bool // the client has heard that this version is over, and was not given its handle again since
 }
 
 type things struct {

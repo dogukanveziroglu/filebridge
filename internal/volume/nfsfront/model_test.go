@@ -163,7 +163,7 @@ type version struct {
 const oldest = 2*time.Minute + 10*time.Second
 
 // longer is how much more that is after a server was slow, silent or away: then the last list counts for whoever has the folder open.
-const longer = silentFor + graceFor
+const longer = silentFor + enteredFor
 
 // TestModel lets programs read a folder while somebody changes it at the server, and while the server is slow, silent or away. There is one question: has
 // each program got one version of the file from its start to its end, or an error?

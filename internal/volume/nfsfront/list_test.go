@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -84,10 +85,11 @@ func TestFolderWithoutAList(t *testing.T) {
 		if err := errors.Join(err1, err2); err != nil || a.Attr.MTime.Equal(b.Attr.MTime) || a.Attr.MTime.Unix() != b.Attr.MTime.Unix() {
 			t.Errorf("two looks at a file for which only the last list speaks: %+v and %+v, %v", a.Attr, b.Attr, err)
 		}
-		for age := time.Duration(0); age < time.Minute; age += 5 * time.Second {
+		for age := time.Duration(0); age < walksFor; age += 5 * time.Second {
 			time.Sleep(5 * time.Second)
-			m.want("one that opens it later", m.mayList(docs), hostDown)
-			m.want("and one for which the client asks", m.opens(docs), hostDown)
+			m.want("one that opens it without a question", m.mayList(docs), nil)
+			whole(t, m, docs)
+			m.want("and one for which the client asks", m.opens(docs), nfs3.ErrAcces)
 		}
 		if l, err := m.handler.ReadDir(t.Context(), m.top, 0, nfs3.Verifier{}, true, 10); err != nil || l.Entries[0].Attr != nil {
 			t.Errorf("a list has attributes with which the client opens it: %+v, %v", l.Entries, err)
@@ -99,6 +101,8 @@ func TestFolderWithoutAList(t *testing.T) {
 		}
 		m.want("the folder itself", m.mayList(again.Handle), nil)
 		m.want("the open with that", m.opens(again.Handle), hostDown)
+		time.Sleep(walksFor)
+		m.want("the open with the first one, when nobody goes through it any more", m.opens(docs), hostDown)
 		lose(v, nil)
 		m.want("when the server is back", m.mayList(docs), nil)
 		whole(t, m, docs)
@@ -110,22 +114,6 @@ func TestFolderWithoutAList(t *testing.T) {
 		time.Sleep(enteredFor)
 		m.want("when the client asks before every open again", m.mayList(docs), nil)
 		m.want("then", m.opens(docs), hostDown)
-	}))
-	// One program after the other opens it, and the client asks once in each second. Nobody can tell a new one from one that has it open.
-	t.Run("while programs come all the time", inBubble(func(t *testing.T) {
-		v, m, docs := begin(t)
-		m.want("the open", m.opens(docs), nil)
-		time.Sleep(time.Second)
-		lose(v, away)
-		began := time.Now()
-		for m.mayList(docs) == nil && time.Since(began) < time.Hour {
-			whole(t, m, docs)
-			time.Sleep(time.Second)
-		}
-		if took := time.Since(began); took < 5*time.Second || took > graceFor+5*time.Second {
-			t.Errorf("they hear of it after %v", took)
-		}
-		m.want("the next one", m.mayList(docs), hostDown)
 	}))
 	t.Run("a silent server", inBubble(func(t *testing.T) {
 		v, m, docs := begin(t)
@@ -144,15 +132,19 @@ func TestFolderWithoutAList(t *testing.T) {
 				t.Errorf("an old list says more than names: %+v, %v", l.Entries, err)
 			}
 		}
+		m.want("also for whoever opens it", m.opens(docs), nil)
 		time.Sleep(10 * time.Second)
-		m.want("but not for ever", m.mayList(docs), nfs3.ErrJukebox)
+		m.want("but not for ever", m.opens(docs), nfs3.ErrAcces)
+		m.want("and whoever is in goes on", m.mayList(docs), nil)
+		time.Sleep(walksFor)
+		m.want("when nobody is in", m.opens(docs), nfs3.ErrJukebox)
 		time.Sleep(4 * time.Second)
-		m.want("the same once more", m.mayList(docs), hostDown)
+		m.want("the same once more", m.opens(docs), hostDown)
 		release()
 		synctest.Wait()
 		lose(v, away)
 		time.Sleep(5 * time.Second)
-		m.want("the error of the server", m.mayList(docs), hostDown)
+		m.want("the error of the server", m.opens(docs), hostDown)
 	}))
 	t.Run("a silent server, while programs come all the time", inBubble(func(t *testing.T) {
 		v, m, docs := begin(t)
@@ -161,7 +153,7 @@ func TestFolderWithoutAList(t *testing.T) {
 		for _, question := range []string{"list docs", "look docs/a", "look docs/b", "look docs/c"} {
 			defer v.hold(question)()
 		}
-		for began := time.Now(); time.Since(began) < silentFor+graceFor-5*time.Second; time.Sleep(time.Second) {
+		for began := time.Now(); time.Since(began) < 10*time.Minute; time.Sleep(time.Second) {
 			m.want("the attributes", m.mayList(docs), nil)
 			whole(t, m, docs)
 		}
@@ -179,7 +171,9 @@ func TestFolderWithoutAList(t *testing.T) {
 		time.Sleep(freshFor + 100*time.Millisecond) // the server is asked once more
 		whole(t, m, docs)
 		time.Sleep(5 * time.Second)
-		m.want("one that opens it later", m.opens(docs), nfs3.ErrStale)
+		m.want("one that opens it later", m.opens(docs), nfs3.ErrAcces)
+		time.Sleep(walksFor)
+		m.want("when nobody goes through it any more", m.opens(docs), nfs3.ErrStale)
 	}))
 	t.Run("a file without a size", inBubble(func(t *testing.T) {
 		v, m, docs := begin(t)
@@ -203,7 +197,7 @@ func TestFolderWithoutAList(t *testing.T) {
 		lose(v, away)
 		for range 10 {
 			time.Sleep(20 * time.Second)
-			m.want("somebody else", m.opens(docs), hostDown)
+			m.want("somebody else", m.opens(docs), nfs3.ErrAcces)
 			rest, err := m.handler.ReadDir(t.Context(), docs, first.Entries[0].Cookie, nfs3.Verifier{}, true, 10)
 			if len(rest.Entries) != 2 || !rest.IsEnd || err != nil {
 				t.Fatalf("the rest has %d names, %v", len(rest.Entries), err)
@@ -217,7 +211,8 @@ func TestFolderWithoutAList(t *testing.T) {
 		gap := func(err error) { v.change("docs", func(d *thingInMemory) { d.lost = err }) }
 		gap(wire.Errorf(wire.CodeRemoteError, "something is missing"))
 		time.Sleep(5 * time.Second)
-		m.want("the open while the client remembers a yes", m.mayList(docs), nfs3.ErrIO)
+		m.want("the open while the client remembers a yes", m.mayList(docs), nil)
+		whole(t, m, docs)
 		time.Sleep(enteredFor)
 		m.want("the folder itself", m.mayList(docs), nil)
 		m.want("the open", m.opens(docs), nfs3.ErrAcces)
@@ -261,6 +256,108 @@ func TestFolderWithoutAList(t *testing.T) {
 		m.want("the folder itself", m.mayList(docs), nil)
 		m.must("docs/b")
 	}))
+}
+
+// The server loses the list of a folder while programs go through it all the time, so at every moment one of them is between the open and the last name. Each of
+// them sees all that was there, or hears of an error when it opens the folder: whoever hears it later takes the folder for empty, and a mirror deletes its copy.
+func TestFolderLosesItsListWhileProgramsAreInIt(t *testing.T) {
+	names, files := map[string][]string{"": {"docs", "large", "other"}, "docs": {"a", "b", "c"}}, []string{"docs/a", "docs/b", "docs/c", "other/d"}
+	for i := range 250 { // a program needs longer for it than the client remembers a yes
+		names["large"] = append(names["large"], fmt.Sprintf("%03d", i))
+		files = append(files, "large/"+names["large"][i])
+	}
+	for name, loses := range map[string]func(v *memory) (back func()){
+		"everything": func(v *memory) func() {
+			v.fail(everything, wire.Errorf(wire.CodeRemoteUnreachable, "nobody is there"))
+			return func() { v.fail(everything, nil) }
+		},
+		"one folder": func(v *memory) func() {
+			v.fail("list docs", wire.Errorf(wire.CodeRemoteError, "the disk has gone"))
+			return func() { v.fail("list docs", nil) }
+		},
+		"a server that says nothing": func(v *memory) func() { return v.hold("list docs") },
+	} {
+		t.Run(name, inBubble(func(t *testing.T) {
+			v := newMemory(files...)
+			m := mounted(t, v)
+			quick, slow := newClient(m.handler, m.top), newClient(m.handler, m.top)
+			slow.perName = 300 * time.Millisecond
+			var heard, seen atomic.Int32
+			var all sync.WaitGroup
+			end := time.Now().Add(6 * time.Minute)
+			for i := range 10 {
+				all.Go(func() {
+					folder, c := []string{"", "docs"}[i%2], quick
+					if i >= 8 {
+						folder, c = "large", slow
+					}
+					for n := 0; time.Now().Before(end); n++ {
+						got, err := c.readDir(folder, 1000)
+						slices.Sort(got)
+						switch {
+						case err != nil:
+							heard.Add(1)
+						case !slices.Equal(got, names[folder]):
+							t.Errorf("at %s a program finds %d of %d names in %q, and hears of no error", time.Now().Format(time.TimeOnly), len(got), len(names[folder]), folder)
+						default:
+							seen.Add(1)
+						}
+						time.Sleep(time.Duration(17*i+n%13) * time.Millisecond)
+					}
+				})
+			}
+			time.Sleep(10 * time.Second)
+			back := loses(v)
+			time.Sleep(3*time.Minute + 30*time.Second)
+			if heard.Load() == 0 {
+				t.Error("after three minutes nobody has heard of it")
+			}
+			back()
+			time.Sleep(10 * time.Second)
+			heard.Store(0)
+			all.Wait()
+			if heard.Load() > 0 || seen.Load() == 0 {
+				t.Errorf("when the server is back, %d programs hear of an error", heard.Load())
+			}
+			for _, c := range []*client{quick, slow} {
+				c.mu.Lock()
+				if len(c.unheard) > 0 {
+					t.Errorf("%d times a program had the folder open and heard of an error that most overlook, first %v", len(c.unheard), c.unheard[0])
+				}
+				c.mu.Unlock()
+			}
+		}))
+	}
+}
+
+// A file has another version by now, and the client has heard that. It gives the file the new handle, as long as no program has it open. So after that, the old one
+// must not be right again. Otherwise a program opens the file with it just before the client changes it, and reads on in the next version (read: nfs_refresh_fh).
+func TestHandleOfAVersionThatIsOver(t *testing.T) {
+	inBubble(func(t *testing.T) {
+		v := newMemory("docs/a", "docs/b")
+		m := mounted(t, v)
+		docs := m.must("docs").Handle
+		m.want("the way into the folder", m.opens(docs), nil)
+		_, err := m.handler.ReadDir(t.Context(), docs, 0, nfs3.Verifier{}, true, 100)
+		m.want("the list", err, nil)
+		old := m.must("docs/a").Handle
+		attr := func(h nfs3.Handle) error { _, err := m.handler.GetAttr(t.Context(), h); return err }
+		m.want("the first version", attr(old), nil)
+		v.put("docs/a", "the next version")
+		time.Sleep(2 * time.Second)
+		m.want("when it is over", attr(old), nfs3.ErrStale)
+		v.fail(everything, wire.Errorf(wire.CodeRemoteUnreachable, "nobody is there"))
+		for range 5 {
+			if err := attr(old); err == nil {
+				t.Fatal("the handle of a version that is over counts again")
+			}
+			time.Sleep(time.Second)
+		}
+		// The client looks for the name again. If it gets the same handle, that one has to be right, or the client goes on asking for ever.
+		again, err := m.handler.Lookup(t.Context(), docs, "a")
+		m.want("a look for the name", err, nil)
+		m.want("the handle that it has", attr(again.Handle), nil)
+	})(t)
 }
 
 // As long as one call has heard twice that it shall come again, the client takes everything that it remembers for true. So nobody hears it twice.
@@ -413,7 +510,7 @@ func TestServerGoesWhileProgramsAreInALargeFolder(t *testing.T) {
 			}
 			cookie = l.Entries[len(l.Entries)-1].Cookie
 		}
-		time.Sleep(5 * time.Second)
+		time.Sleep(walksFor)
 		m.want("the next open", m.opens(m.top), hostDown)
 	})(t)
 }
@@ -620,6 +717,29 @@ func TestTimeOfAFolder(t *testing.T) {
 		if n := v.count("list docs") - before; n < 55 || n > 61 {
 			t.Errorf("a window that is open for an hour has cost %d lists", n)
 		}
+	})(t)
+}
+
+// Somebody has changed a file and puts the old version back. It has its old handle again then, and whoever goes through the folder when the server goes must see it.
+func TestVersionThatIsBackWithoutAServer(t *testing.T) {
+	inBubble(func(t *testing.T) {
+		v := newMemory("docs/a")
+		m := mounted(t, v)
+		docs, a, first := m.must("docs").Handle, m.must("docs/a").Handle, *v.files["docs/a"]
+		v.put("docs/a", "another version")
+		time.Sleep(5 * time.Second)
+		_, err := m.handler.GetAttr(t.Context(), a)
+		m.want("the old version", err, nfs3.ErrStale)
+		v.change("docs/a", func(is *thingInMemory) { *is = first })
+		time.Sleep(5 * time.Second)
+		if again := m.must("docs/a").Handle; again != a {
+			t.Fatal("it has another handle")
+		}
+		m.want("the open of the folder", m.opens(docs), nil)
+		v.fail(everything, wire.Errorf(wire.CodeRemoteUnreachable, "x"))
+		time.Sleep(2 * time.Second)
+		_, err = m.handler.GetAttr(t.Context(), a)
+		m.want("the name while the server is away", err, nil)
 	})(t)
 }
 

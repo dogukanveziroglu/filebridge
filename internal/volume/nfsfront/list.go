@@ -37,9 +37,12 @@ const (
 	// openedFor is how long after the last attributes of a folder a program can have opened it, and not begun with its list. The client goes by them until the
 	// next full second. It is a little more, because of the way between the two.
 	openedFor = 1250 * time.Millisecond
-	// graceFor is how long such programs count at most, if one comes after the other all the time, and graceForName is how much longer for each name in the list.
-	// The system looks for every name while a program goes through a folder, and find has needed 23 seconds for 60,000 (tried). A busy Mac needs longer.
-	graceFor, graceForName = 30 * time.Second, 5 * time.Millisecond
+	// walksFor is how long after the last question about something in a folder a program can still be going through it. The system looks for one name after the
+	// other then, but a busy Mac can stand still in between.
+	walksFor = time.Minute
+	// listPart is how much a program gets of a folder at once, at least, and perName what a name needs of it besides its letters (getattrlistbulk with the buffer
+	// of fts, which has twice as much). For each further part the system asks once more whether the program may read the folder.
+	listPart, perName = 16 << 10, 200
 	// silentFor is how long the last list counts while a server says nothing. The core gives up after 30 seconds, and then it is an error.
 	silentFor = 40 * time.Second
 )
@@ -58,6 +61,7 @@ type entry struct {
 type listing struct {
 	entries  []entry
 	isLost   bool // something is certainly missing. Nobody gets a part of it, see whole
+	isLarge  bool // a program gets it in several parts, see listPart
 	print    uint64
 	at       time.Time
 	took     time.Duration // to put it in order
@@ -72,12 +76,15 @@ type listing struct {
 type lists struct {
 	by      map[nfs3.Handle]*listing // whole ones only
 	names   int
-	entered map[nfs3.Handle]time.Time // when a program was last told that it may open a folder. It outlives what is known of the folder
-	tidied  int                       // with how many of these the old ones go next. A look at all of them for each folder would cost more than its list
+	entered map[nfs3.Handle]entrance // of folders that a program was told it may open. It outlives what is known of the folder
+	tidied  int                      // with how many of these the old ones go next. A look at all of them for each folder would cost more than its list
 }
 
+// entrance is when a program was last told that it may open a folder, and when one has last asked for something in it.
+type entrance struct{ yes, walked time.Time }
+
 func newLists() lists {
-	return lists{by: map[nfs3.Handle]*listing{}, entered: map[nfs3.Handle]time.Time{}, tidied: mostLists}
+	return lists{by: map[nfs3.Handle]*listing{}, entered: map[nfs3.Handle]entrance{}, tidied: mostLists}
 }
 
 // shown is what the client was told about the list of a folder.
@@ -115,8 +122,10 @@ func (h *handler) sorted(all []volume.Named) *listing {
 	slices.SortFunc(l.entries, func(a, b entry) int { return cmp.Or(cmp.Compare(a.cookie, b.cookie), strings.Compare(a.Name, b.Name)) })
 	var sum maphash.Hash
 	sum.SetSeed(h.seed)
+	size := 0
 	for i := range l.entries {
 		e := &l.entries[i]
+		size += perName + len(e.Name)
 		if i > 0 && e.cookie <= l.entries[i-1].cookie {
 			e.cookie = l.entries[i-1].cookie + 1
 		}
@@ -131,6 +140,7 @@ func (h *handler) sorted(all []volume.Named) *listing {
 		sum.WriteString(e.File)
 		sum.WriteByte(0)
 	}
+	l.isLarge = size > listPart
 	l.print, l.took = sum.Sum64(), time.Since(began)
 	l.byFile = sync.OnceValue(func() map[uint64]int32 {
 		by := make(map[uint64]int32, len(l.entries))
@@ -298,70 +308,94 @@ func (h *handler) unsure(folder *thing) {
 // folders with fts(3). For them the folder is empty, or it ends there (read, and tried: rsync --delete emptied a mirror). They do look at the error when they
 // open a folder. So the error has to come there, and once a program can have opened the folder, it gets the whole list that was there at that moment, whatever
 // has happened to the server since. That holds for each name too: the system looks for all of them, and leaves out those for which that is an error, without a
-// word (readdirattr in xnu, tried).
+// word (readdirattr in xnu, tried). It leaves out all of them if it hears an error for the folder itself, about which it asks before each name (nfs_vnop_lookup).
 //
 // Before a program opens a folder, the client asks with ACCESS and with GETATTR (nfs_vnop_open). It goes by a yes to the first one for a minute, and by
-// attributes until the next full second. But it also asks for attributes when a program begins with the list, and for each name of it (nfs_vnop_readdir,
-// nfs_vnop_lookup). Nobody can tell this from an open, and an error comes too late there. So whoever comes soon after the last attributes gets some again. And if
-// a program goes to a folder by its name, that has another handle as soon as it has no list: for that the client has no yes, so it asks, and hears the error.
+// attributes until the next full second. But it also asks for attributes when a program begins with the list, and for each name of it. Nobody can tell this from
+// an open, and there is no moment in which no program can be in between: if they come all the time, somebody always is. So GETATTR says no error as long as
+// the client goes by a yes or a program can be going through the folder, and the last list counts for all of them. Only ACCESS lets nobody else in: without
+// the right to read, every open is an error, and whoever is in goes on. (There was a time limit once, and find saw an empty folder when it was over.) If a
+// program goes to a folder by its name, that has another handle as soon as it has no list: for that the client has no yes, so it asks, and hears the reason.
 
 // isEntered reports whether the client can let a program open a folder without a question whether it may. The caller holds the lock.
 func (h *handler) isEntered(handle nfs3.Handle) bool {
-	at, isThere := h.lists.entered[handle]
-	return isThere && time.Since(at) < enteredFor
+	is, isThere := h.lists.entered[handle]
+	return isThere && time.Since(is.yes) < enteredFor
+}
+
+// isWalked reports whether a program can be going through a folder. The caller holds the lock.
+func (h *handler) isWalked(handle nfs3.Handle) bool {
+	is, isThere := h.lists.entered[handle]
+	return isThere && time.Since(is.walked) < walksFor
+}
+
+// isIn reports whether a program can have a folder open, or open it without a question. The caller holds the lock.
+func (h *handler) isIn(handle nfs3.Handle) bool { return h.isEntered(handle) || h.isWalked(handle) }
+
+// walks notes that somebody has asked for something in a folder. Whoever was not let in with this handle, or longer ago than the client goes by that, does not go
+// through it. The caller holds the lock.
+func (h *handler) walks(handles ...nfs3.Handle) {
+	for _, handle := range handles {
+		if h.isIn(handle) {
+			is := h.lists.entered[handle]
+			is.walked = time.Now()
+			h.lists.entered[handle] = is
+		}
+	}
 }
 
 // enters notes a yes to the question whether a program may open a folder. The caller holds the lock.
 func (h *handler) enters(handle nfs3.Handle) {
 	k, now := &h.lists, time.Now()
 	if len(k.entered) >= k.tidied {
-		maps.DeleteFunc(k.entered, func(_ nfs3.Handle, at time.Time) bool { return now.Sub(at) >= enteredFor })
+		maps.DeleteFunc(k.entered, func(_ nfs3.Handle, is entrance) bool {
+			return now.Sub(is.yes) >= enteredFor && now.Sub(is.walked) >= walksFor
+		})
 		k.tidied = max(mostLists, 2*len(k.entered))
 	}
-	k.entered[handle] = now
+	is := k.entered[handle]
+	is.yes = now
+	k.entered[handle] = is
 }
 
-// last returns the last list of a folder that was whole, if it still counts for those who have it open, or nil. isSilent says that it also counts for others as
-// long as the server says nothing: many ask for the attributes who only want to know what is mounted on this computer. lsof waited for a silent server like
-// that, and nobody could say which program uses the folder of another one (tried). The caller holds the lock.
-func (h *handler) last(folder *thing, handle nfs3.Handle) (l *listing, isSilent bool) {
-	s, now := &folder.shown, time.Now()
-	within := func(since time.Time, most time.Duration) bool { return since.IsZero() || now.Sub(since) < most }
-	if l = h.lists.by[folder.id]; l == nil || !h.isEntered(handle) {
-		return nil, false
+// last returns the last list of a folder that was whole, if a program can have the folder open, or nil. The caller holds the lock.
+func (h *handler) last(folder *thing, handle nfs3.Handle) *listing {
+	if !h.isIn(handle) {
+		return nil
 	}
-	isSilent = s.failed.IsZero() && within(s.silent, silentFor)
-	grace := graceFor + time.Duration(len(l.entries))*graceForName
-	isOpen := now.Sub(s.said) < openedFor && within(s.failed, grace) && within(s.silent, silentFor+grace)
-	if !isSilent && !isOpen {
-		return nil, false
-	}
-	return l, isSilent && !isOpen
+	return h.lists.by[folder.id]
 }
 
-// offers is an error if a program must not open a folder with a handle, because there is no whole list for it.
-func (h *handler) offers(ctx context.Context, folder *thing, handle nfs3.Handle) error {
+// has is an error if a folder has no whole list.
+func (h *handler) has(ctx context.Context, folder *thing) error {
+	if folder.folder != nil {
+		if err := h.isSame(ctx, folder); err != nil {
+			return err
+		}
+	}
+	_, err := h.whole(ctx, folder)
+	return err
+}
+
+// offers is an error if there is no whole list of a folder for a program that can have it open with a handle. isOld says that it is the last one, because nobody
+// can say more. Then nobody waits long: many ask for the attributes who only want to know what is mounted on this computer. lsof waited for a silent server like
+// that, and nobody could say which program uses the folder of another one (tried).
+func (h *handler) offers(ctx context.Context, folder *thing, handle nfs3.Handle) (isOld bool, err error) {
 	h.mu.Lock()
-	l, isSilent := h.last(folder, handle)
+	l := h.last(folder, handle)
 	h.mu.Unlock()
 	if l != nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeoutCause(ctx, moment, errMoment)
 		defer cancel()
 	}
-	var err error
-	if folder.folder != nil {
-		err = h.isSame(ctx, folder)
-	}
-	if err == nil {
-		_, err = h.whole(ctx, folder)
-	}
+	err = h.has(ctx, folder)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if err != nil {
 		h.isWithout(folder, err)
-		if l == nil || isSilent && err != nfs3.ErrJukebox {
-			return err
+		if l == nil {
+			return false, err
 		}
 		if is := h.lists.by[folder.id]; is != nil {
 			is.used = time.Now()
@@ -370,14 +404,31 @@ func (h *handler) offers(ctx context.Context, folder *thing, handle nfs3.Handle)
 		}
 	}
 	folder.shown.said = time.Now()
-	return nil
+	return err != nil, nil
+}
+
+// isOnlySilent reports whether the server has said nothing about a folder for a while, and no error. Then the last list also counts for those who open it now.
+// The caller holds the lock.
+func (h *handler) isOnlySilent(folder *thing) bool {
+	s := &folder.shown
+	return s.failed.IsZero() && !s.silent.IsZero() && time.Since(s.silent) < silentFor
 }
 
 // mayEnter is the answer to ACCESS. If a folder can be entered, but has no list that is whole, its files can still be opened by those who know a name, and
 // whoever wants the list hears at the open that he may not read it. The attributes are for a client that got some a moment before: what it has of the folder can
 // be from another list than the one that is there now.
 func (h *handler) mayEnter(ctx context.Context, folder *thing, handle nfs3.Handle) (nfs3.Access, *nfs3.Attr, error) {
-	err := h.offers(ctx, folder, handle)
+	isOld, err := h.offers(ctx, folder, handle)
+	h.mu.Lock()
+	l, isWalked := h.last(folder, handle), h.isWalked(handle)
+	isShut := isOld && !h.isOnlySilent(folder) && !(isWalked && l != nil && l.isLarge) // whoever is in the middle of a large one needs the right to read again
+	h.mu.Unlock()
+	switch {
+	case isShut && isWalked: // with an error, the system would leave out the names for whoever goes through it
+		return nfs3.AccessLookup, nil, nil
+	case isShut:
+		err = h.has(ctx, folder)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	switch {
@@ -393,16 +444,17 @@ func (h *handler) mayEnter(ctx context.Context, folder *thing, handle nfs3.Handl
 // openable returns the attributes of a folder. It is an error if they would let a program open the folder, and it has no whole list.
 func (h *handler) openable(ctx context.Context, folder *thing, handle nfs3.Handle) (*nfs3.Attr, error) {
 	h.mu.Lock()
-	isEntered := h.isEntered(handle)
+	isIn := h.isIn(handle)
 	h.mu.Unlock()
-	if isEntered {
-		if err := h.offers(ctx, folder, handle); err != nil {
+	if isIn {
+		if _, err := h.offers(ctx, folder, handle); err != nil {
 			return nil, err
 		}
 		return h.attrOf(folder), nil
 	}
 	if folder.folder != nil {
-		if err := h.isSame(ctx, folder); err != nil {
+		// Without a yes, the client asks with ACCESS before anybody can open it, and that is the error.
+		if err := h.isSame(ctx, folder); err != nil && !h.isOnlyListed(ctx, folder) {
 			return nil, err
 		}
 	}
@@ -414,17 +466,18 @@ func (h *handler) openable(ctx context.Context, folder *thing, handle nfs3.Handl
 func (h *handler) goesTo(ctx context.Context, folder *thing) (nfs3.Handle, *nfs3.Attr) {
 	h.mu.Lock()
 	handle := folder.handle
-	isEntered := h.isEntered(handle)
+	isIn := h.isIn(handle)
 	h.mu.Unlock()
+	var isOld bool
 	var err error
-	if isEntered && folder.folder != nil {
+	if isIn && folder.folder != nil {
 		ctx, cancel := context.WithTimeoutCause(ctx, moment, errMoment)
 		defer cancel()
-		err = h.offers(ctx, folder, handle)
+		isOld, err = h.offers(ctx, folder, handle)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if err != nil && folder.handle == handle {
+	if (err != nil || isOld && !h.isOnlySilent(folder)) && folder.handle == handle {
 		h.renews(folder)
 	}
 	if folder.folder == nil {
@@ -436,7 +489,7 @@ func (h *handler) goesTo(ctx context.Context, folder *thing) (nfs3.Handle, *nfs3
 // attrBeside is attr for an answer to another question. A client that has got a yes to ACCESS for a folder could open it with these attributes, without a
 // question about its list. So they are missing then, and the client asks for them. The caller holds the lock.
 func (h *handler) attrBeside(t *thing) *nfs3.Attr {
-	if h.isEntered(t.handle) {
+	if h.isIn(t.handle) {
 		return nil
 	}
 	return h.attr(t)
@@ -462,12 +515,15 @@ func (h *handler) ReadDir(ctx context.Context, dir nfs3.Handle, cookie uint64, _
 		return nfs3.List{}, err
 	}
 	h.mu.Lock()
-	isAtMost := time.Duration(math.MaxInt64)
-	if cookie == 0 && time.Since(folder.shown.said) > 2*openedFor {
-		isAtMost = 0
-	}
+	h.walks(dir)
+	isAsked := cookie != 0 || time.Since(folder.shown.said) <= 2*openedFor
 	h.mu.Unlock()
-	l := h.kept(folder, isAtMost)
+	if !isAsked {
+		if _, err = h.offers(ctx, folder, dir); err != nil {
+			return nfs3.List{}, err
+		}
+	}
+	l := h.kept(folder, math.MaxInt64)
 	if l == nil {
 		if l, err = h.whole(ctx, folder); err != nil {
 			return nfs3.List{}, err

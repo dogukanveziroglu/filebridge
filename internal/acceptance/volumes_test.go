@@ -491,17 +491,17 @@ func TestVolumeFollowsTheServer(t *testing.T) {
 	if got := sh(t, v, `find "$M" -type f | wc -l`); !strings.HasSuffix(got, "3\n") && !strings.HasSuffix(got, " 3\n") || strings.Count(got, here("Too many levels of symbolic links", "/back: ")) != 1 {
 		t.Errorf("a search through a link that leads back: %s", got)
 	}
-	const nothing, broken = "No such file or directory", "Input/output error"
+	const nothing, broken, closed = "No such file or directory", "Input/output error", "Permission denied"
 	// soon runs a script until it prints something. Before that it may only print one of the others.
 	soon := func(script, want string, before ...string) {
 		t.Helper()
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		for deadline := time.Now().Add(here(time.Minute, 4*time.Minute)); ; time.Sleep(100 * time.Millisecond) {
 			got := strings.ReplaceAll(sh(t, v, script), v.Place, "")
 			if strings.Contains(got, want) {
 				return
 			}
 			isOld := slices.ContainsFunc(before, func(old string) bool {
-				return got == old || (old == nothing || old == broken) && strings.Contains(got, old)
+				return got == old || (old == nothing || old == broken || old == closed) && strings.Contains(got, old)
 			})
 			if !isOld || time.Now().After(deadline) {
 				t.Fatalf("%s: got %q, want %q", script, got, want)
@@ -534,8 +534,8 @@ func TestVolumeFollowsTheServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	before = []string{"a.txt\nback\nlink\nnew\n"}
-	if isMac { // where the last list that was whole counts for some seconds more
-		before = append(before, "a.txt\nb.txt\nback\nlink\nnew\n")
+	if isMac { // where the last list that was whole counts for a minute more, and then nobody else is let in as long as a program can be in the folder
+		before = append(before, "a.txt\nb.txt\nback\nlink\nnew\n", closed)
 	}
 	soon(`ls "$M"`, broken, before...)
 	if now := e.get(v); now.State != wire.VolumeOn {
@@ -544,7 +544,7 @@ func TestVolumeFollowsTheServer(t *testing.T) {
 	if err := os.Rename(docs+" 2", docs); err != nil {
 		t.Fatal(err)
 	}
-	soon(`ls "$M"`, "a.txt\nback\nlink\nnew\n", broken)
+	soon(`ls "$M"`, "a.txt\nback\nlink\nnew\n", broken, closed)
 }
 
 // A mirror of the folder never loses its files because something is missing for a while: not while the volume is off, not after a start of

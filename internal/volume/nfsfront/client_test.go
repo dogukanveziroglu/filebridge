@@ -29,16 +29,19 @@ type client struct {
 	// count, however old they are, and also with the option mutejukebox (nfs_use_cache).
 	slow int
 
+	perName time.Duration // how long a program needs for a name in a list
+
 	late    int     // so many calls had no answer in time, and after some of these the whole mount is dead
 	odd     int     // so many answers were ones that make this client show less than there is
 	unheard []error // from the list of a folder that was open already. Most programs do not look at these
 }
 
 const (
-	attrFor   = time.Second
-	accessFor = time.Minute
-	readsFor  = 50 * time.Millisecond // between the open of a folder and the first question for its list
-	slowFrom  = 5 * time.Second       // the pause before the next try from which on a call counts as slow (NFS_TPRINTF_INITIAL_DELAY)
+	attrFor    = time.Second
+	accessFor  = time.Minute
+	readsFor   = 50 * time.Millisecond // between the open of a folder and the first question for its list
+	partOfList = 100                   // names that a program gets at once
+	slowFrom   = 5 * time.Second       // the pause before the next try from which on a call counts as slow (NFS_TPRINTF_INITIAL_DELAY)
 )
 
 type vnode struct {
@@ -389,9 +392,11 @@ func (c *client) read(v *vnode, p []byte, off uint64) (n int, err error) {
 func (c *client) readDir(name string, most int) (names []string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	dir, err := c.lookup(c.top, name)
-	if err != nil {
-		return nil, err
+	dir := c.top
+	if name != "" {
+		if dir, err = c.lookup(c.top, name); err != nil {
+			return nil, err
+		}
 	}
 	if err := c.may(dir, nfs3.AccessRead); err != nil {
 		return nil, err
@@ -445,10 +450,21 @@ func (c *client) readDir(name string, most int) (names []string, err error) {
 		}
 	}
 	// getattrlistbulk, which find and rsync use, then looks for each name, and leaves those out for which that is an error (readdirattr in xnu). Nobody hears it.
+	// For each part of the list it asks again whether the program may read the folder.
 	list := slices.Clone(dir.list)
-	for _, e := range list {
+	for i, e := range list {
 		if isDots(e.Name) {
 			continue
+		}
+		if i > 0 && i%partOfList == 0 {
+			if err := c.may(dir, nfs3.AccessRead|nfs3.AccessLookup); err != nil {
+				return names, err
+			}
+		}
+		if c.perName > 0 {
+			c.mu.Unlock()
+			time.Sleep(c.perName)
+			c.mu.Lock()
 		}
 		switch _, err := c.lookup(dir, e.Name); err {
 		case nil:
