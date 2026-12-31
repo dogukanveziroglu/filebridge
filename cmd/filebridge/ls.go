@@ -78,6 +78,9 @@ func (a *app) printEntries(entries []wire.Entry) error {
 		switch {
 		case e.Kind == wire.Folder:
 			name += "/"
+			if e.Volume != "" { // a drive of this computer
+				name += "  shows “" + escape(e.Volume) + "”"
+			}
 		case e.Kind == wire.Foreign:
 			size, name = "not encrypted", "! "+name
 		case e.Kind != wire.File:

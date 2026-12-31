@@ -17,6 +17,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/rcltest"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -54,7 +55,10 @@ type onTwoDrives struct {
 // own returns a full path of this computer in the built-in connection.
 func own(full string) string { return filepath.ToSlash(names.Usual(full)) }
 
-func newOnTwoDrives(t *testing.T) *onTwoDrives {
+func newOnTwoDrives(t *testing.T) *onTwoDrives { return newOnDrives(t, nil) }
+
+// newOnDrives is newOnTwoDrives with another front, or nil. With one, S: and T: are drives too, without a folder in their place.
+func newOnDrives(t *testing.T, front volume.Front) *onTwoDrives {
 	t.Helper()
 	d := &onTwoDrives{}
 	connections := store.NewMemory()
@@ -91,9 +95,15 @@ func newOnTwoDrives(t *testing.T) *onTwoDrives {
 				t.Fatal(err)
 			}
 		}
+		if front != nil {
+			drives["S:"], drives["T:"] = "S:", "T:"
+		}
 		cfg.Drives = drives
 	}
-	c, err := startCore(cfg, "", t.TempDir(), "", func() []string { return []string{filepath.Join(d.disk[0], "engine")} })
+	if front == nil {
+		front = newFront(cfg.Logger)
+	}
+	c, err := startWithFront(front, cfg, "", t.TempDir(), "", func() []string { return []string{filepath.Join(d.disk[0], "engine")} })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,13 +111,13 @@ func newOnTwoDrives(t *testing.T) *onTwoDrives {
 		if err := c.Close(); err != nil {
 			t.Error(err)
 		}
-		if left := len(c.(*realCore).files.own.held); left > 0 {
+		if left := len(c.files.own.held); left > 0 {
 			t.Errorf("%d folders are still open, so nobody could delete them on Windows", left)
 		}
 	})
-	d.core, d.files = c, c.(*realCore).files
+	d.core, d.files = c, c.files
 	d.put = func(connection, name, content string) error {
-		return rcltest.Put(t.Context(), c.(*realCore).runtime, connection, name, content)
+		return rcltest.Put(t.Context(), c.runtime, connection, name, content)
 	}
 	return d
 }

@@ -51,8 +51,13 @@ func TestParsePlaceOnWindows(t *testing.T) {
 			t.Errorf("%q: printed as %q, which is %+v, %v", arg, printPlace(got), again, err)
 		}
 	}
+	for arg, want := range map[string]string{"S:": "S:", `s:\`: "S:", "S:/": "S:", drive + `\none\x`: drive + `\none\x`} { // the place of a volume, and nobody looks for the drive
+		if got, err := placeHere(arg); err != nil || got != want {
+			t.Errorf("%q as a place: %q, %v", arg, got, err)
+		}
+	}
 	for arg, text := range map[string]string{
-		`\\server\share\x`: "a connection of the type SMB", "//server/share": "a connection of the type SMB", `\\?\UNC\server\share`: "a connection of the type SMB",
+		`\\filebridge\NAS\x`: "Choose its connection, or the letter of its drive", `\\server\share\x`: "a connection of the type SMB", "//server/share": "a connection of the type SMB", `\\?\UNC\server\share`: "a connection of the type SMB",
 		`\\.\NUL`: "not on a drive", "": "empty",
 	} {
 		if got, err := a.parsePlace(t.Context(), arg); err == nil || !strings.Contains(err.Error(), text) {
