@@ -66,6 +66,7 @@ type run struct {
 	state wire.ItemState
 	bytes int64
 	read  int64     // see Progress
+	from  int64     // the same: how much of bytes was there already
 	since time.Time // its begin
 	moved time.Time // the last sign of progress
 	gone  int64     // how many files and folders the step has deleted for good
@@ -237,7 +238,7 @@ func (s *Service) findWork() (jobs []job, rests []step, unsent unsent, err error
 			iif(step = 'trash' AND receipt IS NOT NULL, (SELECT other FROM transfers WHERE n = uploads.transfer AND state <> 'cancelled'), NULL) FROM uploads
 			WHERE (item <> 0 AND (way = '' OR `+isRest+`) OR item = 0 AND coalesce((SELECT state FROM transfers WHERE n = uploads.transfer), 'cancelled') = 'cancelled'
 				AND NOT EXISTS (SELECT 1 FROM uploads AS other WHERE other.transfer = uploads.transfer AND other.item <> 0))
-				AND (? OR transfer NOT IN (`+partsOfRuns+`))
+				AND (? OR transfer NOT IN (`+partsOfRuns+`)) AND NOT `+goesOnLater+`
 			ORDER BY not_before, n`, isChecked)
 		return err
 	})

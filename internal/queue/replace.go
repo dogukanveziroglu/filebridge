@@ -246,17 +246,17 @@ var errUnchanged = errors.New("the target has this file already")
 
 // leaveOld ends a step before anything was sent, because of an error of lookAtOld.
 func (s *Service) leaveOld(ctx context.Context, r *run, t transfer, it item, u upload, err error) {
-	forget := sqlf("DELETE FROM uploads WHERE n = ?", u.n)
+	forget := u.unsent()
 	switch {
 	case errors.Is(err, errUnchanged):
 		_ = s.write(r, func(tx *sql.Tx) error {
-			return exec(tx, forget, sqlf("UPDATE items SET state = 'unchanged', error = NULL, starts = 0 WHERE n = ?", it.n))
+			return exec(tx, append(forget, sqlf("UPDATE items SET state = 'unchanged', error = NULL, starts = 0 WHERE n = ?", it.n))...)
 		})
 	case it.outdated:
-		s.conclude(r, it, queued, err, forget, sqlf("UPDATE transfers SET outdated = outdated + 1 WHERE n = ?", t.n))
+		s.conclude(r, it, queued, err, append(forget, sqlf("UPDATE transfers SET outdated = outdated + 1 WHERE n = ?", t.n))...)
 	default:
 		err = s.refresh(ctx, r, t, &it, err)
-		s.conclude(r, it, queued, err, forget)
+		s.conclude(r, it, queued, err, forget...)
 	}
 	s.leaveFolder(r, t, it, u, err)
 }

@@ -704,7 +704,7 @@ func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
 		}
 		name := key(u.Target.Path, rules.IgnoreCase)
 		if first, err = s.onItsWayTo(tx, u.Target, rules.IgnoreCase, 0); err != nil || first.n != 0 {
-			return err
+			return cmp.Or(err, s.makeWay(tx, first))
 		}
 		err = expectOne(tx.Exec(`UPDATE items SET state = 'copying', error = ?, kind = ?, source_path = ?, size = ?, mtime = ? WHERE n = ? AND state = 'queued' AND `+transferIsActive,
 			packReason(it.lastError()), it.kind, it.source.Path, packSize(it.size), packTime(it.mtime), it.n))
@@ -767,7 +767,7 @@ func (s *Service) wait(r *run, it item, first int64, why error) error {
 	s.mu.Unlock()
 	err := s.write(r, func(tx *sql.Tx) error {
 		// The rows without an item are about the target of a transfer.
-		isIdle, err := has(tx, "SELECT 1 FROM uploads WHERE item = nullif(?1, 0) AND (not_before > ?2 OR way <> '' AND (SELECT state FROM items WHERE n = ?1) = 'queued')", first, time.Now().UnixMilli())
+		isIdle, err := has(tx, "SELECT 1 FROM uploads WHERE item = nullif(?1, 0) AND (not_before > ?2 OR way <> '' AND (SELECT state FROM items WHERE n = ?1) = 'queued' OR "+goesOnLater+")", first, time.Now().UnixMilli())
 		if err != nil {
 			return err
 		}

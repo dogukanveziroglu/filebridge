@@ -134,11 +134,14 @@ func (s *Service) beginSending(r *run) (t transfer, it item, u upload, c changes
 		name := key(c.At.Path, c.IgnoreCase)
 		waits, pause := s.inTheWayOf(tx, t, c.At), retryPauses[0]
 		if waits == nil { // the rest of the last upload can still be there, or a program has come since the item was written
-			isBusy := false
-			if isBusy, err = s.isReserved(tx, c.At, c.IgnoreCase, 0); err != nil {
+			first, err := s.onItsWayTo(tx, c.At, c.IgnoreCase, 0)
+			if err == nil && first.n != 0 {
+				err = s.makeWay(tx, first)
+			}
+			if err != nil {
 				return err
 			}
-			if isBusy || s.isHeld(c.N) {
+			if first.n != 0 || s.isHeld(c.N) {
 				waits, pause = errWaits, takenPause
 			}
 		}

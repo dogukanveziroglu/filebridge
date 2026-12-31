@@ -362,14 +362,15 @@ type upload struct {
 }
 
 const uploadColumns = `n, transfer, item, id, source_connection, source_path, size, mtime,
-	target_connection, target_path, receipt, tries, step, way, phase, kind, objects, version`
+	target_connection, target_path, receipt, tries, step, way, phase, kind, objects, version, half, goes_on`
 
 func scanUpload(row scanner) (upload, error) {
 	var u upload
 	var size sql.NullInt64
-	var mtime, receipt sql.NullString
+	var mtime, receipt, half sql.NullString
+	var goes int
 	err := row.Scan(&u.n, &u.transfer, &u.item, &u.Item, &u.Source.Connection, &u.Source.Path, &size, &mtime,
-		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries, &u.step, &u.way, &u.phase, &u.kind, &u.objects, &u.version)
+		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries, &u.step, &u.way, &u.phase, &u.kind, &u.objects, &u.version, &half, &goes)
 	if err != nil {
 		return upload{}, err
 	}
@@ -385,6 +386,9 @@ func scanUpload(row scanner) (upload, error) {
 	if receipt.Valid {
 		u.receipt = new(Receipt)
 		err = damaged(json.Unmarshal([]byte(receipt.String), u.receipt))
+	}
+	if err == nil {
+		u.Half, err = unpackHalf(half, goes)
 	}
 	return u, err
 }

@@ -33,6 +33,8 @@ type fakeFiles struct {
 	mode   *changes.Mode
 	active int // uploads at the moment
 	most   int // uploads at one time
+	// resumed counts the uploads that went on with a half.
+	resumed int
 
 	// hook is called at the start of each call, between the parts of an upload, and after a
 	// call has changed something, then with "after " in front. What it returns ends the call.
@@ -92,6 +94,8 @@ type server struct {
 	// store can have the time of the original beside the one of its lists.
 	stampsFiles bool
 	keptTime    time.Time
+	// goesOn says that an upload goes on with what an earlier one has left, see Half.
+	goesOn bool
 	// below is the disk below the mount point, while this one is mounted there.
 	below *server
 	renaming
@@ -731,20 +735,40 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 		return Receipt{}, ErrExists
 	}
 
+	half := Half{Source: fmt.Sprint(packTime(e.MTime), packSize(e.Size)), Over: u.Replaces, GoesOn: true}
+	from0, keeps := 0, u.Half != nil && to.goesOn && !to.direct && u.Turn == nil
 	if !to.direct {
 		if to, err = f.goOn(ctx, "put"+strings.TrimPrefix(call, "upload"), u.Target); err != nil {
 			return Receipt{}, err
 		}
-		if to.files[name] != nil {
-			f.broken = append(f.broken, "two uploads have the id "+u.Item)
+		if u.Half != nil && u.Half.GoesOn {
+			from0 = int(u.Half.Size)
+			switch d := to.files[name]; {
+			case !keeps || half.Source != u.Half.Source || half.Over != u.Half.Over:
+				err = BeginsAnew{"its source has changed"}
+			case d == nil || len(d.text) < from0 || d.text[:from0] != text[:from0]:
+				err = BeginsAnew{"the unfinished copy is not there any more"}
+			}
+			if err != nil {
+				f.mu.Unlock()
+				return Receipt{}, err
+			}
+			f.resumed++
+		} else {
+			if to.files[name] != nil {
+				f.broken = append(f.broken, "two uploads have the id "+u.Item)
+			}
+			to.makeAbove(name)
+			to.files[name] = &data{upload: u.Item, mtime: mtime, mode: u.allows(0)}
 		}
-		to.makeAbove(name)
-		to.files[name] = &data{upload: u.Item, mtime: mtime, mode: u.allows(0)}
 		f.mu.Unlock()
 	}
-	for sent := 0; sent < len(text); {
+	for sent := from0; sent < len(text); {
 		if sent > 0 {
-			progress(Progress{State: wire.ItemCopying, Bytes: int64(sent)})
+			progress(Progress{State: wire.ItemCopying, Bytes: int64(sent), From: int64(from0)})
+		}
+		if half.Size = int64(sent); keeps && sent > from0 {
+			progress(Progress{State: wire.ItemCopying, Bytes: int64(sent), From: int64(from0), Half: new(half)})
 		}
 		if to, err = f.goOn(ctx, call, u.Target); err != nil {
 			return Receipt{}, err
@@ -771,6 +795,9 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 		err = wire.Errorf(wire.CodeRemoteError, "the copy differs")
 	}
 	f.mu.Unlock()
+	if err != nil && keeps {
+		progress(Progress{State: wire.ItemVerifying, Half: &Half{}})
+	}
 	return receipt, cmp.Or(err, f.pass(ctx, "after "+call))
 }
 

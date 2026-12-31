@@ -815,9 +815,13 @@ func (w *worker) marksTrash(tx *sql.Tx, id string) error {
 		left, err = list(tx, func(row scanner) (string, error) {
 			var side compare.Side
 			var path, id string
-			err := row.Scan(&side, &path, &id)
+			var isParts bool
+			err := row.Scan(&side, &path, &id, &isParts)
+			if isParts {
+				return fmt.Sprintf("The parts of an unfinished copy of “%s” may still be in the bucket of %s, where no list of files shows them, and they can cost money.", w.inSide(side, path), w.name(w.job, side)), err
+			}
 			return fmt.Sprintf("An unfinished copy of “%s” may still be in %s, with “%s” in its name.", w.inSide(side, path), w.name(w.job, side), id), err
-		}, "SELECT e.side, u.target_path, u.id FROM (SELECT * FROM uploads WHERE "+queue.Rests+") u JOIN items i ON i.n = u.item JOIN entries e ON e.n = i.entry WHERE i.transfer = ? ORDER BY u.n", n)
+		}, "SELECT e.side, u.target_path, u.id, coalesce(u.half ->> '$.parts', '') <> '' FROM (SELECT * FROM uploads WHERE "+queue.Rests+") u JOIN items i ON i.n = u.item JOIN entries e ON e.n = i.entry WHERE i.transfer = ? ORDER BY u.n", n)
 		warnings = append(warnings, left...)
 	}
 	if err != nil || len(warnings) == 0 {

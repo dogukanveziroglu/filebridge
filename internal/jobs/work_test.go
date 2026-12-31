@@ -1039,7 +1039,7 @@ func TestWorkCountsWhatItsPartsHaveDone(t *testing.T) {
 // If the target never comes back, a run that somebody has cancelled ends without the rest of its copies, and says where that is.
 func TestWorkNamesWhatIsLeftOfItsCopies(t *testing.T) {
 	b := workNew(t, wire.ModeMirror)
-	b.puts("a:docs/large", "a:docs/small")
+	b.puts("a:docs/large", "a:docs/small", "a:docs/stored")
 	b.plans()
 	is := lookRead(t, b.begun)
 	w, err := b.newWorker(t.Context(), b.run.n)
@@ -1048,16 +1048,18 @@ func TestWorkNamesWhatIsLeftOfItsCopies(t *testing.T) {
 	}
 	write(t, b.DB, func(tx *sql.Tx) error {
 		_, err := tx.Exec("INSERT INTO transfers (n, id, connections, target_connection, target_path, on_conflict, state, created_at) VALUES (9, 't_9', '[]', 'b', 'b', '', 'cancelled', 0)")
-		for i, name := range []string{"docs/large", "docs/small"} {
+		for i, name := range []string{"docs/large", "docs/small", "docs/stored"} {
 			_, itemErr := tx.Exec("INSERT INTO items (n, transfer, kind, state, source_connection, source_path, target_path, entry) VALUES (?, 9, 'file', 'queued', 'a', ?, ?, ?)",
 				i+1, "a/"+name, "b/"+name, is.row(t, name).n)
-			_, uploadErr := tx.Exec("INSERT INTO uploads (id, transfer, item, source_connection, source_path, target_connection, target_path, target_key, receipt) VALUES (?, 9, ?, 'a', ?, 'b', ?, ?, ?)",
-				"id of "+name, i+1, "a/"+name, "b/"+name, "b/"+name, map[bool]any{true: "{}"}[name == "docs/small"]) // which only needs its name, so nobody leaves it
+			_, uploadErr := tx.Exec("INSERT INTO uploads (id, transfer, item, source_connection, source_path, target_connection, target_path, target_key, receipt, half) VALUES (?, 9, ?, 'a', ?, 'b', ?, ?, ?, ?)",
+				"id of "+name, i+1, "a/"+name, "b/"+name, "b/"+name, map[bool]any{true: "{}"}[name == "docs/small"], // which only needs its name, so nobody leaves it
+				map[bool]any{true: `{"size":5,"parts":"some-id"}`}[name == "docs/stored"])
 			err = errors.Join(err, itemErr, uploadErr)
 		}
 		return errors.Join(err, w.marksTrash(tx, "t_9"))
 	})
-	want := []string{"An unfinished copy of “docs/large” may still be in b (b), with “id of docs/large” in its name."}
+	want := []string{"An unfinished copy of “docs/large” may still be in b (b), with “id of docs/large” in its name.",
+		"The parts of an unfinished copy of “docs/stored” may still be in the bucket of b (b), where no list of files shows them, and they can cost money."}
 	if got := lookRead(t, b.begun).run.notes; !slices.Equal(got, want) {
 		t.Errorf("the notes are %q, want %q", got, want)
 	}

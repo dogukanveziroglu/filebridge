@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -32,19 +33,20 @@ func TestCrashAtEveryPoint(t *testing.T) {
 		{"name taken before the upload", false, "upload c_1:d/a"},
 		{"name taken before the commit", false, "commit c_1:d/a"},
 		{"direct, name taken", true, "upload c_1:d/a"},
+		{"halves", false, ""}, // see half.go
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			// The order of the calls changes from run to run, because files are copied side by
 			// side. So a point is a call and how often it was made before.
-			points := copyWithCrash(t, test.direct, test.late, "")
+			points := copyWithCrash(t, test.direct, test.name == "halves", test.late, "")
 			if len(points) < 20 {
 				t.Errorf("only %d points", len(points))
 			}
 			for _, point := range points {
 				t.Run(point, func(t *testing.T) {
 					t.Parallel()
-					copyWithCrash(t, test.direct, test.late, point)
+					copyWithCrash(t, test.direct, test.name == "halves", test.late, point)
 				})
 			}
 		})
@@ -53,11 +55,11 @@ func TestCrashAtEveryPoint(t *testing.T) {
 
 // copyWithCrash copies a small folder, with a crash if point is not empty, and returns the
 // points that it has passed.
-func copyWithCrash(t *testing.T, direct bool, late, point string) (points []string) {
+func copyWithCrash(t *testing.T, direct, goesOn bool, late, point string) (points []string) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBench(t)
 		source, target := b.files.servers[here], b.files.servers[there]
-		target.direct = direct
+		target.direct, target.goesOn = direct, goesOn
 		source.put("d/a", "content of a")
 		source.put("d/e/b", "b")
 		source.put("d/empty/", "")
@@ -130,6 +132,32 @@ func TestModel(t *testing.T) {
 	}
 }
 
+// TestModelWithHalves is TestModel with targets at which a copy that was broken off goes on. And they forget and damage what is not whole.
+func TestModelWithHalves(t *testing.T) {
+	t.Parallel()
+	runs, err := strconv.Atoi(cmp.Or(os.Getenv("FILEBRIDGE_MODEL_RUNS"), "16"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resumed atomic.Int64
+	t.Run("seeds", func(t *testing.T) {
+		for seed := range uint64(runs) {
+			t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					m := newModel(t, seed)
+					m.halves = true
+					m.run()
+					m.files.set(func() { resumed.Add(int64(m.files.resumed)) })
+				})
+			})
+		}
+	})
+	if resumed.Load() < int64(runs)/4 {
+		t.Errorf("only %d copies went on in %d runs", resumed.Load(), runs)
+	}
+}
+
 type model struct {
 	*bench
 	random    *rand.Rand
@@ -146,6 +174,7 @@ type model struct {
 	unmounted bool // whether the disk of c_1 is away
 	silent    bool // whether nobody can tell where the disk of c_1 is mounted, or another one takes its place
 	locked    bool // whether the store of the connections is
+	halves    bool // whether a copy that was broken off goes on, see half.go
 }
 
 func newModel(t *testing.T, seed uint64) *model {
@@ -166,6 +195,7 @@ func (m *model) run() {
 		m.files.servers["c_10"].direct = true
 		m.files.servers["c_10"].marks = m.random.IntN(2) == 0
 	}
+	m.files.servers["c_1"].goesOn, m.files.servers["c_10"].goesOn = m.halves, m.halves
 	for _, name := range names {
 		m.write(here, name)
 	}
@@ -318,6 +348,9 @@ func (m *model) interfere(ctx context.Context, call string) error {
 	if !m.trouble {
 		return nil
 	}
+	if m.halves && m.luck.IntN(60) == 0 {
+		m.damage()
+	}
 	for name, v := range m.files.servers {
 		if v.down != nil && strings.Contains(call, " "+name+":") {
 			return nil // it gives no other answer
@@ -358,6 +391,28 @@ func (m *model) interfere(ctx context.Context, call string) error {
 		return wire.Errorf(wire.CodeRemoteTimeout, "no answer")
 	}
 	return nil
+}
+
+// damage does something to a half: a server that starts again can lose its end, or keep zeros in the place of what it had not written yet, and somebody
+// can delete it.
+func (m *model) damage() {
+	for _, target := range m.targets() {
+		for _, path := range slices.Sorted(maps.Keys(m.files.servers[target].files)) {
+			d := m.files.servers[target].files[path]
+			if _, name := split(path); !strings.HasPrefix(name, "fb-") || len(d.text) < 2 || d.text == markerText || m.versions[d.text] != "" {
+				continue // or it is whole, and then somebody has to look at what became of it
+			}
+			switch at := m.luck.IntN(len(d.text)); m.luck.IntN(3) {
+			case 0:
+				d.text = d.text[:at]
+			case 1:
+				d.text = d.text[:at] + "0" + d.text[at+1:]
+			case 2:
+				delete(m.files.servers[target].files, path)
+			}
+			return
+		}
+	}
 }
 
 func (m *model) step() {

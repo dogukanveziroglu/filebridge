@@ -204,6 +204,9 @@ type TransferItem struct {
 	State   ItemState `json:"state"`
 	Size    *int64    `json:"size"`
 	Bytes   int64     `json:"bytes"`
+	// ResumedAt says that a copy which was broken off goes on, or will go on, behind so many bytes, which the target has already. They are a part
+	// of Bytes and not of the speed. It is null for a file that is sent from its start.
+	ResumedAt *int64 `json:"resumed_at"`
 	// Verified says how the copy was proven: "hash:<type>" or "readback". "moved" means that the
 	// server has renamed it, so there was nothing to prove. "server" means that an object store has copied
 	// everything itself, and each copy was proven there. It is empty until the item is done.
