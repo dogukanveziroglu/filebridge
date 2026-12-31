@@ -45,7 +45,7 @@ func (s *Service) settle(ctx context.Context, run int64) error {
 	if err != nil {
 		return err
 	}
-	for _, part := range []func(ctx context.Context) error{p.asksNames, p.decides, p.keepsUnclearNames, p.findsPairs, p.findsLinks, p.findsRenames, p.findsBuiltOn, p.foldsAll, p.ends} {
+	for _, part := range []func(ctx context.Context) error{p.asksNames, p.decides, p.findsExposed, p.keepsUnclearNames, p.findsPairs, p.findsLinks, p.findsRenames, p.findsBuiltOn, p.foldsAll, p.ends} {
 		if err := part(ctx); err != nil {
 			return err
 		}

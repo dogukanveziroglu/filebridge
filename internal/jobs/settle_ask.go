@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
@@ -22,6 +23,120 @@ import (
 // then.
 const canGo = `state = 'open' AND grp IN ('changed', 'older', 'other_changed', 'unclear', 'conflict', 'kind', 'gone', 'only_there')
 	AND (choices <> '[]' OR grp IN ('gone', 'only_there') AND EXISTS (SELECT 1 FROM folders WHERE n = entries.folder AND a_path IS NULL))`
+
+// changesSide is for entries with which something could happen at a side, or if somebody chooses that.
+const changesSide = `state = 'open' AND grp NOT IN ('', 'left') AND side IN (?, '')`
+
+// findsExposed leaves alone what is in an encrypted folder without leading through it. The side itself is no such folder, see mayStillBe, but one can be
+// anywhere in it. What came there would not be encrypted, so everybody could read it who can read that folder, and each of these steps is refused. And the
+// names in it say nothing: all of its files look as if only this side had them, and a mirror would delete one after the other, although the folder itself
+// stays. It comes before the renames, so a file that has moved into such a folder keeps its old name, too.
+func (p *plan) findsExposed(ctx context.Context) error {
+	for _, side := range p.changing() {
+		holds := func(folder string) (is bool, err error) {
+			err = p.asks(ctx, side, func(context.Context) error {
+				all, err := p.Files.Holds(p.at(side, folder), time.Time{})
+				is = len(all) > 0
+				return err
+			})
+			return is, err
+		}
+		var on []string
+		err := p.asks(ctx, side, func(context.Context) (err error) { // unlike the others, this one says so if the store is locked, and then the run waits
+			on, err = p.Files.BuiltOn(p.job.side(side))
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if len(on) == 0 {
+			continue
+		}
+		if is, err := holds(p.job.side(side).Path); err != nil {
+			return err
+		} else if !is {
+			continue
+		}
+		type place struct {
+			n    int64
+			path string
+		}
+		var folders []place
+		err = p.DB.Read(ctx, func(tx *sql.Tx) error {
+			all, err := list(tx, scanOne[int64], "SELECT DISTINCT folder FROM entries WHERE run = ? AND "+changesSide, p.run.n, side)
+			for i := 0; i < len(all) && err == nil; i++ {
+				one := place{n: all[i]}
+				one.path, err = p.wouldBe(tx, one.n, side)
+				folders = append(folders, one)
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		for _, folder := range folders {
+			if err := p.leavesExposed(ctx, side, folder.n, folder.path, holds); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// leavesExposed is findsExposed for one folder.
+func (p *plan) leavesExposed(ctx context.Context, side compare.Side, folder int64, path string, holds func(folder string) (bool, error)) error {
+	why := func(path string, kind wire.EntryKind) (string, error) {
+		err := p.Files.Exposes(p.at(side, path), kind, time.Time{})
+		if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeBadRequest {
+			return e.Message, nil
+		}
+		return "", err
+	}
+	all, err := why(path, wire.Folder)
+	if err != nil {
+		return err
+	}
+	if all == "" { // an encrypted folder can also be only a name so far, and a file of the other side has it
+		if is, err := holds(path); err != nil || !is {
+			return err
+		}
+	}
+	var rows []entry
+	err = p.DB.Read(ctx, func(tx *sql.Tx) (err error) {
+		rows, err = list(tx, scanEntry, "SELECT "+entryColumns+" FROM entries WHERE folder = ? AND "+changesSide, folder, side)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	reasons := map[int]string{}
+	for i := range rows {
+		reason := all
+		if from := rows[i].on(otherSide(side)).Entry; reason == "" && from != nil && from.Kind == wire.File {
+			if reason, err = why(joined(path, lastName(from)), wire.File); err != nil {
+				return err
+			}
+		}
+		if reason != "" {
+			reasons[i] = reason
+		}
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	return p.DB.Write(ctx, func(tx *sql.Tx) error {
+		for i, reason := range reasons {
+			has := side // only a side that has something can say why
+			if rows[i].on(side).Entry == nil {
+				has = otherSide(side)
+			}
+			if err := p.leaves(tx, &rows[i], has, reason); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
 
 // keepsUnclearNames is about names of one side that are one name for the other. One of them can be the new name of a file that is gone, and the row
 // of all of them has only one trace. The file under its old name is perhaps the last copy at the other side, so it stays.

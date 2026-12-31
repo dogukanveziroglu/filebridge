@@ -97,6 +97,38 @@ func TestContent(t *testing.T) {
 	b.wants("d: remember", "d/changes: unclear none", "d/later: unclear none", "d/mind: unclear none", "d/other: unclear none")
 }
 
+// A run has ended between a copy and its line: B has the file under its new name already, nobody can tell whether it is the same one, and the old name waits
+// for it. When somebody has the two read, or copies A over B, nothing is missing any more, and the old name goes with the same run. Until then the plan says
+// for what it waits.
+func TestContentLetsAnOldNameGo(t *testing.T) {
+	for _, choice := range []compare.Choice{compare.ChoiceRead, compare.ChoiceDo} {
+		b := settleNew(t, settleMirror)
+		b.b.facts.KeepsTimes = false
+		b.put("old/x", "old/stays")
+		b.remember()
+		b.rename("a", "old/x", "new/x")
+		b.b.put("new/x", *b.a.entries["new/x"].Size, settleTime.Add(time.Hour))
+		b.settles()
+		b.wants("new: remember", "new/x: unclear none", "old/x: gone none b")
+		page, err := b.Entries(t.Context(), b.run.id, Filter{Group: string(compare.GroupGone)})
+		if err != nil || len(page.Entries) != 1 || page.Entries[0].Error == nil || !strings.Contains(page.Entries[0].Error.Message, "the last copy of “new/x”") {
+			t.Errorf("nobody says for what the old name waits: %+v, %v", page.Entries, err)
+		}
+		if b.chooses(choice, "new/x"); choice == compare.ChoiceRead {
+			if err := b.read(t.Context(), b.run.n); err != nil {
+				t.Fatal(err)
+			}
+			b.wants("new: remember", "new/x: remember", "old/x: gone delete b")
+		} else {
+			b.wants("new: remember", "new/x: unclear copy b", "old/x: gone delete b")
+		}
+		page, err = b.Entries(t.Context(), b.run.id, Filter{Group: string(compare.GroupGone)})
+		if err != nil || len(page.Entries) != 1 || page.Entries[0].Error != nil {
+			t.Errorf("a reason has stayed: %+v, %v", page.Entries, err)
+		}
+	}
+}
+
 // A line that was there for another spelling goes, and the others stay.
 func TestContentLineOfAnotherSpelling(t *testing.T) {
 	b := contentUnclear(t, "Name")

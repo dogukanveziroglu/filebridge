@@ -963,6 +963,9 @@ func TestRequestsChange(t *testing.T) {
 				t.Errorf("%s: got\n%+v, %v, want\n%+v", test.body, got, err, want)
 			}
 		}
+		if j, err := p.Job(t.Context(), id); err != nil || j.Mode != wire.ModeCopy || j.LastRun.Mode != wire.ModeMirror {
+			t.Errorf("the job and its plan have the modes %q and %q, %v", j.Mode, j.LastRun.Mode, err)
+		}
 		p.addsPlay("Straße", p.job.a, p.job.b)
 		for field, bodies := range map[string][]string{
 			"name": {`{"name":null}`, `{"name":""}`, `{"name":" x"}`}, "mode": {`{"mode":null}`, `{"mode":"both"}`}, "leave_out": {`{"leave_out":["/"]}`},

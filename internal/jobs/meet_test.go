@@ -257,6 +257,9 @@ func (f *meetFiles) Detail(ctx context.Context, at wire.Location) (wire.Entry, e
 	return f.one(at, e, err)
 }
 func (f *meetFiles) Upload(ctx context.Context, u queue.Upload, progress func(queue.Progress)) (queue.Receipt, error) {
+	if err := f.refuses(u.Target); err != nil {
+		return queue.Receipt{}, err
+	}
 	r, err := f.Files.Upload(ctx, u, progress)
 	if s, _ := f.side(u.Target); err == nil && s.hasStamps && r.Shown != nil {
 		shown := *r.Shown
@@ -264,6 +267,50 @@ func (f *meetFiles) Upload(ctx context.Context, u queue.Upload, progress func(qu
 		r.Shown = &shown
 	}
 	return r, err
+}
+
+// refuses is for what the target does not take.
+func (f *meetFiles) refuses(at wire.Location) error {
+	s, path := f.side(at)
+	f.w.mu.Lock()
+	defer f.w.mu.Unlock()
+	if s != f.w.sides[1] || !f.w.refused[f.w.key(path)] {
+		return nil
+	}
+	return wire.Errorf(wire.CodeCannotWrite, "the target does not take %q", path)
+}
+
+// lost is the error of a call that has done its work, if the answer gets lost. The caller has to find out by looking.
+func (f *meetFiles) lost(what string, err error) error {
+	if err != nil || f.w.answers.Load() <= 0 || f.w.answers.Add(-1) != 0 {
+		return err
+	}
+	f.w.meets("an answer is lost: " + what)
+	f.w.says("the answer to %s is lost", what)
+	return wire.Errorf(wire.CodeRemoteTimeout, "no answer")
+}
+func (f *meetFiles) Move(ctx context.Context, m queue.Move) error {
+	if err := f.refuses(wire.Location{Connection: m.Connection, Path: m.To}); err != nil {
+		return &queue.Refused{Err: err, Lasting: true}
+	}
+	return f.lost("a rename", f.Files.Move(ctx, m))
+}
+func (f *meetFiles) MakeFolder(ctx context.Context, at wire.Location) error {
+	if err := f.refuses(at); err != nil {
+		return err
+	}
+	return f.lost("a new folder", f.Files.MakeFolder(ctx, at))
+}
+func (f *meetFiles) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
+	return f.lost("the new name of a copy", f.Files.Commit(ctx, u, r))
+}
+func (f *meetFiles) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
+	kept, err := f.Files.Replace(ctx, u, r, old)
+	return kept, f.lost("a replacement", err)
+}
+func (f *meetFiles) TrashFolder(ctx context.Context, folder wire.Location, operation string) (string, error) {
+	path, err := f.Files.TrashFolder(ctx, folder, operation)
+	return path, f.lost("a new folder in the trash", err)
 }
 func (f *meetFiles) Facts(ctx context.Context, at wire.Location) (queue.Facts, error) {
 	facts, err := f.Files.Facts(ctx, at)
@@ -295,6 +342,11 @@ type meetFile struct {
 	time time.Time
 }
 
+// meetIsTrash reports whether a path leads through a trash of ours.
+func meetIsTrash(path string) bool {
+	return slices.ContainsFunc(strings.Split(path, "/"), names.IsTrash)
+}
+
 type meetWorld struct {
 	*testing.T
 	seed    uint64
@@ -320,7 +372,10 @@ type meetWorld struct {
 	isLarge     bool
 	isShifted   bool // since the last run, the clock of the target, and nothing else has happened
 
-	mu sync.Mutex // for what the calls read of the sides
+	mu      sync.Mutex      // for what the calls read of the sides
+	refused map[string]bool // the keys of what the target does not take
+	// answers is after how many calls that change something the answer of one is lost; 0 is never.
+	answers atomic.Int64
 
 	telling sync.Mutex // for the two below
 	waited  string
@@ -427,10 +482,8 @@ func (w *meetWorld) opens() {
 	if w.queue, err = queue.Open(w.db, files, files, quiet); err != nil {
 		w.Fatal(err)
 	}
-	stands := &meetWork{size: 1 + w.random.IntN(5)}
-	s := newService(Config{DB: w.db, Files: files, Queue: &meetQueue{w.queue, stands}, Logger: quiet, Now: time.Now})
-	stands.Service, stands.hears = s, w.hears
-	s.do.work, s.do.takeBack = stands.work, stands.takeBack
+	s := newService(Config{DB: w.db, Files: files, Queue: w.queue, Logger: quiet, Now: time.Now})
+	s.working.most = 1 + w.random.IntN(5)
 	if err := s.begin(context.Background()); err != nil {
 		w.Fatal(err)
 	}
@@ -450,13 +503,16 @@ func (w *meetWorld) closes() {
 	}
 }
 
-// hears notes for what a part waits.
-func (w *meetWorld) hears(part wire.Transfer) {
+// hears notes for what a run waits.
+func (w *meetWorld) hears(reason *wire.ErrorPayload) {
+	if reason == nil {
+		return
+	}
 	w.telling.Lock()
 	defer w.telling.Unlock()
-	if text := string(part.Reason.Code) + " " + part.Reason.Message; text != w.waited {
+	if text := string(reason.Code) + " " + reason.Message; text != w.waited {
 		w.waited = text
-		w.history = append(w.history, "a part waits: "+text)
+		w.history = append(w.history, "the run waits: "+text)
 	}
 }
 
@@ -717,6 +773,9 @@ func (w *meetWorld) edits() {
 		w.touches(path)
 		w.says("%c: %s goes to %s", 'a'+rune(i), path, to)
 		w.puts(i, to, f)
+		if twice := w.somePath(); w.has(25) && !strings.HasPrefix(twice+"/", to+"/") && !strings.HasPrefix(to, twice+"/") {
+			w.puts(i, twice, f) // two new files with one content are no rename
+		}
 	case n < 76:
 		folder := w.pick(slices.Sorted(maps.Keys(folders)))
 		if folder == "" {
@@ -801,12 +860,39 @@ func (w *meetWorld) lies() {
 	}
 }
 
+// choosesRefused lets the target not take some of what the original has.
+func (w *meetWorld) choosesRefused() {
+	files, folders, _ := w.tree(0)
+	target, _, _ := w.tree(1)
+	old := map[string]bool{} // what the target has under another name, too
+	for path, f := range target {
+		old[f.text] = old[f.text] || files[path].text != f.text
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.refused = map[string]bool{}
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		if _, isThere := target[path]; !isThere && old[files[path].text] && w.has(50) {
+			w.refused[w.key(path)] = true
+			w.says("b: it does not take %s", path)
+		}
+	}
+	all := append(slices.Sorted(maps.Keys(files)), slices.Sorted(maps.Keys(folders))...)
+	for range w.random.IntN(4) {
+		if path := w.pick(all); path != "" {
+			w.refused[w.key(path)] = true
+			w.says("b: it does not take %s", path)
+		}
+	}
+}
+
 func (w *meetWorld) tellsTheTruth() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, s := range w.sides {
 		s.hidden, s.lost, s.denied = map[string]bool{}, map[string]bool{}, map[string]bool{}
 	}
+	w.refused = nil
 }
 
 // shifts gives all files of the target another hour, as a disk with FAT does after a journey.
@@ -840,6 +926,9 @@ func (w *meetWorld) plays() {
 	for range 2 + w.random.IntN(3) {
 		if w.has(40) {
 			w.lies()
+		}
+		if w.has(30) {
+			w.choosesRefused()
 		}
 		w.tour(false)
 		if w.Failed() {
@@ -889,6 +978,7 @@ func (w *meetWorld) until(id string, is func(r wire.Run) bool) (r wire.Run) {
 	for end := time.Now().Add(3 * time.Minute); ; time.Sleep(3 * time.Millisecond) {
 		w.survives()
 		err := w.asks(func(s *Service) (err error) { r, err = s.Run(w.Context(), id); return err })
+		w.hears(r.Reason)
 		switch {
 		case err != nil:
 			w.Fatal(err)
@@ -1237,6 +1327,13 @@ func (w *meetWorld) tour(isCalm bool) *meetPlan {
 	if hasServer := w.sides[0].kind+w.sides[1].kind != ""; !isCalm && w.has(50) && !hasServer {
 		w.crash.left.Store(int64(1 + w.random.IntN(70)))
 	}
+	// Neither does it here with a server whose answer was lost. On this computer it asks again after some seconds.
+	if w.answers.Store(0); !isCalm && w.has(20) && w.sides[0].kind+w.sides[1].kind == "" {
+		w.answers.Store(int64(1 + w.random.IntN(6)))
+	}
+	if isCalm {
+		w.tellsTheTruth()
+	}
 	w.touched, w.during, w.gone, w.crashes = map[string]bool{}, map[string]bool{}, map[string]bool{}, 0
 	w.datesFolders()
 	then, before := w.now(), w.everything()
@@ -1451,6 +1548,7 @@ func (w *meetWorld) isDone(p *meetPlan, then meetSides, before map[string]bool, 
 	}
 
 	isTouched := func(path string) bool { return isAt(w.touched, path) || w.isDoubtful(path) }
+	w.keepsLastCopies(p)
 	hasEnded := p.run.result == wire.ResultDone || p.run.result == wire.ResultNeedsYou
 	failed := map[string]bool{}
 	for _, r := range p.rows {
@@ -1460,7 +1558,7 @@ func (w *meetWorld) isDone(p *meetPlan, then meetSides, before map[string]bool, 
 	}
 	for _, r := range p.rows {
 		path := r.path
-		isExplained := isTouched(path) || r.other != 0 && isTouched(p.byN(r.other).path) || slices.ContainsFunc(meetAbove(path), func(at string) bool { return failed[at] }) ||
+		isExplained := isTouched(path) || w.refused[path] || r.other != 0 && isTouched(p.byN(r.other).path) || slices.ContainsFunc(meetAbove(path), func(at string) bool { return failed[at] }) ||
 			slices.ContainsFunc(p.rows, func(o meetRow) bool { // a file in it should have got another name, and has not
 				return o.state == entryFailed && o.other != 0 && strings.HasPrefix(p.byN(o.other).path, path+"/")
 			})
@@ -1473,6 +1571,10 @@ func (w *meetWorld) isDone(p *meetPlan, then meetSides, before map[string]bool, 
 			w.meets("a step finds something else than the plan")
 		case r.state == entryGiven:
 			w.Errorf("%s is still given to a part", path)
+		case r.state == entryLeft:
+			if w.meets("a last copy stays"); r.result == nil || r.result.Error == nil || !failed[path] && !slices.ContainsFunc(p.rows, func(o meetRow) bool { return o.n != r.n && o.state != entryDone && o.trace != "" }) {
+				w.Errorf("%s is left, and nobody knows why: %+v", path, r.entry)
+			}
 		case hasEnded && r.state == entryOpen && r.does() && r.whole == 0:
 			isHeld := slices.ContainsFunc(p.run.brakes, func(b answered) bool { return b.Answer != answerAccept })
 			isWaiting := r.trace != "" && slices.ContainsFunc(p.rows, func(o meetRow) bool { return o.trace == r.trace && o.n != r.n && o.state != entryDone })
@@ -1481,6 +1583,33 @@ func (w *meetWorld) isDone(p *meetPlan, then meetSides, before map[string]bool, 
 			}
 			if w.meets("a brake holds something back"); isWaiting {
 				w.meets("a deletion waits for the new name of its file")
+			}
+		}
+	}
+}
+
+// keepsLastCopies asks for each file that was deleted whether one with its trace has not come to the target: it could have been the last copy of that one.
+func (w *meetWorld) keepsLastCopies(p *meetPlan) {
+	w.Helper()
+	inKind := func(r meetRow) bool { // it needs a place that has to be made free, so nobody can wait for it
+		return r.group == compare.GroupKind || slices.ContainsFunc(meetAbove(r.path), func(at string) bool {
+			return slices.ContainsFunc(p.byKey[at], func(r meetRow) bool { return r.group == compare.GroupKind })
+		})
+	}
+	for _, o := range p.rows {
+		if o.trace == "" || o.state != entryFailed || o.step != compare.StepCopy && o.step != compare.StepMove {
+			continue
+		}
+		for _, r := range p.rows {
+			if r.trace != o.trace || r.step != compare.StepDelete || strings.HasPrefix(r.path, o.path+"/") {
+				continue
+			}
+			if r.state != entryDone {
+				w.meets("a file does not come, and what can be its last copy stays")
+				continue
+			}
+			if by := p.byN(r.whole); r.whole == 0 || by.step == compare.StepDelete || !inKind(o) && w.sides[1].store == nil && !w.sides[1].isStore {
+				w.Errorf("%s was deleted, and it can be the last copy of %s, which has not come", r.path, o.path)
 			}
 		}
 	}

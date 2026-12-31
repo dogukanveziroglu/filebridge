@@ -30,6 +30,14 @@ func choiceOf(word string) (compare.Choice, bool) {
 	return choices[i], true
 }
 
+// shownStep is one of those in wire.RunEntry. A line that is written or forgotten changes nothing at the sides, so for people it is no step.
+func shownStep(s compare.Step) string {
+	if s == compare.StepRemember || s == compare.StepForget {
+		s = compare.StepNone
+	}
+	return string(s)
+}
+
 // IsChoice, IsGroup and IsState report whether a request can have a word.
 func IsChoice(word string) bool { _, ok := choiceOf(word); return ok }
 

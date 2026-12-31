@@ -2084,3 +2084,16 @@
 - **Result:** no way to lose a content was found; where links came closest, the old files were in a trash in the wrong folder. The tests of jobs, queue, rcl, rcl/transfer and engine pass, and 250 worlds of `TestMeet`.
 - **Open:** whether the row of a folder that stays is shown depends on how often the plan was settled. Where a server does not say what is a link (WebDAV, some FTP), a new link on the way is an accepted risk.
 - **Files:** `internal/jobs/{look,requests,settle*}.go`, `internal/queue/{part,move,replace,service}.go`, `internal/rcl/{lost,news}.go`, `docs/design/sync.md`
+
+## 2026-12-31 11:00 — Comparing two folders: the work itself
+- **Done:** the work of a run (`work.go`) and the look right before and after each step (`checks.go`). The stand-in of the tests is gone. The design is corrected where the work does it otherwise.
+- **Result:** questions 1 to 8 pass and always run now. About 1,800 random worlds pass with the real work, 300 of them on the final code. All tests of `internal/jobs` (141) and `internal/engine` (246) pass. With 19 rules broken one at a time, a test failed for each but one: that condition was not needed. A list made while the disk of the original was away was believed for a minute after the disk was back; corrected, with a test.
+- **Files:** `internal/jobs/{work,checks}.go`, `internal/engine/jobs_work_test.go`
+- **Next / open issue:** if a disk below the root of the target goes away during the copies, nobody notices it until the next run.
+
+## 2026-12-31 19:18 — Comparing folders: the look, the plan and the requests read line by line
+- **Found:** 22 faults. The two worst made the next start begin with an empty database: opening the report of an earlier run with a renamed file, and a choice in a page that is closed too early. A held brake let go in a night in which a disk was away, a list proved nothing or a server did not answer, and the next run deleted all of it without a question. Two sides on a disk without case could be one folder inside of the other. A run said "done" although a server had not said whether a folder is a link, and "needs you" although somebody had answered. A plan had steps that its target can never do. A script threw away a plan in which somebody had made choices.
+- **Done:** All corrected, with tests. A run with `--yes` leaves a plan with choices alone for a day, and says how to begin or to end it. Of each job the newest 500 runs stay, those of the last 30 days, and the older ones that somebody or the next plan still asks for; the list says if others were there.
+- **Result:** All tests of `internal/jobs`, `internal/state`, `internal/api`, `internal/policy` and the commands pass, and those of the engine and the screens about jobs. The built program compares folders between all kinds of servers, and goes on with the runs of the version before. Not tried: a real store that cannot replace, and a real Samba 4.17 to 4.19.
+- **Files:** `internal/jobs`, `internal/state/schema.go`, `internal/wire/jobs.go`, `cmd/filebridge/{compare,runs}.go`, `ui/src/screens/jobs/{RunsDialog.tsx,words.ts}`, `docs/design/sync.md`, `README.md`
+- **Next / open issue:** A cancelled run whose server never comes back has no end yet (`docs/design/sync.md`, "What is open").

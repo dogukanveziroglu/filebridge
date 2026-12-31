@@ -38,6 +38,9 @@ func TestRefuse(t *testing.T) {
 			if !ok || e.Code != wire.CodeBadRequest || e.Details == nil || e.Details.Field != field {
 				t.Errorf("%s, %d: got %v", field, i, e)
 			}
+			if field == "leave_out" && ok && (e.Details.Line != 2 || !strings.HasPrefix(e.Message, "line 2, ")) { // people read this text
+				t.Errorf("the second pattern is wrong: %q, %+v", e.Message, e.Details)
+			}
 		}
 	}
 }
@@ -47,6 +50,11 @@ func TestWords(t *testing.T) {
 	for _, c := range choices {
 		if back, ok := choiceOf(shownChoice(c)); !ok || back != c {
 			t.Errorf("%q comes back as %q", c, back)
+		}
+	}
+	for _, s := range []compare.Step{compare.StepNone, compare.StepCopy, compare.StepMove, compare.StepDelete, compare.StepBoth, compare.StepRemember, compare.StepForget} {
+		if !slices.Contains([]string{"copy", "move", "delete", "both", "none"}, shownStep(s)) {
+			t.Errorf("a client gets the step %q", shownStep(s))
 		}
 	}
 	if IsChoice("") || !IsChoice(wire.ChoiceNothing) || !IsGroup(string(compare.GroupOnlyThere)) || IsGroup("") || !IsState("failed") || IsState("gone") {
