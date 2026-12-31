@@ -266,6 +266,33 @@ TestEndedSaverIsGone TestLockedWhileTheDiskIsBusy TestCreateOfWhatIsThere TestNa
 TestVolumeKeepsRights TestVolumeWithoutRights TestVolumeWithASlashInAName TestVolumeOnAnFTPServer TestVolumeOfAServerThatMoves TestVolumeWithDamagedFiles TestVolumeWhereFilesChangePlaces TestVolumesOverOnePlace TestVolumesWhereFilesChangePlaces
 '
 
+# programs_on_a_mac has only those tests in which programs read, and skips the others. After them comes an engine that stands still: as long as a server on the
+# Mac does not answer, nobody can say which program uses a folder, and others want to know that.
+programs_on_a_mac() {
+	local result=0
+	packages -run '^TestVolume' ./internal/acceptance || result=1
+	packages -run '^TestMacEngineThatStandsStill$' ./internal/volume/nfsfront || result=1
+	return $result
+}
+
+# mounts_on_a_mac is mounts for macOS. A user may mount there without more rights, and there is no world of its own, so on the Mac of a person they
+# run only if somebody wants that: what they mount is there for all programs, for some seconds, and Finder shows it.
+mounts_on_a_mac() {
+	if [ -z "${GITHUB_ACTIONS:-}${FILEBRIDGE_TEST_MOUNTS:-}" ]; then
+		echo "the tests that mount something are left out; if you want them, set FILEBRIDGE_TEST_MOUNTS=1"
+		return
+	fi
+	FILEBRIDGE_TEST_MOUNTS=1 start mounts packages -skip '^TestMacEngineThatStandsStill$' ./internal/volume/nfsfront ./internal/volume/fusefront ./internal/nfs3/...
+	FILEBRIDGE_TEST_MOUNTS=1 start mounts-programs programs_on_a_mac
+	need mounts TestMacReads TestMacUnmountWhileInUse TestMacSomebodyElseUnmounts TestMacDeadEngine TestMacSlowServer TestMacFolderAboveIsRenamed \
+		TestMacNamesInTwoForms TestMacRefusesAPlace TestMacTellsEverybodyTheHandle TestMacConnectsAgain TestMacFolderWithoutAList \
+		TestMacWhileAnotherProgramWaits TestMacWhileSomebodyUnmounts TestMacOtherVolumeIsSilent TestMacEngineThatStandsStill TestMacProgramsHearOfIt TestClientOfMacOS \
+		TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine TestVolumeOfAnEngineKilledWhileItMounts \
+		TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror TestVolumeInABackup \
+		TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside TestVolumeOfAHiddenFolder TestVolumeOfAServerThatIsBack TestVolumeWithANewStore \
+		TestVolumeNeedsItsOwnFolder TestVolumeOnAnotherDisk TestVolumesOverOnePlace
+}
+
 # mounts has the tests that show a connection as a folder, first alone and then with the whole program. They mount only
 # where nobody else sees it: in a namespace of their own, in which they may do that without root and which leaves nothing
 # behind.
@@ -278,6 +305,10 @@ mounts() {
 		world=$alone alone=
 	elif [ -n "$alone" ]; then
 		alone=${wrapper:+$wrapper }$alone
+	fi
+	if [ "$(uname)" = Darwin ]; then
+		mounts_on_a_mac
+		return
 	fi
 	wrapper=$alone start mounts packages ./internal/volume/fusefront
 	linux || return 0
@@ -322,6 +353,10 @@ others() {
 			TestVaultOfWindows TestDamagedDataProtection
 		return
 	fi
+	# The front for a Mac and its server run in the part mounts there, if that mounts anything.
+	if [ "$(uname)" = Darwin ] && [ -n "${GITHUB_ACTIONS:-}${FILEBRIDGE_TEST_MOUNTS:-}" ]; then
+		all=$(echo "$all" | grep -v -E '/internal/(volume/nfsfront|nfs3)(/|$)')
+	fi
 	start others packages $all
 	if linux; then
 		need others TestGnomeKeyring TestUnlock TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
@@ -364,6 +399,10 @@ for i in "${!pids[@]}"; do
 		LC_ALL=C grep -aE '^(FAIL|panic:|--- FAIL)|^ +--- FAIL|_test\.go:[0-9]+:|WARNING: DATA RACE' "$LOGS/$name.out" | LC_ALL=C cut -c1-400
 	fi
 done
+# What macOS does and how long it takes is worth reading also if all is well.
+if [ "${CI:-}" = true ] && [ "$(uname)" = Darwin ] && [ -e "$LOGS/mounts.out" ]; then
+	LC_ALL=C grep -aE '^ *(--- |[a-z_]*darwin_test\.go|\()|^ +' "$LOGS/mounts.out" | LC_ALL=C cut -c1-300
+fi
 if [ "${CI:-}" = true ]; then
 	for entry in "${needed[@]+"${needed[@]}"}"; do
 		test=${entry#* }

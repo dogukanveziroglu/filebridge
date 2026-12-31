@@ -502,7 +502,8 @@ func TestFrontUnmountWhileInUse(t *testing.T) {
 	if b.server.isClosed.Load() || len(m.Places()) != 1 {
 		t.Error("it does not work any more, although it is still there")
 	}
-	tries := 0 // the system has looked into it for a moment
+	tries := 0                // the system has looked into it for a moment
+	b.busyLimit = time.Minute // a computer of the CI can stand still for longer than a second
 	b.mac.busy = func() bool { tries++; return tries < 3 }
 	if err := m.Unmount(false); err != nil || tries != 3 {
 		t.Errorf("after %d tries: %v", tries, err)

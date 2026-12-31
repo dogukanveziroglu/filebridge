@@ -42,7 +42,7 @@ func TestVolumeKeepsRights(t *testing.T) {
 }
 
 func keepsRights(t *testing.T, connect func(e *engine, dir string) string) {
-	e, home := startAtHome(t)
+	e, home := startToSave(t)
 	dir, source := t.TempDir(), t.TempDir()
 	connection := connect(e, dir)
 	write := func(path string, mode fs.FileMode, text string) {
@@ -242,7 +242,7 @@ func TestVolumeWithoutRights(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e, _ := startAtHome(t)
+			e, _ := startToSave(t)
 			source, root := t.TempDir(), t.TempDir()
 			err := errors.Join(os.Mkdir(filepath.Join(source, "closed"), 0o700), os.WriteFile(filepath.Join(source, "closed/inside"), []byte("page"), 0o600))
 			if err != nil {

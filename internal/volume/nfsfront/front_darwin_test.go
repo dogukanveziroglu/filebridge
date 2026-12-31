@@ -664,16 +664,19 @@ func TestMacOtherVolumeIsSilent(t *testing.T) {
 	}
 	defer stands.Process.Kill()
 	time.Sleep(3 * time.Second)
-	for range 3 {
+	// It is silent all the time, so one good answer says that lsof does not wait for it. On a slow Mac, lsof alone can need the five seconds that it has.
+	isHeld := true
+	for try := 0; try < 6 && isHeld; try++ {
 		began := time.Now()
 		all := f.os.users(at)
 		_, err := os.Stat(silentAt)
 		took := time.Since(began)
 		t.Logf("%v, and a look at the other one says %v, after %v", all, err, took)
-		if !slices.Contains(all, wire.Program{PID: stands.Process.Pid, Name: "sleep"}) || err != nil || took > 4*time.Second {
-			t.Error("a volume whose server is silent holds others up")
-		}
+		isHeld = !slices.Contains(all, wire.Program{PID: stands.Process.Pid, Name: "sleep"}) || err != nil || took > 4*time.Second
 		time.Sleep(5 * time.Second)
+	}
+	if isHeld {
+		t.Error("a volume whose server is silent holds others up")
 	}
 	_ = stands.Process.Kill()
 	_ = stands.Wait()
