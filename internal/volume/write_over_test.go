@@ -312,3 +312,26 @@ func TestWriteRenameOverIsNotForAll(t *testing.T) {
 		b.is("names", b.listed(""), []string{"a", "d", "new"})
 	})
 }
+
+// The system reads several parts of a file at the same time. All of them go on with the old file after another one has got its name.
+func TestWriteRenameOverWhileManyRead(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.put("a", "old")
+		b.put("b", "the new one")
+		f := b.mustOpen(program(2), "a", toRead)
+		defer f.Close()
+		b.renames(program(1), "b", "a", "")
+		time.Sleep(10 * time.Minute) // its stream has long given the connection back
+		b.set(func() { b.delay = time.Second })
+		read := make(chan string, 4)
+		for range cap(read) {
+			go func() {
+				text, err := b.all(f)
+				read <- text + answerOf(err)
+			}()
+		}
+		for range cap(read) {
+			b.is("read", <-read, "oldyes")
+		}
+	})
+}

@@ -20,12 +20,16 @@ import (
 // itself, without links, but with their names as rclone shows them. So whoever has the two can see whether one is in the other. It is for SFTP and FTP, the only ones where a path
 // that begins with a slash is another one than without it: a connection without a root begins in the folder of the user there.
 func (r *Runtime) Begins(ctx context.Context, id, absolute string) (begin, written string, err error) {
+	c, err := r.store.Connection(id)
+	if err != nil {
+		return "", "", err
+	}
 	err = r.UseSoon(ctx, id, func(ctx context.Context, b *Backend) (err error) {
 		switch f := b.Fs.(type) {
 		case *sftp.Fs:
-			begin, written, err = beginsOnSFTP(ctx, f, sentAs(b.Fs, absolute))
+			begin, written, err = beginsOnSFTP(ctx, f, sentAs(b.Fs, c.Options["encoding"], absolute))
 		case *ftp.Fs:
-			begin, written, err = b.beginsOnFTP(ctx, sentAs(b.Fs, absolute))
+			begin, written, err = b.beginsOnFTP(ctx, sentAs(b.Fs, c.Options["encoding"], absolute))
 		default:
 			return wire.Errorf(wire.CodeNotSupported, "this service has no paths that begin with a slash")
 		}
@@ -39,13 +43,19 @@ func (r *Runtime) Begins(ctx context.Context, id, absolute string) (begin, writt
 	return toCompare(begin, written)
 }
 
-// sentAs returns an absolute path as rclone sends it.
-func sentAs(f fs.Fs, absolute string) string {
+// sentAs returns an absolute path as rclone sends it with a value of its option encoding, which can be empty. Over SFTP that can be another one than the
+// engine has set, and then a quote sign in a name leads to another folder, see ownEncoding.
+func sentAs(f fs.Fs, value, absolute string) string {
 	encoding := encodingOf(reflect.ValueOf(f))
+	if _, isSFTP := f.(*sftp.Fs); isSFTP {
+		if encoding = encoder.Base; value != "" && encoding.Set(value) != nil {
+			encoding = encodingOf(reflect.ValueOf(f))
+		}
+	}
 	if encoding == encoder.EncodeRaw {
 		absolute = exactPath(absolute)
 	}
-	return encoding.FromStandardPath(absolute)
+	return encoding.FromStandardPath(path.Clean(absolute)) // or some encodings take “..” for a name
 }
 
 // toCompare returns two paths of a server in one form. It is an error if one of them says nothing.

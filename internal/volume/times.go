@@ -72,7 +72,7 @@ func (w *writes) asBefore(at wire.Location, e *wire.Entry) {
 		return
 	}
 	isNew := func(t *time.Time) bool { return t != nil && changes.IsKeptAs(is.to, *t) }
-	if isNew(e.MTime) || e.MTime == nil && isNew(e.Listed) {
+	if isNew(e.MTime) || e.MTime == nil && (isNew(e.Listed) || e.Listed != nil && changes.IsListedAs(*e.Listed, is.to)) {
 		if e.MTime, e.Listed = is.was.MTime, is.was.Listed; is.done == nil {
 			w.asksFor(at, late)
 		}
@@ -280,9 +280,12 @@ func (w *writes) takesTimes(news *changes.News) {
 		if t.File != "" { // if the time of before comes back, somebody else has put another file there, perhaps with another content
 			w.rewrites(t.File)
 		}
+		isOld := false // what is told late can be from before another step, and the time of before can be the one of now again
 		if all := w.sent[folder]; all != nil {
-			switch f, isKnown := all[name]; {
-			case isKnown && news.When.Before(f.timed): // the time of before can be the one of now again
+			f, isKnown := all[name]
+			isOld = isKnown && news.When.Before(f.timed)
+			switch {
+			case isOld:
 			case isKnown && t.Is(&f.Base) && (t.Version == 0 || t.Version == f.Base.Version):
 				f.Base.MTime, f.Base.IsWeak, f.Shown, f.timed = t.Now.MTime, f.Base.IsWeak || t.IsNew && f.Base.SHA256 != "", t.Shown, news.When
 				all[name] = f
@@ -301,7 +304,7 @@ func (w *writes) takesTimes(news *changes.News) {
 		}
 		w.pairs.hasTime(t)
 		if e := w.places[t.At]; e != nil {
-			if t.Is(e.base) && !e.isShown() {
+			if t.Is(e.base) && !e.isShown() && !isOld {
 				e.at = new(t.Shown)
 			}
 			e.base, e.row.Base = t.Base(e.base), t.Base(e.row.Base) // and not only from the table, or it would look as if we had just sent it
@@ -316,7 +319,7 @@ func (w *writes) takesTimes(news *changes.News) {
 			case isRead || h.edit != nil || h.isGone || t.File == "" || !h.isSince().Before(news.When):
 			case h.node.File != t.File: // somebody else had put another one in its place before
 				h.isGone, h.hasMoved, h.left = true, false, news.When
-			default:
+			case !isOld:
 				h.hasMoved = true // the next stream has to ask for the new time, see looksElsewhere
 				h.node.MTime, h.timed = new(t.Shown), t.Now.MTime
 			}

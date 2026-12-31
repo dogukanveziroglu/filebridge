@@ -120,9 +120,9 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 				return next.ReadAt(ctx, p, off)
 			}
 			c.mu.Lock()
-			isHere := h.edit != nil
+			isHere := h.edit != nil || h.reader != r && !h.isClosed
 			c.mu.Unlock()
-			if isHere { // a program has written to it meanwhile, and this one goes on with that
+			if isHere { // a program has written to it meanwhile, or another read has found it, and this one goes on with that
 				return h.ReadAt(ctx, p, off)
 			}
 		}

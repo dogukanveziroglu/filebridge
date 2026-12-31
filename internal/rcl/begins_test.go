@@ -13,6 +13,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/fs/config/obscure"
+	"github.com/rclone/rclone/lib/encoder"
 )
 
 // An absolute path can lead into the folder in which a connection begins, also by way of a link. Only the server knows it.
@@ -39,7 +40,8 @@ func TestBegins(t *testing.T) {
 	}
 
 	// What this server writes in another way than rclone shows it is one path all the same.
-	if err := errors.Join(os.MkdirAll(filepath.Join(disk, "a：b", "in"), 0o700), os.Mkdir(filepath.Join(disk, "a／b"), 0o700)); err != nil {
+	if err := errors.Join(os.MkdirAll(filepath.Join(disk, "a：b", "in"), 0o700), os.Mkdir(filepath.Join(disk, "a／b"), 0o700),
+		os.Mkdir(filepath.Join(disk, "a‛b"), 0o700), os.Mkdir(filepath.Join(disk, "a‛‛b"), 0o700)); err != nil {
 		t.Fatal(err)
 	}
 	c, err := s.Connection("c_ssh")
@@ -51,7 +53,8 @@ func TestBegins(t *testing.T) {
 	if err := s.Add(c); err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range [][3]string{{"c_colon", "/a:b/in", "/a:b/in"}, {"c_ssh", "/a：b", "/a：b"}, {"c_ssh", "/a／b", "/a‛／b"}} {
+	for _, test := range [][3]string{{"c_colon", "/a:b/in", "/a:b/in"}, {"c_ssh", "/a：b", "/a：b"}, {"c_ssh", "/a／b", "/a‛／b"},
+		{"c_ssh", "/a‛b", encoder.EncodeRaw.ToStandardPath("/a‛‛b")}, {"c_ssh", "/a‛‛b", encoder.EncodeRaw.ToStandardPath("/a‛‛b")}} { // for both, rclone opens the second one
 		if _, written, err := r.Begins(t.Context(), test[0], disk+test[1]); written != disk+test[2] || err != nil {
 			t.Errorf("%s: %q is %q, %v", test[0], test[1], written, err)
 		}
@@ -68,7 +71,7 @@ func TestBegins(t *testing.T) {
 	}
 	s.add("c_ftp_colon", "ftp", map[string]string{"host": host, "port": port, "user": "u", "pass": obscure.MustObscure("ftp-pass-1"), "encoding": "Colon"})
 	if err := r.UseSoon(t.Context(), "c_ftp_colon", func(_ context.Context, b *Backend) error {
-		if got := sentAs(b.Fs, "/a:b"); got != "/a：b" {
+		if got := sentAs(b.Fs, "Colon", "/a:b"); got != "/a：b" {
 			t.Errorf("over FTP, the server hears %q", got)
 		}
 		return nil

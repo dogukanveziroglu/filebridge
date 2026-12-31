@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -213,15 +215,31 @@ func (b *halfway) begins(u upload, it item, seen []wire.Location) {
 	b.count.Store(int64(len(b.all)))
 }
 
-// ends says that such a rename is over. It belongs to the end of the transaction that writes that down, and forgets comes when everybody has been told.
-func (b *halfway) ends(upload int64) {
+// writeOutcome writes down how a move has ended. If it is such a rename, that is known here at the end of the transaction, before anybody can hear of it, and
+// forgets comes when everybody has been told. If nobody can write it down, it goes on.
+func (s *Service) writeOutcome(r *run, u upload, f func(*sql.Tx) error) error {
+	err := s.write(r, func(tx *sql.Tx) error {
+		err := f(tx)
+		if err == nil {
+			s.volumes.between.ends(u.n, time.Now())
+		}
+		return err
+	})
+	if err != nil {
+		s.volumes.between.ends(u.n, time.Time{})
+	}
+	return err
+}
+
+// ends says when such a rename was over, or with the zero time that it is not.
+func (b *halfway) ends(upload int64, when time.Time) {
 	if b.count.Load() == 0 {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for at, is := range b.all[upload] {
-		is.Ended = time.Now()
+		is.Ended = when
 		b.all[upload][at] = is
 	}
 }
@@ -247,8 +265,8 @@ func (v *VolumeSteps) Between(folder wire.Location) (names map[string]changes.Be
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, places := range b.all {
-		for at, is := range places {
+	for _, n := range slices.Sorted(maps.Keys(b.all)) { // of two for one name, the first has ended, and perhaps nobody was told of that yet
+		for at, is := range b.all[n] {
 			if above(at) == folder {
 				if names == nil {
 					names = map[string]changes.Between{}
@@ -266,18 +284,24 @@ func (v *VolumeSteps) Between(folder wire.Location) (names map[string]changes.Be
 
 // goesOnBetween is for the start of the engine: the renames that the last one has not finished.
 func (s *Service) goesOnBetween() error {
-	return s.db.Read(s.ctx, func(tx *sql.Tx) error {
+	var all []item
+	var uploads []upload
+	err := s.db.Read(s.ctx, func(tx *sql.Tx) error {
 		open, err := s.replacements(tx, "step = 'move'")
 		for i := 0; i < len(open) && err == nil; i++ {
 			var it item
 			if it, err = itemByNumber(tx, open[i].item); err == nil {
-				s.volumes.between.begins(open[i].upload, it, nil)
+				all, uploads = append(all, it), append(uploads, open[i].upload)
 			} else if errors.Is(err, sql.ErrNoRows) {
 				err = nil
 			}
 		}
 		return err
 	})
+	for i, u := range uploads {
+		s.volumes.between.begins(u, all[i], append(s.seenAt(file, u.Source), s.seenAt(file, u.Target)...))
+	}
+	return err
 }
 
 // Kept implements volume.Steps. The file that has come to the place at since can have replaced another one in the same millisecond, so that one does not count.

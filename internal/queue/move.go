@@ -1274,7 +1274,7 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string, m
 	var news, seenElsewhere changes.News
 	isBusy := false
 	taken, brought, everywhere := s.seenAt(it.kind, u.Source), s.seenAt(it.kind, u.Target), s.seenAt(it.kind, u.Source, u.Target)
-	err = s.write(r, func(tx *sql.Tx) (err error) {
+	err = s.writeOutcome(r, u, func(tx *sql.Tx) (err error) {
 		changed, tried := u.places(), ""
 		if u.step == toTrash {
 			tried = it.seen.Tried // if that has left a part in the trash, it has an entry of its own
@@ -1335,9 +1335,6 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string, m
 		for i := 0; i < len(brought) && err == nil; i++ {
 			err = changes.CameBack(tx, brought[i])
 		}
-		if err == nil {
-			s.volumes.between.ends(u.n) // before anybody hears of it
-		}
 		return err
 	})
 	if isBusy {
@@ -1373,13 +1370,12 @@ func (s *Service) notMoved(r *run, t transfer, it item, u upload, err error, mor
 		s.outcome(it, queued, err),
 	)
 	changes = append(append(changes, it.tellTrash()...), more...)
-	written := s.write(r, func(tx *sql.Tx) error {
+	written := s.writeOutcome(r, u, func(tx *sql.Tx) error {
 		changed := u.places()
 		err := exec(tx, changes...)
 		if err == nil {
 			err = hasStayed(tx, u, &changed)
 		}
-		s.volumes.between.ends(u.n)
 		if err != nil || it.seen.Last == 0 {
 			return err
 		}
@@ -1449,7 +1445,7 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 	it.seen.Tried, it.seen.Left = u.Item, errors.Is(err, errBothPlaces)
 	rules, rulesErr := s.rules(s.ctx, r, u.Source)
 	s.log.Warn("the end of a move is not known", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
-	_ = s.write(r, func(tx *sql.Tx) error {
+	written := s.writeOutcome(r, u, func(tx *sql.Tx) error {
 		if err := tx.QueryRow("SELECT coalesce(max(n), -1) FROM trash").Scan(&it.seen.Last); err != nil {
 			return err
 		}
@@ -1474,7 +1470,7 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 				packReason(reason), u.tries+1, packSeen(it.seen), u.item),
 		}, it.tellTrash()...), more...)...)
 	})
-	if s.volumes.between.ends(u.n); u.isOver() {
+	if written == nil && u.isOver() {
 		s.tellsStayed(u)
 	}
 }

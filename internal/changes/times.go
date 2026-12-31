@@ -90,20 +90,22 @@ func IsListedAs(listed, mtime time.Time) bool {
 // set, and the file keeps its Node.File.
 func HasTime(tx *sql.Tx, t *Timed, ignoreCase bool) (touched []int64, err error) {
 	key, other := names.Key(t.At.Path, ignoreCase), names.Key(t.At.Path, !ignoreCase) // the user can have changed the rule since a row was written
-	rows, err := list(tx, scanSent, "SELECT "+sentColumns+" FROM sent WHERE connection = ? AND path_key IN (?, ?) AND path = ?", t.At.Connection, key, other, t.At.Path)
+	rows, err := list(tx, scanSent, "SELECT "+sentColumns+" FROM sent WHERE connection = ? AND path_key IN (?, ?) AND path = ? ORDER BY version DESC", t.At.Connection, key, other, t.At.Path)
 	if err != nil {
 		return nil, err
 	}
-	t.Version = 0
+	t.Version, t.IsDone = 0, false
 	for _, f := range rows {
 		// The tables can know of it already, and the volume has asked before it has heard that.
-		if t.IsDone = t.File != "" && f.File == t.File && f.Shown.Equal(t.Shown) && t.looksLike(t.Now, &f.Base); !t.IsDone && !t.Is(&f.Base) {
+		isDone := t.File != "" && f.File == t.File && f.Shown.Equal(t.Shown) && t.looksLike(t.Now, &f.Base)
+		if !isDone && !t.Is(&f.Base) {
 			continue // somebody else has changed it since we have sent it
 		}
+		t.IsDone = t.IsDone || isDone
 		if err := exec(tx, "UPDATE sent SET mtime = ?, shown = ? WHERE version = ?", packTime(t.Now.MTime), packTime(&t.Shown), f.Base.Version); err != nil {
 			return nil, err
 		}
-		if t.File != "" {
+		if t.File != "" && t.Version == 0 { // of two rows, one is an older version from before the user has changed the rule
 			t.Version, t.IsOthers = f.Base.Version, f.Base.IsOthers
 		}
 	}

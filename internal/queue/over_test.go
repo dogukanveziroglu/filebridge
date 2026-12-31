@@ -522,6 +522,46 @@ func TestProgramRenamesOverAFileThatIsSeenElsewhere(t *testing.T) {
 	}
 }
 
+// The same for whoever looks at the files through another connection. Nobody knows their sizes there, but the names are not free.
+func TestProgramRenamesOverAFileThatIsSeenElsewhereWhileTheNextEngineHasNoServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newPlaces(t, "plain")
+		p.puts("a", "old")
+		p.puts("new", "the new one")
+		seen := func(path string) *wire.Entry {
+			is, err := p.layer.Look(t.Context(), p.placeIn(p.views[0], path))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return &is
+		}
+		w, to := changes.Thing{At: p.placeIn(p.views[0], "new"), Seen: seen("new")}, p.placeIn(p.views[0], "a")
+		w.Over = &changes.Thing{At: to, Seen: seen("a")}
+		crashed := p.crashAt("after first c_1:in/a #1", new([]string))
+		steps, ended := p.Steps(), make(chan error, 1)
+		go func() { ended <- steps.Move(context.Background(), "vol_0", w, to) }()
+		select {
+		case <-crashed:
+		case <-time.After(time.Minute):
+			t.Fatal("the first rename was not made")
+		}
+		p.files.set(func() { p.files.servers[there].down = errUnreachable })
+		p.crash()
+		<-ended
+		for _, top := range p.tops {
+			names := p.Steps().Between(top)
+			if _, isA := names["a"]; !isA || len(names) != 2 {
+				t.Errorf("right after the start, the queue has %v in %v", names, top)
+			}
+		}
+		p.files.set(func() { p.files.servers[there].down = nil })
+		time.Sleep(time.Hour)
+		if now := p.now(""); now["a"] != "the new one" {
+			t.Errorf("in the end the server has %q", now)
+		}
+	})
+}
+
 // The engine crashes between the two renames, and the server is away. The next engine knows at once what programs have to find until the end.
 func TestProgramRenamesOverAFileWhileTheNextEngineHasNoServer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -608,4 +648,86 @@ func TestProgramRenamesOverAFileAndItsRowIsLost(t *testing.T) {
 		p.settled()
 		p.wantServer("afterwards", map[string]string{"docs/": "", "docs/a": "of somebody else", "docs/b": "b", "docs/new": "new"})
 	})
+}
+
+// Until a rename over a file begins, its request is in the way of a copy of the old file, as that of a replacement is: the file is about to go.
+func TestCopyOfAFileThatIsAboutToBeReplaced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := withPrograms(t)
+		p.put(there, "docs/a", "old")
+		p.put(there, "docs/new", "new")
+		isAsked := false
+		p.files.before("look c_1:docs/new", func() error {
+			if isAsked {
+				return nil
+			}
+			isAsked = true
+			for _, path := range []string{"docs/new", "docs/a"} {
+				_, err := p.Create(t.Context(), wire.NewTransfer{Sources: wire.Sources(at(there, path)), Target: new(at(here, ""))})
+				p.wantCode("a copy of "+path, err, wire.CodeInUse)
+			}
+			return nil
+		})
+		if err := p.renamesOver("docs/new", "docs/a"); err != nil || !isAsked {
+			t.Error(err, isAsked)
+		}
+	})
+}
+
+// Two files get one name, one after the other, and the volumes have not heard of the first one yet. What counts for the name is the rename that goes on.
+func TestBetweenOfTwoRenames(t *testing.T) {
+	v := &VolumeSteps{&Service{}}
+	begins := func(n int64, from string, is, was int64) {
+		v.service.volumes.between.begins(upload{n: n, step: byMove, Upload: Upload{Source: at(there, from), Target: at(there, "a")}},
+			item{how: byMove, size: &is, seen: seen{Over: &seen{Kind: wire.File, Size: &was}}}, nil)
+	}
+	for range 50 {
+		begins(1, "b", 2, 1)
+		v.service.volumes.between.ends(1, time.Now())
+		begins(2, "c", 3, 2)
+		names := v.Between(at(there, ""))
+		if is := names["a"]; !is.Ended.IsZero() || is.Was == nil || *is.Was.Size != 2 || len(names) != 3 {
+			t.Fatalf("while the second one goes on, it is %+v", is)
+		}
+		v.service.volumes.between.ends(2, time.Now())
+		if is := v.Between(at(there, ""))["a"]; is.Ended.IsZero() || *is.Was.Size != 2 {
+			t.Fatalf("after both it is %+v", is)
+		}
+		v.service.volumes.between.forgets(2)
+		v.service.volumes.between.forgets(1)
+	}
+}
+
+// Nobody can write down how a rename has ended, because the disk of this computer is full. Until there is room, it has not ended for anybody: a program that
+// finds a name free would put another file there.
+func TestProgramRenamesOverAFileAndItsEndCannotBeWritten(t *testing.T) {
+	for what, answer := range map[string]error{"done": nil, "given up": errTimeout, "refused": &Refused{Err: wire.Errorf(wire.CodeRemoteDenied, "no")}} {
+		t.Run(what, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := overPrograms(t)
+				w := p.overThing("docs/new", "docs/a")
+				if answer != nil {
+					p.files.failing("replace c_1:docs/a", 1000, answer)
+				}
+				p.exec("CREATE TRIGGER no_room BEFORE DELETE ON uploads BEGIN SELECT RAISE(ABORT, 'no room'); END")
+				if err := p.steps.Move(context.Background(), theVolume, w, at(there, "docs/a")); err == nil {
+					t.Error("nobody has written it down, and the program hears yes")
+				}
+				for i := range 2 * 3600 {
+					if is := p.steps.Between(at(there, "docs"))["a"]; is.Was == nil || !is.Ended.IsZero() {
+						t.Errorf("after %d seconds more it is %+v", i, is)
+						break
+					}
+					time.Sleep(time.Second)
+				}
+				p.files.set(func() { p.files.hook = nil })
+				p.exec("DROP TRIGGER no_room")
+				time.Sleep(time.Hour)
+				p.settled()
+				p.files.failing("upload", 1000, wire.Errorf(wire.CodeRemoteDenied, "no"))
+				p.isWhole("afterwards", p.seen("docs/new") == nil)
+				p.tidyAtLast(t)
+			})
+		})
+	}
 }

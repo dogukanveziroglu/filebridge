@@ -176,11 +176,10 @@ func (s *Service) createEncrypted(ctx context.Context, c store.Connection, isMad
 		if again, _, err := s.tryPasswords(ctx, folder, typed, settings); err == nil && (again.State == wire.LookEmpty && !again.Ours || again.State == wire.LookFits) {
 			_ = s.store.Settle(c)
 		}
-		// The sheet says whether the password was tried, and people keep it.
-		if saved, err := s.store.Connection(c.ID); err == nil && saved.Settled {
-			c.Settled = true
-			if sheet, err := s.runtime.Recovery(c); err == nil {
-				recovery = sheet
+		// The sheet says whether the password was tried, and people keep it. Somebody can have entered another one during that look.
+		if saved, err := s.store.Connection(c.ID); err == nil && (saved.Settled || !maps.Equal(saved.Options, c.Options)) {
+			if sheet, err := s.runtime.Recovery(saved); err == nil {
+				c, recovery = saved, sheet
 			}
 		}
 	}

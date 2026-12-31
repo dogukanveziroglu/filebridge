@@ -750,3 +750,60 @@ func TestTimeOfAnotherFileFromTheSameMinute(t *testing.T) {
 		}
 	})
 }
+
+// Some servers list only the minute. While the time of a file is set there, a list has the minute of the new one, and the file is still as it was.
+func TestTimeThatAListRounds(t *testing.T) {
+	eachOwner(t, func(t *testing.T, b *writeBench) {
+		file := b.files["docs/a"]
+		rounds := func() { b.set(func() { file.rough = new(file.mtime.Truncate(time.Minute)) }) }
+		rounds()
+		time.Sleep(time.Hour)
+		p, read := program(1), make(chan string, 1)
+		was := b.mustFind("docs/a")
+		b.timed = func() {
+			rounds()
+			time.Sleep(time.Hour)
+			all, err := b.Writable.List(t.Context(), b.folder("docs"))
+			i := slices.IndexFunc(all, func(n Named) bool { return n.Name == "a" })
+			if err != nil || i < 0 || all[i].File != was.File || all[i].Version != was.Version || !all[i].MTime.Equal(*was.MTime) {
+				t.Errorf("meanwhile the list has %+v, %v, and it was %+v", all, err, was)
+			}
+			go func() { read <- b.readsAs(p, "docs/a") }() // which waits until the server has said yes
+			time.Sleep(time.Second)
+		}
+		b.times(program(2), "docs/a", timeOf.Add(30*time.Second))
+		b.is("read meanwhile", <-read, "text")
+		b.saves(p, "docs/a", "newest")
+		time.Sleep(changes.Settle)
+		b.is("what was sent", b.send(), []string{"docs/a"})
+	})
+}
+
+// A program sets a time and takes it back, and only then the queue tells of the first step. Whoever has the file open goes on with the time that it has.
+func TestTimeThatIsToldLate(t *testing.T) {
+	eachOwner(t, func(t *testing.T, b *writeBench) {
+		first := timeOf.Add(time.Hour)
+		b.times(program(1), "docs/a", first)
+		r, f := b.mustOpen(program(2), "docs/a", toRead), b.mustOpen(program(3), "docs/a", toChange)
+		var late []changes.News
+		told := b.told
+		b.writeSteps.set(func() { b.told = func(is changes.News) { late = append(late, is) } })
+		b.times(program(1), "docs/a", timeOf)
+		time.Sleep(time.Second)
+		b.times(program(1), "docs/a", first)
+		b.writeSteps.set(func() { b.told = told })
+		for i := range late {
+			told(late[i])
+			for what, now := range map[string]Node{"to read": r.Node(), "to write": f.Node(), "by its name": b.mustFind("docs/a")} {
+				if !now.MTime.Equal(first) {
+					t.Errorf("after %d of the news, the file that is open %s has %v", i+1, what, now.MTime)
+				}
+			}
+		}
+		b.closes(r)
+		b.writes(f, "TEXT", 0)
+		b.closes(f)
+		time.Sleep(changes.Settle)
+		b.is("what was sent", b.send(), []string{"docs/a"})
+	})
+}

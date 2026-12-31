@@ -369,6 +369,33 @@ func TestTransferTakesTheFolder(t *testing.T) {
 		}
 	}
 
+	// During that look, somebody else enters the right one. The sheet has that one, or whoever keeps it has nothing.
+	s, f = newService()
+	addServers(t, f)
+	f.look = func(wire.NewLook) (wire.Look, error) {
+		if !slices.Contains(f.calls, "add") {
+			return wire.Look{State: wire.LookEmpty}, nil
+		}
+		all, err := f.Store.Connections()
+		for _, c := range all {
+			if c.Type == encrypted {
+				c.Options["password"] = hidden + "the right one"
+				err = errors.Join(err, f.Store.SetOption(c.ID, "password", c.Options["password"]), f.Store.Settle(c))
+			}
+		}
+		if err != nil {
+			t.Error(err)
+		}
+		return wire.Look{State: wire.LookWrong}, nil
+	}
+	made, err := s.Create(t.Context(), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.Recovery.Password != "the right one" || strings.Contains(made.Recovery.Sheet, "not tried yet") {
+		t.Errorf("after another password was entered, the sheet has %q and says %q", made.Recovery.Password, made.Recovery.Sheet)
+	}
+
 	s, f = newService()
 	addServers(t, f)
 	f.queueErr, f.look = wire.Errorf(wire.CodeInternal, "the database cannot be read"), answers(wire.LookEmpty)

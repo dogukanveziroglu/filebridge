@@ -1583,3 +1583,9 @@
 - **Price:** over FTP one more question for each new time. No base is weak that was not weak before, so no save reads more.
 - **Open:** FTP, SMB and Nextcloud take only a name, so for the time of one request another file can still come there.
 - **Files:** `internal/volume/{writer,times}.go`, `internal/changes/times.go`, `internal/rcl/times.go`, `internal/rcl/transfer/times.go`, `docs/design/volumes.md`
+
+## 2026-12-31 16:52 — Smaller faults around new times and renames over a file
+- **Found** by two reviews: if the end of a rename over a file could not be written down, programs took it for over; after a restart, whoever looked through another connection found the name free; of two renames to one name, chance decided which one counted; and a copy of the old file could begin while the rename waited. Of several reads at once of a replaced file, only one went on. Late news and lists of minutes showed a wrong time for a moment. The recovery sheet of a new encrypted folder had the old password if somebody corrected it during the last look.
+- **Done:** corrected, each with a test. A path with the sign ‛ from the file of rclone leads to the folder that rclone opens. The design says that a bucket whose server does not know `If-Match` is asked without it.
+- **Result:** the packages changes, volume, fusefront, queue, connection, imports, rcl, transfer and policy pass, and so do 700 random scenarios of the two volume models and 300 of several volumes.
+- **Files:** `internal/queue/{over,move,order}.go`, `internal/volume/{times,writable}.go`, `internal/changes/times.go`, `internal/connection/encrypted.go`, `internal/rcl/begins.go`, `docs/design/engine.md`
