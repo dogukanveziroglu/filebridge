@@ -1705,3 +1705,34 @@
 - **Done:** each new connection over SMB is tried once by the library, and again by whoever has asked for the work, but not after a refusal. A complete copy is given up only after its disk was asked twice.
 - **Result:** counted in the log of Samba, one refusal for each list and not three. With idle connections that were broken, and with one or two new ones lost, all commands do the same as before.
 - **Files:** `internal/rcl/guard.go`, `internal/queue/copy.go`, `internal/acceptance/guardedservers_linux_test.go`, `docs/design/engine.md`
+
+## 2026-12-31 00:13 — Servers as folders on a Mac: the first state
+- **Done:** a server for NFS 3 of our own (`internal/nfs3`), a front that answers the client of macOS out of a volume (`internal/volume/nfsfront`), and the mount with `mount_nfs`, without a driver and without root. Programs can only read. A random test (`TestWholeModel`) runs all of it without a Mac: a client that behaves as the source of Apple's says, over the core and an SFTP server that is slow, silent or cut.
+- **Found by it:** some SFTP servers look for the name again when they are asked about an open file. A program could get the old content of a file that had just been replaced, on Linux too.
+- **Found on a real Mac,** in the CI: the kernel asks for the mount as root, and `retrans=1` counts as none. `find` and `rsync` of macOS do not look at an error at the end of a list, so `rsync --delete` emptied its mirror when the server lost its disk (settled at 03:10).
+- **Files:** `internal/nfs3/`, `internal/volume/nfsfront/`, `internal/volume/{place,own,dead}_darwin.go`, `internal/engine/{front_darwin,naps}.go`, `docs/design/volumes.md` (section 12)
+
+## 2026-12-31 00:40 — Servers as folders on a Mac: the first hostile reader
+- **Found and corrected,** each with a test that fails without it: a weak file that somebody opened later was a mix of two versions; a second `ls -l` of 200,000 files asked for the whole list for each file, and every list stayed in memory for a minute; a list with a gap could end as if it were whole; a stranger who takes no answers had all the memory for reads.
+- **Found, and settled at 03:10:** macOS tells every user the handle of a mount, so with a port everybody on the Mac could read the volume. While one call waits for a slow server, the client takes all that it remembers for true, however old it is.
+- **Files:** `internal/volume/nfsfront/`, `internal/nfs3/server.go`
+
+## 2026-12-31 03:10 — Servers as folders on a Mac: the empty mirror, the socket, slow servers
+- **Decided:** the engine listens at a socket in a closed folder and not at a port, because another user could read the volume with the handle that macOS tells everybody. The error of a folder comes when a program opens it, and whoever has it open gets the last whole list with all its names: `find` and `rsync` do not look at the error of a list, and `getattrlistbulk` leaves out every name whose lookup fails. A call hears "ask again" only once, because macOS trusts its memory while a server is slow. A dead mount goes at once (`deadtimeout=1`).
+- **Result:** the tests on a real Mac pass (run 52866585409).
+- **Files:** `internal/volume/nfsfront/{front,socket,list,handler}.go`, `docs/design/volumes.md` (section 12)
+
+## 2026-12-31 04:18 — Servers as folders on a Mac: the second hostile reader
+- **Found and corrected:** names of a large folder were left out silently after 30 seconds of an outage: of 400,000 names, with the server gone after 5 seconds, 242,675 were missing without a word, and now none. A folder with more than 50,000 names drove out the list of one in which a program was. The sweep of dead sockets could delete the socket of a live engine through a link of another user.
+- **Found, and settled below:** in an empty folder of the user, `rsync --delete` emptied a mirror and ended with 0, nine seconds after the engine was killed (runs 52869139910 and 52872415838).
+- **Files:** `internal/volume/nfsfront/{list,socket}.go`
+
+## 2026-12-31 05:12 — Servers as folders on a Mac, on top of everything else
+- **Decided:** on a Mac filebridge makes the folder of a volume itself. One that is there already is refused, also an empty one, when a volume is made, gets another place or is mounted, and nothing of it is changed. A folder counts as one of the engine if its row, its path and its mode say so, so one that somebody has replaced or opened with `chmod` is his. Linux stays as it is, because there the dead mount stays and says an error.
+- **Found and corrected,** each on a real Mac: an access list opens a closed folder, and a new one can get it from the folder above; on exFAT and FAT no folder can be closed; at each mount the closed folder could be read for a moment, and was empty then. The front also knows two newer errors: a wrong password of an encrypted folder, and a name that is too long for one.
+- **Joined:** the branch stands on the encrypted folders, renames, times and Windows. People swap files of one server that is mounted in up to five ways (encrypted folders, an alias, a `combine`), and every folder on the Mac shows it.
+- **Result:** the tests on a real Mac pass (run 52881783037): 996 of the core, 326 of the front and its server for NFS, and 47 with the whole program. The mirror that runs while an engine is killed keeps everything; macOS took the mount away after 9 seconds. On Linux the packages volume (392 tests) and fusefront (111) pass, and all 1,980 tests of the screens.
+- **Whole CI** (run 52884565032): the job with mounted folders on macOS passes. Two rules of the repository had failed and are corrected since, without another run there: which packages start programs (`exec_packages.txt`), and that only `internal/rcl` imports rclone.
+- **Later (07:03):** the whole CI once more on the newest state (run 52894354723). In one part, two tests of the front had taken a Mac that stood still for some seconds for a fault: the look for the programs that use a folder needed longer than the five seconds that it has, and an unmount that is tried again for a second got only two tries. Both know that now. The second rename over a file, which was busy in the run before, is explained and corrected above.
+- **Open:** for programs of root a closed folder is an empty one, as on Linux. Saving, and what Finder does with many files that have no size.
+- **Files:** `internal/volume/{place,own_darwin,mount,service}.go`, `internal/volume/nfsfront/{front,errors}.go`, `internal/acceptance/volumeown_darwin_test.go`, `cmd/filebridge/mount.go`, `ui/src/screens/connections/VolumeDialog.tsx`, `README.md`, `docs/design/volumes.md`, `docs/coverage.md`

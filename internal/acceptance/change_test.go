@@ -313,7 +313,7 @@ func TestServerOnTheWayMoves(t *testing.T) {
 // program that writes.
 func TestVolumeOfAServerThatMoves(t *testing.T) {
 	t.Parallel()
-	e, _ := startAtHome(t)
+	e, _ := startToSave(t)
 	server := testssh.Start(t, testssh.Config{})
 	for _, folder := range []string{"/srv", "/volume1"} {
 		server.Mkdir(folder)
