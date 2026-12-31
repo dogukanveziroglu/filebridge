@@ -101,11 +101,13 @@ export function DetailsPage({ connection, onDone, onChanged, onAsked, onCopied, 
     if (tries > 0 && !isElsewhere(from.current)) element.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [tries])
 
-  const valueOf = (field: Text) => typed[field] ?? connection[field]
+  /** What is saved, as its field shows it. */
+  const savedText = (field: Text) => (field === 'download_to' ? folderText(connection[field]) : connection[field])
+  const valueOf = (field: Text) => typed[field] ?? savedText(field)
   const enter = (field: Text) => (value: string) => {
     // A letter that was taken back is no change. It must not take away what another window saves meanwhile.
     const { [field]: _, ...rest } = typed
-    setTyped(value === connection[field] ? rest : { ...typed, [field]: value })
+    setTyped(value === savedText(field) ? rest : { ...typed, [field]: value })
     forget(field)
   }
   const forget = (key: string) => setProblems((all) => (key in all ? without(all, key) : all))
@@ -317,7 +319,7 @@ export function DetailsPage({ connection, onDone, onChanged, onAsked, onCopied, 
               label="Folder for downloads"
               hint="A folder of this computer. Files shows it on the other side when you open this connection."
               placeholder={local.home === undefined ? undefined : folderText(`/${local.home}/Downloads`)}
-              value={folderText(valueOf('download_to'))}
+              value={valueOf('download_to')}
               error={problems['download_to']}
               onChange={enter('download_to')}
             />

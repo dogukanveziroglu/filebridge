@@ -35,10 +35,10 @@ func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 		if err != nil {
 			return wire.Address{}, err
 		}
-		return s.here(found, place), nil
+		return s.here(found, place)
 	}
 	if place, err := address.Read(text); err == nil && address.HasScheme(text) && place.Connection == wire.LocalID {
-		return s.here(found, place), nil // no saved connection can be meant, so this works while the store is locked
+		return s.here(found, place) // no saved connection can be meant, so this works while the store is locked
 	}
 	saved, err := s.store.Connections()
 	if err != nil {
@@ -63,7 +63,7 @@ func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 	case err != nil:
 		return wire.Address{}, err
 	case place.Connection == wire.LocalID:
-		return s.here(found, place), nil
+		return s.here(found, place)
 	case place.Connection != "":
 		return wire.Address{}, wire.Errorf(wire.CodeNotFound, "no connection has this name; for a server, write its kind in front of it, such as sftp:// or https://").WithField("address")
 	}
@@ -84,14 +84,18 @@ func (s *Service) Address(typed wire.TypedAddress) (wire.Address, error) {
 }
 
 // here adds a place on this computer to what was found.
-func (s *Service) here(found wire.Address, place address.Place) wire.Address {
+func (s *Service) here(found wire.Address, place address.Place) (wire.Address, error) {
 	path := place.Path
 	if place.FromHome {
-		path = strings.TrimSuffix(s.homeFolder()+"/"+path, "/")
+		home, ok := s.homeFolder()
+		if !ok { // without it, the path would begin in the root folder, or at the list of the drives
+			return wire.Address{}, wire.Errorf(wire.CodeNotFound, "nobody knows the home folder of this user, or it is on no disk of this computer, so ~ leads nowhere here; write the whole path of the folder").WithField("address")
+		}
+		path = strings.TrimSuffix(home+"/"+path, "/")
 	}
 	found.Matches = append(found.Matches, wire.Match{Connection: wire.LocalID, Path: s.Names.FromServer("local", path)})
 	found.LeftOut = append(found.LeftOut, place.LeftOut...)
-	return found
+	return found, nil
 }
 
 // hidesPassword reports whether a folder behind the name of a connection can be a password and a server, as in anna:a/b@nas.example.

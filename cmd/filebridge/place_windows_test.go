@@ -104,10 +104,22 @@ func TestJunctionWithASlash(t *testing.T) {
 	if out, err := exec.Command("cmd", "/c", "mklink", "/J", junction, real).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	a := &app{}
-	for arg, want := range map[string]string{junction: junction, junction + `\`: real, junction + "/": real, real + `\`: real} {
+	t.Chdir(folder)
+	a, drive := &app{connections: []wire.Connection{{ID: "c_hhhhhhhhhhhh", Label: "NAS"}}}, folder[:2] // no place here needs the engine
+	for arg, want := range map[string]string{
+		junction: junction, junction + `\`: real, junction + "/": real, junction + `\.`: real, real + `\`: real,
+		// The same from the folder in which the drive was left, and from the current drive.
+		drive + "junction": junction, drive + "junction/": real, drive + "junction/.": real, junction[2:]: junction, junction[2:] + `\.`: real,
+		drive + `real\..\junction\.`: real, drive + ".": folder, drive: folder,
+	} {
 		if got, err := a.parsePlace(t.Context(), arg); err != nil || got.Path != filepath.ToSlash(want) {
 			t.Errorf("%q: got %+v, %v; want %s", arg, got, err, want)
+		}
+	}
+	t.Chdir(junction)
+	for _, arg := range []string{".", drive + ".", drive} {
+		if got, err := a.parsePlace(t.Context(), arg); err != nil || got.Path != filepath.ToSlash(real) {
+			t.Errorf("%q in a junction: got %+v, %v; want %s", arg, got, err, real)
 		}
 	}
 	if got, err := a.parseThing(t.Context(), junction+`\`); err == nil || !strings.Contains(err.Error(), "for the link itself, or "+real) {

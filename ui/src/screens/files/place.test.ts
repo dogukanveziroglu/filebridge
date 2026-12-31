@@ -73,12 +73,13 @@ describe('the path field', () => {
   })
 
   test('a path of Windows can come from another program', () => {
-    expect(readField('C:\\Users\\me\\', '')).toBe('C:/Users/me')
-    expect(readField('d:\\', '')).toBe('d:')
-    expect(readField('a\\b', '')).toBe('a\\b') // which can be a name elsewhere
-    expect(readField('\\\\server\\share', '')).toBe('\\\\server\\share') // the engine says what to do
+    expect(readField('C:\\Users\\me\\', '', true)).toBe('C:/Users/me')
+    expect(readField('d:\\', '', true)).toBe('d:')
+    expect(readField('C:\\Users', '')).toBe('C:\\Users') // on a server, that is one name
+    expect(readField('a\\b', '', true)).toBe('a\\b') // which can be a name elsewhere
+    expect(readField('\\\\server\\share', '', true)).toBe('\\\\server\\share') // the engine says what to do
     expect(folderText('/C:/Users/me/Downloads')).toBe('C:/Users/me/Downloads')
-    expect(folderText('/D:')).toBe('D:')
+    expect(folderText('/D:')).toBe('D:/')
     for (const folder of ['/home/me', '/', '', '/C:x', '/home/C:/x']) expect(folderText(folder)).toBe(folder)
   })
 

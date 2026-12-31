@@ -287,6 +287,43 @@ func TestSavedAs(t *testing.T) {
 	}
 }
 
+// Windows can deny it to open a new file once more, and then nobody could bring it to the disk any more. So that comes while it is open.
+func TestSavedVersionIsOnTheDisk(t *testing.T) { // not beside others, because it changes how files get there
+	g, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	server.Put("a.txt", "one")
+	files, folder := New(runtime), filepath.ToSlash(t.TempDir())
+	found, err := files.Versions(t.Context(), g.at("a.txt"))
+	if err != nil || len(found.Versions) != 1 {
+		t.Fatalf("got %+v, %v", found, err)
+	}
+	was := syncFile
+	defer func() { syncFile = was }()
+	broken, synced := errors.New("the disk is broken"), 0
+	for _, want := range []error{broken, nil} {
+		syncFile = func(file *os.File) error {
+			if synced++; want != nil {
+				return want
+			}
+			if info, err := file.Stat(); err != nil || info.Size() != 3 {
+				t.Errorf("not all of it was written: %v, %v", info, err)
+			}
+			return was(file)
+		}
+		_, err := files.SaveVersion(t.Context(), Saving{At: g.at("a.txt"), Version: found.Versions[0].ID, Folder: inBuiltIn(folder), Name: "a.txt"})
+		if !errors.Is(err, want) || want != nil && wire.CodeOf(err) != wire.CodeCannotWrite {
+			t.Errorf("got %v, want %v", err, want)
+		}
+		if want != nil {
+			wantHere(t, "after a failure of the disk", folder, map[string]string{})
+		}
+	}
+	if synced != 2 {
+		t.Errorf("a file was brought to the disk %d times, want 2", synced)
+	}
+	wantHere(t, "then", folder, map[string]string{"a.txt": "one"})
+}
+
 func TestVersionsThatCannotBeSaved(t *testing.T) {
 	t.Parallel()
 	g, f := storeWithFront(t, nil)

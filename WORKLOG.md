@@ -1676,3 +1676,8 @@
 - **Result:** Tried with a second account on Windows Server: before, it could exchange the folder of an engine directly on `C:`, and read a private file while that was replaced; now neither. Replacing files also works on FAT32 and over a share of the same computer.
 - **Files:** `internal/home/private_windows.go`, `internal/vault/access.go`, `internal/rcl/access_windows.go`, `docs/design/engine.md` | **PR:** #40
 - **Next / open issue:** `--home` below a folder that everybody can rename is refused now, with a sentence that says what helps. Not tried with a Samba share.
+
+## 2026-12-31 20:47 — Smaller corrections from the review of #40
+- **Done:** `D:link/.` and `C:.` follow a link; `~` is an error if there is no home folder on a disk here; a saved old version is synced before it is closed; the root of a drive is shown as `C:/`; a download folder that was put back is no change; `C:\` in the path field is changed only for this computer.
+- **Result:** The tests for `~`, the sync and the screens fail without the corrections; the one for links passes on Windows. The note about `devices.go` was wrong: an upload makes no folder.
+- **Files:** `cmd/filebridge/cp.go`, `internal/connection/find.go`, `internal/rcl/transfer/versions.go`, `ui/src/lib/paths.ts` | **PR:** #40

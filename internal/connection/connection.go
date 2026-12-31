@@ -479,6 +479,7 @@ func (s *Service) local() wire.Connection {
 	if s.HasDrives {
 		root = ""
 	}
+	home, _ := s.homeFolder()
 	return wire.Connection{
 		ID:       wire.LocalID,
 		Label:    lens.LocalLabel,
@@ -488,7 +489,7 @@ func (s *Service) local() wire.Connection {
 		Groups:   []string{},
 		BuiltIn:  true,
 		Can:      []string{},
-		Home:     s.homeFolder(),
+		Home:     home,
 		BuildsOn: []wire.Reference{},
 		UsedBy:   []string{},
 		Servers:  []string{wire.LocalID},
@@ -496,15 +497,14 @@ func (s *Service) local() wire.Connection {
 }
 
 // homeFolder returns the home folder of the user, relative to the root of the built-in
-// connection. It is empty if the system does not say where that is, or if it is on no disk of this
+// connection. ok is false if the system does not say where that is, or if it is on no disk of this
 // computer, as in some offices with Windows.
-func (s *Service) homeFolder() string {
+func (s *Service) homeFolder() (home string, ok bool) {
 	folder, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(folder) {
-		return ""
+		return "", false
 	}
-	home, _ := names.InBuiltIn(filepath.Clean(folder), s.HasDrives)
-	return home
+	return names.InBuiltIn(filepath.Clean(folder), s.HasDrives)
 }
 
 // view is c as clients may see it.

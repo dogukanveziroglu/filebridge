@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -55,7 +57,7 @@ func TestAddress(t *testing.T) {
 		sftpAt("c_umlaut", "Bücher", "z", "/z"),
 	)
 	s.Names = upper{}
-	home := s.homeFolder()
+	home, _ := s.homeFolder()
 	for _, test := range []struct {
 		text    string
 		matches string // or the code of an error
@@ -93,6 +95,9 @@ func TestAddress(t *testing.T) {
 		{"http://nas.example/x", string(wire.CodeOptionDenied), "", ""}, {"dav://localhost:8080/x", "", "", "webdav  webdav<"},
 		{"sftp://nas.example/../x", string(wire.CodeOptionInvalid), "", ""},
 	} {
+		if strings.HasPrefix(test.text, "~") && runtime.GOOS == "windows" {
+			continue // the home folder is on a drive there, see TestAddressOnADrive
+		}
 		got, err := s.Address(wire.TypedAddress{Address: test.text})
 		var matches []string
 		for _, m := range got.Matches {
@@ -276,6 +281,19 @@ func TestAddressOnADrive(t *testing.T) {
 		}
 	}
 	s.HasDrives = true
+	for home, isKnown := range map[string]bool{"": false, `\\server\homes\me`: false, "/C:/Users/me": true, `C:\Users\me`: true} { // the last one is for Windows
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		for text, want := range map[string]string{"~": "C:/Users/me", "~/docs": "C:/Users/me/docs"} {
+			found, err := s.Address(wire.TypedAddress{Address: text})
+			switch {
+			case isKnown && filepath.IsAbs(home) && (err != nil || len(found.Matches) != 1 || found.Matches[0].Path != want):
+				t.Errorf("%s with the home folder %s: %+v, %v", text, home, found, err)
+			case !isKnown && (wire.CodeOf(err) != wire.CodeNotFound || !strings.Contains(err.Error(), "leads nowhere")):
+				t.Errorf("%s with the home folder %q: %+v, %v; want an error", text, home, found, err)
+			}
+		}
+	}
 	if found, err := s.Address(wire.TypedAddress{Address: `C:\Users\..\me`}); wire.CodeOf(err) != wire.CodeOptionInvalid {
 		t.Errorf("the folder above: %+v, %v", found, err)
 	}

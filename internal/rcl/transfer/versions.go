@@ -13,6 +13,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -471,13 +472,23 @@ func save(ctx context.Context, old *oldFile, name string, waits func(isWaiting b
 	if old.size != nil && size != *old.size {
 		return wire.Errorf(wire.CodeRemoteError, "the server has sent %d bytes, and this version has %d; try again", size, *old.size)
 	}
-	if err := file.Close(); err != nil {
+	// As long as it is open: Windows can deny that to whoever opens it again, see rcl.Backend.Flush.
+	if err := errors.Join(syncFile(file), file.Close()); err != nil {
 		return notSaved(err)
 	}
 	if old.time != nil {
 		_ = os.Chtimes(name, time.Time{}, *old.time) // not every disk can keep it
 	}
 	return nil
+}
+
+// syncFile brings what was written into a file to the disk. Tests change it.
+var syncFile = func(file *os.File) error {
+	err := file.Sync()
+	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) {
+		return nil // some file systems have no such call, as for Flush
+	}
+	return err
 }
 
 // removeHalf takes a temporary file of SaveVersion away. Nobody else gives such names, and the caller has the turn for this one.

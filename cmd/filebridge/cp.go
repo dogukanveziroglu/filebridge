@@ -181,11 +181,17 @@ func absolute(path string) (string, error) {
 		path = user + path[1:]
 	}
 	if !filepath.IsAbs(path) && isRooted(path) {
-		full, err := filepath.Abs(path)
+		// Only the folder in which it begins, and not Abs for all of it: that would take away a slash or a dot at the end, which means something below.
+		drive := filepath.VolumeName(path)
+		begin := drive
+		if drive == "" {
+			begin = `\`
+		}
+		full, err := filepath.Abs(begin)
 		if err != nil {
 			return "", err
 		}
-		path = full + path[len(strings.TrimRight(path, `/\`)):] // with the slash at the end, which means something below
+		path = full + "/" + path[len(drive):]
 	}
 	if !filepath.IsAbs(path) {
 		current, err := os.Getwd()

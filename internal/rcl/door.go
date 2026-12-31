@@ -488,7 +488,7 @@ func (b *Backend) Flush(path string) error {
 	}
 	f, err := openNow(context.Background(), name, mode)
 	if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
-		return nil // nobody may write to it, so it was on the disk before it got such a list, see finishNew
+		return nil // whoever makes such a file brings it to the disk as long as it is open, see finishNew
 	}
 	if err != nil {
 		return err

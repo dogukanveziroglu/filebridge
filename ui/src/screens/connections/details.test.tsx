@@ -474,6 +474,28 @@ test('a connection opens at its first folder, with its folder for downloads on t
   expect(address()).toEqual({ right: 'c_p2f6s3u7k4vb:orders' })
 })
 
+test('a folder on a drive that was typed and taken back is no change either, so that of another window stays', async () => {
+  show()
+  const change = vi.spyOn(store.client, 'changeConnection')
+  named('Backup server').download_to = '/C:/one'
+  await openPage()
+  const folder = () => field('Folder for downloads').value
+  await waitFor(() => expect(folder()).toBe('C:/one'))
+  await user.type(field('Folder for downloads'), '2{Backspace}')
+  named('Backup server').download_to = '/C:/new'
+  await readAgain()
+  await waitFor(() => expect(folder()).toBe('C:/new'))
+  await user.type(field('Name (required)'), '2')
+  await user.click(button('Save'))
+  await row('Backup server2')
+  expect(change.mock.calls).toEqual([[server, { label: 'Backup server2' }]])
+  // What somebody types stays as it is, and is not written anew in the middle of a word.
+  await openPage('Backup server2')
+  await user.clear(field('Folder for downloads'))
+  await user.type(field('Folder for downloads'), '/D:')
+  expect(folder()).toBe('/D:')
+})
+
 test('on Windows, the folder for downloads begins with a drive, as everywhere else there', () => {
   const nas = { ...named('Backup server'), download_to: '/C:/Users/me/Downloads' }
   const home = 'C:/Users/me'

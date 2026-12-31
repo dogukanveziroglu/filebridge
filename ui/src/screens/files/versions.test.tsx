@@ -298,6 +298,9 @@ test('a folder on a drive of Windows has no slash in front', async () => {
   vi.spyOn(store.client, 'saveVersion').mockResolvedValueOnce({ file: '/D:/Work/index.html' })
   await user.click(saveIn(lines()[1]))
   await within(lines()[1] as HTMLElement).findByText('Saved as “D:/Work/index.html”.')
+  if (bucket) bucket.download_to = '/D:'
+  act(() => store.refresh())
+  await waitFor(() => expect(dialog().textContent).toContain('What you save goes into D:/, with'))
 })
 
 test('once the connection leads somewhere else, nothing of the list can be saved any more', async () => {

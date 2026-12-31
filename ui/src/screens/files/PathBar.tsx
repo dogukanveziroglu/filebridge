@@ -22,7 +22,7 @@ export function PathBar({
   onTyping: (typing: boolean) => void
   onGo: (path: string) => void
 }) {
-  if (typing) return <PathField path={place.path} root={root} onGo={onGo} onClose={() => onTyping(false)} />
+  if (typing) return <PathField path={place.path} root={root} isHere={place.connection === 'local'} onGo={onGo} onClose={() => onTyping(false)} />
   return (
     <div className={styles['path']}>
       <Breadcrumb
@@ -40,11 +40,13 @@ export function PathBar({
 function PathField({
   path,
   root,
+  isHere,
   onGo,
   onClose,
 }: {
   path: string
   root: string
+  isHere: boolean
   onGo: (path: string) => void
   onClose: () => void
 }) {
@@ -66,7 +68,7 @@ function PathField({
       className={styles['path']}
       onSubmit={(event) => {
         event.preventDefault()
-        const next = readField(text, root)
+        const next = readField(text, root, isHere)
         if (next === null) setOutside(true)
         else onGo(next)
       }}
