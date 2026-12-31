@@ -326,3 +326,34 @@ test('an old version is shown from the list of versions', async () => {
   await user.click(within(preview as HTMLElement).getAllByRole('button', { name: 'Close' })[0] as HTMLElement)
   expect(screen.getAllByRole('dialog')).toHaveLength(1)
 })
+
+test('on a Mac, the keys of the Finder work, and the menus name them', async () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+  show({ 'a.txt': { ...file(5), content: 'first' }, 'b.txt': { ...file(6), content: 'second' }, deep: folder({ 'c.txt': file(1) }) })
+  await look('a.txt', ' ')
+  await says('first')
+  await user.keyboard('{ArrowDown}')
+  await says('second')
+  await user.keyboard(' ')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await look('b.txt', '{Meta>}i{/Meta}')
+  await says('Details: b.txt')
+  await leave()
+
+  await user.click(await row('deep'))
+  await user.keyboard('{Meta>}{ArrowDown}{/Meta}')
+  await user.click(await row('c.txt'))
+  await user.keyboard('{Meta>}{ArrowUp}{/Meta}')
+  await user.pointer({ target: await row('a.txt'), keys: '[MouseRight]' })
+  const key = (name: string) => screen.getByRole('menuitem', { name: new RegExp(`^${name}`) }).querySelector('kbd')?.textContent
+  expect(['Copy to', 'Copy(?! t)', 'Delete', 'Details', 'New file', 'Rename'].map(key)).toEqual(['⌘↩', '⌘C', '⌘⌫', '⌥↩', '⇧F7', 'F2'])
+})
+
+test('elsewhere, the space bar changes the selection, and the menus say Ctrl', async () => {
+  show({ 'a.txt': { ...file(5), content: 'first' } })
+  await look('a.txt', ' ')
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect((await row('a.txt')).getAttribute('aria-selected')).toBe('false')
+  await user.pointer({ target: await row('a.txt'), keys: '[MouseRight]' })
+  expect(screen.getByRole('menuitem', { name: /^Copy(?! t)/ }).textContent).toBe('CopyCtrl+C')
+})

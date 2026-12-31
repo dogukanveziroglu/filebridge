@@ -3,6 +3,7 @@ import { Button, IconButton } from '../../components/Button'
 import { Dialog } from '../../components/Dialog'
 import { panelProps, TabList } from '../../components/Tabs'
 import { plural } from '../../lib/format'
+import { isMac } from '../../lib/keys'
 import { useMediaQuery } from '../../lib/media'
 import { readSetting, writeSetting } from '../../lib/storage'
 import { visibleText } from '../../lib/text'
@@ -135,9 +136,14 @@ function LookWindow({
     const to = next(step)
     if (to) expect()(to.key)
   }
-  const onKeyDown = ({ key }: KeyboardEvent) => {
+  const onKeyDown = (event: KeyboardEvent) => {
+    const { key } = event
     if (key === 'ArrowDown' || key === 'ArrowRight') go(1)
     if (key === 'ArrowUp' || key === 'ArrowLeft') go(-1)
+    if (key === ' ' && isMac()) {
+      event.preventDefault() // or it presses the button too
+      onClose() // the key that has opened it
+    }
   }
   const other = what === 'preview' ? 'details' : 'preview'
   return (

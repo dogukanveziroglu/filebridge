@@ -73,14 +73,25 @@ describe('the path field', () => {
   })
 
   test('a path of Windows can come from another program', () => {
-    expect(readField('C:\\Users\\me\\', '', true)).toBe('C:/Users/me')
-    expect(readField('d:\\', '', true)).toBe('d:')
+    expect(readField('C:\\Users\\me\\', '', 'C:/Users/me')).toBe('C:/Users/me')
+    expect(readField('d:\\', '', 'C:/Users/me')).toBe('d:')
     expect(readField('C:\\Users', '')).toBe('C:\\Users') // on a server, that is one name
-    expect(readField('a\\b', '', true)).toBe('a\\b') // which can be a name elsewhere
-    expect(readField('\\\\server\\share', '', true)).toBe('\\\\server\\share') // the engine says what to do
+    expect(readField('a\\b', '', 'C:/Users/me')).toBe('a\\b') // which can be a name elsewhere
+    expect(readField('\\\\server\\share', '', 'C:/Users/me')).toBe('\\\\server\\share') // the engine says what to do
+    expect(readField('"C:\\Program Files"', '', 'C:/Users/me')).toBe('C:/Program Files') // as the Explorer copies it
+    expect(readField('"a"', '')).toBe('"a"')
+    expect(readField('~\\Pictures', '', 'C:/Users/me')).toBe('C:/Users/me/Pictures')
     expect(folderText('/C:/Users/me/Downloads')).toBe('C:/Users/me/Downloads')
     expect(folderText('/D:')).toBe('D:/')
     for (const folder of ['/home/me', '/', '', '/C:x', '/home/C:/x']) expect(folderText(folder)).toBe(folder)
+  })
+
+  test('the home folder of this computer has a short name', () => {
+    expect(readField('~', '/', 'Users/me')).toBe('Users/me')
+    expect(readField('~/Pictures/', '/', 'Users/me')).toBe('Users/me/Pictures')
+    expect(readField('/~', '/', 'Users/me')).toBe('~')
+    expect(readField('~me', '/', 'Users/me')).toBe('~me')
+    expect(readField('~/x', '/')).toBe('~/x') // at a server
   })
 
   test('spaces belong to a name, and what is wrong stays for the engine to refuse', () => {

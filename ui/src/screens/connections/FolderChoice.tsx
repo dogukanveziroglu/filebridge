@@ -23,7 +23,7 @@ const most = 500
  * in one that nobody may list.
  */
 export function FolderChoice({
-  connection: { label, root, built_in: isHere },
+  connection: { label, root, home },
   view,
   path,
   text,
@@ -58,7 +58,7 @@ export function FolderChoice({
     // The first Enter opens what was typed, and only the next one ends the form.
     if (event.key !== 'Enter' || isOpen) return
     event.preventDefault()
-    onOpen(readField(text, root, isHere))
+    onOpen(readField(text, root, home))
   }
   return (
     <div className={styles['folder']}>
@@ -71,7 +71,7 @@ export function FolderChoice({
         onChange={onText}
         onKeyDown={onKeyDown}
         onBlur={() => {
-          if (!isOpen) onOpen(readField(text, root, isHere))
+          if (!isOpen) onOpen(readField(text, root, home))
         }}
       />
       <div>
