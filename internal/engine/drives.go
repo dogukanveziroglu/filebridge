@@ -29,6 +29,7 @@ type disks interface {
 	servers
 	objects
 	content
+	infos
 }
 
 // withDrives returns the files as they are if this computer has one root folder.
@@ -433,6 +434,21 @@ func (o onDrives) Read(ctx context.Context, at wire.Location, seen wire.Entry, r
 		return err
 	}
 	return place.Error(o.files.Read(ctx, place.Location, seen, read))
+}
+
+// Info implements infos.
+func (o onDrives) Info(ctx context.Context, at wire.Location, kind wire.EntryKind) (wire.Info, error) {
+	place, err := o.runtime.OnDrive(at)
+	if err != nil || place.IsList() {
+		return wire.Info{Entry: wire.Entry{Kind: wire.Folder}}, err
+	}
+	if place.IsDrive() { // its disk has no name for it, so it is only looked at
+		entry, err := o.Look(ctx, at)
+		return wire.Info{Entry: entry}, err
+	}
+	info, err := o.files.Info(ctx, place.Location, kind)
+	info.Entry = place.Entry(info.Entry)
+	return info, place.Error(err)
 }
 
 // Size implements objects. No disk is an object store, see Store.

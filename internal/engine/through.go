@@ -31,6 +31,7 @@ type through struct {
 	own     *ownFiles // not embedded, so that a new method does not get past the lenses unseen
 	objects objects
 	content content
+	infos   infos
 	looks   looks
 	heads   heads
 	*lens.Table
@@ -39,6 +40,11 @@ type through struct {
 // content reads a whole file for a function, with the rules of SHA256.
 type content interface {
 	Read(ctx context.Context, at wire.Location, seen wire.Entry, read func(content io.Reader) error) error
+}
+
+// infos says what is known about one thing, see transfer.Files.
+type infos interface {
+	Info(ctx context.Context, at wire.Location, kind wire.EntryKind) (wire.Info, error)
 }
 
 // looks is what only rcl.Runtime can say about encrypted folders.
@@ -58,6 +64,7 @@ var (
 func newThrough(own *ownFiles, files interface {
 	objects
 	content
+	infos
 }, l looks) *through {
 	table := l.Lenses()
 	table.WithoutLinks = func(at wire.Location) wire.Location {
@@ -65,7 +72,7 @@ func newThrough(own *ownFiles, files interface {
 		defer cancel()
 		return own.withoutLinks(ctx, at)
 	}
-	return &through{own: own, objects: files, content: files, looks: l, Table: table}
+	return &through{own: own, objects: files, content: files, infos: files, looks: l, Table: table}
 }
 
 // find returns the place of something whose kind nobody knows: the one of its two that has it. If its name can be written in only one way,
@@ -1234,6 +1241,30 @@ func (t *through) Whole(ctx context.Context, at wire.Location, most int64) ([]by
 	}
 	content, now, err := t.own.Whole(ctx, p.Location, most)
 	return content, shownAt(p, now), t.errorAt(ctx, err, p)
+}
+
+// Info asks for all that is known about one thing. What the server says about a file in an encrypted folder is about something else than the user
+// sees, so only what holds for both is left of it.
+func (t *through) Info(ctx context.Context, at wire.Location, kind wire.EntryKind) (wire.Info, error) {
+	p, err := t.place(ctx, at, kind)
+	if err != nil {
+		return wire.Info{}, err
+	}
+	if p.Parts != nil {
+		return wire.Info{Entry: p.Entry(wire.Entry{Kind: wire.Folder})}, nil
+	}
+	if err := t.own.check(ctx, p.Location); err != nil {
+		return wire.Info{}, t.errorAt(ctx, err, p)
+	}
+	info, err := t.infos.Info(ctx, p.Location, kind)
+	if err != nil {
+		return wire.Info{}, t.errorAt(ctx, err, p)
+	}
+	info.Entry = p.Entry(info.Entry)
+	if info.Encrypted = p.IsSealed(); info.Encrypted {
+		info.Shown, info.LeadsTo, info.Type, info.Hashes, info.More = "", "", "", nil, nil
+	}
+	return info, nil
 }
 
 // shownAt is Place.Entry for an answer that can be empty, beside an error.

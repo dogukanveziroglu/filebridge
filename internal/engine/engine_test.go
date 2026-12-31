@@ -63,8 +63,9 @@ func (f *fakeCore) Services() api.Services { return nil }
 
 func (f *fakeCore) Walks() api.Walks { return nil }
 
-func (f *fakeCore) Drops() api.Drops   { return nil }
-func (f *fakeCore) Speeds() api.Speeds { return &speed.Service{} }
+func (f *fakeCore) Drops() api.Drops       { return nil }
+func (f *fakeCore) Speeds() api.Speeds     { return &speed.Service{} }
+func (f *fakeCore) Contents() api.Contents { return nil }
 
 func (f *fakeCore) VolumeSupport() wire.VolumeSupport { return wire.VolumeSupport{} }
 

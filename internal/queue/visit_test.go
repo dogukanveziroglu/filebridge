@@ -1990,3 +1990,22 @@ func TestVolumeBesideAnUploadToAFullServer(t *testing.T) {
 		})
 	}
 }
+
+// Whoever lets the transfers go first counts all their steps at a server, and none that is somewhere else.
+func TestStepsAtAServer(t *testing.T) {
+	b := newBench(t)
+	steps := []*run{{servers: []string{there}}, {servers: []string{"other", there}}, {servers: []string{"other"}}}
+	b.mu.Lock()
+	for _, r := range steps {
+		b.runs[r] = true
+	}
+	b.mu.Unlock()
+	if n := b.Busy(there); n != 2 {
+		t.Errorf("%d steps, want 2", n)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, r := range steps {
+		delete(b.runs, r)
+	}
+}

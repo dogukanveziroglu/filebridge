@@ -126,19 +126,20 @@ func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 
 type fixture struct {
 	*fake
-	queue   *fakeQueue
-	volumes *fakeVolumes
-	changes *fakeChanges
-	links   *fakeServices
-	walks   *fakeWalks
-	drops   *fakeDrops
-	speeds  *fakeSpeeds
-	handler http.Handler
-	log     bytes.Buffer
+	queue    *fakeQueue
+	volumes  *fakeVolumes
+	changes  *fakeChanges
+	links    *fakeServices
+	walks    *fakeWalks
+	drops    *fakeDrops
+	contents *fakeContents
+	speeds   *fakeSpeeds
+	handler  http.Handler
+	log      bytes.Buffer
 }
 
 func newFixture() *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}, speeds: &fakeSpeeds{}}
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}, contents: &fakeContents{}, speeds: &fakeSpeeds{}}
 	redactor := redact.New()
 	redactor.Add(password)
 	f.handler = New(Config{
@@ -150,6 +151,7 @@ func newFixture() *fixture {
 		Walks:       f.walks,
 		Drops:       f.drops,
 		Speeds:      f.speeds,
+		Contents:    f.contents,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
 		Address:     address,
 		Logger:      slog.New(redactor.Handler(slog.NewTextHandler(&f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),
@@ -473,6 +475,7 @@ func TestSurplusInput(t *testing.T) {
 		"POST /v1/transfers/t_1/restore?x=1", "GET /v1/trash?state=x", "GET /v1/trash?connection=a&connection=b", "POST /v1/trash/restore?x=1",
 		"POST /v1/connections/c_1/folders?path=a", "POST /v1/connections/c_1/files?path=a",
 		"POST /v1/addresses?x=1", "POST /v1/walks?x=1", "GET /v1/walks/w_1?limit=1", "POST /v1/walks/w_1/go_on?x=1", "DELETE /v1/walks/w_1?x=1",
+		"GET /v1/connections/c_1/preview?path=a&from=1", "GET /v1/connections/c_1/content?path=a&from=0&to=1&version=x", "GET /v1/connections/c_1/info?size=1", "GET /v1/connections/c_1/checksum?kind=file",
 	} {
 		// The fake backend panics on most calls that get through.
 		method, path, _ := strings.Cut(target, " ")

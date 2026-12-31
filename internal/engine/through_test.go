@@ -155,6 +155,10 @@ func (r *recorder) SHA256(_ context.Context, at wire.Location, _ wire.Entry) (st
 func (r *recorder) Read(_ context.Context, at wire.Location, _ wire.Entry, read func(io.Reader) error) error {
 	return errors.Join(r.note("Read", at), read(bytes.NewReader(r.content())))
 }
+func (r *recorder) Info(_ context.Context, at wire.Location, kind wire.EntryKind) (wire.Info, error) {
+	said := map[string]string{"MD5": "of what the server has"}
+	return wire.Info{Entry: r.entry(at), LeadsTo: r.names("b"), Mode: "rw-r--r--", Type: "text/plain", Hashes: said, More: said}, r.note("Info "+string(kind), at)
+}
 func (r *recorder) IsLink(_ context.Context, at wire.Location, child string) (bool, error) {
 	return true, r.note("IsLink "+child, at)
 }
@@ -313,6 +317,13 @@ func every(t *testing.T, l *through, connection, folder string) map[string]func(
 		"Discard":  func() (string, error) { return "", l.Discard(ctx, u) },
 		"SHA256":   func() (string, error) { return is(l.SHA256(ctx, a, wire.Entry{})) },
 		"IsLink":   func() (string, error) { return is(l.IsLink(ctx, a, "child")) },
+		"Info": func() (string, error) {
+			i, err := l.Info(ctx, a, wire.File)
+			if says := i.LeadsTo + i.Type + i.Hashes["MD5"] + i.More["MD5"]; err == nil && i.Encrypted != (says == "") {
+				t.Errorf("the details are %+v, and what holds for the encrypted file is not true for this one", i)
+			}
+			return path(i.Entry, err)
+		},
 		"Move": func() (string, error) {
 			return "", l.Move(ctx, queue.Move{Connection: connection, From: a.Path, To: b.Path})
 		},
@@ -376,7 +387,7 @@ func TestThrough(t *testing.T) {
 		"Upload": {"Upload S/a S/b", ""}, "Commit": {"Commit S/a S/b", ""}, "Discard": {"Discard S/a S/b", ""},
 		"Replace":              {"Replace S/a S/b S/.filebridge-trash/t/b", "U/.filebridge-trash/t/b “U/b” is open"},
 		"Replace for a rename": {"Replace S/a S/b S/.filebridge-trash/t/b", "U/.filebridge-trash/t/b “U/b” is open"},
-		"TimeStep":             {"TimeStep S/a", ""}, "SHA256": {"SHA256 S/a", ""}, "IsLink": {"IsLink R/child S/a", ""}, "Move": {"Move S/a S/b", ""}, "CanMove": {"CanMove S/a", ""},
+		"TimeStep":             {"TimeStep S/a", ""}, "SHA256": {"SHA256 S/a", ""}, "IsLink": {"IsLink R/child S/a", ""}, "Info": {"Info file S/a", "a U/a"}, "Move": {"Move S/a S/b", ""}, "CanMove": {"CanMove S/a", ""},
 		"TrashFolder": {"TrashFolder S/a", "U/a/.filebridge-trash/t"},
 		"Erase":       {"erase R/a R/x/y/.filebridge-trash/u|erase R/b |Erase S/.filebridge-trash/t", "a/x/y/.filebridge-trash a b"},
 		"Store":       {"Store S/a", ""}, "Relocate": {"Relocate S/a S/b", "“U/a” is still there"},
@@ -473,7 +484,7 @@ func TestThrough(t *testing.T) {
 	}
 	// So that a new method does not get past this test.
 	others := []string{"IsLocal", "Tidy", "Room", "Conditions", "KnowsModes"}
-	for _, of := range []reflect.Type{reflect.TypeFor[servers](), reflect.TypeFor[objects]()} {
+	for _, of := range []reflect.Type{reflect.TypeFor[servers](), reflect.TypeFor[objects](), reflect.TypeFor[infos]()} {
 		for i := range of.NumMethod() {
 			if name := of.Method(i).Name; expected[name] == (want{}) && !slices.Contains(others, name) {
 				t.Errorf("this test does not call %s", name)

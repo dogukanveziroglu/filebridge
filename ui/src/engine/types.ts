@@ -1076,6 +1076,49 @@ export interface FileVersion {
   deleted: boolean
 }
 
+/** What a page may show of a file. The first line of the answer has it, and `bytes` bytes come after that, see preview.ts. */
+export interface Preview {
+  kind: 'picture' | 'text' | 'nothing'
+  /** `png`, `jpeg`, `gif` or `webp` for a picture, `UTF-8` or `UTF-16` for a text, and otherwise what people call such a file, or empty. */
+  format: string
+  /** Those of the picture in the file, or 0. */
+  width: number
+  height: number
+  /** The file has more than one picture. */
+  moves: boolean
+  /** Those of the file that was read. */
+  size: number | null
+  mtime: string | null
+  /** False if the text goes on in the file. */
+  whole: boolean
+  bytes: number
+  /** Why there is nothing to see. */
+  refused: ErrorPayload | null
+}
+
+/** Everything that is known about one thing. What nobody knows is empty or null. */
+export interface Info extends Entry {
+  /** The whole path as the server knows it. */
+  shown: string
+  leads_to: string
+  /** Such as `rw-r--r--`. */
+  mode: string
+  owner: string
+  group: string
+  created: string | null
+  read: string | null
+  type: string
+  hashes: Record<string, string>
+  /** What else the service says, by its own words. */
+  more: Record<string, string>
+  /** The server has it only in an encrypted form. */
+  encrypted: boolean
+}
+
+export interface Checksum {
+  sha256: string
+}
+
 /** Without a folder, a version goes into the one for downloads, and without a name it gets that of the file with its time. */
 export interface SaveVersion {
   path: string

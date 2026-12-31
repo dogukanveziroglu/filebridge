@@ -161,6 +161,19 @@ func (t *through) openSealed(ctx context.Context, p lens.Place, seen wire.Entry,
 	}
 }
 
+// firstPart returns how much of a file comes with the first bytes of a stream. In an encrypted folder that is less than the stream asks for, because
+// only a whole block can be opened. Whoever wants more than that gets a lot more from the server.
+func (t *through) firstPart(ctx context.Context, at wire.Location) int64 {
+	const step = 16 << 10
+	size := int64(volume.FirstPart)
+	if p, err := t.Below(ctx, at, wire.File); err == nil && p.IsSealed() {
+		for size > step && p.Upto(size) > volume.FirstPart {
+			size -= step
+		}
+	}
+	return size
+}
+
 // isAtStart reports whether the block with a position comes with the first bytes of a stream that begins at the start of the file. size is
 // that at the server.
 func isAtStart(p lens.Place, from, size int64) bool {

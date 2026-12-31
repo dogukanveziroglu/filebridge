@@ -82,6 +82,7 @@ func (r *room) press(now time.Time) (pause time.Duration) {
 	if wanted == 0 {
 		return pause
 	}
+	r.sendsAway()
 	idle := []*stream{}
 	leaving := 0
 	for s := range r.streams.streams {
