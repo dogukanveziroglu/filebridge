@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -68,11 +67,7 @@ func (a *app) showInfo(ctx context.Context, at wire.Location, withHash bool) err
 		i.Hashes[sha256Name] = sum.SHA256
 	}
 	if a.json {
-		data, err := json.Marshal(i)
-		if err == nil {
-			_, err = fmt.Fprintf(a.out, "%s\n", data)
-		}
-		return err
+		return a.encode(i)
 	}
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 	for _, line := range infoLines(i) {

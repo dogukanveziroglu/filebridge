@@ -99,17 +99,19 @@ func isSecond(last, r rune) bool {
 // plainJSON does what escape does for a text in JSON, but in the way of JSON: a program reads the same as before, and a terminal does nothing with
 // the names of a server. JSON itself writes out only the oldest control characters.
 func plainJSON(text []byte) []byte {
+	last := rune(0)
 	var b []byte
 	done := 0 // text[:done] is in b
 	for i := 0; i < len(text); {
 		r, size := utf8.DecodeRune(text[i:])
-		if r >= 0x7f && dangerous(r) && (r != utf8.RuneError || size > 1) {
+		if r >= 0x7f && (dangerous(r) || isSecond(last, r)) && (r != utf8.RuneError || size > 1) {
 			b = append(b, text[done:i]...)
 			for _, unit := range utf16.Encode([]rune{r}) {
 				b = fmt.Appendf(b, `\u%04x`, unit)
 			}
 			done = i + size
 		}
+		last = r
 		i += size
 	}
 	if done == 0 {

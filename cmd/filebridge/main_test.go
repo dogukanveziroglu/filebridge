@@ -343,6 +343,7 @@ func startWith(t *testing.T, all api.Jobs) *fakeEngine {
 		Walks:       &f.walks,
 		Speeds:      speedsOf{&f.speeds},
 		Contacts:    noContacts{},
+		Contents:    badNames{},
 		Jobs:        all,
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),

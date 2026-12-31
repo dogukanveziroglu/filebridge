@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"regexp"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -83,6 +85,13 @@ func TestQuoteOnWindows(t *testing.T) {
 	}
 }
 
+// badNames has a file whose name turns the direction of the text and begins a command of the terminal.
+type badNames struct{ api.Contents }
+
+func (badNames) Info(context.Context, wire.Location, wire.EntryKind) (wire.Info, error) {
+	return wire.Info{Entry: wire.Entry{Name: "photo\u202egpj.exe\u009b2J", Kind: wire.File}}, nil
+}
+
 // A server can put signs into a name that a terminal takes for commands, also newer ones than those that JSON writes out. A program still reads the
 // same name.
 func TestJSONForATerminal(t *testing.T) {
@@ -114,6 +123,10 @@ func TestJSONForATerminal(t *testing.T) {
 		if want := strings.ToValidUTF8(name, "\ufffd"); got.Entries[i].Name != want {
 			t.Errorf("%q has become %q", want, got.Entries[i].Name)
 		}
+	}
+	// The details of a file are put together here, and are not the answer as it came.
+	if r := f.run(t, "", "info", "c_1:x", "--json"); r.code != exitOK || !strings.Contains(r.out, `"name":"photo\u202egpj.exe\u009b2J"`) {
+		t.Errorf("the details of a file: %+q", r.out)
 	}
 	var out strings.Builder
 	if err := (&app{out: &out}).encode([]string{"a\u009b2J"}); err != nil || out.String() != `["a\u009b2J"]`+"\n" {
