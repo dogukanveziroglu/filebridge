@@ -30,7 +30,7 @@ import (
 // maxNames is how many names the list of one folder can have, see also maxList. Tests use less.
 var maxNames = 5_000_000
 
-var errEndless = wire.Errorf(wire.CodeRemoteError, "the server has sent so many names for one folder that the list may have no end")
+var errEndless = wire.Errorf(wire.CodeRemoteError, "this folder has too many entries for one list, or the list has no end")
 
 // listCount counts a list while it comes.
 type listCount struct {

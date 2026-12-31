@@ -38,7 +38,7 @@ import (
 //     also without an accepted certificate, see withOwnTransport.
 //   - All others make one for themselves. Of these, WebDAV, HTTP and S3 are opened without a request, and then their transport is changed,
 //     see openWith. An S3 server at an address of its own is always opened in this way: the library would try a refused certificate for ten
-//     seconds before anybody hears of it.
+//     seconds before anybody hears of it. So is WebDAV below a folder, because the answer to the first question needs a limit, see findIn.
 
 // accepts are the certificates that a transport takes besides those that this computer trusts.
 type accepts struct {
@@ -269,7 +269,7 @@ func (a accepts) openWith(ctx context.Context, provider, root string, open func(
 	if err != nil {
 		return nil, err
 	}
-	switch _, err := parent.NewObject(ctx, name); {
+	switch _, err := findIn(ctx, parent, name); {
 	case err == nil:
 		return parent, fs.ErrorIsFile
 	case provider == "s3", errors.Is(err, fs.ErrorObjectNotFound), errors.Is(err, fs.ErrorIsDir):

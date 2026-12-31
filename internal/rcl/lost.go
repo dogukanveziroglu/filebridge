@@ -156,14 +156,13 @@ func watchLists(provider string, f fs.Fs) error {
 			isPage := func(req *http.Request) bool {
 				return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/")
 			}
-			asItIs := func(_ *http.Request, body []byte) ([]byte, error, error) { return body, nil, nil }
-			client.Transport = listWatcher{next: rightPart{client.Transport}, isList: isPage, check: asItIs, isWhole: true}
+			client.Transport = listWatcher{next: rightPart{client.Transport}, isList: isPage, check: onlyLinks, isWhole: true}
 			return nil
 		}
 	case "s3":
 		client = httpClient(f.(*s3.Fs), "srv")
 		if client != nil {
-			client.Transport = &keptNames{next: tellTag{rightPart{client.Transport}}, store: f.(*s3.Fs), names: map[string]int{}}
+			client.Transport = &keptNames{next: tellTag{rightPart{shortAnswers{client.Transport}}}, store: f.(*s3.Fs), names: map[string]int{}}
 		}
 		watcher = listWatcher{isList: isListOfKeys, check: checkKeys}
 		if f.Root() == "" {
@@ -372,7 +371,7 @@ func (w listWatcher) RoundTrip(req *http.Request) (*http.Response, error) {
 		err = closeErr
 	}
 	if err == nil && int64(len(body)) > maxList {
-		err = final{wire.Errorf(wire.CodeRemoteError, "the server has sent a list of more than %s for one folder", units.Size(maxList))}
+		err = final{wire.Errorf(wire.CodeRemoteError, "this folder has too many entries for one list: the server has sent more than %s about them", units.Size(maxList))}
 	}
 	if err != nil {
 		return nil, err
@@ -402,14 +401,15 @@ func isPropfind(req *http.Request) bool { return req.Method == "PROPFIND" }
 func checkMembers(req *http.Request, body []byte) (usable []byte, lost, err error) {
 	aboutOne := req.Header.Get("Depth") == "0" // a question about one file
 	folder := strings.TrimSuffix(req.URL.Path, "/")
-	decoder := xml.NewDecoder(bytes.NewReader(body))
+	in := &entries{body: body}
+	decoder := xml.NewDecoder(in)
 	decoder.Strict, decoder.Entity = false, xml.HTMLEntity // like rclone
 	root, members, missing, copied := "", 0, 0, int64(0)
 	for {
 		begin := decoder.InputOffset()
 		token, err := decoder.Token()
 		if err != nil {
-			return body, nil, nil
+			return body, nil, in.err
 		}
 		if _, ok := token.(xml.EndElement); ok {
 			break // of the root, because everything in it is read as a whole
@@ -424,9 +424,12 @@ func checkMembers(req *http.Request, body []byte) (usable []byte, lost, err erro
 			}
 			continue
 		}
+		if err := in.next(); err != nil {
+			return nil, nil, err
+		}
 		if element.Name.Local != "response" {
 			if decoder.Skip() != nil {
-				return body, nil, nil
+				return body, nil, in.err
 			}
 			continue
 		}
@@ -435,7 +438,7 @@ func checkMembers(req *http.Request, body []byte) (usable []byte, lost, err erro
 			Status []string `xml:"DAV: status"`
 		}
 		if decoder.DecodeElement(&member, &element) != nil {
-			return body, nil, nil
+			return body, nil, in.err
 		}
 		if members++; members%1000 == 0 {
 			progress(req.Context())
@@ -481,6 +484,11 @@ func isListOfKeys(req *http.Request) bool {
 // empty answer. rclone leaves out names that it cannot decode, because the server has ignored
 // how they should be encoded, and names outside of the folder (backend/s3/s3.go:2560, :2592).
 func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) {
+	if len(body) > smallPage {
+		if err := fit(body); err != nil {
+			return nil, nil, err
+		}
+	}
 	query := req.URL.Query()
 	var answer struct {
 		XMLName           xml.Name
