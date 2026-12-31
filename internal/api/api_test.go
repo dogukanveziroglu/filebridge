@@ -153,6 +153,7 @@ type fixture struct {
 	contents *fakeContents
 	speeds   *fakeSpeeds
 	contacts *fakeContacts
+	shown    fakeShown
 	handler  http.Handler
 	log      bytes.Buffer
 }
@@ -171,6 +172,7 @@ func newFixture() *fixture {
 		Drops:       f.drops,
 		Speeds:      f.speeds,
 		Contacts:    f.contacts,
+		Shown:       &f.shown,
 		Contents:    f.contents,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
 		Address:     address,

@@ -26,6 +26,7 @@ import type {
   RemovedChange,
   RemovedTransfer,
   RemovedVolume,
+  Shown,
   RetryChange,
   Speed,
   SpeedLimits,
@@ -65,6 +66,8 @@ export interface State {
   changes: Loaded<Change[]>
   /** The limits for the speed. */
   speed: Loaded<Speed>
+  /** Where the last window was. It is only read once, for the beginning of this one: null without an answer, and undefined before that. */
+  shown: Shown | null | undefined
 }
 
 export interface StoreOptions {
@@ -96,6 +99,7 @@ const signedOut: State = {
   gone: new Set(),
   changes: nothing,
   speed: nothing,
+  shown: undefined,
 }
 
 /**
@@ -606,6 +610,7 @@ export class EngineStore {
         this.loadVolumes(signal),
         this.loadChanges(signal),
         this.loadSpeed(signal),
+        this.loadShown(signal),
       ])
     } while (this.syncAgain)
   }
@@ -633,6 +638,20 @@ export class EngineStore {
 
   private async loadSpeed(signal: AbortSignal): Promise<void> {
     await this.replaying(() => this.client.speed(signal), this.putSpeed).catch((err: unknown) => this.failed('speed', err))
+  }
+
+  private async loadShown(signal: AbortSignal): Promise<void> {
+    if (this.state.shown !== undefined) return
+    const shown = await this.client.shown(signal).catch(() => null)
+    if (!signal.aborted) this.set({ shown })
+  }
+
+  /**
+   * Keeps for the next window what this one shows. The browser cannot do that: each start of the engine is another page for it, because the
+   * port is another one. If it fails, the next window begins as the one before, and nobody has to hear of that.
+   */
+  keepShown(shown: Shown): void {
+    if (this.running) void this.client.setShown(shown).catch(() => {})
   }
 
   private putSpeed = (data: Speed): void => this.set({ speed: { data, error: null } })

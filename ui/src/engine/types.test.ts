@@ -17,6 +17,7 @@ const narrower: Record<string, string> = {
   'Check.encryption': "LookState | ''",
   'FileVersions.kept': "'yes' | 'no' | ''",
   'VolumeSupport.drives': 'string[] | null',
+  'Shown.active': "'left' | 'right'",
   'Preview.kind': "'picture' | 'text' | 'nothing'",
   'TrustDecision.decision': "'accept' | 'replace'",
 }

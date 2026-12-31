@@ -11,7 +11,7 @@ const pane = (path: string): Saved['left'] => ({
 test('everything is there again after a reload', () => {
   const state: Saved = { left: pane('a'), right: pane('b:c'), active: 'right', onConflict: 'skip' }
   save(state)
-  expect(load()).toEqual(state)
+  expect(load()).toEqual({ ...state, isNew: false })
 })
 
 test('the next tab gets the look of the lists, but no names of folders and no rule', () => {
@@ -20,7 +20,8 @@ test('the next tab gets the look of the lists, but no names of folders and no ru
   expect(kept.join()).toContain('size')
   expect(kept.join()).not.toContain('secret')
   sessionStorage.clear()
-  const { left, onConflict } = load()
+  const { left, onConflict, isNew } = load()
+  expect(isNew).toBe(true) // so it begins where the engine says
   expect(left).toMatchObject({ sort: { column: 'size', descending: true }, showHidden: true, trail: { places: [] } })
   expect(onConflict).toBe('keep_both')
 })

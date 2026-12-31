@@ -190,6 +190,40 @@ test('a folder into which files are just copied is not called empty', async () =
   })
 })
 
+test('a new window begins where the last one was, also if the browser has forgotten everything', async () => {
+  const { unmount } = show(documents, `${backup}:photos`)
+  await user.click(await row('Right', '2023 Garden')) // so the right side is the one in use
+  await waitFor(() => expect(fake.lastShown).toEqual({ left: { connection: 'local', path: 'home/user/Documents' }, right: { connection: backup, path: 'photos' }, active: 'right' }), { timeout: 3000 })
+  const kept = fake.lastShown
+  unmount()
+  store.stop()
+  sessionStorage.clear()
+  ;({ fake, store } = await signedIn())
+  fake.lastShown = kept
+  await store.signIn(fake.ticket())
+  show()
+  await row('Right', '2023 Garden')
+  expect(address()).toEqual({ left: documents, right: `${backup}:photos` })
+  // The side that was in use is in use again, and that is what the next window hears.
+  fake.lastShown = { left: null, right: null, active: 'left' }
+  await waitFor(() => expect(fake.lastShown).toEqual(kept), { timeout: 3000 })
+})
+
+test('if the folder of the last window is gone, the one above it is there, and a connection that is gone is no beginning', async () => {
+  fake.lastShown = { left: { connection: 'c_gone', path: 'x' }, right: { connection: backup, path: 'photos/old/older/oldest' }, active: 'left' }
+  store.stop()
+  await store.signIn(fake.ticket())
+  show()
+  await row('Right', '2023 Garden')
+  expect(address()).toEqual({ left: 'local:home/user', right: `${backup}:photos` })
+  // Nobody has to go back through folders that do not exist.
+  expect(pane('Right').getByRole<HTMLButtonElement>('button', { name: 'Back' }).disabled).toBe(true)
+  // Whoever goes to a folder that is not there wants to know that.
+  act(() => navigate('files', { left: 'local:home/user', right: `${backup}:photos/nothing` }))
+  await pane('Right').findByText('This folder does not exist')
+  expect(address()['right']).toBe(`${backup}:photos/nothing`)
+})
+
 test('the list fills while a copy runs, and nothing that somebody has done there is lost', async () => {
   const names5 = ['a.bin', 'b.bin', 'c.bin', 'd.bin', 'e.bin']
   node('local', 'srv').children.set('many', folder(Object.fromEntries(names5.map((name) => [name, file(500_000_000)]))))
