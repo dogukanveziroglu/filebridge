@@ -45,10 +45,10 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 67 | 37 |
 | 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 8 | 51 | 0 |
-| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 19 | 48 | 0 |
+| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 20 | 50 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 4 | 6 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 47 | 179 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 48 | 181 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -752,10 +752,10 @@ CloudFront streaming (RTMP) is still described in the documentation but Amazon e
 |---|---|---|---|---|---|
 | T98 Import from `~/.ssh/config` | reads it live ([sftp]) | reads it live | nothing: a reader of our own (`design/engine.md`, section 5) | yes: once, and later changes of the file do not come along | 1 |
 | T99 Import from `rclone.conf`, also when it is encrypted | - | no | full: rclone reads its own file; `config/unlock` for an encrypted one. Import a copy, never edit the user's file. A reader of our own does it (`design/engine.md`, section 5). What is built on others comes along (`TestSettingsOfRcloneWithEverythingInThem`), but for `cache` and `archive` | partial: not the types `cache` and `archive`; an encrypted file was only tried without the whole program | 1 |
-| T100 Import from Cyberduck and Mountain Duck (`.duck`) | shared folder ([md-ui]) | drag the file in ([cd-bookmarks]) | nothing | no | 5 |
-| T101 Import from FileZilla | - | yes ([cd-bookmarks]) | nothing | no | 5 |
-| T102 Import from WinSCP, Transmit, ExpanDrive, CloudMounter, CrossFTP, Total Commander, SmartFTP, FlashFXP, WS_FTP, Fetch, Flow, Interarchy, FireFTP, CloudBerry Explorer | Transmit 5 and CloudMounter 3.3.4, NetDrive 2 on Windows 1.6.0 (changelog) | yes ([cd-bookmarks]) | nothing | no | 5? |
-| T103 Export and share a bookmark as a file, without the password | - | yes ([cd-bookmarks]) | nothing | partial: only as an address without the other settings, and not as a file | 5? |
+| T100 Import from Cyberduck and Mountain Duck (`.duck`) | shared folder ([md-ui]) | drag the file in ([cd-bookmarks]) | nothing: a reader of our own (`design/connections.md`, section 3) | partial: no file of Mountain Duck and no Mac was tried. The passwords are asked for, because both programs keep them in the key store of the system | 5 |
+| T101 Import from FileZilla | - | yes ([cd-bookmarks]) | nothing: a reader of our own | partial: with the passwords, also behind a master password, but Storj and Swift do not come, and the other kinds of servers that only FileZilla Pro has were not tried with a file of it | 5 |
+| T102 Import from WinSCP, Transmit, ExpanDrive, CloudMounter, CrossFTP, Total Commander, SmartFTP, FlashFXP, WS_FTP, Fetch, Flow, Interarchy, FireFTP, CloudBerry Explorer | Transmit 5 and CloudMounter 3.3.4, NetDrive 2 on Windows 1.6.0 (changelog) | yes ([cd-bookmarks]) | nothing: a reader of our own for WinSCP | partial: only WinSCP, from an exported file or `WinSCP.ini`, and not from the registry | 5? |
+| T103 Export and share a bookmark as a file, without the password | - | yes ([cd-bookmarks]) | nothing | yes: in a form of our own, which only filebridge reads | 5? |
 | T104 Same bookmarks on several computers through a synced folder | with a symbolic link ([cd-bookmarks]) | yes | nothing | no | 5? |
 | T105 Notes per bookmark, download folder per bookmark | - | yes ([cd-bookmarks]; notes editor in changelog 9.7.0) | part: `description` | yes | 5? |
 | T106 Quick connect with `user@host`, a full address, or an address dropped from another program | - | yes ([cd-connection]) | part: connection strings such as `:sftp,host=example.com:`; parsing a normal address is ours. The API must refuse options that weaken security | yes: a server that is not known becomes a connection first | 1? |

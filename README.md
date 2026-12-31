@@ -609,17 +609,19 @@ of them into the folder for downloads, or into another one that you choose. The 
 - In S3, the list needs the right `s3:ListBucketVersions`, and saving a version `s3:GetObjectVersion`.
 - A version in an archive of S3 has to be restored on the page of the service first.
 
-### Taking over what rclone and SSH know already
+### Taking over what other programs know already
 
-If you use rclone or SSH on this computer, you need not type your servers in again. *Import* under
-*Connections* reads `rclone.conf` and `~/.ssh/config` with the files that it includes, and so does the
-command line:
+If you use rclone, SSH, FileZilla, Cyberduck, Mountain Duck or WinSCP, you need not type your servers in again. *Import* under
+*Connections* reads their files, and so does the command line:
 
 ```
 ./filebridge import                         # shows which of these files are there
 ./filebridge import rclone                  # shows what is in it, and asks what to take
-./filebridge import ssh
-./filebridge import rclone backup.conf      # another file, also one from another computer
+./filebridge import ssh                     # ~/.ssh/config with the files that it includes
+./filebridge import filezilla
+./filebridge import cyberduck               # also the bookmarks of Mountain Duck
+./filebridge import WinSCP.ini              # any other file, also one from another computer
+./filebridge import ~/bookmarks             # a folder with bookmarks that end with .duck
 ```
 
 Before anything is saved, you see where each connection leads, which files it reads, what is left out
@@ -628,6 +630,16 @@ and why. filebridge never changes these files, and later changes in them do not 
 - **Passwords and sign-ins** of `rclone.conf` come over. If the file itself has a password, you are asked
   for it once. The sign-ins of Box and Jottacloud stay with rclone, because only one program can use
   them. Their connections come over all the same, and you sign in to them once more afterwards.
+- **FileZilla:** the folders of the sites become groups, a comment becomes the note, and the passwords come over. If you have a
+  master password, you are asked for it once. Without it, you enter the passwords one by one.
+- **Cyberduck and Mountain Duck** keep their passwords in the key store of the system, where filebridge does not look, so you
+  enter them. The labels of a bookmark become groups.
+- **WinSCP** keeps its sites in the registry of Windows, where filebridge does not look either. Its login window writes them into
+  a file with *Tools*, *Export/Backup Configuration*. The passwords in there come over, but not if you have a master password.
+  A server behind a tunnel comes over together with the one on the way.
+- **Without encryption:** FTP without TLS comes over as FTP with TLS, because filebridge sends no password that others can read.
+  If the server cannot do that, the connection does not work. WebDAV and S3 over `http://` do not come over.
+- **Keys of PuTTY** (`.ppk`), which FileZilla and WinSCP use, cannot be read. The preview says how `puttygen` makes a usual one.
 - **Key files** stay where they are. If one has a passphrase, you enter it once for all servers that use
   it, or filebridge takes the key from the SSH agent. A key with a certificate needs its passphrase.
 - **Keys of servers** that SSH knows are trusted by filebridge too, if you agree. You see their
@@ -640,7 +652,9 @@ and why. filebridge never changes these files, and later changes in them do not 
 - **What is built on others** in rclone, such as `crypt`, `alias` and `union`, comes over together with what it is
   built on, and with its password. If its folder is written with a path from the top of an SFTP or FTP server, such as
   `nas:/srv/vault`, take over the server first and read the file again: only the server can say where that is.
-- **Not possible yet:** servers that SSH reaches through any other program, unencrypted servers, everything
+- **A folder for downloads** comes over only from the file at its usual place. A file from somebody else cannot choose one.
+- **Not possible yet:** services that filebridge does not have, such as DRACOON and iRODS, files that WinSCP encrypts itself,
+  servers that SSH reaches through any other program, unencrypted servers, everything
   that starts a program on this computer, and the types `cache` and `archive` of rclone.
 
 In a script, say what to take:
@@ -678,6 +692,23 @@ more, does not use its line, so the same command works each time. If `rclone.con
 the first line, and `--file-password` says so.
 
 `--only` and `--all` also take over the server keys; `--no-server-keys` leaves them out.
+
+### Giving connections to somebody else
+
+*Export…* in the menu of a connection writes it into a file for another computer or another person, and so does:
+
+```
+./filebridge export NAS -f nas.json
+./filebridge export --all --no-users -f servers.json
+./filebridge import nas.json                          # on the other computer
+```
+
+There is no password in the file, no key and no sign-in: whoever takes the connections over enters their own. What a connection
+needs to work comes along, such as the server that leads to it. User names are in the file, unless you add `--no-users`, and
+notes are not, unless you add `--notes`. filebridge says what it has left out, and whether a folder or an address still has the
+name of the user in it. A name in front of the server of an address, such as `https://name@files.example.com`, is left out if there is
+no password behind it, because it can be a token. But if the address itself is the secret, as that of a folder that
+somebody has shared with you, it is in the file.
 
 ## The same on the command line
 
