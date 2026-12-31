@@ -27,6 +27,7 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/addresses", status: ok, handle: s.address, body: true},
 		{pattern: "POST /v1/exports", status: ok, handle: s.export, body: true},
 		{pattern: "DELETE /v1/connections/{id}", status: http.StatusNoContent, handle: s.delete, query: []string{"force"}},
+		{pattern: "DELETE /v1/connections/{id}/certificates", status: http.StatusNoContent, handle: s.distrust},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "POST /v1/connections/{id}/recovery", status: ok, handle: s.recovery},
 		{pattern: "POST /v1/encryption/look", status: ok, handle: s.look, body: true},
@@ -246,6 +247,10 @@ func (s *server) trust(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return nil, s.Backend.Trust(r.Context(), r.PathValue("challenge"), d.Decision)
+}
+
+func (s *server) distrust(r *http.Request) (any, error) {
+	return nil, s.Backend.Distrust(r.PathValue("id"))
 }
 
 func (s *server) transfers(r *http.Request) (any, error) {

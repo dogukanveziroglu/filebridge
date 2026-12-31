@@ -534,7 +534,7 @@ func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
 				e.need(missing, "pass", "The other program asks for the password each time. Enter it here.")
 				continue
 			}
-			e.note(found.LeftOut, name, "%s", whyLeftOut(class, name, value))
+			e.note(found.LeftOut, name, "%s", whyLeftOut(class, typ, name, value))
 		case policy.Block:
 			if class == policy.Reference { // the reader has taken out those that filebridge can follow
 				e.block(found.BuiltOn, name, "It is built on another connection in a way that filebridge does not know.")
@@ -602,7 +602,14 @@ func (c computer) isGone(path string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-func whyLeftOut(class policy.Class, name, value string) string {
+func whyLeftOut(class policy.Class, typ, name, value string) string {
+	// Neither would be about one certificate: the first takes all of them, and the second every one that somebody has signed.
+	if _, option, isGlobal := strings.Cut(name, "."); name == "no_check_certificate" || isGlobal && (option == "no_check_certificate" || option == "ca_cert") {
+		if policy.AsksAboutCertificate(typ) {
+			return name + " is left out: filebridge always checks the certificate of a server. If this computer does not trust it, filebridge asks you at the first contact, and your answer counts for that certificate and this connection."
+		}
+		return name + " is left out: filebridge always checks the certificate of a server, and makes no exception for this kind of connection. If this computer does not trust it, add the one who has signed it to those that it trusts."
+	}
 	switch class {
 	case policy.Managed:
 		if name == "known_hosts_file" || name == "host_keys" || name == "pin_host_key" || name == "host_key_algorithms" {

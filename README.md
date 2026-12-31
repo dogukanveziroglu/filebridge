@@ -47,6 +47,7 @@ What it can do now:
 - take over connections that rclone and SSH know already, also what rclone builds on others, such as `crypt`,
   and open an address such as `sftp://nas.example.com/photos`,
 - ask before it trusts an SSH server, and stop when the key of the server has changed,
+- ask about the certificate of a server at home that your computer does not trust, for FTP, WebDAV, S3 and Swift,
 - reach a server through one or more other SSH servers, as with `ProxyJump` in SSH.
 
 Nothing is replaced unless you ask for it, and then the old version goes to the trash. Nothing is
@@ -120,6 +121,9 @@ instead:
    and sends nothing before you have answered. Compare it with the one that the
    administrator of the server gives you, then press *Trust this key*. If the key is another
    one later, everything stops with a warning.
+   A server with WebDAV, S3 or FTP shows a certificate in place of a key, and your computer usually
+   knows whether it is right. If it does not, filebridge asks you, see "Servers with a certificate of
+   their own".
 3. **Copy a folder.** Press *Open* next to the connection. On the left is this computer,
    beginning in your home folder, on the right the server. Open the folder at the target,
    click a folder on the other side and press *Copy to ...*, or drag it over.
@@ -158,6 +162,31 @@ sign-in* next to the connection, and the copy goes on.
 filebridge never copies its own folders and its key file, also not when they are inside of a
 folder that you copy. They are named as skipped. It does not move or delete them either, nor a
 folder that they are in, nor your home folder.
+
+### Servers with a certificate of their own
+
+A server with WebDAV, S3 or FTP shows a certificate to say who it is. A NAS or a server at home has often made its
+certificate itself, or the one that it has is for another name or has run out. Then your computer does not trust it,
+and filebridge sends nothing there: no password and no file. It shows you the certificate and says in plain words what
+is wrong with it.
+
+1. Compare the *SHA-256* with that of the certificate in the settings of the server itself, often under *Security*. Many
+   servers do not show it there, but let you download the certificate. This command says it then:
+   `openssl x509 -noout -fingerprint -sha256 -in FILE`.
+2. If it is the same, press *Trust this certificate*. Enter alone is never a yes.
+
+If a connection has worked before without this question, find out what has changed before you say yes. In a hotel, a café or
+an office, the network can answer in place of your server, and after a yes it would get your password.
+
+Your answer counts for exactly this certificate, for this one connection and this address. Another connection to the same
+server asks again. If the server shows another certificate later, everything that uses the connection waits, and
+filebridge asks once more. That is usual about once a year, when servers get a new one, but it can also be somebody
+between you and the server. You are not asked if your computer trusts the new one. The *Settings* of a connection show
+what you have accepted, and *Take it back* makes filebridge ask again.
+
+There is no such question for online services and for Seafile, for a server to which another one sends filebridge on,
+and if the way goes over a proxy that `HTTPS_PROXY` names. The error says so, and what helps. If you have an authority
+of your own, add its certificate to those that your computer trusts, and nobody asks you.
 
 ### In the background, and when you sign in
 
@@ -648,7 +677,9 @@ and why. filebridge never changes these files, and later changes in them do not 
   together with the server that leads to them. If that one is saved already, filebridge uses it. If it
   needs a password, you are asked for it.
 - **The description** that a connection has in rclone becomes its note.
-- **Left out** are settings that make a connection less safe, such as `no_check_certificate`.
+- **Left out** are settings that make a connection less safe, such as `no_check_certificate`. If your computer
+  does not trust the certificate of a server, filebridge asks you about it at the first contact. The same is so for
+  `ca_cert`.
 - **What is built on others** in rclone, such as `crypt`, `alias` and `union`, comes over together with what it is
   built on, and with its password. If its folder is written with a path from the top of an SFTP or FTP server, such as
   `nas:/srv/vault`, take over the server first and read the file again: only the server can say where that is.
@@ -738,6 +769,11 @@ the other, and signs in to none before you have answered. The key of a server be
 that one, so compare it with what the owner of the server itself says. A connection through which others lead
 can only be removed after those. As soon as a connection leads through another one, an older version of
 filebridge cannot open your connections any more: it says so and changes nothing.
+
+`ls` asks in the same way about a certificate that this computer does not trust, see "Servers with a certificate of their
+own". Type `yes`, or `replace` if the server had another one before. `filebridge connections certificates ID` shows what
+you have accepted for a connection, and with `--forget` it asks again. As soon as you have accepted one, an older version
+of filebridge cannot open your connections any more.
 
 ```
 ./filebridge cp c_abcdefghijkl:backup/report.pdf .

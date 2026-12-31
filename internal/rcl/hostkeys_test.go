@@ -2,6 +2,7 @@ package rcl
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -339,14 +340,15 @@ func TestProxyThatIsDown(t *testing.T) {
 	}
 }
 
-// connectProxy answers one CONNECT request with a connection to target.
+// connectProxy answers one CONNECT request with a connection to target, or if that is "" to where the request says.
 func connectProxy(c net.Conn, target string) {
 	defer func() { _ = c.Close() }()
 	in := bufio.NewReader(c)
-	if _, err := http.ReadRequest(in); err != nil {
+	req, err := http.ReadRequest(in)
+	if err != nil {
 		return
 	}
-	out, err := net.Dial("tcp", target)
+	out, err := net.Dial("tcp", cmp.Or(target, req.Host))
 	if err != nil {
 		return
 	}

@@ -94,7 +94,8 @@ type opening struct {
 	connections []string   // names of all backends that were opened on the way
 	providers   []string   // of these backends
 	servers     []sshServer
-	opened      []fs.Fs // in the order they were ready, so wrappers come after their base
+	tls         []tlsServer // for which the user can accept a certificate
+	opened      []fs.Fs     // in the order they were ready, so wrappers come after their base
 	accesses    []*access
 	gaps        []string // why a listing can miss entries without an error
 	refused     error
@@ -616,6 +617,18 @@ func (o *opening) sshServers() []sshServer {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Clone(o.servers)
+}
+
+func (o *opening) addTLSServers(servers []tlsServer) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.tls = append(o.tls, servers...)
+}
+
+func (o *opening) tlsServers() []tlsServer {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.tls)
 }
 
 func (o *opening) connectsTo(address string) bool {

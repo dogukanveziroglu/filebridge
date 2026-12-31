@@ -165,6 +165,7 @@ func (f *fake) SetupAgain(_ context.Context, c store.Connection, typed map[strin
 	return f.setup(c, true)
 }
 
+func (f *fake) TakeBack(string) error { return nil }
 func (f *fake) Answer(_ context.Context, challenge string, replace bool) error {
 	if replace {
 		challenge += " replace"

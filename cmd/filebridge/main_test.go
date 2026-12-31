@@ -286,6 +286,16 @@ func (f *fakeEngine) NewFile(_ context.Context, id string, n wire.NewFile) (wire
 	return wire.Entry{Path: n.Path, Kind: wire.File, Size: new(int64)}, f.refused[id+":"+n.Path]
 }
 
+func (f *fakeEngine) Distrust(id string) error {
+	for i, c := range f.listed {
+		if c.ID == id && len(c.Certificates) > 0 {
+			f.listed[i].Certificates = nil
+			return nil
+		}
+	}
+	return wire.Errorf(wire.CodeNotFound, "nobody has accepted a certificate for this connection")
+}
+
 func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
 	if f.challenge == nil || id != f.challenge.ID {
 		return wire.Errorf(wire.CodeNotFound, "no such challenge")

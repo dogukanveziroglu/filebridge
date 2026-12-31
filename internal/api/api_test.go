@@ -108,6 +108,12 @@ func (f *fake) NewFile(_ context.Context, id string, n wire.NewFile) (wire.Entry
 	f.file = n
 	return wire.Entry{Name: "of " + id, Path: n.Path, Kind: wire.File}, f.err
 }
+func (f *fake) Distrust(id string) error {
+	if id != "c_1" {
+		return wire.Errorf(wire.CodeNotFound, "wrong arguments")
+	}
+	return f.err
+}
 func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 	if challenge != "ch" || decision != wire.DecisionReplace {
 		return wire.Errorf(wire.CodeNotFound, "wrong arguments")
@@ -681,6 +687,7 @@ func TestAnswersWithoutBody(t *testing.T) {
 		{http.MethodPost, "/v1/engine/stop", "", http.StatusAccepted},
 		{http.MethodDelete, "/v1/connections/c_1", "", http.StatusNoContent},
 		{http.MethodPost, "/v1/trust/ch", `{"decision":"replace"}`, http.StatusNoContent},
+		{http.MethodDelete, "/v1/connections/c_1/certificates", "", http.StatusNoContent},
 	} {
 		if w := f.do(test.method, test.path, test.body, nil); w.Code != test.status || w.Body.Len() != 0 {
 			t.Errorf("%s %s: got %d %q, want %d", test.method, test.path, w.Code, w.Body, test.status)

@@ -363,6 +363,9 @@ export class FakeEngine {
       case 'DELETE /drafts/*':
         this.drafts.remove(id)
         return { status: 204 }
+      case 'DELETE /connections/*/certificates':
+        this.connection(id).certificates = []
+        return { status: 204 }
       case 'POST /trust/*':
         this.trust(id, fields(body, 'decision').decision)
         return { status: 204 }
@@ -689,6 +692,7 @@ export class FakeEngine {
       ...chosen,
       created_at: new Date().toISOString(),
       used_at: null,
+      certificates: [],
     }
     if (change.options) this.takeNew(made, plan)
     this.connections.push(made)
@@ -715,6 +719,7 @@ export class FakeEngine {
     if (elsewhere) this.leadsElsewhere(connection)
     if (moves || connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
     if (moves && ['sftp', 'ssh'].includes(connection.type)) connection.key = newKey(connection)
+    if (moves) connection.certificates = []
     this.volumes.tell() // the engine tries at once after a new password
     this.changes.tell()
   }
@@ -894,7 +899,11 @@ export class FakeEngine {
       const { key, fails, label, options } = this.connection(id)
       if (key) {
         const challenge = { ...this.challenge(this.connection(id), key), ...(via.length > 0 && { via: [...via] }) }
-        const text = key.old_fingerprint ? `the key of the server ${key.address} has changed` : `the server ${key.address} is not known yet`
+        const text = key.certificate
+          ? `this computer does not trust the certificate of ${key.address}. ${(key.certificate.why ?? []).join(' ')}`
+          : key.old_fingerprint
+            ? `the key of the server ${key.address} has changed`
+            : `the server ${key.address} is not known yet`
         throw new Failure('trust_required', text, { challenge, ...(id !== target.id && { connection: id }) })
       }
       if (fails && id === target.id) throw new Failure(...fails)
@@ -916,7 +925,7 @@ export class FakeEngine {
     const address = addressOf(connection)
     const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: servers.some((each) => each.counts), can, address }
     const users = dependentsOf(id, this.connections).map((each) => each.id)
-    return { ...seen, ...(home !== undefined && { home }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), used_at }
+    return { ...seen, ...(home !== undefined && { home }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), certificates: connection.certificates, used_at }
   }
 
   private async list(id: string, path: string, cursor: string | null, signal: AbortSignal | null): Promise<Listing> {
@@ -961,6 +970,11 @@ export class FakeEngine {
       throw new Failure('trust_required', 'the key has changed', { challenge: open.challenge })
     }
     this.challenges.delete(id)
+    const { certificate } = open.challenge
+    if (certificate) {
+      const { why: _, question: __, ...accepted } = certificate
+      open.connection.certificates = [{ ...accepted, accepted_at: new Date().toISOString() }]
+    }
     delete open.connection.key
     this.volumes.tell()
     this.changes.tell()
