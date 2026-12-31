@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -71,7 +72,7 @@ func (m *menu) view(s *State) View {
 	if s.Engine != Running {
 		return m.without(s)
 	}
-	w := s.work()
+	w, isPaused := s.work(), s.Pause != nil && s.Pause.Paused
 	needs := s.needs(w)
 	v := View{Mark: MarkWell}
 	v.Lines = append(v.Lines, m.note(s)...)
@@ -83,21 +84,80 @@ func (m *menu) view(s *State) View {
 		v.Lines = append(v.Lines, m.line(DoScreen, n.leadsTo+"#"+n.key, n.text))
 	}
 	works, isAtWork := m.works(w)
+	if isPaused {
+		if v.Lines = append(v.Lines, m.paused(s.Pause, w)...); len(works) == 1 && works[0].IsOff { // "Nothing is on its way" would be another story
+			works = nil
+		}
+	}
 	v.Lines = append(v.Lines, works...)
 	switch {
 	case len(needs) > 0 || s.Note != "":
 		v.Mark = MarkNeedsYou
+	case isPaused: // also if something is just coming to its end
+		v.Mark = MarkPaused
 	case isAtWork:
 		v.Mark = MarkAtWork
 	case w.paused+w.pausedJobs > 0:
 		v.Mark = MarkPaused
 	}
 	v.Tip = tip(v.Mark, int64(len(needs)), w, works)
+	if isPaused && v.Mark == MarkPaused {
+		v.Tip = "filebridge: everything is paused" + untilWhen(s.Pause)
+	}
 	if folders := m.folders(s); len(folders) > 0 {
 		v.Lines = append(append(v.Lines, m.rule("folders")), folders...)
 	}
-	v.Lines = append(v.Lines, m.rule("filebridge"), m.line(DoScreen, "", "Open filebridge"), m.atSignIn(s), m.quit(s, w))
+	v.Lines = append(v.Lines, m.rule("filebridge"))
+	if s.Pause != nil && !isPaused {
+		v.Lines = append(v.Lines, m.under("pause", "Pause everything", []Line{
+			m.line(DoPause, "1h", "For an hour"), m.line(DoPause, morning, "Until the morning ("+morning+")"), m.line(DoPause, "", "Until I go on"),
+			m.rule("pause"), m.says("pause reads", "Programs can still open, rename and delete in your "+thing+"s"),
+		}))
+	}
+	v.Lines = append(v.Lines, m.line(DoScreen, "", "Open filebridge"), m.atSignIn(s), m.quit(s, w))
 	return v
+}
+
+// morning is when a pause until the morning ends, by the clock of this computer.
+const morning = "08:00"
+
+// paused are the lines about the pause for everything. The first one leads to what the screens say about it.
+func (m *menu) paused(p *wire.Pause, w work) []Line {
+	lines := []Line{m.line(DoScreen, "transfers#everything", "Everything is paused"+untilWhen(p)), m.line(DoResume, "", "Go on now")}
+	var parts []string
+	for _, one := range []struct {
+		n         int64
+		one, many string
+	}{{w.heldTransfers, "transfer", "transfers"}, {w.heldFiles, "saved file", "saved files"}, {w.heldJobs, "comparison", "comparisons"}} {
+		if one.n > 0 {
+			parts = append(parts, count(one.n, one.one, one.many))
+		}
+	}
+	if len(parts) == 0 {
+		return lines
+	}
+	verb := " wait"
+	if len(parts) == 1 && w.heldTransfers+w.heldFiles+w.heldJobs == 1 {
+		verb = " waits"
+	}
+	last := len(parts) - 1
+	text := strings.Join(parts[:last], ", ")
+	if last > 0 {
+		text += " and "
+	}
+	return append(lines, m.line(DoScreen, "transfers#held", text+parts[last]+verb))
+}
+
+// untilWhen says when a pause ends by itself, with a space in front, or nothing.
+func untilWhen(p *wire.Pause) string {
+	if p.Until == nil {
+		return ""
+	}
+	end := p.Until.Local()
+	if time.Until(end) > 18*time.Hour { // the hour alone would be another day
+		return " until " + end.Format("2 Jan, 15:04")
+	}
+	return " until " + end.Format("15:04")
 }
 
 // tip says the same as the picture, without a name.
@@ -178,12 +238,15 @@ func (m *menu) quit(s *State, w work) Line {
 	if on > 0 {
 		lines = append(lines, m.says("quit folders", count(int64(on), thing+" goes away. Programs that use it get errors", thing+"s go away. Programs that use them get errors")))
 	}
-	if n := w.unsent + w.stuck; n > 0 {
+	if n := w.unsent + w.stuck + w.heldFiles; n > 0 {
 		text := count(n, "file stays on this computer", "files stay on this computer")
 		if w.stuck == 0 { // the others wait for somebody then too
 			text += " until filebridge runs again"
 		}
 		lines = append(lines, m.says("quit unsent", text))
+	}
+	if w.heldTransfers+w.heldFiles+w.heldJobs > 0 {
+		lines = append(lines, m.says("quit paused", "Everything stays paused when filebridge runs again"))
 	}
 	if w.active+w.waiting+w.jobs > 0 {
 		lines = append(lines, m.says("quit transfers", "What is on its way goes on when filebridge runs again"))
@@ -343,6 +406,9 @@ func (s *State) needs(w work) (all []need) {
 		if slices.Contains(s.unread, one.list) { // or the icon would say that all is well
 			all = append(all, need{"unread " + one.list, one.text, one.leadsTo})
 		}
+	}
+	if s.Room.IsLow {
+		all = append(all, need{"room", fmt.Sprintf("The room for files that wait is %d %% full", min(99, s.Room.Used*100/max(1, s.Room.Most))), "unsent"})
 	}
 	if w.stuck > 0 {
 		all = append(all, need{"unsent", count(w.stuck, "file could not be sent", "files could not be sent"), "unsent"})

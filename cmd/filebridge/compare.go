@@ -51,7 +51,8 @@ with --yes goes on with a run that was paused like that, and compares the two fo
 
 The exit code is 0 if nothing is left to do. It is 4 if nothing has failed, but there are differences
 that nobody has decided, files that need somebody, or no file at all in the original. It is 1 if something has failed, or if the run was
-stopped, paused or cancelled, and 5 if the time of --give-up-after was over.
+stopped, paused or cancelled, 5 if the time of --give-up-after was over, and 6 if everything is paused
+("filebridge pause"). With --yes, the run goes on by itself after that, and otherwise it is ended.
 
 With --json, the output at the end is that of "filebridge runs show RUN --json", without the entries.`
 
@@ -202,7 +203,13 @@ func (a *app) makesAfterThePaused(ctx context.Context, how comparing, route stri
 		return err
 	}
 	var r wire.Run
-	if _, callErr := a.call(ctx, http.MethodGet, runPath(e.Details.Run, ""), nil, &r); callErr != nil || !isPaused(r) || r.By != wire.ByScript {
+	_, callErr := a.call(ctx, http.MethodGet, runPath(e.Details.Run, ""), nil, &r)
+	if callErr == nil && r.By == wire.ByScript && r.Reason != nil && r.Reason.Code == wire.CodePaused {
+		if err := a.allIsPaused(ctx, "the run "+r.ID+" of these two folders"); err != nil { // that of the night before, and it does the same as this one would
+			return err
+		}
+	}
+	if callErr != nil || !isPaused(r) || r.By != wire.ByScript {
 		return err
 	}
 	var j wire.Job
@@ -318,6 +325,15 @@ func (a *app) goWith(ctx context.Context, j wire.Job, id string, until func(wire
 	switch {
 	case err == nil:
 		return f.last, nil
+	case isAllPaused(err) && f.last.By == wire.ByPerson && f.last.State == wire.RunLooking: // nobody would see its plan
+		if _, err := a.call(ctx, http.MethodPost, runPath(id, "/cancel"), nil, &f.last); err != nil {
+			return f.last, err
+		}
+		say(a.errOut, "The comparison was ended, and nothing was changed. Go on with everything: %s\n", a.command("resume"))
+		return f.last, endedError{strings.Replace(err.Error(), "waits", "was not made", 1), exitPaused}
+	case isAllPaused(err):
+		say(a.errOut, "The run %s goes on by itself after that, or now with: %s\nGive it up with: %s\n", id, a.command("resume"), a.command("runs", "cancel", id))
+		return f.last, err
 	case ctx.Err() == nil:
 		say(a.errOut, "The run %s goes on by itself as soon as it can. See how it goes with: %s\nGive it up with: %s\n",
 			id, a.command("runs", "show", id), a.command("runs", "cancel", id))
@@ -401,6 +417,11 @@ func (f *runFollower) follow(ctx context.Context, id string) error {
 		f.progress.write(f.describe(ctx, r), state, time.Now())
 		if f.until(r) {
 			return nil
+		}
+		if r.Reason != nil && r.Reason.Code == wire.CodePaused {
+			if err := f.allIsPaused(ctx, "the comparison"); err != nil {
+				return err
+			}
 		}
 		if r.Reason != nil && slices.Contains(asksSomebody, r.Reason.Code) {
 			f.about = f.job.A.Connection

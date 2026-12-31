@@ -88,6 +88,7 @@ type fakeEngine struct {
 	forms       map[string]wire.Provider // more than sftp
 	queue       fakeQueue
 	speeds      fakeSpeeds
+	allPauses   fakePauses
 	volumes     fakeVolumes
 	changes     fakeChanges
 	services    fakeServices
@@ -361,6 +362,7 @@ func startWith(t *testing.T, all api.Jobs) *fakeEngine {
 		Services:    &f.services,
 		Walks:       &f.walks,
 		Speeds:      speedsOf{&f.speeds},
+		Pauses:      &f.allPauses,
 		Contacts:    noContacts{},
 		Contents:    badNames{},
 		Jobs:        all,

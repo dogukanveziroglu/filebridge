@@ -178,6 +178,50 @@ func TestMenu(t *testing.T) {
 	}
 }
 
+// While everything is paused, the icon says that first, what waits is one line, and nothing of it looks as if it was on its way. What needs somebody
+// still stands above it.
+func TestMenuDuringAPause(t *testing.T) {
+	held := reason(wire.CodePaused)
+	busy := answers{
+		transfers: []wire.Transfer{{ID: "t_1", State: wire.TransferWaiting, Reason: held}, {ID: "t_2", State: wire.TransferWaiting, Reason: held}, {ID: "t_3", State: wire.TransferPaused},
+			{ID: "t_4", State: wire.TransferWaiting, Reason: held, Operation: wire.OperationVolume, Volume: &wire.VolumeWork{}}}, // this one is for the saved file
+		changes: []wire.Change{{ID: "w_1", State: wire.ChangeQueued, Reason: held}},
+		jobs:    []wire.Job{{ID: "j_1", NewJob: wire.NewJob{Name: "Photos"}, LastRun: &wire.Run{State: wire.RunWorking, Reason: held}}},
+		pause:   &wire.Pause{Paused: true},
+	}
+	folder := thing + "s"
+	const start = "Open filebridge\n[ ] Start filebridge when I sign in\nQuit\n"
+	goesOn := "Pause everything\n  For an hour\n  Until the morning (08:00)\n  Until I go on\n  ---\n  (Programs can still open, rename and delete in your " + folder + ")\n"
+	soon := time.Now().Add(time.Hour)
+	for name, c := range map[string]struct {
+		state answers
+		mark  Mark
+		tip   string
+		menu  string // a part
+	}{
+		"nothing is paused": {answers{pause: &wire.Pause{}}, MarkWell, "filebridge: nothing is on its way", "---\n" + goesOn + start},
+		"an older engine":   {answers{}, MarkWell, "filebridge: nothing is on its way", "---\n" + start},
+		"nothing waits": {answers{pause: &wire.Pause{Paused: true, Until: &soon}}, MarkPaused, "filebridge: everything is paused until " + soon.Format("15:04"),
+			"Everything is paused until " + soon.Format("15:04") + "\nGo on now\n---\n"},
+		"all of it waits": {busy, MarkPaused, "filebridge: everything is paused",
+			"Everything is paused\nGo on now\n2 transfers, 1 saved file and 1 comparison wait\n1 transfer is paused\n---\n"},
+	} {
+		v := new(menu).view(running(c.state))
+		if got := lay(v.Lines); v.Mark != c.mark || v.Tip != c.tip || !strings.Contains(got, c.menu) {
+			t.Errorf("%s: the mark %d, the tip %q, and\n%s", name, v.Mark, v.Tip, got)
+		}
+	}
+	busy.changes = append(busy.changes, wire.Change{ID: "w_2", State: wire.ChangeFailed})
+	busy.room = wire.UnsentRoom{Used: 9, Most: 10, IsLow: true}
+	s := running(busy)
+	if v := new(menu).view(s); v.Mark != MarkNeedsYou || !strings.HasPrefix(lay(v.Lines), "The room for files that wait is 90 % full\n1 file could not be sent\nEverything is paused\nGo on now\n") {
+		t.Errorf("with something that needs somebody: %+v\n%s", v.Mark, lay(v.Lines))
+	}
+	if !s.hear(wire.EventPause, []byte(`{"paused":false}`)) || !s.hear(wire.EventRoom, []byte(`{"used":1,"most":10,"is_low":false}`)) || s.Pause.Paused || s.Room.IsLow {
+		t.Errorf("after two events: %+v, %+v", s.Pause, s.Room)
+	}
+}
+
 // Whatever a line says, its number means what it does, no two lines have one number, and only those that do something can be clicked.
 func TestNumbers(t *testing.T) {
 	var m menu

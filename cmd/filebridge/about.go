@@ -220,7 +220,8 @@ func manual(root *cobra.Command, date, version string) string {
 	}
 	line(".SH EXIT STATUS")
 	for code, meaning := range []string{exitOK: "Everything was done.", exitError: "Something has failed, or was stopped or cancelled.", exitUsage: "The command was written in a wrong way.",
-		exitAlreadyRunning: "An engine runs already.", exitSkipped: "Nothing has failed, but something was left out.", exitGaveUp: "The time of --give-up-after was over before the end."} {
+		exitAlreadyRunning: "An engine runs already.", exitSkipped: "Nothing has failed, but something was left out.", exitGaveUp: "The time of --give-up-after was over before the end.",
+		exitPaused: "Everything is paused, and the work goes on by itself after that."} {
 		line(".TP\n.B %d\n%s", code, roff(meaning))
 	}
 	line(".SH ENVIRONMENT\n.TP\n.B FILEBRIDGE_HOME\nThe folder for all files of the engine, if --home is not given.")

@@ -11,11 +11,11 @@ const statuses: Record<number, Code[]> = {
   422: ['option_invalid', 'option_denied', 'setup_required', 'secrets_required', 'cannot_move', 'cannot_erase', 'password_required', 'file_invalid', 'cannot_write', 'not_supported', 'wrong_password', 'locked', 'wrong_vault'],
   423: ['store_locked', 'store_wrong_key'],
   502: ['remote_auth_failed', 'remote_denied', 'remote_error'],
-  503: ['remote_unreachable', 'engine_stopping', 'mount_unavailable'],
+  503: ['remote_unreachable', 'engine_stopping', 'mount_unavailable', 'paused'],
   504: ['remote_timeout'],
   507: ['no_room'],
 }
-const retryable: Code[] = ['remote_unreachable', 'remote_timeout', 'engine_stopping']
+const retryable: Code[] = ['remote_unreachable', 'remote_timeout', 'engine_stopping', 'paused']
 
 export function payload(code: Code, message: string, details?: Details, canHelp = retryable.includes(code)): ErrorPayload {
   return { code, message, retryable: canHelp, ...(details && { details }) }

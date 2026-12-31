@@ -46,11 +46,15 @@ func TestCompletion(t *testing.T) {
 // The page of the manual has every command that a person can use, with its options.
 func TestManual(t *testing.T) {
 	page := runWith(t, os.Stdin, "manual").out
-	contains(t, "page", page, `.TH FILEBRIDGE 1 "`, `" "filebridge 0.0.0\-dev"`, "\n.SH EXIT STATUS\n", "\n.SH FILES\n", "!guard", "!filebridge manual", `\-\-home`)
+	contains(t, "page", page, `.TH FILEBRIDGE 1 "`, `" "filebridge 0.0.0\-dev"`, "\n.SH EXIT STATUS\n", "\n.B 6\nEverything is paused, ", "\n.SH FILES\n", "!guard", "!filebridge manual", `\-\-home`)
 	var look func(c *cobra.Command)
 	look = func(c *cobra.Command) {
 		if c.Hidden || c.Name() == "help" {
 			return
+		}
+		// Whoever writes a script reads there with which codes it has to count.
+		if c.Flags().Lookup("give-up-after") != nil && !strings.Contains(c.Long, " 6 if everything is paused") && !strings.Contains(c.Long, aboutWaitingInAPause) && !strings.Contains(c.Long, `exit codes are those of "filebridge compare"`) {
+			t.Errorf("the help of %q does not say how it ends in a pause", c.CommandPath())
 		}
 		if !c.HasSubCommands() && !strings.Contains(page, "\n.SS "+roff(c.CommandPath())) {
 			t.Errorf("%q is not on the page", c.CommandPath())

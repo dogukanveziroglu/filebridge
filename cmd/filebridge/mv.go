@@ -60,7 +60,8 @@ one, such as "name (2).ext". To give something a new name, use "filebridge renam
 Ctrl+C pauses the transfer, and so does --give-up-after when its time is over: the exit code is 5 then.
 It is 0 if everything was moved, and 4 if nothing has failed, but something was skipped. It is 1 if
 something has failed, also if everything was copied and an original has stayed, or if the transfer was
-paused or cancelled. With --json, the output at the end is that of "filebridge transfers ID --json".`,
+paused or cancelled, and 6 if everything is paused ("filebridge pause"): the transfer goes on by itself
+after that. With --json, the output at the end is that of "filebridge transfers ID --json".`,
 		Example: `  filebridge mv c_abcdefghijkl:docs/a.txt c_abcdefghijkl:docs/b.txt c_abcdefghijkl:archive
   filebridge mv ~/Downloads/photos ~/Pictures
   filebridge mv ~/Videos/2025 c_abcdefghijkl:videos`,
@@ -101,7 +102,9 @@ func (a *app) renameCommand() *cobra.Command {
 nothing happens, and the exit code is 1.
 
 An object store such as S3 cannot rename, so there the service copies every file. Before very many
-copies the command asks first, as "filebridge mv" does.`,
+copies the command asks first, as "filebridge mv" does.
+
+` + aboutWaitingInAPause,
 		Example: `  filebridge rename c_abcdefghijkl:docs/a.txt b.txt`,
 		Args:    usage(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -145,7 +148,9 @@ a symbolic link as a link. At the end, the command says how to put the things ba
 trash" shows them too, at any time later.
 
 Ctrl+C pauses the transfer. The exit code is 1 if anything was not deleted. With --json, the
-output at the end is that of "filebridge transfers ID --json".`,
+output at the end is that of "filebridge transfers ID --json".
+
+` + aboutWaitingInAPause,
 		Example: `  filebridge rm c_abcdefghijkl:docs/a.txt c_abcdefghijkl:old`,
 		Args:    usage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {

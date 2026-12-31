@@ -51,7 +51,9 @@ stays in the trash. The exit code is 1 if something could not be deleted.
 It is 4 if nothing has failed, but something stays, because another transfer works with it or because
 somebody has to look at it, whether or not others were deleted. Otherwise it is 0, also if there was
 nothing to delete. With --json, the output at the end is that of "filebridge transfers ID --json", or of
-"filebridge trash --json" if there was nothing to delete.`,
+"filebridge trash --json" if there was nothing to delete.
+
+` + aboutWaitingInAPause,
 		Example: `  filebridge trash empty c_abcdefghijkl
   filebridge trash empty --deleted
   filebridge trash empty NAS --replaced --older-than 30d --yes`,
@@ -96,7 +98,9 @@ What filebridge cannot delete safely stays, with the reason. It has looked at th
 more by then, and says what to delete on the server itself, and how to take that off the list afterwards.
 
 Ctrl+C ends the work. What the server is doing then may still be finished, and what is not gone by then
-stays in the trash. The exit code is 1 if something could not be deleted.`,
+stays in the trash. The exit code is 1 if something could not be deleted.
+
+` + aboutWaitingInAPause,
 		Args: usage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.deleteFromTrash(cmd.Context(), args, yes, wait)

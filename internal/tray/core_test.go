@@ -83,6 +83,9 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if answer == nil && (name == "pause" || name == "changes/room") { // as an engine from before
+		status = http.StatusBadRequest
+	}
 	if status != 0 {
 		if status == http.StatusBadRequest {
 			code = wire.CodeBadRequest

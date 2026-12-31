@@ -34,6 +34,7 @@ const (
 	exitAlreadyRunning = 3
 	exitSkipped        = 4 // cp, mv and trash empty have come to their end, and nothing has failed, but something was left out
 	exitGaveUp         = 5 // the time of --give-up-after was over before the end
+	exitPaused         = 6 // everything is paused, and the work goes on by itself after that
 )
 
 // app is one run of the program.
@@ -107,7 +108,7 @@ func (a *app) rootCommand() *cobra.Command {
 		a.connectionsCommand(), a.encryptCommand(), a.unlockCommand(), a.lockCommand(), a.importCommand(), a.exportCommand(), a.lsCommand(), a.findCommand(), a.sizeCommand(), a.infoCommand(), a.catCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(), a.touchCommand(),
 		a.compareCommand(), a.runCommand(), a.jobsCommand(), a.runsCommand(),
-		a.trashCommand(), a.transfersCommand(), a.shareCommand(), a.linksCommand(), a.versionsCommand(), a.limitCommand(),
+		a.trashCommand(), a.transfersCommand(), a.shareCommand(), a.linksCommand(), a.versionsCommand(), a.limitCommand(), a.pauseCommand(), a.resumeCommand(),
 		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand(),
 		a.versionCommand(), a.licencesCommand(), a.completionCommand(), a.manualCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
@@ -344,6 +345,10 @@ func (a *app) statusCommand() *cobra.Command {
 			say(a.out, "Store:   %s\n", e.Store)
 			if here := a.onlyHere(cmd.Context(), nil); here != "" {
 				say(a.out, "Unsent:  %s\n", here)
+			}
+			var pause wire.Pause
+			if _, err := a.call(cmd.Context(), http.MethodGet, "/v1/pause", nil, &pause); err == nil && pause.Paused {
+				say(a.out, "Paused:  everything%s; go on with: %s\n", untilWhen(pause), a.command("resume"))
 			}
 			for _, w := range e.Warnings {
 				say(a.out, "Warning: %s\n", w)

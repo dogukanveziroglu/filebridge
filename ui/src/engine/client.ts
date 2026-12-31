@@ -77,6 +77,9 @@ import type {
   Side,
   Size,
   Shown,
+  Pause,
+  NewPause,
+  UnsentRoom,
   Speed,
   SpeedLimits,
   SpeedOff,
@@ -161,6 +164,22 @@ export class EngineClient {
 
   speedOn(): Promise<Speed> {
     return this.json('POST', '/v1/speed/on')
+  }
+
+  pause(signal?: AbortSignal): Promise<Pause> {
+    return this.json('GET', '/v1/pause', { signal })
+  }
+
+  pauseAll(body: NewPause): Promise<Pause> {
+    return this.json('POST', '/v1/pause', { body })
+  }
+
+  resumeAll(): Promise<Pause> {
+    return this.json('DELETE', '/v1/pause')
+  }
+
+  unsentRoom(signal?: AbortSignal): Promise<UnsentRoom> {
+    return this.json('GET', '/v1/changes/room', { signal })
   }
 
   setTransferSpeed(id: string, body: TransferSpeed): Promise<Transfer> {

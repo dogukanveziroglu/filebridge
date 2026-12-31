@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +98,30 @@ func TestClicksInTheMenu(t *testing.T) {
 				contains(t, "what was opened", got, text)
 			}
 		})
+	}
+}
+
+// The lines about the pause for everything do what they say.
+func TestPauseInTheMenu(t *testing.T) {
+	f := startFake(t)
+	a := &app{in: os.Stdin, out: io.Discard, errOut: io.Discard, home: f.home}
+	dirs, err := a.dirs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, about := range []string{"1h", "08:00", ""} {
+		if err := a.act(t.Context(), autostart.Engine{}, dirs, tray.Action{Do: tray.DoPause, About: about}); err != nil || !f.allPauses.Paused().Paused {
+			t.Errorf("a pause for %q: %v", about, err)
+		}
+	}
+	if want := []wire.NewPause{{Seconds: 3600}, {Until: "08:00"}, {}}; !slices.Equal(f.allPauses.asked, want) {
+		t.Errorf("the engine has heard %+v", f.allPauses.asked)
+	}
+	if err := a.act(t.Context(), autostart.Engine{}, dirs, tray.Action{Do: tray.DoResume}); err != nil || f.allPauses.Paused().Paused {
+		t.Errorf("going on: %v", err)
+	}
+	if got := errorText(a.act(t.Context(), autostart.Engine{}, dirs, tray.Action{Do: tray.DoPause, About: "25:00"})); got != `nothing was paused: "25:00" is no time of the day; write it like 08:00` {
+		t.Errorf("a pause that the engine refuses says %q", got)
 	}
 }
 

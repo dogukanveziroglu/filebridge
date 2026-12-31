@@ -54,7 +54,7 @@ func TestIconFollowsTheEngine(t *testing.T) {
 		t.Errorf("the icon was started with %q, %v", line, err)
 	}
 	d.says(isCalm)
-	contains(t, "the menu", d.Text(), "Nothing is on its way\n---\nAdd a server\n---\nOpen filebridge\nStart filebridge when I sign in\nQuit\n  Quit filebridge\n  Hide this icon")
+	contains(t, "the menu", d.Text(), "Nothing is on its way\n---\nAdd a server\n---\nPause everything\n  For an hour\n  Until the morning (08:00)\n  Until I go on\n  ---\n  Programs can still open, rename and delete in your folders\nOpen filebridge\nStart filebridge when I sign in\nQuit\n  Quit filebridge\n  Hide this icon")
 	d.must(exitOK, "engine", "start")
 	contains(t, "a second one", d.must(exitOK, "tray"), "The icon is there already.")
 	time.Sleep(300 * time.Millisecond)

@@ -16,6 +16,7 @@ import { TrashScreen } from '../screens/trash'
 import { UnsentScreen } from '../screens/unsent'
 import styles from './App.module.css'
 import { Connecting, SignIn, Unreachable } from './Gate'
+import { PauseStrip } from './Pause'
 import { linkTo, type ScreenName, useQuery, useScreen } from './router'
 import { SettingsMenu } from './Settings'
 import { StatusBar } from './StatusBar'
@@ -86,6 +87,7 @@ function Shell() {
         <SettingsMenu />
       </header>
       <WarningStrip warnings={warnings} />
+      <PauseStrip />
       <main>
         <Pane name="files">
           <FilesScreen />

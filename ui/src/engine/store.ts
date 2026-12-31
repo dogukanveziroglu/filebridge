@@ -33,6 +33,9 @@ import type {
   RemovedVolume,
   Shown,
   RetryChange,
+  NewPause,
+  Pause,
+  UnsentRoom,
   Speed,
   SpeedLimits,
   Run,
@@ -74,6 +77,10 @@ export interface State {
   changes: Loaded<Change[]>
   /** The limits for the speed. */
   speed: Loaded<Speed>
+  /** Whether everything is paused. */
+  pause: Loaded<Pause>
+  /** The room for the files in `changes`. */
+  room: Loaded<UnsentRoom>
   /** Where the last window was. It is only read once, for the beginning of this one: null without an answer, and undefined before that. */
   shown: Shown | null | undefined
   /** The jobs that compare two folders, by name, and then the comparisons that nobody has saved. */
@@ -109,6 +116,8 @@ const signedOut: State = {
   gone: new Set(),
   changes: nothing,
   speed: nothing,
+  pause: nothing,
+  room: nothing,
   shown: undefined,
   jobs: nothing,
 }
@@ -391,6 +400,9 @@ export class EngineStore {
   setSpeed = (limits: SpeedLimits): Promise<Speed> => this.replaying(() => this.client.setSpeed(limits), this.putSpeed)
   /** Turns all limits off for so many seconds, or with 0 until `speedOn`. */
   speedOff = (seconds: number): Promise<Speed> => this.replaying(() => this.client.speedOff({ seconds }), this.putSpeed)
+  /** Makes everything wait, or gives the pause another end. */
+  pauseAll = (how: NewPause): Promise<Pause> => this.replaying(() => this.client.pauseAll(how), this.putPause)
+  resumeAll = (): Promise<Pause> => this.replaying(() => this.client.resumeAll(), this.putPause)
   speedOn = (): Promise<Speed> => this.replaying(() => this.client.speedOn(), this.putSpeed)
 
   /** Takes a finished or cancelled transfer off the list. It never deletes a file. */
@@ -626,6 +638,12 @@ export class EngineStore {
       } else if (event.name === 'speed') {
         const speed: Speed = JSON.parse(event.data)
         this.putSpeed(speed)
+      } else if (event.name === 'pause') {
+        const pause: Pause = JSON.parse(event.data)
+        this.putPause(pause)
+      } else if (event.name === 'room') {
+        const room: UnsentRoom = JSON.parse(event.data)
+        this.set({ room: { data: room, error: null } })
       } else if (event.name === 'job') {
         const job: Job = JSON.parse(event.data)
         this.putJob(job)
@@ -667,6 +685,7 @@ export class EngineStore {
         this.loadVolumes(signal),
         this.loadChanges(signal),
         this.loadSpeed(signal),
+        this.loadPause(signal),
         this.loadShown(signal),
         this.loadJobs(signal),
       ])
@@ -700,6 +719,16 @@ export class EngineStore {
     await this.replaying(() => this.client.speed(signal), this.putSpeed).catch((err: unknown) => this.failed('speed', err))
   }
 
+  private async loadPause(signal: AbortSignal): Promise<void> {
+    await Promise.all([
+      this.replaying(() => this.client.pause(signal), this.putPause).catch((err: unknown) => this.failed('pause', err)),
+      this.replaying(
+        () => this.client.unsentRoom(signal),
+        (data) => this.set({ room: { data, error: null } }),
+      ).catch((err: unknown) => this.failed('room', err)),
+    ])
+  }
+
   private async loadShown(signal: AbortSignal): Promise<void> {
     if (this.state.shown !== undefined) return
     const shown = await this.client.shown(signal).catch(() => null)
@@ -714,6 +743,7 @@ export class EngineStore {
     if (this.running) void this.client.setShown(shown).catch(() => {})
   }
 
+  private putPause = (data: Pause): void => this.set({ pause: { data, error: null } })
   private putSpeed = (data: Speed): void => this.set({ speed: { data, error: null } })
 
   private async loadJobs(signal: AbortSignal): Promise<void> {
@@ -775,7 +805,7 @@ export class EngineStore {
     }
   }
 
-  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes' | 'speed' | 'jobs', err: unknown): void {
+  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes' | 'speed' | 'pause' | 'room' | 'jobs', err: unknown): void {
     if (isAbort(err) || this.state.link.state === 'signed_out') return
     this.set({ [what]: { data: this.state[what].data, error: toEngineError(err) } })
   }

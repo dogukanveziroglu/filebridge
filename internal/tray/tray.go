@@ -60,6 +60,8 @@ const (
 	DoUnmount   Do = "unmount"   // the volume Action.About
 	DoScreen    Do = "screen"    // opens the screens at Action.About, such as "unsent"
 	DoStart     Do = "start"     // an engine
+	DoPause     Do = "pause"     // everything: for Action.About such as "1h", until a time such as "08:00", or until DoResume
+	DoResume    Do = "resume"    // everything
 	DoSignInOn  Do = "sign-in"   // starts filebridge at each sign-in from now on
 	DoSignInOff Do = "sign-in 0" // or no more
 	DoQuit      Do = "quit"      // ends the engine and the icon

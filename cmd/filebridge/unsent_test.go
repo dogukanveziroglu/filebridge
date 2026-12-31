@@ -22,6 +22,9 @@ type fakeChanges struct {
 	noList      error    // the answer of List, if set
 }
 
+func (f *fakeChanges) Room(context.Context) (wire.UnsentRoom, error) { return wire.UnsentRoom{}, nil }
+func (f *fakeChanges) SubscribeRoom(func(wire.UnsentRoom))           {}
+
 func (*fakeChanges) Subscribe(func(wire.Change), func(string)) {}
 
 func (f *fakeChanges) List(context.Context) ([]wire.Change, error) { return f.all, f.noList }

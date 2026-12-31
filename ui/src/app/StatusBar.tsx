@@ -9,6 +9,7 @@ import { visibleText } from '../lib/text'
 import { progressText } from '../screens/jobs/words'
 import { isUnsent, needsYou } from '../screens/unsent/words'
 import { type Activity, summarise } from './activity'
+import { PauseButton } from './Pause'
 import { linkTo } from './router'
 import styles from './StatusBar.module.css'
 import { type EngineWarnings, WarningDialog } from './Warnings'
@@ -25,6 +26,7 @@ export function StatusBar({ warnings }: { warnings: EngineWarnings }) {
       <TransferIndicator />
       <JobsIndicator />
       <UnsentIndicator />
+      <PauseButton />
       {warnings.all.length > 0 && (
         <button type="button" className={styles['item']} onClick={() => setOpen(true)}>
           <span className={styles['warn']}>

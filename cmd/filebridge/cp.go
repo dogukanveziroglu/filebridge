@@ -84,7 +84,8 @@ changed, if it takes less than ten seconds, and after a crash if it goes into an
 The exit code is 0 if everything was copied or, with --update, is unchanged. It is 4 if nothing has
 failed, but something was skipped, and 5 if the time of --give-up-after was too short. It is 1 if
 something has failed, or if the transfer was paused or cancelled. It is always 1 for folders from FTP
-servers and web pages, which do not tell everything that is in them.
+servers and web pages, which do not tell everything that is in them. It is 6 if everything is paused
+("filebridge pause"): the command ends at once, and the transfer goes on by itself after the pause.
 
 With --json, the output at the end is that of "filebridge transfers ID --json".`,
 		Example: `  filebridge cp ~/Pictures c_abcdefghijkl:backup
@@ -287,6 +288,22 @@ func (a *app) begin(ctx context.Context, operation wire.Operation, route string,
 	if _, isAnswer := errors.AsType[*wire.Error](err); err != nil && !isAnswer && isOver(whole, ctx) {
 		return t, nil, endedError{"gave up after " + wait.words + ", because the engine has not answered", exitGaveUp}
 	}
+	if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeInUse && e.Details != nil && e.Details.Transfer != "" {
+		// The one from the night before can wait for the end of a pause, and this one would only say that somebody is in its way.
+		var other wire.Transfer
+		_, callErr := a.call(ctx, http.MethodGet, transferPath(e.Details.Transfer, ""), nil, &other)
+		if callErr == nil && other.State == wire.TransferWaiting && other.Reason != nil && other.Reason.Code == wire.CodePaused {
+			n, isOfFiles := body.(wire.NewTransfer)
+			n.Operation = operation
+			paused := a.allIsPaused(ctx, "the transfer "+other.ID+", which does the same as this one,")
+			switch {
+			case isAllPaused(paused) && isOfFiles && doesTheSame(n, other):
+				return t, nil, paused
+			case isAllPaused(paused): // what this one was to do does not come by itself after the pause, so it must not look like that
+				say(a.errOut, "The transfer %s waits, because everything is paused, and it is in the way of this one. Go on with: %s\n", other.ID, a.command("resume"))
+			}
+		}
+	}
 	if errors.Is(err, client.ErrTooLarge) {
 		if n, ok := body.(wire.NewTransfer); ok && operation == wire.OperationCopy && n.OnConflict != wire.Replace && n.OnConflict != wire.Update {
 			return t, nil, usageError{errors.New("these are too many files for one command; name the folder that they are in instead")}
@@ -295,6 +312,14 @@ func (a *app) begin(ctx context.Context, operation wire.Operation, route string,
 		return t, nil, usageError{errors.New("these are too many files for one command; use several commands")}
 	}
 	return t, answer, err
+}
+
+// doesTheSame reports whether a transfer that is there already has been asked for with the same words as a new one.
+func doesTheSame(n wire.NewTransfer, t wire.Transfer) bool {
+	if n.Target == nil != (t.Target == nil) || n.Target != nil && *n.Target != *t.Target || t.Origin != "" {
+		return false
+	}
+	return n.Operation == t.Operation && n.Name == t.Name && n.OnConflict == t.OnConflict && slices.EqualFunc(n.Sources, t.Sources, func(a wire.Source, b wire.Location) bool { return a.Location == b })
 }
 
 // finish follows a transfer that has begun to its end, and says how that was.
@@ -314,7 +339,12 @@ func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Trans
 	f := follower{app: a, progress: a.newProgress(), last: t}
 	err := a.withTrust(ctx, func() error { return f.follow(ctx, t.ID) })
 	hasGivenUp := err != nil && isOver(whole, ctx)
+	var paused error // for everything, and not by this command
 	switch {
+	case isAllPaused(err):
+		say(a.errOut, "It goes on by itself after that, or now with: %s\n", a.command("resume"))
+		a.sayHowToGiveUp(f.last)
+		paused, err = err, nil
 	case (whole.Err() != nil || hasGivenUp) && operation == wire.OperationErase:
 		err = a.cancel(ctx, t.ID)
 	case whole.Err() != nil || hasGivenUp:
@@ -335,6 +365,9 @@ func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Trans
 	t, notDone, err := show(longer, t.ID)
 	if err != nil {
 		return err
+	}
+	if paused != nil && t.State != wire.TransferFinished {
+		return paused
 	}
 	if hasGivenUp && t.State != wire.TransferFinished { // it can have come to its end in that moment
 		return wait.gaveUp(f.last)
@@ -450,6 +483,11 @@ func (f *follower) follow(ctx context.Context, id string) error {
 		f.progress.show(t, time.Now())
 		if t.State == wire.TransferFinished || t.State == wire.TransferCancelled {
 			return nil
+		}
+		if t.State == wire.TransferWaiting && t.Reason != nil && t.Reason.Code == wire.CodePaused {
+			if err := f.allIsPaused(ctx, "the transfer"); err != nil {
+				return err
+			}
 		}
 		if t.State == wire.TransferWaiting && t.Reason != nil && !t.Reason.Retryable {
 			f.about = onlyServer(t)

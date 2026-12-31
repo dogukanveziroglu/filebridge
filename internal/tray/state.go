@@ -34,6 +34,9 @@ type State struct {
 	changes     map[string]change
 	jobs        map[string]wire.Job // without a name if nobody has saved it
 	unread      []string            // which of the lists the engine could not give
+	// Pause is that for everything, or nil if the engine has none, and Room that for the files that wait.
+	Pause *wire.Pause
+	Room  wire.UnsentRoom
 	// Unsent is how many files were not sent when the last engine ended.
 	Unsent int64
 	// IsStuck says that some of them are not sent by the next engine either, before somebody does something.
@@ -52,13 +55,18 @@ type transfer struct {
 	connection  string // the one that it is about, or "" if it can be one of two
 	isKnown     bool   // how much there is
 	hasContent  bool   // it copies something
+	isHeld      bool   // it waits only because everything is paused
+	isOfFolder  bool   // it is for what programs do in a volume, and nobody has asked for it
 	left        int64  // files
 	failed      int64
 	bytes, done int64
 	speed       int64
 }
 
-type change struct{ needsPerson bool }
+type change struct{ needsPerson, isHeld bool }
+
+// isHeld reports whether something waits only because everything is paused.
+func isHeld(reason *wire.ErrorPayload) bool { return reason != nil && reason.Code == wire.CodePaused }
 
 // clear forgets everything about an engine that has ended, but for the files that wait on this computer.
 func (s *State) clear() {
@@ -66,7 +74,7 @@ func (s *State) clear() {
 		s.Unsent, s.IsStuck = int64(len(s.changes)), s.work().stuck > 0
 	}
 	s.Store, s.CanMount, s.Connections = "", false, nil
-	s.Volumes, s.transfers, s.changes, s.jobs, s.unread = nil, nil, nil, nil, nil
+	s.Volumes, s.transfers, s.changes, s.jobs, s.unread, s.Pause, s.Room = nil, nil, nil, nil, nil, nil, wire.UnsentRoom{}
 }
 
 // answers are those of the engine to the questions with which the icon begins.
@@ -77,12 +85,14 @@ type answers struct {
 	transfers   []wire.Transfer
 	changes     []wire.Change
 	jobs        []wire.Job
+	pause       *wire.Pause
+	room        wire.UnsentRoom
 	unread      []string
 }
 
 func (s *State) begin(a answers) {
 	s.Engine, s.Store, s.CanMount = Running, a.engine.Store, a.engine.Volumes.Problem == nil
-	s.Connections, s.unread = a.connections, a.unread
+	s.Connections, s.unread, s.Pause, s.Room = a.connections, a.unread, a.pause, a.room
 	s.Volumes, s.transfers, s.changes, s.jobs = map[string]wire.Volume{}, map[string]transfer{}, map[string]change{}, map[string]wire.Job{}
 	for _, v := range a.volumes {
 		s.Volumes[v.ID] = v
@@ -145,6 +155,16 @@ func (s *State) hear(name string, data []byte) (isKnown bool) {
 			return false
 		}
 		s.Volumes[v.ID] = v
+	case wire.EventPause:
+		var p wire.Pause
+		if json.Unmarshal(data, &p) != nil {
+			return false
+		}
+		s.Pause = &p
+	case wire.EventRoom:
+		if json.Unmarshal(data, &s.Room) != nil {
+			return false
+		}
 	case wire.EventJob:
 		var j wire.Job
 		if json.Unmarshal(data, &j) != nil {
@@ -179,14 +199,14 @@ func (s *State) hear(name string, data []byte) (isKnown bool) {
 }
 
 func (s *State) setTransfer(t wire.Transfer) {
-	now := transfer{state: t.State, isKnown: t.Scanned, bytes: t.Bytes.Total, done: t.Bytes.Done, speed: t.Speed, hasContent: t.Bytes.Total > 0 && t.Volume == nil}
+	now := transfer{state: t.State, isOfFolder: t.Volume != nil, isKnown: t.Scanned, bytes: t.Bytes.Total, done: t.Bytes.Done, speed: t.Speed, hasContent: t.Bytes.Total > 0 && t.Volume == nil}
 	now.left = max(0, t.Files.Total-t.Files.Done-t.Files.Skipped-t.Files.Failed)
 	if now.failed = t.Files.Failed; t.Originals != nil {
 		now.failed += t.Originals.Failed
 	}
 	if t.State == wire.TransferWaiting && t.Reason != nil {
 		now.reason, now.needsPerson = t.Reason, !t.Reason.Retryable
-		now.connection = aboutWhich(t)
+		now.connection, now.isHeld = aboutWhich(t), isHeld(t.Reason)
 	}
 	hasEnded := t.State == wire.TransferFinished || t.State == wire.TransferCancelled
 	if t.State == wire.TransferCancelled || hasEnded && now.failed == 0 {
@@ -223,7 +243,7 @@ func (s *State) setChange(c wire.Change) {
 		delete(s.changes, c.ID)
 		return
 	}
-	s.changes[c.ID] = change{needsPerson: changeNeedsPerson(c)}
+	s.changes[c.ID] = change{needsPerson: changeNeedsPerson(c), isHeld: isHeld(c.Reason)}
 }
 
 // changeNeedsPerson is needsYou in ui/src/screens/unsent/words.ts: nothing becomes of the file by itself.
@@ -254,6 +274,8 @@ type work struct {
 	jobs, pausedJobs                  int64
 	jobName                           string // of the only one at work
 	jobWaits                          bool   // and whether it waits for something
+	// These wait only because everything is paused, and are in none of the numbers above.
+	heldTransfers, heldFiles, heldJobs int64
 }
 
 func (s *State) work() work {
@@ -261,6 +283,10 @@ func (s *State) work() work {
 	for _, t := range s.transfers {
 		w.failed += t.failed
 		switch {
+		case t.state == wire.TransferWaiting && t.isHeld:
+			if !t.isOfFolder { // the saved files for which it is are counted below
+				w.heldTransfers++
+			}
 		case t.state == wire.TransferActive:
 			w.active++
 			if t.hasContent {
@@ -277,6 +303,8 @@ func (s *State) work() work {
 	for _, c := range s.changes {
 		if c.needsPerson {
 			w.stuck++
+		} else if c.isHeld {
+			w.heldFiles++
 		} else {
 			w.unsent++
 		}
@@ -287,6 +315,10 @@ func (s *State) work() work {
 		}
 		switch j.LastRun.State {
 		case wire.RunLooking, wire.RunWorking:
+			if isHeld(j.LastRun.Reason) {
+				w.heldJobs++
+				continue
+			}
 			w.jobs++
 			w.jobName, w.jobWaits = j.Name, j.LastRun.Reason != nil
 		case wire.RunPaused:

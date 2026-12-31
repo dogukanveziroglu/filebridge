@@ -51,6 +51,9 @@ import type {
   Session,
   SignInAnswer,
   Size,
+  NewPause,
+  Pause,
+  UnsentRoom,
   Speed,
   SpeedLimits,
   Transfer,
@@ -186,6 +189,8 @@ export class FakeEngine {
   })
   lastShown: Shown = { left: null, right: null, active: 'left' }
   atSignIn: AtSignIn = { on: false, file: '', notes: [] }
+  pause: Pause = { paused: false, since: null, until: null }
+  room: UnsentRoom = { used: 0, most: 10_000_000_000, is_low: false }
   speed: Speed = { up: 0, down: 0, times: [], off: false, until: null, now: { up: 0, down: 0 }, changes: null }
   readonly volumes = new FakeVolumes({
     connections: this.connections,
@@ -284,7 +289,7 @@ export class FakeEngine {
 
   private async answer(headers: Headers, request: Request): Promise<{ status: number; body?: unknown }> {
     const { method, path, query, body, length, signal } = request
-    const route = `${method} /${path.map((part, n) => (n === 1 && path[0] !== 'ui' && path[0] !== 'speed' ? '*' : part)).join('/')}`
+    const route = `${method} /${path.map((part, n) => (n === 1 && path[0] !== 'ui' && path[0] !== 'speed' && !(path[0] === 'changes' && part === 'room') ? '*' : part)).join('/')}`
     const id = path[1] ?? ''
     if (route === 'POST /ui/session') return { status: 201, body: this.signIn(fields(body, 'ticket').ticket) }
     if (route === 'GET /hello') return { status: 200, body: await this.hello(query.get('client'), query.get('nonce')) }
@@ -327,6 +332,22 @@ export class FakeEngine {
       }
       case 'POST /speed/on':
         return { status: 200, body: this.limit({ off: false, until: null }) }
+      case 'GET /pause':
+        return { status: 200, body: this.pause }
+      case 'POST /pause': {
+        const { seconds = 0, until = '' } = fields(body, 'seconds', 'until') as NewPause
+        const end = new Date(Date.now() + seconds * 1000)
+        if (until !== '') {
+          const [hour = 0, minute = 0] = until.split(':').map(Number)
+          end.setHours(hour, minute, 0, 0)
+          if (end.getTime() <= Date.now()) end.setDate(end.getDate() + 1)
+        }
+        return { status: 200, body: this.setPause({ paused: true, since: new Date().toISOString(), until: seconds === 0 && until === '' ? null : end.toISOString() }) }
+      }
+      case 'DELETE /pause':
+        return { status: 200, body: this.setPause({ paused: false, since: null, until: null }) }
+      case 'GET /changes/room':
+        return { status: 200, body: this.room }
       case 'GET /events':
         return { status: 200, body: this.stream(signal) }
       case 'GET /providers':
@@ -1110,6 +1131,18 @@ export class FakeEngine {
       if (this.streams.delete(controller)) controller.error(new DOMException('aborted', 'AbortError'))
     })
     return stream
+  }
+
+  /** Nothing waits here because of it. */
+  setPause(pause: Pause): Pause {
+    this.pause = pause
+    this.emit('pause', pause)
+    return pause
+  }
+
+  setRoom(room: UnsentRoom): void {
+    this.room = room
+    this.emit('room', room)
   }
 
   /** The hours of the day change nothing here. */

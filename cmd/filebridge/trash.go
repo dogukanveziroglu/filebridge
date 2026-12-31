@@ -66,7 +66,9 @@ back in the target, where the run has deleted it, and not in the original, so th
 delete it there again. The command says how to bring it into the original. The old versions of files that the
 run has replaced stay in the trash: "filebridge trash --run RUN --replaced" shows them.
 
-The exit code is 1 if anything was not put back. It is still in the trash then.`,
+The exit code is 1 if anything was not put back. It is still in the trash then.
+
+` + aboutWaitingInAPause,
 		Example: `  filebridge trash restore ID
   filebridge trash restore --run r_abcdefghijkl`,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -214,7 +216,9 @@ After a move to another connection, these are the originals. The copies stay whe
 This is not possible for a copy that has replaced files: the new ones would stay. "filebridge trash
 --replaced" shows the old versions, which can be put back one by one.
 
-The exit code is 1 if anything was not put back. It is still in the trash then.`,
+The exit code is 1 if anything was not put back. It is still in the trash then.
+
+` + aboutWaitingInAPause,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()

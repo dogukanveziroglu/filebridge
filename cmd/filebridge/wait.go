@@ -23,6 +23,10 @@ type waiting struct {
 	words  string // the limit for people, such as "2 hours"
 }
 
+// aboutWaitingInAPause is for the help of each command that waits for its transfer.
+const aboutWaitingInAPause = `While everything is paused ("filebridge pause"), the command ends at once with the exit code 6, and what it
+has begun goes on by itself after the pause.`
+
 // waitFlags adds the options that say how long a command waits.
 func waitFlags(c *cobra.Command, w *waiting) {
 	c.Flags().BoolVar(&w.detach, "detach", false, "do not wait for the end of the transfer")

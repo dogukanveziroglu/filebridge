@@ -317,6 +317,20 @@ func (a *app) do(ctx context.Context, e autostart.Engine, dirs home.Dirs, action
 			return fmt.Errorf("filebridge did not start: %s", why(err))
 		}
 		return nil
+	case tray.DoPause:
+		n := wire.NewPause{Until: action.About}
+		if length, err := time.ParseDuration(action.About); err == nil {
+			n = wire.NewPause{Seconds: int64(length / time.Second)}
+		}
+		if _, err := b.call(ctx, http.MethodPost, "/v1/pause", n, nil); err != nil {
+			return fmt.Errorf("nothing was paused: %s", why(err))
+		}
+		return nil
+	case tray.DoResume:
+		if _, err := b.call(ctx, http.MethodDelete, "/v1/pause", nil, nil); err != nil {
+			return fmt.Errorf("everything is still paused: %s", why(err))
+		}
+		return nil
 	case tray.DoSignInOn, tray.DoSignInOff:
 		turn := autostart.On
 		if action.Do == tray.DoSignInOff {

@@ -229,11 +229,13 @@ func (c *Core) askAll(ctx context.Context, engine *client.Client) error {
 	ctx, cancel := context.WithTimeout(ctx, askLimit)
 	defer cancel()
 	var a answers
-	for path, answer := range map[string]any{"engine": &a.engine, "connections": &a.connections, "volumes": &a.volumes, "transfers": &a.transfers, "changes": &a.changes, "jobs": &a.jobs} {
+	for path, answer := range map[string]any{"engine": &a.engine, "connections": &a.connections, "volumes": &a.volumes, "transfers": &a.transfers, "changes": &a.changes, "jobs": &a.jobs,
+		"pause": &a.pause, "changes/room": &a.room} {
 		err := ask(ctx, engine, path, answer)
 		said, ok := errors.AsType[*wire.Error](err)
 		switch {
 		case err == nil || ok && said.Code == wire.CodeBadRequest: // an older engine does not know all of them
+		case ok && said.Code != wire.CodeEngineStopping && path == "changes/room": // the list of the files says it
 		case ok && said.Code != wire.CodeEngineStopping:
 			a.unread = append(a.unread, path)
 		default:

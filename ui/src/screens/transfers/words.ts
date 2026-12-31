@@ -422,6 +422,7 @@ export function statusOf(transfer: Transfer): Status {
       if (transfer.objects !== null) return { tone: 'accent', icon: 'transfers', text: phaseOf(transfer) ?? running }
       return { tone: 'accent', icon: 'transfers', text: scanned || files.total > 0 || operation !== 'copy' ? running : 'Reading folders' }
     case 'waiting':
+      if (reason?.code === 'paused') return { tone: 'neutral', icon: 'pause', text: 'Everything is paused' }
       if (!needsUser(transfer)) return { tone: 'warn', icon: 'waiting', text: 'Waiting' }
       return { tone: 'danger', icon: reason?.code === 'trust_required' || reason?.code === 'code_required' ? 'key' : 'error', text: 'Needs you' }
     case 'paused':
@@ -675,6 +676,7 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
   const { state, reason } = transfer
   if (state !== 'waiting') return null
   if (reason === null) return { title: 'The engine gave no reason', message: '', next: '' }
+  if (reason.code === 'paused') return { title: errorTitle(reason), message: '', next: 'It goes on by itself after that, where it was.' }
   const message = sentence(reason.message)
   if (transfer.volume) {
     // Nobody can pause, cancel or repeat what programs do. What waits has a list of its own.
