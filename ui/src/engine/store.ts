@@ -38,6 +38,7 @@ import type {
   Run,
   StartRun,
   Transfer,
+  Unlock,
   Volume,
   VolumeChange,
 } from './types'
@@ -285,6 +286,19 @@ export class EngineStore {
 
   async changeConnection(id: string, change: ConnectionChange): Promise<Connection> {
     return this.merging(() => this.client.changeConnection(id, change), (changed) => [changed])
+  }
+
+  async unlock(id: string, how: Unlock): Promise<Connection> {
+    const vault = await this.merging(() => this.client.unlock(id, how), (changed) => [changed])
+    void this.sync() // the folders that show it can be back
+    return vault
+  }
+
+  /** The folders of this computer that show it are unmounted first. */
+  async lock(id: string, anyway = false): Promise<Connection> {
+    const vault = await this.merging(() => this.client.lock(id, { anyway }), (changed) => [changed])
+    void this.sync()
+    return vault
   }
 
   /** Takes back what the user has said about certificates. The next use of the connection asks again. */

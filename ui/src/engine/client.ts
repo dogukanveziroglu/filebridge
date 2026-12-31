@@ -45,6 +45,7 @@ import type {
   Look,
   MadeLink,
   NewConnection,
+  Lock,
   NewCopy,
   NewDraft,
   NewDrop,
@@ -88,6 +89,7 @@ import type {
   ServerSignIn,
   SignInAnswer,
   TypedAddress,
+  Unlock,
   Volume,
   VolumeChange,
   Walk,
@@ -190,6 +192,16 @@ export class EngineClient {
   /** Looks whether a folder is encrypted, or whether a password opens it. It can read some files for that, and changes nothing. */
   look(body: NewLook, signal?: AbortSignal): Promise<Look> {
     return this.json('POST', '/v1/encryption/look', { body, signal })
+  }
+
+  /** Opens a vault of Cryptomator. What has waited for it goes on. */
+  unlock(id: string, body: Unlock): Promise<Connection> {
+    return this.json('POST', path`/v1/connections/${id}/unlock`, { body })
+  }
+
+  /** With `anyway`, it goes also while a transfer or a program reads there. */
+  lock(id: string, body: Lock = {}): Promise<Connection> {
+    return this.json('POST', path`/v1/connections/${id}/lock`, { body })
   }
 
   changeConnection(id: string, body: ConnectionChange): Promise<Connection> {

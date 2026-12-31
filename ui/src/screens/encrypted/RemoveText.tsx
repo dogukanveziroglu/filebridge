@@ -1,5 +1,5 @@
 import type { Connection } from '../../engine/types'
-import { isBuilt, isEncrypted, leavesFiles } from '../../engine/lens'
+import { isBuilt, isEncrypted, isVault, leavesFiles } from '../../engine/lens'
 
 /** What becomes of the files, the password and the note when a connection goes that is deleted here. */
 export function RemoveText({ connection }: { connection: Connection }) {
@@ -11,6 +11,14 @@ export function RemoveText({ connection }: { connection: Connection }) {
         {leavesFiles(connection) ? 'What is in them is not encrypted, but their names can need the password.' : 'Without the password nobody can read them.'}{' '}
         Do you have it? As long as this connection is there, the command line on this computer shows it: filebridge connections recovery {connection.id}.
         {note !== '' && ' filebridge also forgets your note.'}
+      </p>
+    )
+  }
+  if (isVault(connection)) {
+    return (
+      <p>
+        The vault stays where it is, and Cryptomator opens it as before. filebridge forgets this connection{connection.vault?.remembered && ', the passphrase'}
+        {note !== '' && ' and your note about it'}.
       </p>
     )
   }

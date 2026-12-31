@@ -1,0 +1,156 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, test } from 'vitest'
+import { App } from '../../app/App'
+import { navigate } from '../../app/router'
+import { EngineProvider } from '../../engine/hooks'
+import { looksLikeVault, vaultAt } from '../../engine/lens'
+import { EngineStore } from '../../engine/store'
+import type { Connection } from '../../engine/types'
+import { FakeEngine } from '../../fake/engine'
+import { addVault } from '../../fake/scenario'
+import { memorySession } from '../../test/engine'
+
+// Vaults of Cryptomator: found in a folder, opened, locked and unlocked, and what is off there.
+
+const team = 'c_p8r5t1w6yz2k'
+const backup = 'c_k3v7m2q9ab4x'
+const passphrase = 'open sesame'
+
+let fake: FakeEngine
+let store: EngineStore
+let user: UserEvent
+let sent: { route: string; body: unknown }[]
+
+const requests = (route: string) => sent.filter((each) => each.route === route).map((each) => each.body)
+
+beforeEach(async () => {
+  localStorage.clear()
+  fake = new FakeEngine()
+  addVault(fake)
+  sent = []
+  user = userEvent.setup()
+  store = new EngineStore({
+    session: memorySession(),
+    fetch: (url, init) => {
+      sent.push({ route: `${init.method} ${url}`, body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined })
+      return fake.fetch(url, init)
+    },
+    retryFirst: 5,
+    retryMost: 20,
+  })
+  await store.signIn(fake.ticket())
+})
+afterEach(async () => {
+  for (const button of screen.queryAllByRole('button', { name: 'Close this message' })) await user.click(button)
+  store.stop()
+})
+
+const teamID = () => fake.connections.find(({ tree }) => tree.children.has('Private vault'))?.id ?? team
+
+async function show(left: string, right = `${backup}:`) {
+  act(() => navigate('files', { left, right }, { replace: true }))
+  render(
+    <EngineProvider store={store}>
+      <App />
+    </EngineProvider>,
+  )
+  return screen.findByRole('region', { name: 'Left pane' })
+}
+
+/** Adds the vault as somebody has done it before. */
+async function added(remember = true): Promise<Connection> {
+  const { recovery: _, ...made } = await store.createConnection({
+    label: 'Private vault',
+    type: 'cryptomator',
+    root: '',
+    options: { password: passphrase },
+    remember,
+    builds_on: [{ connection: teamID(), path: 'Private vault' }],
+  })
+  return made
+}
+
+test('a folder with a vault says so, and its passphrase opens it', async () => {
+  const pane = await show(`${teamID()}:Private vault`)
+  await within(pane).findByText(/This is a vault of Cryptomator/)
+  await user.click(within(pane).getByRole('button', { name: 'Open it…' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Open the vault “Private vault”' })
+  await user.type(within(dialog).getByLabelText('Passphrase'), 'wrong')
+  await user.click(within(dialog).getByRole('button', { name: 'Open' }))
+  await within(dialog).findByText(/This is not the passphrase/)
+  const field = within(dialog).getByLabelText('Passphrase')
+  await user.clear(field)
+  await user.type(field, passphrase)
+  await user.click(within(dialog).getByRole('checkbox', { name: 'Remember the passphrase' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Open' }))
+  await within(pane).findByText('Passport scan.pdf')
+  expect(requests('POST /v1/connections').at(-1)).toMatchObject({ type: 'cryptomator', label: 'Private vault', remember: false, options: { password: passphrase } })
+  // Everything that changes something is off, and says why.
+  await user.click(within(pane).getByText('Passport scan.pdf'))
+  for (const name of ['New folder', 'New file', 'Rename', 'Delete']) {
+    const button = within(pane).getByRole('button', { name })
+    expect(button).toHaveProperty('disabled', true)
+    expect(button.dataset['tip']).toMatch(/filebridge only reads there/)
+  }
+  expect(within(pane).getByRole('button', { name: /^Move to/ }).getAttribute('aria-disabled')).toBe('true')
+  expect(within(pane).getByRole('button', { name: /^Copy to/ }).getAttribute('aria-disabled')).not.toBe('true')
+})
+
+test('nobody hears twice of a vault who does not want to', async () => {
+  const pane = await show(`${teamID()}:Private vault`)
+  await user.click(await within(pane).findByRole('button', { name: 'Do not ask again' }))
+  expect(within(pane).queryByText(/This is a vault of Cryptomator/)).toBeNull()
+})
+
+test('nothing can go into a vault, or into its folder at the server', async () => {
+  const { id } = await added()
+  const pane = await show(`${backup}:`, `${id}:`)
+  await user.click(await within(pane).findByRole('checkbox', { name: /select all/i }).catch(() => within(pane).getAllByRole('row')[1] as HTMLElement))
+  await waitFor(() => expect(within(pane).getByRole('button', { name: /^Copy to/ }).dataset['tip']).toMatch(/filebridge only reads there/))
+  act(() => navigate('files', { left: `${teamID()}:Private vault`, right: `${backup}:` }, { replace: true }))
+  await within(pane).findByText(/This folder belongs to a vault of Cryptomator/)
+  expect(within(pane).getByRole('button', { name: 'New folder' })).toHaveProperty('disabled', true)
+})
+
+test('a vault is locked and unlocked', async () => {
+  const { id } = await added(false)
+  const pane = await show(`${id}:`)
+  await within(pane).findByText('Passport scan.pdf')
+  // The padlock beside the name of the vault, above its list.
+  const padlock = () => within(pane).getByRole('button', { name: /Private vault/, expanded: false }).querySelector('path')?.getAttribute('d')
+  const open = padlock()
+  await user.click(within(pane).getByRole('button', { name: 'Lock' }))
+  await screen.findByText('“Private vault” is locked.')
+  // No name of it stays on the screen.
+  await within(pane).findByRole('button', { name: 'Unlock “Private vault”…' })
+  expect(within(pane).queryByText('Passport scan.pdf')).toBeNull()
+  expect(new Set([open, padlock(), undefined]).size).toBe(3)
+  await waitFor(() => expect(store.getState().connections.data?.find((each) => each.id === id)?.vault?.locked).toBe(true))
+  act(() => navigate('connections'))
+  const row = await screen.findByRole('listitem', { name: 'Private vault' })
+  within(row).getByText('Locked')
+  await user.click(within(row).getByRole('button', { name: 'Unlock…' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Unlock “Private vault”' })
+  await user.type(within(dialog).getByLabelText('Passphrase'), passphrase)
+  await user.click(within(dialog).getByRole('button', { name: 'Unlock' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(requests(`POST /v1/connections/${id}/unlock`)).toEqual([{ password: passphrase, remember: false }])
+  await waitFor(() => expect(within(row).queryByText('Locked')).toBeNull())
+})
+
+test('a locked vault leads from its folder to the passphrase', async () => {
+  const { id } = await added()
+  await store.lock(id)
+  const pane = await show(`${id}:`)
+  await user.click(await within(pane).findByRole('button', { name: 'Unlock “Private vault”…' }))
+  expect(await screen.findByRole('dialog', { name: 'Unlock “Private vault”' })).toBeTruthy()
+})
+
+test('which places are in a vault', async () => {
+  const { id } = await added()
+  const all: readonly Connection[] = fake.connections
+  const at = (connection: string, path: string) => vaultAt({ connection, path }, all)?.id
+  expect([at(id, 'Contracts'), at(teamID(), 'Private vault'), at(teamID(), 'Private vault/d'), at(teamID(), 'Minutes'), at(backup, '')]).toEqual([id, id, id, undefined, undefined])
+  expect([looksLikeVault(['d', 'vault.cryptomator']), looksLikeVault(['masterkey.cryptomator']), looksLikeVault(['d', 'vault'])]).toEqual([true, true, false])
+})

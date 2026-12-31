@@ -54,6 +54,7 @@ import type {
   Speed,
   SpeedLimits,
   Transfer,
+  Unlock,
   TrashFilter,
   VolumeChange,
 } from '../engine/types'
@@ -335,11 +336,18 @@ export class FakeEngine {
       case 'GET /connections':
         return { status: 200, body: this.connections.map((each) => this.shown(each)) }
       case 'POST /connections':
-        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options', 'builds_on', 'make_password') as Partial<NewConnection>) }
+        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options', 'builds_on', 'make_password', 'remember') as Partial<NewConnection>) }
       case 'GET /connections/*':
         return { status: 200, body: this.shown(this.connection(id)) }
       case 'POST /connections/*/recovery':
         throw new Failure('bad_request', 'a web page gets no password; the command line on this computer shows it')
+      case 'POST /connections/*/unlock': {
+        this.lenses.unlock(this.connection(id), fields(body, 'password', 'remember') as unknown as Unlock)
+        this.volumes.tell()
+        return { status: 200, body: this.shown(this.connection(id)) }
+      }
+      case 'POST /connections/*/lock':
+        return { status: 200, body: this.lock(this.connection(id), fields(body, 'anyway')['anyway'] === true) }
       case 'POST /encryption/*':
         if (id !== 'look') break
         return { status: 200, body: this.look(fields(body, 'connection', 'path', 'password', 'password2', 'options') as unknown as NewLook) }
@@ -589,6 +597,15 @@ export class FakeEngine {
     return this.lenses.look(asked)
   }
 
+  private lock(connection: FakeConnection, anyway: boolean): Connection {
+    const { vault, label, id } = connection
+    if (!vault) throw new Failure('bad_request', `“${label}” is no vault, so it cannot be locked`)
+    const isRead = this.transfers.list().some((each) => each.state === 'active' && each.sources.some((source) => source.connection === id))
+    if (isRead && !anyway) throw new Failure('in_use', `A transfer still reads in “${label}”. Wait for its end, or lock the vault anyway: then it waits until you unlock it.`)
+    connection.vault = { ...vault, locked: true }
+    return this.shown(connection)
+  }
+
   private add(request: Partial<NewConnection>): Created {
     this.checkNew(request)
     if (request.builds_on || form(request.type ?? '').builds_on) return this.build(request)
@@ -606,7 +623,7 @@ export class FakeEngine {
     return { ...this.saveBuilt({ label, type, ...made }), ...(recovery && { recovery }) }
   }
 
-  private saveBuilt(made: Pick<FakeConnection, 'label' | 'type' | 'options' | 'builds_on' | 'secret'> & { note?: string }): Connection {
+  private saveBuilt(made: Pick<FakeConnection, 'label' | 'type' | 'options' | 'builds_on' | 'secret' | 'vault'> & { note?: string }): Connection {
     const more = { id: this.newID(), ...noDetails, root: '', built_in: false, counts: false, can: [], created_at: new Date().toISOString() }
     const connection = this.lenses.withFiles({ ...more, ...made })
     this.connections.push(connection)
@@ -1023,9 +1040,9 @@ export class FakeEngine {
     const { id, label, type, root, options, note, groups, start, download_to, where, built_in, can, home, created_at, builds_on, used_at } = connection
     const servers = this.lenses.serversOf(connection)
     const address = addressOf(connection)
-    const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: servers.some((each) => each.counts), can, address }
+    const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: !connection.vault && servers.some((each) => each.counts), can, address }
     const users = dependentsOf(id, this.connections).map((each) => each.id)
-    return { ...seen, ...(home !== undefined && { home }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), certificates: connection.certificates, asks_person: connection.asks !== undefined, used_at, contact: { ...connection.contact, connection: id } }
+    return { ...seen, ...(home !== undefined && { home }), ...(connection.vault && { vault: connection.vault }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), certificates: connection.certificates, asks_person: connection.asks !== undefined, used_at, contact: { ...connection.contact, connection: id } }
   }
 
   private async list(id: string, path: string, cursor: string | null, signal: AbortSignal | null): Promise<Listing> {

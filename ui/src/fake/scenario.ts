@@ -3,7 +3,7 @@ import type { FakeEngine } from './engine'
 import { payload } from './fail'
 import { nameOf, parentOf } from './moves'
 import { sealed } from './sealed'
-import { daysAgo, type FakeNode, file, files, find, folder } from './tree'
+import { daysAgo, type FakeNode, file, files, find, folder, other } from './tree'
 
 const documents = 'home/user/Documents'
 const pictures = 'home/user/Pictures'
@@ -197,6 +197,19 @@ export function addEncrypted({ connections }: FakeEngine): void {
   const made = sealed(letters, { password: 'open sesame', password2: '', options: {} })
   if (made.kind === 'folder') made.children.set('holiday plans.docx', file(61_480, 2))
   connections.find(({ id }) => id === team)?.tree.children.set('Letters', made)
+}
+
+/** Puts a vault of Cryptomator there, with the passphrase "open sesame". */
+export function addVault({ connections }: FakeEngine): void {
+  const inside = folder({
+    'Passport scan.pdf': file(1_840_000, 210),
+    Contracts: folder({ 'Flat 2024.pdf': file(612_000, 400), 'Çalışma sözleşmesi.pdf': file(233_000, 90), 'signed copy': other('link') }),
+    'Family photos': folder(files(180, (n) => `IMG_${String(n).padStart(4, '0')}.jpg`, 4_200_000)),
+    'recovery codes.txt': file(1_200, 14),
+  })
+  const place = () => folder({ KDIZKNPG6EZRWIEE5XX2MPEVWUNUIZ: folder({ '1ApQKcO4QFOjomCFm76C1bMxEoc=.c9r': file(1_304, 14) }) })
+  const vault = folder({ d: folder({ '3Z': place(), J7: place(), NR: place() }), 'masterkey.cryptomator': file(388, 420), 'vault.cryptomator': file(283, 420) })
+  connections.find(({ id }) => id === team)?.tree.children.set('Private vault', { ...vault, vault: { passphrase: 'open sesame', inside } })
 }
 
 /** Gives it some folders of this computer that show a connection. */

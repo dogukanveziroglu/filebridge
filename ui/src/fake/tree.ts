@@ -34,6 +34,8 @@ export interface FakeFolder {
   trouble: Trouble
   /** Only in an object store: somebody has made this folder. Every other one goes with the last thing in it. */
   marker: boolean
+  /** Only for a vault of Cryptomator: what its passphrase shows. */
+  vault?: { passphrase: string; inside: FakeFolder }
 }
 
 /** Something that a list shows, but that nobody can open or copy. */

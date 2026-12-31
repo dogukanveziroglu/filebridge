@@ -118,3 +118,10 @@ export function checkText(state: LookState | '', connection: Connection): { tone
       return null
   }
 }
+
+/** What somebody has to know before the passphrase of a vault is saved, or not. */
+export const rememberHint = 'Without that, you type it after each start of filebridge, and what needs the vault waits until then.'
+
+/** Why something is off in a vault of Cryptomator. */
+export const readsOnly = ({ label }: Pick<Connection, 'label'>) =>
+  `“${visibleText(label)}” is a vault of Cryptomator, and filebridge only reads there. You can copy out of it`

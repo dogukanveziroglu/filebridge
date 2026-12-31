@@ -66,6 +66,9 @@ interface Held extends Omit<FolderView, 'partial'> {
 /** What the engine says if there is no such folder. Nobody may think then that the list of before is only old. */
 export const hasGone = ({ code }: EngineError) => code === 'path_not_found' || code === 'not_a_folder'
 
+/** Whether the names of before must go from the screen: there is no such folder, or it is in a vault that somebody has locked. */
+const hides = (error: EngineError) => hasGone(error) || error.code === 'locked' || error.code === 'wrong_vault'
+
 /**
  * Reads a folder, and again after `reload`. A `look` reads it too, but nobody sees that: if it fails, the list stays as it is. `reading` is
  * null while one of them is on its way. Another folder starts with nothing, and a late
@@ -107,8 +110,8 @@ export function useFolder(connection: string | null, path: string, moves = 0): F
       (folder) => update(() => ({ folder, whole: true, loading: false, error: null })),
       (err: unknown) => {
         const error = toEngineError(err)
-        if (isQuiet && !hasGone(error)) return
-        update(() => ({ loading: false, error, ...(hasGone(error) && { folder: null, whole: false }) }))
+        if (isQuiet && !hides(error)) return
+        update(() => ({ loading: false, error, ...(hides(error) && { folder: null, whole: false }) }))
       },
     ).finally(() => {
       const ended = performance.now()
