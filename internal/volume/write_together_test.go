@@ -425,6 +425,37 @@ func TestWriteAfterALineOfAnother(t *testing.T) {
 	}
 }
 
+// A front asks whether a file is here, because it can grow then. That is so for everybody who has it open as soon as somebody opens it to write,
+// also through another volume, and until the server has it and nobody has it open any more.
+func TestWriteSaysWhatIsHere(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.put("docs/log", "first\n")
+		other := b.volume("docs")
+		reads := func() File { return b.mustOpen(program(1), "docs/log", toRead) }
+		before := reads()
+		b.is("what is at the server is here", fmt.Sprint(before.Node().IsHere), "false")
+		f, err := b.opensIn(other, program(2), "log", toAppend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		after := reads()
+		b.is("what somebody has open to write is here", fmt.Sprint(before.Node().IsHere, after.Node().IsHere, f.Node().IsHere), "true true true")
+		b.writes(f, "second\n", AtEnd)
+		n := after.Node()
+		for _, one := range []File{before, after, f} {
+			b.closes(one)
+		}
+		time.Sleep(changes.Settle)
+		b.is("sent", b.send(), []string{"docs/log"})
+		last, err := b.OpenFor(t.Context(), n, toRead, program(1)) // the kernel has kept it, and nobody looks again
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.is("what was sent is here", fmt.Sprint(last.Node().IsHere), "false")
+		b.closes(last)
+	})
+}
+
 // Programs of this computer save, delete and rename at one place, one after the other. The last one wins, as on a disk, whatever the others have seen
 // there before, and nobody has a conflict with nobody. But what somebody else has saved last at the server stays: none of them has seen that.
 func TestWriteOneAfterTheOther(t *testing.T) {

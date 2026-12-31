@@ -295,7 +295,9 @@ func (f *writableFile) does(ctx context.Context, what string) error {
 func (f *writableFile) Node() volume.Node {
 	f.w.mu.Lock()
 	defer f.w.mu.Unlock()
-	return f.node
+	n := f.node
+	n.IsHere = f.isHere
+	return n
 }
 
 func (f *writableFile) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {

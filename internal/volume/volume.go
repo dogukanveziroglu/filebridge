@@ -134,6 +134,9 @@ type Node struct {
 	// then nobody can tell, and nothing of the content may be kept. That of a folder never changes.
 	Version string
 	IsWeak  bool
+	// IsHere says of an open file that a program has written to it, or can do that. So the content is on this computer, and nobody asks the
+	// server for it. Only File.Node says it.
+	IsHere bool
 	// Mode has the nine bits that say who can use it at the server, or will be able to. 0: nobody knows, because many servers say nothing of
 	// that.
 	Mode fs.FileMode

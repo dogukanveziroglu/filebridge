@@ -307,22 +307,38 @@ func (i *inode) waitForCut(end int64) time.Duration {
 	return max(0, time.Until(i.cuts.until))
 }
 
+// isALog reports whether a program has the file open to append to it, or has had it a moment ago: many open it anew for each line. The caller
+// holds the lock of the tree.
+func (i *inode) isALog(now time.Time) bool {
+	return now.Sub(i.appended) < time.Minute || slices.ContainsFunc(i.open, func(o *open) bool { return o.how.Append })
+}
+
 func isSameTime(a, b *time.Time) bool { return a == b || a != nil && b != nil && a.Equal(*b) }
 
 // cache says what the kernel does with the content that it has when a file is opened.
 //
 // To forget it, the kernel waits for the pages that others are just reading, and no signal reaches it there. So a file from which somebody
-// reads is opened without the cache. So is one at whose end a program writes: the kernel would show the new line at the end that it knows,
-// and if somebody has written through another volume, that is the place of his line.
+// reads is opened without the cache. So is one at whose end a program writes, if programs can write to it through another volume too: the
+// kernel would show the new line at the end that it knows, and that can be the place of a line of somebody else.
+//
+// And whoever opens a file to read it while it grows gets it without the cache. The last page of a file has zeros behind its end. A read
+// takes the page first and then looks at the size, and the kernel takes a new size before it forgets the page. In between, the zeros look
+// like a part of the file. Whoever had it open before goes on with the cache. For him, a line that a program appends goes through it too,
+// even if somebody is just reading: then it is in that page before the size is another one.
 func (i *inode) cache(n volume.Node, how volume.Access) uint32 {
 	const without = fuse.FOPEN_DIRECT_IO | fuse.FOPEN_KEEP_CACHE
+	isShared := i.tree.writing.view.IsShared() // the core is never asked with the lock of the tree
 	i.tree.mu.Lock()
 	defer i.tree.mu.Unlock()
 	switch now := time.Now(); {
-	case how.Append:
+	case how.Append && isShared:
 		return without
 	case n.IsWeak:
 		i.kept = time.Time{} // a mapping can fill the cache all the same, and nobody knows for how long that is right
+		return without
+	case how.Append:
+		return fuse.FOPEN_KEEP_CACHE // what is in it can be too old, but that is for those who open it to read
+	case !how.Write && (isShared && n.IsHere || i.isALog(now)) && i.tree.mapsAll.Load():
 		return without
 	case i.keptVersion == n.Version && now.Sub(i.kept) < keptFor:
 		return fuse.FOPEN_KEEP_CACHE
@@ -789,6 +805,9 @@ func (o *open) Release(context.Context) syscall.Errno {
 	isOpen := t.open[o]
 	delete(t.open, o)
 	o.inode.open = slices.DeleteFunc(o.inode.open, func(other *open) bool { return other == o })
+	if o.how.Append {
+		o.inode.appended = time.Now()
+	}
 	t.mu.Unlock()
 	switch {
 	case !isOpen:

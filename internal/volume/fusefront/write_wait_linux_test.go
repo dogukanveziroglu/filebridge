@@ -62,6 +62,7 @@ func TestLockedWhileTheDiskIsBusy(t *testing.T) {
 	lockedPatience = 200 * time.Millisecond
 	t.Cleanup(func() { lockedPatience = was }) // when the mount has gone
 	w := newWritable("x", "y")
+	w.isShared = true // or the kernel lets go of the file before it asks for the disk, also after a write at the end
 	s := mountView(t, w)
 	for _, name := range []string{"flush x", "sync y"} {
 		defer w.hold(name)()
