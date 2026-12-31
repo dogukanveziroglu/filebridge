@@ -17,5 +17,8 @@
   {"name": "a byte order mark", "text": "\ufeffreport.txt", "shown": "\\ufeffreport.txt"},
   {"name": "a tag character above U+FFFF", "text": "report\udb40\udc41.txt", "shown": "report\\U000e0041.txt"},
   {"name": "blank letters", "text": "report.txt\u3164\u3164.exe", "shown": "report.txt\\u3164\\u3164.exe"},
-  {"name": "more blank letters", "text": "\u115f\u1160\uffa0\u2800", "shown": "\\u115f\\u1160\\uffa0\\u2800"}
+  {"name": "more blank letters", "text": "\u115f\u1160\uffa0\u2800", "shown": "\\u115f\\u1160\\uffa0\\u2800"},
+  {"name": "signs that choose another form of a letter", "text": "eval(\"\udb40\udd00\udb40\uddef\")\u034f\ufe00\u180b\u17b4", "shown": "eval(\"\\U000e0100\\U000e01ef\")\\u034f\\ufe00\\u180b\\u17b4"},
+  {"name": "many emoji and some scripts need these", "text": "\u2764\ufe0f\u200d\ud83d\udd25 \u2764\ufe0e #\ufe0f\u20e3 \u0646\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "shown": "\u2764\ufe0f\u200d\ud83d\udd25 \u2764\ufe0e #\ufe0f\u20e3 \u0646\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"},
+  {"name": "but none of them needs the next one", "text": "a\u200c\u200d\u200cb\ufe0f\ufe0f\u200d\ufe0ec", "shown": "a\u200c\\u200d\\u200cb\ufe0f\\ufe0f\u200d\\ufe0ec"}
 ]

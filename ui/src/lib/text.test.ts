@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { quoted, sentence, visibleText } from './text'
+import { inPieces, quoted, sentence, visibleText } from './text'
 import cases from './text.cases.json'
 
 // The command line tool has to show the same names in the same way, so the table is made for
@@ -32,4 +32,15 @@ test.each([
   ['\u00fc\u0301\u65e5\ufffd', '"\u00fc\u0301\u65e5\ufffd"'],
 ])('a name is quoted as the engine does it', (name, text) => {
   expect(quoted(name)).toBe(text)
+})
+
+test('a text comes in pieces that are not long, that end with a line if they can, and that are all of it', () => {
+  for (const text of ['', '\n', 'a', 'a\nb', '\n\n\n', 'a\n'.repeat(5000), '\u05d0a'.repeat(9000), `${'x'.repeat(4095)}\n${'y'.repeat(4096)}\n`, `${'\u{1f469}'.repeat(5000)}\n\nb`]) {
+    const pieces = inPieces(text)
+    const lengths = pieces.map((piece) => Array.from(piece).length)
+    expect(pieces.join('')).toBe(text)
+    expect(Math.max(0, ...lengths)).toBeLessThanOrEqual(4096)
+    expect(pieces.slice(0, -1).filter((piece, n) => !piece.endsWith('\n') && lengths[n] !== 4096)).toEqual([])
+    expect(pieces.filter((piece) => /\p{Cs}/u.test(piece))).toEqual([]) // half of a letter
+  }
 })

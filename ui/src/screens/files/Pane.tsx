@@ -32,6 +32,7 @@ import { withoutNested } from './requests'
 import { isTrashFolder, markLocks, type Row } from './rows'
 import { NoHits, SearchBar, WalkNotes } from './SearchNotes'
 import { ShareDialog } from './ShareDialog'
+import type { What } from './useLook'
 import type { PaneState } from './usePane'
 import { VersionsDialog } from './VersionsDialog'
 import { placeBelow, sizeText, whyNotAll } from './walkWords'
@@ -191,6 +192,8 @@ export interface PaneProps {
   onPaste: () => void
   onForget: (clip: Clip) => void
   onOther: () => void
+  /** Shows what is in the selected file, or what is known about what is selected. */
+  onLook: (what: What) => void
   /** An old version of a file is in this new file of this computer. */
   onSaved: (file: string | null) => void
   /** What is being dragged. `set` with null ends it, and takes the panes back that have only looked into folders. */
@@ -225,6 +228,7 @@ export function Pane({
   onPaste,
   onForget,
   onOther,
+  onLook,
   onSaved,
   drag,
   dropNote,
@@ -372,6 +376,8 @@ export function Pane({
     // A Mac has no key for Delete, and its file manager uses this one.
     else if (event.key === 'Delete' || (event.metaKey && event.key === 'Backspace')) remove()
     else if (event.key === 'F2') rename()
+    else if (event.key === 'F3') onLook('preview')
+    else if (event.altKey && event.key === 'Enter') onLook('details')
     else if (event.key === 'F7') add(event.shiftKey ? 'file' : 'folder')
     else if (command && event.key.toLowerCase() === 'f') filterField.current?.focus()
     else if (command && event.key.toLowerCase() === 'd') duplicate()
@@ -672,6 +678,7 @@ export function Pane({
             if (only && place) setVersionsOf({ ...place, path: only.entry.path })
           }}
           onDuplicate={duplicate}
+          onLook={onLook}
           onNew={add}
           onChoose={choose}
           onSelectAll={selectAll}
@@ -812,6 +819,7 @@ function RowMenu({
   onShare,
   onVersions,
   onDuplicate,
+  onLook,
   onNew,
   onChoose,
   onSelectAll,
@@ -842,6 +850,7 @@ function RowMenu({
   onShare: () => void
   onVersions: () => void
   onDuplicate: () => void
+  onLook: (what: What) => void
   onNew: (what: 'folder' | 'file') => void
   /** Uploads files, or a folder. */
   onChoose: (areFolders: boolean) => void
@@ -882,7 +891,10 @@ function RowMenu({
     { label: 'Rename', icon: 'edit', shortcut: 'F2', disabled: nothing || !canRename, onSelect: onRename },
     { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: nothing, onSelect: onDuplicate },
     { label: 'Delete', icon: 'trash', shortcut: 'Del', disabled: nothing, onSelect: onDelete },
-    ...(row?.entry.kind === 'file' ? (['separator', ...(connection?.can.includes('links') ? [share] : []), versions] as const) : []),
+    'separator',
+    { label: 'Preview', icon: 'eye', shortcut: 'F3', disabled: nothing, onSelect: () => onLook('preview') },
+    { label: 'Details', icon: 'info', shortcut: 'Alt+Enter', disabled: nothing, onSelect: () => onLook('details') },
+    ...(row?.entry.kind === 'file' ? ([...(connection?.can.includes('links') ? [share] : []), versions] as const) : []),
     'separator',
     { label: 'New folder', icon: 'newFolder', shortcut: 'F7', disabled: !canAdd, onSelect: () => onNew('folder') },
     { label: 'New file', icon: 'newFile', shortcut: 'Shift+F7', disabled: !canAdd, onSelect: () => onNew('file') },

@@ -21,6 +21,8 @@ export interface FakeFile {
   earlier?: number
   /** Until when the bucket lets nobody delete it for good. */
   locked?: string
+  /** What is in it, if that matters. Otherwise its name says what a preview shows, see contents.ts. */
+  content?: string | Uint8Array
   /** With which password it was encrypted, see sealed.ts. */
   sealed?: string
 }

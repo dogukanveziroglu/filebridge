@@ -1,10 +1,12 @@
 import { EngineError, isAbort } from './errors'
+import { type Glance, readGlance } from './preview'
 import type {
   Address,
   AtSignIn,
   AtSignInChange,
   Change,
   Check,
+  Checksum,
   ClearedTransfers,
   Connection,
   ConnectionChange,
@@ -30,6 +32,7 @@ import type {
   ImportChoice,
   Imported,
   ImportSource,
+  Info,
   ItemState,
   LinksAt,
   Listing,
@@ -277,6 +280,32 @@ export class EngineClient {
   /** The links that filebridge has made and that still work, of one connection or of all, the newest first. */
   links(query: { connection?: string } = {}, signal?: AbortSignal): Promise<MadeLink[]> {
     return this.list('/v1/links', signal, query)
+  }
+
+  /** What a page may show of a file, in the version of a row, or in an old one. Nothing of it stays in the cache of the browser. */
+  async preview(id: string, what: Seen | { path: string; version: string }, signal: AbortSignal): Promise<Glance> {
+    const response = await this.send('GET', path`/v1/connections/${id}/preview`, { query: 'version' in what ? { ...what } : seen(what), signal })
+    let answer: ArrayBuffer
+    try {
+      answer = await response.arrayBuffer()
+    } catch (err) {
+      if (isAbort(err)) throw err
+      throw badAnswer('the answer of the engine was cut off')
+    }
+    const glance = readGlance(answer)
+    if (!glance) throw badAnswer('the answer of the engine is damaged or was cut off')
+    return glance
+  }
+
+  /** Everything that is known about one thing. No file is read for it. The engine takes only the two usual kinds, and finds out every other one itself. */
+  info(id: string, { path: thing, kind }: { path: string; kind: EntryKind }, signal: AbortSignal): Promise<Info> {
+    const query = { path: thing, kind: kind === 'file' || kind === 'folder' ? kind : null }
+    return this.json('GET', path`/v1/connections/${id}/info`, { query, signal })
+  }
+
+  /** Reads the whole file, and ends as soon as nobody waits for the answer. */
+  checksum(id: string, what: Seen, signal: AbortSignal): Promise<Checksum> {
+    return this.json('GET', path`/v1/connections/${id}/checksum`, { query: seen(what), signal })
   }
 
   /** What a service has kept of a file and what filebridge itself has replaced, also of a file that is gone. */
@@ -538,6 +567,12 @@ export class EngineClient {
     throw error
   }
 }
+
+/** The version of a file that a row shows. */
+export type Seen = Pick<Entry, 'path' | 'size' | 'mtime'>
+
+/** The engine takes a time only beside a size. */
+const seen = ({ path: file, size, mtime }: Seen): Query => ({ path: file, ...(size !== null && { size: String(size), mtime }) })
 
 interface Request {
   body?: object
