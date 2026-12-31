@@ -48,7 +48,7 @@ deleted for good, with "filebridge trash empty" or "filebridge trash delete".`,
 }
 
 func (a *app) trashRestoreCommand() *cobra.Command {
-	var detach bool
+	var wait waiting
 	c := &cobra.Command{
 		Use:   "restore ID...",
 		Short: "Put things back that are in the trash",
@@ -61,10 +61,10 @@ new names where that is needed.
 The exit code is 1 if anything was not put back. It is still in the trash then.`,
 		Args: usage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.transfer(cmd.Context(), wire.OperationRestore, "/v1/trash/restore", wire.RestoreTrash{IDs: args}, detach)
+			return a.transfer(cmd.Context(), wire.OperationRestore, "/v1/trash/restore", wire.RestoreTrash{IDs: args}, wait)
 		},
 	}
-	detachFlag(c, &detach)
+	waitFlags(c, &wait)
 	return c
 }
 
@@ -114,7 +114,7 @@ func (a *app) filterFlags(c *cobra.Command) func(ctx context.Context, args []str
 }
 
 func (a *app) transfersRestoreCommand() *cobra.Command {
-	var detach bool
+	var wait waiting
 	c := &cobra.Command{
 		Use:   "restore ID",
 		Short: "Put back what a transfer has deleted or moved to another connection",
@@ -130,18 +130,18 @@ The exit code is 1 if anything was not put back. It is still in the trash then.`
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			t, answer, err := a.begin(ctx, wire.OperationRestore, transferPath(args[0], "/restore"), nil)
+			t, answer, err := a.begin(ctx, wire.OperationRestore, transferPath(args[0], "/restore"), nil, wait)
 			if err != nil {
 				return err
 			}
-			err = a.finish(ctx, wire.OperationRestore, t, answer, detach)
-			if !detach && !a.json {
+			err = a.finish(ctx, wire.OperationRestore, t, answer, wait)
+			if !wait.detach && !a.json {
 				a.sayWhereCopiesAre(ctx, args[0])
 			}
 			return err
 		},
 	}
-	detachFlag(c, &detach)
+	waitFlags(c, &wait)
 	return c
 }
 

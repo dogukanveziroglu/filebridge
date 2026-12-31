@@ -42,14 +42,14 @@ var countingLimit = 10 * time.Second
 func yesFlag(c *cobra.Command, yes *bool) { c.Flags().BoolVar(yes, "yes", false, "do not ask") }
 
 // takeAway makes a transfer that moves or deletes things, and asks before that if it means very many copies.
-func (a *app) takeAway(ctx context.Context, n wire.NewTransfer, yes, detach bool) error {
+func (a *app) takeAway(ctx context.Context, n wire.NewTransfer, yes bool, wait waiting) error {
 	// If the input is no terminal, it goes on, because nothing can be lost.
 	if !yes && !a.json && term.IsTerminal(int(a.in.Fd())) {
 		if err := a.askAboutCopies(ctx, n); err != nil {
 			return err
 		}
 	}
-	return a.transfer(ctx, n.Operation, "/v1/transfers", n, detach)
+	return a.transfer(ctx, n.Operation, "/v1/transfers", n, wait)
 }
 
 func (a *app) askAboutCopies(ctx context.Context, n wire.NewTransfer) error {

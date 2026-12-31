@@ -23,7 +23,8 @@ import (
 const grace = 10 * time.Second
 
 func (a *app) cpCommand() *cobra.Command {
-	var detach, skip, replace, update, unencrypted bool
+	var skip, replace, update, unencrypted bool
+	var wait waiting
 	var limit string
 	c := &cobra.Command{
 		Use:   "cp SOURCE... [TARGET]",
@@ -68,23 +69,25 @@ A file counts as copied only after the copy was verified. What is in the trash o
 copied with it. Symbolic links on this computer are skipped. With a / after the name of a link,
 what it leads to is copied, under its own name.
 
-If the server does not answer, the command waits until it does, also for days. A script that has to
-end says how long, for example with "timeout -s INT 2h filebridge cp ...", which ends with 124 then and
-leaves the transfer paused. If a server wants a password, a code or an answer about its key and nobody
-is at a terminal, the command ends with 1 at once.
+If the server does not answer, the command waits until it does, also for days. In a script, use
+--give-up-after 2h: when this time is over, counted from the start of the command, the transfer is
+paused, also if it is still copying, and the exit code is 5. Nothing is lost: "filebridge transfers
+resume" goes on with it, and "filebridge transfers cancel" gives it up. If a server wants a password, a
+code or an answer about its key and nobody is at a terminal, the command ends with 1 at once.
 
 The engine does the work. Ctrl+C pauses the transfer. If the engine is stopped or crashes, the
 transfer goes on when it is started again. In each case, a file that was only half copied begins
 anew.
 
-The exit code is 0 if everything was copied or, with --update, is unchanged. It is 4 if nothing
-has failed, but something was skipped. It is 1 if something has failed, or if the transfer was
-paused or cancelled. It is always 1 for folders from FTP servers and web pages, which do not tell
-everything that is in them.
+The exit code is 0 if everything was copied or, with --update, is unchanged. It is 4 if nothing has
+failed, but something was skipped, and 5 if the time of --give-up-after was too short. It is 1 if
+something has failed, or if the transfer was paused or cancelled. It is always 1 for folders from FTP
+servers and web pages, which do not tell everything that is in them.
 
 With --json, the output at the end is that of "filebridge transfers ID --json".`,
 		Example: `  filebridge cp ~/Pictures c_abcdefghijkl:backup
   filebridge cp --update ~/Pictures c_abcdefghijkl:backup
+  filebridge cp --update --give-up-after 4h ~/Pictures NAS:backup
   filebridge cp c_abcdefghijkl:docs/a.txt c_abcdefghijkl:docs/b.txt .
   filebridge cp c_abcdefghijkl:docs/a.txt`,
 		Args: usage(cobra.MinimumNArgs(1)),
@@ -127,7 +130,7 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 			}
 			last := len(places) - 1
 			n.Sources, n.Target = wire.Sources(places[:last]...), &places[last]
-			return a.transfer(cmd.Context(), wire.OperationCopy, "/v1/transfers", n, detach)
+			return a.transfer(cmd.Context(), wire.OperationCopy, "/v1/transfers", n, wait)
 		},
 	}
 	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out files whose name exists already at the target")
@@ -135,7 +138,7 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 	c.Flags().StringVar(&limit, "limit", "", "the limit for this transfer alone, a `speed` such as 500k or 2M; see \"filebridge limit\"")
 	c.Flags().BoolVar(&update, "update", false, "like --replace, but only for files that were changed later than those at the target")
 	unencryptedFlag(c, &unencrypted)
-	detachFlag(c, &detach)
+	waitFlags(c, &wait)
 	return c
 }
 
@@ -160,10 +163,6 @@ func (a *app) downloadFolder(ctx context.Context, id string) (wire.Location, err
 	to := wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(c.DownloadTo, "/")}
 	say(a.errOut, "It goes into the folder for downloads of this connection: %s\n", printPlace(to))
 	return to, nil
-}
-
-func detachFlag(c *cobra.Command, detach *bool) {
-	c.Flags().BoolVar(detach, "detach", false, "do not wait for the end of the transfer")
 }
 
 func checkUTF8(path string) error {
@@ -247,16 +246,19 @@ func printPlace(at wire.Location) string {
 }
 
 // transfer sends a request that makes a transfer, and follows that to its end.
-func (a *app) transfer(ctx context.Context, operation wire.Operation, route string, body any, detach bool) error {
-	t, answer, err := a.begin(ctx, operation, route, body)
+func (a *app) transfer(ctx context.Context, operation wire.Operation, route string, body any, wait waiting) error {
+	t, answer, err := a.begin(ctx, operation, route, body, wait)
 	if err != nil {
 		return err
 	}
-	return a.finish(ctx, operation, t, answer, detach)
+	return a.finish(ctx, operation, t, answer, wait)
 }
 
 // begin sends a request that makes a transfer. It also returns the answer as it came.
-func (a *app) begin(ctx context.Context, operation wire.Operation, route string, body any) (t wire.Transfer, answer []byte, err error) {
+func (a *app) begin(ctx context.Context, operation wire.Operation, route string, body any, wait waiting) (t wire.Transfer, answer []byte, err error) {
+	whole := ctx
+	ctx, end := a.within(ctx, wait)
+	defer end()
 	err = a.withTrust(ctx, func() (err error) {
 		// An engine that does not answer yet gets the request later, and by then the user can have pressed
 		// Ctrl+C. So it has to answer first. That also leaves an open connection for the request.
@@ -275,6 +277,9 @@ func (a *app) begin(ctx context.Context, operation wire.Operation, route string,
 		}
 		return err
 	})
+	if _, isAnswer := errors.AsType[*wire.Error](err); err != nil && !isAnswer && isOver(whole, ctx) {
+		return t, nil, endedError{"gave up after " + wait.words + ", because the engine has not answered", exitGaveUp}
+	}
 	if errors.Is(err, client.ErrTooLarge) {
 		if n, ok := body.(wire.NewTransfer); ok && operation == wire.OperationCopy && n.OnConflict != wire.Replace && n.OnConflict != wire.Update {
 			return t, nil, usageError{errors.New("these are too many files for one command; name the folder that they are in instead")}
@@ -286,8 +291,8 @@ func (a *app) begin(ctx context.Context, operation wire.Operation, route string,
 }
 
 // finish follows a transfer that has begun to its end, and says how that was.
-func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Transfer, answer []byte, detach bool) error {
-	if detach && (ctx.Err() == nil || operation != wire.OperationErase) { // an erase ends with Ctrl+C all the same
+func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Transfer, answer []byte, wait waiting) error {
+	if wait.detach && (ctx.Err() == nil || operation != wire.OperationErase) { // an erase ends with Ctrl+C all the same
 		if a.json {
 			_, err := fmt.Fprintf(a.out, "%s\n", answer)
 			return err
@@ -296,12 +301,16 @@ func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Trans
 		return nil
 	}
 
+	whole := ctx
+	ctx, end := a.within(ctx, wait)
+	defer end()
 	f := follower{app: a, progress: a.newProgress(), last: t}
 	err := a.withTrust(ctx, func() error { return f.follow(ctx, t.ID) })
+	hasGivenUp := err != nil && isOver(whole, ctx)
 	switch {
-	case ctx.Err() != nil && operation == wire.OperationErase:
+	case (whole.Err() != nil || hasGivenUp) && operation == wire.OperationErase:
 		err = a.cancel(ctx, t.ID)
-	case ctx.Err() != nil:
+	case whole.Err() != nil || hasGivenUp:
 		err = a.pause(ctx, t.ID)
 	case err != nil:
 		say(a.errOut, "The transfer %s stays in the queue. See how it goes with: %s\n", t.ID, a.command("transfers", t.ID))
@@ -319,6 +328,9 @@ func (a *app) finish(ctx context.Context, operation wire.Operation, t wire.Trans
 	t, notDone, err := show(longer, t.ID)
 	if err != nil {
 		return err
+	}
+	if hasGivenUp && t.State != wire.TransferFinished { // it can have come to its end in that moment
+		return wait.gaveUp(f.last)
 	}
 	text := "not everything was " + wordsFor(t).done
 	if t.Name != "" {

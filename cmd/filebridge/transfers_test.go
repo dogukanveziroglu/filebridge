@@ -31,8 +31,9 @@ type fakeQueue struct {
 	refuse    func() error      // the answer of EraseTrash, if set
 	created   *wire.NewTransfer
 	calls     []string
-	fail      map[string]error // the calls that fail
-	asked     func()           // called by Get at its end, if set
+	fail      map[string]error         // the calls that fail
+	after     map[string]wire.Transfer // how it is from a call on, such as "pause t_1"
+	asked     func()                   // called by Get at its end, if set
 }
 
 func (q *fakeQueue) call(name string) (wire.Transfer, error) {
@@ -41,6 +42,9 @@ func (q *fakeQueue) call(name string) (wire.Transfer, error) {
 	q.calls = append(q.calls, name)
 	if err := q.fail[name]; err != nil {
 		return wire.Transfer{}, err
+	}
+	if t, ok := q.after[name]; ok {
+		q.steps = []wire.Transfer{t}
 	}
 	if len(q.steps) == 0 {
 		return wire.Transfer{}, wire.Errorf(wire.CodeNotFound, "no such transfer")
@@ -582,6 +586,83 @@ func (f *fakeEngine) interrupt(t *testing.T, args ...string) result {
 	var out, errOut bytes.Buffer
 	code := run(ctx, append([]string{"--home", f.home}, args...), os.Stdin, &out, &errOut)
 	return result{code, out.String(), errOut.String()}
+}
+
+// A script says how long it waits. Then nothing is lost, the command has an exit code of its own, and it says how far it has come.
+func TestGiveUpAfter(t *testing.T) {
+	away := transferIn(wire.TransferWaiting, 3)
+	away.Reason = &wire.ErrorPayload{Code: wire.CodeRemoteUnreachable, Message: "192.0.2.7 does not answer", Retryable: true}
+	erasing := taking(wire.OperationErase, wire.TransferWaiting, 1)
+	erasing.Reason = away.Reason
+	for name, test := range map[string]struct {
+		args  []string
+		begin wire.Transfer
+		end   wire.Transfer // after the call that stops it
+		calls string        // that one
+		code  int
+		texts []string
+	}{
+		"the server is away": {[]string{"cp", "c_1:docs", "/srv/copy"}, away, transferIn(wire.TransferPaused, 3), "pause t_1", exitGaveUp,
+			[]string{"The transfer is paused. Go on with: ", "transfers resume t_1\n", "transfers cancel t_1\n",
+				"gave up after 1 second; the transfer was waiting: 192.0.2.7 does not answer, 3 of 10 files copied", "!interrupted"}},
+		"it still copies": {[]string{"cp", "c_1:docs", "/srv/copy"}, transferIn(wire.TransferActive, 3), transferIn(wire.TransferPaused, 3), "pause t_1", exitGaveUp,
+			[]string{"gave up after 1 second; the transfer was at 14%, 3 of 10 files copied"}},
+		"it ends in that moment": {[]string{"cp", "c_1:docs", "/srv/copy"}, transferIn(wire.TransferActive, 3), transferIn(wire.TransferFinished, 10), "pause t_1", exitOK,
+			[]string{"!gave up", "!paused"}},
+		"what goes for good": {[]string{"trash", "delete", "e_1", "--yes"}, erasing, taking(wire.OperationErase, wire.TransferCancelled, 1), "cancel t_1", exitGaveUp,
+			[]string{"Stopped. ", "gave up after 1 second; the transfer was waiting: 192.0.2.7 does not answer, 1 of 3 entries", "!resume"}},
+		"put back": {[]string{"trash", "restore", "e_1"}, taking(wire.OperationRestore, wire.TransferActive, 1), taking(wire.OperationRestore, wire.TransferPaused, 1), "pause t_1", exitGaveUp,
+			[]string{"gave up after 1 second; the transfer was active, 1 of 3 entries put back"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := startFake(t)
+			f.queue.set(test.begin)
+			f.queue.after = map[string]wire.Transfer{test.calls: test.end}
+			r := f.run(t, "", append(test.args, "--give-up-after", "1s")...)
+			if r.code != test.code || !f.queue.called(test.calls) {
+				t.Errorf("got %+v after the calls %q", r, f.queue.calls)
+			}
+			contains(t, name, r.errOut, test.texts...)
+		})
+	}
+
+	// As long as there is time, it changes nothing.
+	f := startFake(t)
+	f.queue.set(transferIn(wire.TransferActive, 3), transferIn(wire.TransferFinished, 10))
+	if r := f.run(t, "", "cp", "c_1:docs", "/srv/copy", "--give-up-after", "2h"); r.code != exitOK || f.queue.called("pause t_1") {
+		t.Errorf("with time enough: %+v", r)
+	}
+	f.queue.calls = nil
+	for args, want := range map[string]string{
+		"cp c_1:docs /srv/copy --give-up-after 2":            `--give-up-after needs a whole number with s, m, h or d, such as 30m or 2h, and not "2"`,
+		"cp c_1:docs /srv/copy --give-up-after 0h":           "needs a whole number",
+		"cp c_1:docs /srv/copy --give-up-after 1h30m":        "needs a whole number",
+		"cp c_1:docs /srv/copy --give-up-after h":            "needs a whole number",
+		"rm c_1:docs --give-up-after 1w":                     "needs a whole number",
+		"mv c_1:docs c_1:x --give-up-after 2h --detach":      "the command does not wait at all",
+		"cp c_1:docs /srv/copy --give-up-after 99999999999d": "needs a whole number",
+	} {
+		if r := f.run(t, "", strings.Fields(args)...); r.code != exitUsage || !strings.Contains(r.errOut, want) || f.queue.called("create") {
+			t.Errorf("%s: %+v after the calls %q", args, r, f.queue.calls)
+		}
+	}
+}
+
+// An engine that stands still gets no request, and the script ends all the same.
+func TestGiveUpWithoutAnAnswer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("it waits for the time that a request has after the end")
+	}
+	f := startFake(t)
+	stands := make(chan struct{})
+	defer close(stands)
+	f.queue.refuse = func() error { <-stands; return errors.New("too late") }
+	f.queue.trash = map[string]wire.Trash{"": {Totals: &wire.TrashTotals{Things: 3, Seen: "9-3"}}}
+	r := f.run(t, "", "trash", "delete", "e_1", "--yes", "--give-up-after", "1s")
+	if r.code != exitGaveUp {
+		t.Errorf("got %+v", r)
+	}
+	contains(t, "errors", r.errOut, "gave up after 1 second, because the engine has not answered", "See if there is a new transfer with: ")
 }
 
 func TestInterruptedCopy(t *testing.T) {

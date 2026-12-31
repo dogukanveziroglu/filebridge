@@ -20,7 +20,8 @@ import (
 )
 
 func (a *app) mvCommand() *cobra.Command {
-	var detach, skip, unencrypted, yes bool
+	var skip, unencrypted, yes bool
+	var wait waiting
 	c := &cobra.Command{
 		Use:   "mv SOURCE... TARGET",
 		Short: "Move files and folders into another folder, also of another connection",
@@ -55,10 +56,10 @@ attributes are not copied. Only the original has them.
 Nothing is ever replaced. If a name exists already at the target, the moved thing gets a new
 one, such as "name (2).ext". To give something a new name, use "filebridge rename".
 
-Ctrl+C pauses the transfer. The exit code is 0 if everything was moved, and 4 if nothing has
-failed, but something was skipped. It is 1 if something has failed, also if everything was copied and an
-original has stayed, or if the transfer was paused or cancelled. With --json, the output at the end is
-that of "filebridge transfers ID --json".`,
+Ctrl+C pauses the transfer, and so does --give-up-after when its time is over: the exit code is 5 then.
+It is 0 if everything was moved, and 4 if nothing has failed, but something was skipped. It is 1 if
+something has failed, also if everything was copied and an original has stayed, or if the transfer was
+paused or cancelled. With --json, the output at the end is that of "filebridge transfers ID --json".`,
 		Example: `  filebridge mv c_abcdefghijkl:docs/a.txt c_abcdefghijkl:docs/b.txt c_abcdefghijkl:archive
   filebridge mv ~/Downloads/photos ~/Pictures
   filebridge mv ~/Videos/2025 c_abcdefghijkl:videos`,
@@ -78,18 +79,19 @@ that of "filebridge transfers ID --json".`,
 				return err
 			}
 			n.Sources, n.Target = wire.Sources(sources...), &target
-			return a.takeAway(cmd.Context(), n, yes, detach)
+			return a.takeAway(cmd.Context(), n, yes, wait)
 		},
 	}
 	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out what has a name that exists already at the target; it stays where it is")
 	unencryptedFlag(c, &unencrypted)
 	yesFlag(c, &yes)
-	detachFlag(c, &detach)
+	waitFlags(c, &wait)
 	return c
 }
 
 func (a *app) renameCommand() *cobra.Command {
-	var detach, yes bool
+	var yes bool
+	var wait waiting
 	c := &cobra.Command{
 		Use:   "rename PATH NAME",
 		Short: "Give a file or a folder a new name",
@@ -113,16 +115,17 @@ copies the command asks first, as "filebridge mv" does.`,
 			folder := at
 			folder.Path = at.Path[:max(0, strings.LastIndex(at.Path, "/"))]
 			n := wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(at), Target: &folder, Name: name, OnConflict: wire.Fail}
-			return a.takeAway(cmd.Context(), n, yes, detach)
+			return a.takeAway(cmd.Context(), n, yes, wait)
 		},
 	}
 	yesFlag(c, &yes)
-	detachFlag(c, &detach)
+	waitFlags(c, &wait)
 	return c
 }
 
 func (a *app) rmCommand() *cobra.Command {
-	var detach, yes bool
+	var yes bool
+	var wait waiting
 	c := &cobra.Command{
 		Use:   "rm PATH...",
 		Short: "Move files and folders to the trash",
@@ -150,11 +153,11 @@ output at the end is that of "filebridge transfers ID --json".`,
 				return err
 			}
 			n := wire.NewTransfer{Operation: wire.OperationDelete, Sources: wire.Sources(things...)}
-			return a.takeAway(cmd.Context(), n, yes, detach)
+			return a.takeAway(cmd.Context(), n, yes, wait)
 		},
 	}
 	yesFlag(c, &yes)
-	detachFlag(c, &detach)
+	waitFlags(c, &wait)
 	return c
 }
 

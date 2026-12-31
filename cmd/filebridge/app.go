@@ -33,6 +33,7 @@ const (
 	exitUsage          = 2
 	exitAlreadyRunning = 3
 	exitSkipped        = 4 // cp, mv and trash empty have come to their end, and nothing has failed, but something was left out
+	exitGaveUp         = 5 // the time of --give-up-after was over before the end
 )
 
 // app is one run of the program.
@@ -46,6 +47,7 @@ type app struct {
 
 	home   string // --home
 	json   bool   // --json
+	began  time.Time
 	client *client.Client
 
 	removing  bool // the command removes a connection
@@ -77,7 +79,7 @@ func (e staysError) Unwrap() error { return e.error }
 
 // run runs the program and returns its exit code.
 func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) int {
-	a := &app{in: in, lines: bufio.NewReader(in), out: out, errOut: errOut}
+	a := &app{in: in, lines: bufio.NewReader(in), out: out, errOut: errOut, began: time.Now()}
 	root := a.rootCommand()
 	root.SetArgs(args)
 	root.SetOut(out)
