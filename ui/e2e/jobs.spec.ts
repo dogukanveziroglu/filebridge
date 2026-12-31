@@ -25,7 +25,7 @@ test('compare two folders, begin, save it as a job, and answer when the original
     await dialog.getByRole('radio', { name: /becomes like Pictures\. What is only in .+ goes to the trash there\.$/ }).check()
     await dialog.getByRole('button', { name: 'Compare', exact: true }).click()
     await expect(page.getByRole('region', { name: 'The two sides' })).toBeVisible()
-    await expect(begin(page, new RegExp(`^Copy 4 files to ${target} and delete 3 there$`))).toBeEnabled()
+    await expect(begin(page, new RegExp(`^Copy 3 files to ${target}, replace 1 there and delete 3 there$`))).toBeEnabled()
     await expect(group(page, /^1 changed file: replace it in /)).toBeVisible()
     expect(await ask<string[]>('target')).toEqual(['b.jpg', 'only there.txt', 'other/one.txt', 'other/two.txt', 'same.jpg'])
   })
@@ -33,14 +33,14 @@ test('compare two folders, begin, save it as a job, and answer when the original
   await test.step('whoever leaves one file out reads other numbers', async () => {
     await group(page, /^3 files are only in .+: delete them there/).click()
     await box(page, 'two.txt').uncheck()
-    await expect(begin(page, new RegExp(`^Copy 4 files to ${target} and delete 2 there$`))).toBeEnabled()
-    await begin(page, /^Copy 4 files/).click()
+    await expect(begin(page, new RegExp(`^Copy 3 files to ${target}, replace 1 there and delete 2 there$`))).toBeEnabled()
+    await begin(page, /^Copy 3 files/).click()
     await expect(page.getByRole('heading', { name: 'Done', exact: true })).toBeVisible()
     expect(await ask<string[]>('target')).toEqual(['a.jpg', 'b.jpg', 'new/c.jpg', 'new/d.jpg', 'other/two.txt', 'same.jpg'])
   })
 
   await test.step('what was deleted comes back with one button', async () => {
-    await begin(page, 'Put back the 2 deleted files').click()
+    await begin(page, 'Put back the 2 deleted files in Album (NAS)').click()
     await expect(page.getByText('2 things are on the way back.')).toBeVisible()
     await expect.poll(() => ask<string[]>('target')).toContain('only there.txt')
   })

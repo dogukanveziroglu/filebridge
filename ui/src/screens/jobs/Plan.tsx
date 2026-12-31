@@ -123,7 +123,7 @@ export function Plan({ job, run, names, onCompare, onGetBack }: { job: Job; run:
               names={names}
               isOpen={open === line.group}
               onOpen={() => setOpen(open === line.group ? null : line.group)}
-              onGetBack={line.group === 'gone' ? onGetBack : undefined}
+              onGetBack={line.group === 'gone' || line.group === 'only_there' ? onGetBack : undefined}
             />
           ))}
         </ul>
@@ -256,7 +256,7 @@ function Group({ run, line, names, isOpen, onOpen, onGetBack }: { run: Run; line
   )
 }
 
-const isDangerous = ({ group, done }: Line) => done > 0 && (deletes.has(group) || group === 'kind')
+const isDangerous = ({ group, done }: Line) => done > 0 && (deletes.has(group) || group === 'kind' || group === 'older')
 
 /** If only one name is a file here and a folder there, its line can say which one. */
 function useOnlyKind(run: Run, { group, files, done }: Line): RunEntry | null {

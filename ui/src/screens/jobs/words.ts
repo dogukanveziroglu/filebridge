@@ -83,7 +83,8 @@ export function lineText(line: Line, { a, b }: Names, isIdle = false): string {
       return `${plural(files, 'file')} ${isOne(files) ? 'has' : 'have'} another name or place: ${does(`rename ${them} in ${b}`) ?? 'not this time'}`
     case 'gone':
       if (only) return `Folders were deleted in ${a}: ${does(`delete them in ${b}`) ?? 'they stay'}`
-      return `${thingsText(line)} ${isOne(files) ? 'was' : 'were'} deleted in ${a}: ${does(`delete ${them} in ${b}`) ?? stay(files)}`
+      // Nobody has read these folders, so one of them can just have another name in A.
+      return `${thingsText(line)} ${line.folders > 0 ? `${isOne(files) ? 'is' : 'are'} gone from` : `${isOne(files) ? 'was' : 'were'} deleted in`} ${a}: ${does(`delete ${them} in ${b}`) ?? stay(files)}`
     case 'only_there':
       if (only) return `Folders without files are only in ${b}: ${does('delete them there') ?? 'they stay'}`
       return `${thingsText(line)} ${isOne(files) ? 'is' : 'are'} only in ${b}: ${does(`delete ${them} there`) ?? stay(files)}`
@@ -133,6 +134,7 @@ export const groupNames: Record<RunGroup, string> = {
 
 /** How many things a run will do, by what they do. */
 export interface Work {
+  /** All files that are copied, also those that replace one. */
   copied: number
   replaced: number
   renamed: number
@@ -170,13 +172,15 @@ const joined = (parts: readonly string[]) => (parts.length < 2 ? parts.join('') 
 const capital = (text: string) => text.slice(0, 1).toUpperCase() + text.slice(1)
 
 /**
- * The button that begins the work: "Copy 52 files to NAS and delete 1,204 there". `folders` is how many folders without a file are made or deleted
+ * The button that begins the work: "Copy 12 files to NAS, replace 40 there and delete 1,204 there". `folders` is how many folders without a file are made or deleted
  * if nothing else happens. With `isMost`, some of the copies have to wait for something that a brake holds back: a file that has the place of their folder.
  * Null if there is nothing to do.
  */
-export function beginText({ copied, renamed, deleted, kinds }: Work, { b }: Names, folders: { made: number; deleted: number } = { made: 0, deleted: 0 }, isMost = false): string | null {
+export function beginText({ copied, replaced, renamed, deleted, kinds }: Work, { b }: Names, folders: { made: number; deleted: number } = { made: 0, deleted: 0 }, isMost = false): string | null {
+  const added = copied - replaced
   const parts: [n: number, first: string, next: string][] = [
-    [copied, `copy ${isMost ? 'up to ' : ''}${plural(copied, 'file')} to ${b}`, ''],
+    [added, `copy ${isMost ? 'up to ' : ''}${plural(added, 'file')} to ${b}`, ''],
+    [replaced, `replace ${plural(replaced, 'file')} in ${b}`, `replace ${formatCount(replaced)} there`],
     [kinds, `replace ${plural(kinds, 'thing')} in ${b} by a file or folder of the same name`, `replace ${plural(kinds, 'thing')} there by a file or folder of the same name`],
     [renamed, `rename ${plural(renamed, 'file')} in ${b}`, `rename ${formatCount(renamed)} there`],
     [folders.made, `make ${plural(folders.made, 'folder')} in ${b}`, `make ${plural(folders.made, 'folder')} there`],
@@ -394,15 +398,25 @@ export const groupsOf = (kind: BrakeKind): readonly RunGroup[] =>
 
 // Jobs and the ends of their runs.
 
+/**
+ * Whether the original has no file at all while the target has some. Then nothing can be copied, and a page that only says "Done" makes people believe
+ * that they have a backup: the two folders can be the wrong way round, or a disk is missing.
+ */
+export function isEmptyOriginal({ look, groups }: Pick<Run, 'look' | 'groups'>): boolean {
+  return look.folders > 0 && look.folders >= look.folders_known && look.files_a === 0 && (look.files_b > 0 || linesOf({ groups }).some(({ files }) => files > 0))
+}
+
 /** How a run has ended, as a title. Of an older run, nobody knows the number of what needs somebody. */
-export function endText(run: Pick<Run, 'result' | 'steps'>, needsYou: number | null): string {
+export function endText(run: Pick<Run, 'result' | 'steps' | 'look' | 'groups'>, needsYou: number | null): string {
   if (run.result === 'cancelled') return run.steps.done > 0 ? 'Cancelled in the middle' : 'Cancelled'
   if (run.result === 'stopped') return 'Stopped'
   if (run.result === 'needs_you') return needsYou ? needsText(needsYou) : 'Some files need you'
-  return run.steps.done > 0 ? 'Done' : 'Done: nothing had to be changed'
+  if (run.steps.done > 0) return 'Done'
+  return isEmptyOriginal(run) ? 'Nothing was copied: the original is empty' : 'Done: nothing had to be changed'
 }
 
-const needsText = (n: number) => `${plural(n, 'file')} ${isOne(n) ? 'needs' : 'need'} you`
+/** A folder with all that is in it counts as one, so this is no number of files. */
+const needsText = (n: number) => `${fileOrFolder(n)} ${isOne(n) ? 'needs' : 'need'} you`
 
 const since = (at: string | null | undefined) => (at ? ` since ${formatDay(at).replace(/ \d+$/, '')}` : '')
 
@@ -438,8 +452,12 @@ export function needsOf(job: Job, names: Names, label: string | null): string | 
       // Only the error knows whether it is a server, a disk of this computer, or something else that is at work in the same folder.
       return `Waits${since(run?.waits_since)}${run?.reason ? `: ${sentence(run.reason.message)}` : ''}`
     }
-    case 'stopped':
-      return `Stopped: ${run?.reason ? sentence(run.reason.message) : 'something in the plan looked like an accident'}`
+    case 'stopped': {
+      if (run?.reason) return `Stopped: ${sentence(run.reason.message)}`
+      // What holds up the whole run says more than what holds up a part.
+      const brake = run?.brakes.find(isForAll) ?? run?.brakes[0]
+      return brake ? `Stopped. ${brakeTitle(brake.kind, [brake])}` : 'Stopped: something in the plan looked like an accident'
+    }
     case 'not_seen':
       return 'Does not run by itself until you have looked at it once'
     case 'late':
@@ -462,7 +480,7 @@ export function progressText({ steps, brakes }: Pick<Run, 'steps' | 'brakes'>): 
 }
 
 /** What the last run of a job has done, or does now. */
-export function lastText({ last_run: run }: Pick<Job, 'last_run'>): string {
+export function lastText({ last_run: run }: Pick<Job, 'last_run'>, names: Names): string {
   if (run === null) return 'It has not run yet'
   const { state, steps, look, groups, result } = run
   if (state === 'looking') return `Compares now: ${plural(look.folders, 'folder')} read`
@@ -472,7 +490,9 @@ export function lastText({ last_run: run }: Pick<Job, 'last_run'>): string {
   const day = run.ended_at ? formatDay(run.ended_at) : ''
   if (run.result === 'cancelled') return `Cancelled on ${day}`
   if (run.result === 'stopped') return `Stopped on ${day}`
-  if (steps.total > 0) return `${plural(steps.done, 'step')} done on ${day}${steps.failed > 0 ? `, ${formatCount(steps.failed)} failed` : ''}`
+  if (steps.failed > 0) return `${plural(steps.done, 'step')} done on ${day}, ${formatCount(steps.failed)} failed`
+  if (steps.done > 0) return `${doneText(run, names) ?? 'Something was changed'} on ${day}`
+  if (isEmptyOriginal(run)) return `Nothing was copied on ${day}: the original is empty`
   // What stays as it is can be different all the same: a file that nobody can compare, one that only the target has, or one that somebody has left once.
   const isSame = result === 'done' && groups.length === 0 && look.equal >= Math.max(look.files_a, look.files_b)
   return `${isSame ? 'Nothing was different' : 'Nothing was changed'} on ${day}`
@@ -482,18 +502,48 @@ export function lastText({ last_run: run }: Pick<Job, 'last_run'>): string {
  * What a run has done. If it has come to its end by itself and nothing has failed, that is all of the plan but for what somebody has left out or held
  * back, and those are not among the numbers of the groups.
  */
-export function reportText({ groups, steps, result }: Pick<Run, 'groups' | 'steps' | 'result'>, { b }: Names): string {
-  const { copied, renamed, deleted, kinds } = workOf(linesOf({ groups }))
+export function reportText(run: Pick<Run, 'groups' | 'steps' | 'result'>, names: Names): string {
+  const { steps, result } = run
+  const text = doneText(run, names)
+  if (text === null) return 'Nothing was changed.'
+  if (isOnlyFolders(run) || (steps.failed === 0 && (result === 'done' || result === 'needs_you'))) return `${text}.`
+  return `The plan was: ${text}. ${plural(steps.done, 'step')} ${isOne(steps.done) ? 'was' : 'were'} done${steps.failed > 0 ? `, and ${formatCount(steps.failed)} failed` : ''}.`
+}
+
+const isOnlyFolders = ({ groups }: Pick<Run, 'groups'>) => linesOf({ groups }).every(({ done }) => done === 0)
+
+/** The files of a plan with what happens with them, as if all of it was done. Null if there is nothing. */
+function doneText({ groups, steps }: Pick<Run, 'groups' | 'steps'>, { b }: Names): string | null {
+  const { copied, replaced, renamed, deleted, kinds } = workOf(linesOf({ groups }))
+  const added = copied - replaced
   const all: [n: number, first: string, next: string][] = [
-    [copied, `${plural(copied, 'file')} copied to ${b}`, ''],
+    [added, `${plural(added, 'file')} copied to ${b}`, ''],
+    [replaced, `${plural(replaced, 'file')} replaced in ${b}`, `${formatCount(replaced)} replaced there`],
     [kinds, `${plural(kinds, 'thing')} replaced in ${b}`, `${plural(kinds, 'thing')} replaced there`],
     [renamed, `${plural(renamed, 'file')} renamed in ${b}`, `${formatCount(renamed)} renamed there`],
     [deleted, `${plural(deleted, 'file')} deleted in ${b}`, `${formatCount(deleted)} deleted there`],
   ]
   const parts = all.filter(([n]) => n > 0).map(([, first, next], n) => (n === 0 ? first : next))
-  if (parts.length === 0) return steps.done > 0 ? `${plural(steps.done, 'folder')} made or deleted in ${b}.` : 'Nothing was changed.'
-  if (steps.failed === 0 && (result === 'done' || result === 'needs_you')) return `${joined(parts)}.`
-  return `The plan was: ${joined(parts)}. ${plural(steps.done, 'step')} ${isOne(steps.done) ? 'was' : 'were'} done${steps.failed > 0 ? `, and ${formatCount(steps.failed)} failed` : ''}.`
+  if (parts.length > 0) return joined(parts)
+  return steps.done > 0 ? `${plural(steps.done, 'folder')} made or deleted in ${b}` : null
+}
+
+/** The groups of a run that has come to its end of which nothing was done, such as "3 files are newer in NAS: they stay". They say what needs somebody. */
+export function stayTexts(run: Pick<Run, 'groups' | 'steps' | 'result'>, names: Names): string[] {
+  if (run.steps.failed > 0 || (run.result !== 'done' && run.result !== 'needs_you')) return []
+  return linesOf(run).flatMap((line) => (line.done === 0 && (line.files > 0 || run.steps.done === 0) ? lineText(line, names, true) : []))
+}
+
+/** What a run that has done nothing has found, so that nobody takes an empty original or an old answer for a complete backup. */
+export function nothingText(run: Pick<Run, 'groups' | 'look'>, { a, b }: Names, canSwap: boolean): string {
+  const { look, groups } = run
+  if (isEmptyOriginal(run)) {
+    return `There is no file in ${a}, so ${b} got nothing. If there should be some, look whether the disk of ${a} is there${canSwap ? '. If the two are the wrong way round, press “Swap the two”' : ''}.`
+  }
+  const same = `${plural(look.equal, 'file')} ${isOne(look.equal) ? 'is' : 'are'} the same.`
+  if (groups.length > 0 || look.equal >= Math.max(look.files_a, look.files_b)) return same
+  // Files that are only seconds old are not counted, so it need not be somebody who has left something.
+  return `${look.equal > 0 ? `${same} ` : ''}There is no new difference. If you have left something as it is before, that is not shown again: “Ask me again about what I have left” in the menu above changes that.`
 }
 
 /** What a screen reader says when a run has come to its next stage. The numbers change all the time, so they are not among it. */

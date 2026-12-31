@@ -2,7 +2,7 @@ import { expect, test } from 'vitest'
 import type { Brake, Details, GroupCount, Job, Run, RunEntry, RunGroup, Unanswered } from '../../engine/types'
 import { sideNames } from '../../engine/jobs'
 import { newJob, newRun } from '../../fake/jobs'
-import { acceptText, beginText, brakeTexts, brakeTitle, choiceText, endText, giveUpText, kindText, lastText, linesOf, lineText, lookTexts, modeText, needsOf, reportText, stepText, tickText, withoutHeld, workOf } from './words'
+import { acceptText, beginText, brakeTexts, brakeTitle, choiceText, endText, giveUpText, kindText, lastText, linesOf, lineText, lookTexts, modeText, needsOf, nothingText, reportText, stayTexts, stepText, tickText, withoutHeld, workOf } from './words'
 
 // The texts of docs/design/sync.md, section 9.
 
@@ -58,14 +58,15 @@ test('a file against a folder is named', () => {
 
 test('the button has the side and the number of all that is deleted or replaced', () => {
   const label = (...groups: GroupCount[]) => beginText(workOf(linesOf({ groups })), names)
-  expect(label(count('new', 12), count('changed', 40))).toBe('Copy 52 files to NAS')
-  expect(label(count('new', 12), count('changed', 40), count('only_there', 1204))).toBe('Copy 52 files to NAS and delete 1,204 there')
+  expect(label(count('new', 12), count('changed', 40))).toBe('Copy 12 files to NAS and replace 40 there')
+  expect(label(count('new', 12), count('changed', 40), count('only_there', 1204))).toBe('Copy 12 files to NAS, replace 40 there and delete 1,204 there')
+  expect(label(count('older', 9), count('only_there', 10))).toBe('Replace 9 files in NAS and delete 10 there')
   expect(label(count('new', 1), count('moved', 3), count('gone', 2))).toBe('Copy 1 file to NAS, rename 3 there and delete 2 there')
   expect(label(count('gone', 2))).toBe('Delete 2 files in NAS')
   // A file of NAS has the place of a folder, and a brake holds it. Nobody knows how many files wait for that.
   expect(beginText(withoutHeld(work({ copied: 31, kinds: 1, deleted: 30 }), ['many_deleted'], 0), names, undefined, true)).toBe('Copy up to 31 files to NAS')
   // What was not read is no file.
-  expect(says(count('only_there', 400, 0, '', 0, 400), count('gone', 3, 0, '', 0, 1))).toEqual(['400 folders are only in NAS: they stay', '2 files and 1 folder were deleted in Documents: they stay'])
+  expect(says(count('only_there', 400, 0, '', 0, 400), count('gone', 3, 0, '', 0, 1))).toEqual(['400 folders are only in NAS: they stay', '2 files and 1 folder are gone from Documents: they stay'])
   expect(label(count('moved', 3))).toBe('Rename 3 files in NAS')
   expect(label(count('kind', 1))).toBe('Replace 1 thing in NAS by a file or folder of the same name')
   expect(label(count('unclear', 3, 0, ''), count('left', 1, 0, ''))).toBeNull()
@@ -168,7 +169,7 @@ const run = (more: Partial<Run>): Run => ({ ...newRun('r_1', job(), 'person', no
 
 test('a job says what it needs', () => {
   const reason = { code: 'remote_auth_failed', message: 'no', retryable: false } as const
-  expect(needsOf(job({ needs: 'entries', needs_you: 4 }), names, null)).toBe('4 files need you')
+  expect(needsOf(job({ needs: 'entries', needs_you: 4 }), names, null)).toBe('4 files or folders need you')
   expect(needsOf(job({ needs: 'waits', last_run: run({ reason, waits_since: '2026-03-03T12:00:00Z' }) }), names, 'NAS')).toBe('Waits for the password of NAS since 3 March')
   expect(needsOf(job({ needs: 'waits', last_run: run({ reason: { ...reason, code: 'code_required' } }) }), names, 'NAS')).toBe('Waits until you have signed in to NAS')
   const certificate = { challenge: { certificate: {} } } as unknown as Details
@@ -185,7 +186,7 @@ test('a job says what it needs', () => {
 
 test('a job says that nothing was different only if all files are the same', () => {
   const last = (more: Partial<Run>, look: Partial<Run['look']> = {}) =>
-    lastText({ last_run: run({ state: 'ended', result: 'done', ended_at: '2026-03-03T12:00:00Z', ...more, look: { ...run({}).look, files_a: 2, files_b: 2, equal: 2, ...look } }) })
+    lastText({ last_run: run({ state: 'ended', result: 'done', ended_at: '2026-03-03T12:00:00Z', ...more, look: { ...run({}).look, files_a: 2, files_b: 2, equal: 2, ...look } }) }, names)
   expect(last({})).toBe('Nothing was different on 3 March 2026')
   expect(last({ result: 'needs_you', groups: [count('unclear', 1, 0, '')] }, { equal: 1 })).toBe('Nothing was changed on 3 March 2026')
   expect(last({ groups: [count('only_there', 1, 0, '')] }, { files_b: 3 })).toBe('Nothing was changed on 3 March 2026')
@@ -193,6 +194,8 @@ test('a job says that nothing was different only if all files are the same', () 
   expect(last({}, { files_b: 3 })).toBe('Nothing was changed on 3 March 2026')
   expect(last({ result: 'needs_you' })).toBe('Nothing was changed on 3 March 2026')
   expect(last({ steps: { total: 3, done: 2, failed: 1 } })).toBe('2 steps done on 3 March 2026, 1 failed')
+  expect(last({ groups: [count('new', 12), count('changed', 1)], steps: { total: 14, done: 14, failed: 0 } })).toBe('12 files copied to NAS and 1 replaced there on 3 March 2026')
+  expect(last({ groups: [count('gone', 2, 0, '')] }, { folders: 1, folders_known: 1, files_a: 0 })).toBe('Nothing was copied on 3 March 2026: the original is empty')
 })
 
 test('a report says only what was done', () => {
@@ -204,9 +207,38 @@ test('a report says only what was done', () => {
   expect(reportText({ groups: [count('new', 12), count('only_there', 30, 30)], steps: { total: 42, done: 12, failed: 0 }, result: 'needs_you' }, names)).toBe('12 files copied to NAS.')
   expect(reportText({ groups, steps: { total: 15, done: 9, failed: 1 }, result: 'needs_you' }, names)).toBe('The plan was: 12 files copied to NAS and 3 deleted there. 9 steps were done, and 1 failed.')
   expect(reportText({ groups, steps: { total: 15, done: 1, failed: 0 }, result: 'cancelled' }, names)).toBe('The plan was: 12 files copied to NAS and 3 deleted there. 1 step was done.')
-  expect(endText(run({ result: 'needs_you' }), 4)).toBe('4 files need you')
+  expect(endText(run({ result: 'needs_you' }), 4)).toBe('4 files or folders need you')
   expect(endText(run({ result: 'done', steps: { total: 1, done: 1, failed: 0 } }), 0)).toBe('Done')
   expect(endText(run({ result: 'cancelled' }), 0)).toBe('Cancelled')
+})
+
+test('a run that has done nothing says why, so that nobody takes it for a backup', () => {
+  const ended = (look: Partial<Run['look']>, groups: GroupCount[] = []) => run({ state: 'ended', result: 'done', groups, look: { ...run({}).look, folders: 1, folders_known: 1, ...look } })
+  const empty = ended({ files_b: 2 }, [count('only_there', 2, 0, '')])
+  expect(endText(empty, 0)).toBe('Nothing was copied: the original is empty')
+  expect(nothingText(empty, names, false)).toBe('There is no file in Documents, so NAS got nothing. If there should be some, look whether the disk of Documents is there.')
+  expect(nothingText(empty, names, true)).toContain('If the two are the wrong way round, press “Swap the two”.')
+  // Nobody has read the folders that only the target has.
+  expect(endText(ended({}, [count('only_there', 8, 0, '', 0, 8)]), 0)).toBe('Nothing was copied: the original is empty')
+  expect(endText(ended({}), 0)).toBe('Done: nothing had to be changed')
+  expect(nothingText(ended({ files_a: 3, files_b: 3, equal: 3 }), names, false)).toBe('3 files are the same.')
+  expect(nothingText(ended({ files_a: 3, files_b: 5, equal: 3 }), names, false)).toMatch(/^3 files are the same\. There is no new difference\. If you have left something as it is before, that is not shown again: /)
+  expect(nothingText(ended({ files_a: 3, files_b: 3 }), names, false)).toMatch(/^There is no new difference\./)
+})
+
+test('a report names what was left, and not what was done', () => {
+  const groups = [count('new', 12), count('older', 3, 0, ''), count('gone', 1400, 1400)]
+  const steps = { total: 1412, done: 12, failed: 0 }
+  expect(stayTexts({ groups, steps, result: 'needs_you' }, names)).toEqual(['3 files are newer in NAS: they stay', '1,400 files were deleted in Documents: they stay'])
+  expect(stayTexts({ groups, steps: { ...steps, failed: 1 }, result: 'needs_you' }, names)).toEqual([])
+  expect(stayTexts({ groups, steps, result: 'cancelled' }, names)).toEqual([])
+})
+
+test('the reason why a run was stopped is not always an accident', () => {
+  const stopped = (...brakes: Brake[]) => needsOf(job({ needs: 'stopped', last_run: run({ brakes }) }), names, null)
+  expect(stopped(brake('no_room'))).toBe('Stopped. There is not enough room')
+  expect(stopped(brake('many_deleted'), brake('empty', { side: 'a', of: 0 }))).toBe('Stopped. The original is empty')
+  expect(stopped()).toBe('Stopped: something in the plan looked like an accident')
 })
 
 test('a row that nobody has come to is not called done, and one without its copy says where the old one is', () => {

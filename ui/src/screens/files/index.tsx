@@ -15,7 +15,7 @@ import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { isWithin } from '../../lib/paths'
 import { visibleText } from '../../lib/text'
-import { CompareDialog } from '../jobs/CompareDialog'
+import { CompareDialog, likelyOriginal } from '../jobs/CompareDialog'
 import { useClipboard } from './clipboard'
 import { type Drag, fromOutside, useOutside } from './drag'
 import styles from './Files.module.css'
@@ -139,6 +139,8 @@ export function FilesScreen() {
   useMoved(compared?.map(({ connection }) => connection) ?? [], () => setCompared(null))
   const [here, there] = sides.map((side) => panes[side].place)
   const notCompared = !here || !there ? 'Open a folder in both panes first' : samePlace(here, there) ? 'Both panes show the same folder. Open the other one beside it first' : undefined
+
+  const isEmpty = (side: Side) => panes[side].view.folder?.complete === true && panes[side].view.folder?.entries.length === 0
 
   const pickedIn = (side: Side): Picked | null => {
     const { place, chosen, growing } = panes[side]
@@ -448,7 +450,7 @@ export function FilesScreen() {
       {tasks.question}
       {uploads.question}
       {look.window}
-      {compared && <CompareDialog folders={compared} first={active === 'left' ? 0 : 1} onClose={() => setCompared(null)} />}
+      {compared && <CompareDialog folders={compared} first={likelyOriginal(compared, [isEmpty('left'), isEmpty('right')])} onClose={() => setCompared(null)} />}
       {dropped && (
         <MoveQuestion
           picked={dropped.picked}

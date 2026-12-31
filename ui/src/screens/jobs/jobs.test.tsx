@@ -96,18 +96,18 @@ test('a plan says what will happen, and its button has the numbers of what is st
   const both = sides({ 'a.txt': file(10, 1), 'b.txt': file(20, 1), deep: folder({ 'c.txt': file(5, 1) }) }, { 'b.txt': file(21, 9), 'x.txt': file(1, 9), old: folder({ 'y.txt': file(2, 9), 'z.txt': file(3, 9) }) })
   await plan()
   expect(screen.getByText(/^2 files?, the newest from|^3 files, the newest from/)).toBeTruthy()
-  const begin = await button('Copy 3 files to NAS and delete 3 there')
+  const begin = await button('Copy 2 files to NAS, replace 1 there and delete 3 there')
   await user.click(await line('3 files are only in NAS: delete them there'))
   // The folder goes with all that is in it. If one file stays, the folder stays too, and the other one goes by itself.
   await user.click(within(await row('y.txt')).getByRole('checkbox'))
-  await button('Copy 3 files to NAS and delete 2 there')
+  await button('Copy 2 files to NAS, replace 1 there and delete 2 there')
   await waitFor(() => expect(screen.queryByRole('row', { name: /^old old, folder/ })).toBeNull())
   expect((await row('y.txt')).textContent).toContain('Left in NAS')
   await user.click(screen.getByRole('checkbox', { name: /^All: 2 new files/ }))
-  await button('Copy 1 file to NAS and delete 2 there')
+  await button('Replace 1 file in NAS and delete 2 there')
   await user.click(screen.getByRole('checkbox', { name: /^All: 2 new files/ }))
   expect(begin.isConnected).toBe(true)
-  await user.click(await button('Copy 3 files to NAS and delete 2 there'))
+  await user.click(await button('Copy 2 files to NAS, replace 1 there and delete 2 there'))
   for (let n = 0; n < 6; n++) await work()
   await screen.findByRole('heading', { name: 'Done' })
   expect([...both.b.children.keys()].filter((name) => !name.startsWith('.')).toSorted()).toEqual(['a.txt', 'b.txt', 'deep', 'old'])
@@ -115,12 +115,26 @@ test('a plan says what will happen, and its button has the numbers of what is st
   expect(find(both.b, 'old/z.txt')).toBeNull()
 })
 
+test('what a bucket hides comes back although somebody has begun to delete it for good', async () => {
+  const both = sides({ 'a.txt': file(10, 1) }, { 'x.txt': file(1, 9) })
+  await plan()
+  await user.click(await button('Copy 1 file to NAS and delete 1 there'))
+  for (let n = 0; n < 5; n++) await work()
+  fake.trash.edit(() => ({ incomplete: true, way: 'versions' }))
+  await user.click(await screen.findByRole('button', { name: named('Put back the 1 deleted file in NAS') }))
+  await screen.findByText('1 thing is on the way back.')
+  await act(async () => {
+    for (let n = 0; n < 20; n++) fake.transfers.step(1)
+  })
+  expect(find(both.b, 'x.txt')).toBeTruthy()
+})
+
 test('what a run has deleted comes back with one button', async () => {
   const both = sides({ 'a.txt': file(10, 1) }, { 'x.txt': file(1, 9), 'y.txt': file(1, 9) })
   await plan()
   await user.click(await button('Copy 1 file to NAS and delete 2 there'))
   for (let n = 0; n < 5; n++) await work()
-  await user.click(await screen.findByRole('button', { name: 'Put back the 2 deleted files' }))
+  await user.click(await screen.findByRole('button', { name: named('Put back the 2 deleted files in NAS') }))
   await screen.findByText('2 things are on the way back.')
   await act(async () => {
     for (let n = 0; n < 20; n++) fake.transfers.step(1)
@@ -132,7 +146,7 @@ test('what a run has deleted comes back with one button', async () => {
 test('while the place of a file is free and its new version is not there, a paused run and one that has ended say so', async () => {
   sides({ 'a.txt': file(10, 1), 'b.txt': file(20, 1) }, { 'a.txt': file(11, 9) })
   await plan({ mode: 'copy' })
-  await user.click(await button('Copy 2 files to NAS'))
+  await user.click(await button('Copy 1 file to NAS and replace 1 there'))
   const run = fake.jobs.runs.at(-1)
   const old = run?.rows.find(({ shown }) => shown.path === 'a.txt')
   if (!run || !old) throw new Error('no run')
@@ -154,7 +168,7 @@ test('nothing is deleted by a comparison that only copies, and the plan says so'
   expect(screen.queryByRole('checkbox', { name: /only in/ })).toBeNull()
   expect(screen.getByText('Nothing would be changed with these choices.')).toBeTruthy()
   await user.click(screen.getByRole('checkbox', { name: /newer in/ }))
-  await button('Copy 1 file to NAS')
+  await button('Replace 1 file in NAS')
   await line('1 file is newer in NAS: replace it with the older one')
   // Without the tick, nobody has decided yet: the next comparison asks again.
   await user.click(screen.getByRole('checkbox', { name: /newer in/ }))
@@ -176,7 +190,7 @@ test('what cannot be compared by its content is not read, and nobody promises a 
   await user.click(screen.getByRole('button', { name: /^More about: 2 changed files/ }))
   await user.click(screen.getByRole('menuitem', { name: 'Compare the content of those with the same size' }))
   await screen.findByText('There is nothing to read: each of these files has another size at the two sides, or was read already.')
-  expect(await button('Copy 2 files to NAS')).toBeTruthy()
+  expect(await button('Replace 2 files in NAS')).toBeTruthy()
 })
 
 test('a comparison that is paused while it reads does not speak of steps', async () => {
@@ -232,7 +246,7 @@ test('what looks like too much can wait, and then only the rest is done', async 
   await user.click(await screen.findByRole('radio', { name: 'Keep them for now' }))
   await user.click(await button('Copy 1 file to NAS'))
   for (let n = 0; n < 5; n++) await work()
-  await screen.findByRole('heading', { name: '30 files need you' })
+  await screen.findByRole('heading', { name: '30 files or folders need you' })
   expect(both.b.children.size).toBe(31)
   // The next one still asks, although new files alone would make the share smaller.
   await user.click(screen.getByRole('button', { name: 'Compare again' }))
@@ -285,7 +299,7 @@ test('a plan that only makes or deletes folders is begun with a button that says
 test('a file whose new version has failed after its place was made free is missing, and the report says so', async () => {
   sides({ 'a.txt': file(10, 1), 'b.txt': file(20, 1) }, { 'a.txt': file(11, 9), 'b.txt': file(21, 9) })
   await plan({ mode: 'copy' })
-  await user.click(await button('Copy 2 files to NAS'))
+  await user.click(await button('Replace 2 files in NAS'))
   const run = fake.jobs.runs.at(-1)
   if (!run) throw new Error('no run')
   for (const { shown } of run.rows) {
@@ -296,7 +310,7 @@ test('a file whose new version has failed after its place was made free is missi
   }
   run.shown.steps.failed = 2
   for (let n = 0; n < 2; n++) await work()
-  await screen.findByRole('heading', { name: '2 files need you' })
+  await screen.findByRole('heading', { name: '2 files or folders need you' })
   expect(await screen.findByText(named('a.txt is missing in NAS at the moment: the old one is in its trash, and the new one was not copied. The next run copies it.'))).toBeTruthy()
 })
 
@@ -308,7 +322,7 @@ test('a folder that nobody could read to its end is named, although nothing is d
   store.refresh()
   act(() => navigate('jobs', { id: job.id }))
   show()
-  await screen.findByRole('heading', { name: '1 file needs you' })
+  await screen.findByRole('heading', { name: '1 file or folder needs you' })
   await screen.findByText(/^“\/”: its list in Documents is not complete/)
   act(() => navigate('jobs', {}))
   expect(await screen.findByText(/^Nothing was changed on /)).toBeTruthy()
@@ -356,7 +370,7 @@ test('files that nobody can tell apart can be read, and the plan waits for that'
   expect(await screen.findByText('Nothing would be changed with these choices.')).toBeTruthy()
   for (let n = 0; n < 3; n++) await work()
   await screen.findByText('1 file is the same.')
-  await button('Copy 1 file to NAS')
+  await button('Replace 1 file in NAS')
 })
 
 test('a run that waits for a password says so, on its page, in the list and in the navigation', async () => {
@@ -434,18 +448,18 @@ test('a run pauses and goes on, and a question comes before it ends in the middl
   await user.click(within(dialog).getByRole('button', { name: 'End it now' }))
   await screen.findByRole('heading', { name: 'Cancelled in the middle' })
   expect(screen.getByText('The plan was: 20 files copied to NAS (Backup server). 6 steps were done.')).toBeTruthy()
-  await user.click(screen.getByRole('tab', { name: 'Left' }))
+  await user.click(screen.getByRole('tab', { name: 'Not changed' }))
   expect((await row('f 9.txt')).textContent).toContain('Not done')
 })
 
 test('a file that has changed since the plan stays, and the report says why', async () => {
   const both = sides({ 'a.txt': file(10, 1) }, { 'a.txt': file(11, 9) })
   await plan()
-  const begin = await button('Copy 1 file to NAS')
+  const begin = await button('Replace 1 file in NAS')
   both.b.children.set('a.txt', file(999, 0))
   await user.click(begin)
   for (let n = 0; n < 4; n++) await work()
-  await screen.findByRole('heading', { name: '1 file needs you' })
+  await screen.findByRole('heading', { name: '1 file or folder needs you' })
   expect((await row('a.txt')).textContent).toContain('“a.txt” was changed in NAS (Backup server) after the comparison, so it was not replaced')
   expect(both.b.children.get('a.txt')).toMatchObject({ size: 999 })
 })
@@ -687,7 +701,7 @@ test('older runs are there with what they have done, and nobody can begin anythi
   await user.click(await screen.findByRole('button', { name: 'More' }))
   await user.click(screen.getByRole('menuitem', { name: 'All runs…' }))
   const list = await within(screen.getByRole('dialog', { name: 'Runs of Papers' })).findAllByRole('listitem')
-  expect(list.map((each) => each.querySelector('span')?.textContent.replace(/ on .*/, ''))).toEqual(['1 step done', '2 steps done'])
+  expect(list.map((each) => each.querySelector('span')?.textContent.replace(/ on .*/, ''))).toEqual(['1 file copied to NAS (Backup server)', '1 file copied to NAS (Backup server) and 1 deleted there'])
   expect(screen.queryByText(/are not kept/)).toBeNull()
   await user.click(within(list[1] as HTMLElement).getByRole('link'))
   await screen.findByText(/^This is an older run/)
