@@ -180,6 +180,64 @@ func TestTimeMakesNobodySeeAFile(t *testing.T) {
 	})
 }
 
+// So it is for a program that opens the file without emptying it and then writes what it has made of the one before. It has not read what is there now.
+func TestTimeMakesNobodySeeAFileThatItOpensToChange(t *testing.T) {
+	for what, hasRead := range map[string]bool{"only the one before": false, "both": true} {
+		t.Run(what, func(t *testing.T) {
+			writeTest(t, func(t *testing.T, b *writeBench) {
+				b.put("docs/a", "text")
+				old := program(1)
+				b.is("read before", b.readsAs(old, "docs/a"), "text")
+				b.put("docs/a", "of somebody else")
+				time.Sleep(time.Hour)
+				b.times(program(2), "docs/a", timeOf)
+				if hasRead {
+					b.is("read since", b.readsAs(old, "docs/a"), "of somebody else")
+				}
+				f := b.mustOpen(old, "docs/a", toChange)
+				b.writes(f, "newest", 0)
+				if err := f.Truncate(t.Context(), int64(len("newest"))); err != nil {
+					t.Error(err)
+				}
+				b.closes(f)
+				time.Sleep(changes.Settle)
+				sent := b.send()
+				switch isConflict := len(sent) == 1 && strings.Contains(sent[0], "conflict"); {
+				case len(sent) != 1, isConflict == hasRead:
+					t.Errorf("sent as %q", sent)
+				case isConflict:
+					b.is("at the server", b.at("docs/a"), "of somebody else")
+				}
+			})
+		})
+	}
+}
+
+// The same if the new time is the one that it had, and the program writes before anybody here knows of that.
+func TestTimeMakesNobodySeeAFileThatKeepsItsTime(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		b.put("docs/a", "text")
+		old := program(1)
+		b.is("read before", b.readsAs(old, "docs/a"), "text")
+		at := wire.Location{Connection: "c_1", Path: "docs/a"}
+		is := b.entry("docs/a", b.put("docs/a", "of somebody else"), false)
+		time.Sleep(time.Hour)
+		f := b.mustOpen(old, "docs/a", toChange)
+		tells := b.tellsLate(func() {
+			if _, err := b.hasTime(changes.Timed{At: at, File: b.mustFind("docs/a").File, Was: []wire.Entry{is, is}, Now: is, Shown: *is.MTime}); err != nil {
+				t.Error(err)
+			}
+		})
+		time.AfterFunc(time.Second, tells)
+		b.writes(f, "newest", 0)
+		b.closes(f)
+		time.Sleep(changes.Settle)
+		if sent := b.send(); len(sent) != 1 || !strings.Contains(sent[0], "conflict") || b.at("docs/a") != "of somebody else" {
+			t.Errorf("sent as %q, and the server has %q", sent, b.at("docs/a"))
+		}
+	})
+}
+
 // As soon as the server has the new time, and before anybody here knows that, a list can show it. The file is still the same one for everybody, and whoever
 // opens it waits for a moment.
 func TestTimeThatNobodyKnowsYet(t *testing.T) {
@@ -667,4 +725,28 @@ func TestTimeThatComesForAFileOfSomebodyElse(t *testing.T) {
 			})
 		})
 	}
+}
+
+// Somebody else saves a file in the minute in which the one before it was saved, and some servers list only the minute. The exact times say that it is another
+// one, so whoever has seen only the first one gets a conflict, also after the second one has got another time.
+func TestTimeOfAnotherFileFromTheSameMinute(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		minute := time.Now().Add(-50 * time.Hour).Truncate(time.Hour).Add(17 * time.Minute)
+		puts := func(text string, mtime time.Time) {
+			f := b.put("docs/a", text)
+			f.mtime, f.rough = &mtime, &minute
+		}
+		puts("text", minute)
+		old := program(1)
+		b.is("read before", b.readsAs(old, "docs/a"), "text")
+		time.Sleep(time.Hour)
+		puts("next", minute.Add(30*time.Second))
+		time.Sleep(time.Hour)
+		b.times(program(2), "docs/a", timeOf)
+		b.saves(old, "docs/a", "newest")
+		time.Sleep(changes.Settle)
+		if sent := b.send(); len(sent) != 1 || !strings.Contains(sent[0], "conflict") || b.at("docs/a") != "next" {
+			t.Errorf("sent as %q, and the server has %q", sent, b.at("docs/a"))
+		}
+	})
 }

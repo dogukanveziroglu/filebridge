@@ -41,13 +41,15 @@ func (b *Backend) SetsTimes() bool {
 	return false
 }
 
-// SetTime gives a file another time, if it is still the one that is describes, as Look has just said it: ErrOther. A link in its place is not followed
-// where the server says what is one. The error is errors.ErrUnsupported if the server does not know the request, ErrRefused if it does not do it for this
-// file, and ErrTime if it cannot keep a time like this. A server can also say yes and do nothing, so somebody has to look.
+// SetTime gives a file another time, if it is still the one that is describes, as Look has just said it, with the time of TimeOnFTP: ErrOther. Most servers
+// take only a name, so for the time of one request another file can still come to its place. A link there is not followed where the server says what is one.
+// The error is errors.ErrUnsupported if the server does not know the request, ErrRefused if it does not do it for this file, and ErrTime if it cannot keep a
+// time like this. A server can also say yes and do nothing, so somebody has to look.
 func (b *Backend) SetTime(ctx context.Context, name string, is wire.Entry, to time.Time) error {
 	if !b.SetsTimes() {
 		return errors.ErrUnsupported
 	}
+	asked := name
 	name, err := b.Path(name)
 	if err != nil {
 		return err
@@ -55,12 +57,12 @@ func (b *Backend) SetTime(ctx context.Context, name string, is wire.Entry, to ti
 	if to.Before(time.Unix(0, math.MinInt64)) || to.After(time.Unix(0, math.MaxInt64)) {
 		return ErrTime
 	}
-	isIt := func(now os.FileInfo) bool {
-		return now.Mode().IsRegular() && (is.Size == nil || *is.Size == now.Size()) && (is.MTime == nil || isAt(*is.MTime, now.ModTime()))
+	isIt := func(now os.FileInfo, isSame func(a, b time.Time) bool) bool {
+		return now.Mode().IsRegular() && (is.Size == nil || *is.Size == now.Size()) && (is.MTime == nil || isSame(*is.MTime, now.ModTime()))
 	}
 	switch f := b.Fs.(type) {
 	case *local.Fs:
-		return setTimeOf(ctx, pathOnDisk(f, name), isIt, to)
+		return setTimeOf(ctx, pathOnDisk(f, name), func(now os.FileInfo) bool { return isIt(now, time.Time.Equal) }, to)
 	case *sftp.Fs:
 		if to.Unix() < 0 || to.Unix() > math.MaxUint32 {
 			return ErrTime
@@ -71,7 +73,7 @@ func (b *Backend) SetTime(ctx context.Context, name string, is wire.Entry, to ti
 		case err != nil:
 		case info.Mode()&os.ModeSymlink != 0: // a look shows it as what it leads to
 			err = b.ErrLinkTime(name)
-		case !isIt(info):
+		case !isIt(info, isAt):
 			err = errOther(name)
 		}
 		if err != nil {
@@ -79,9 +81,21 @@ func (b *Backend) SetTime(ctx context.Context, name string, is wire.Entry, to ti
 		}
 		return setTimeOnSFTP(&openedOnSFTP{client: client, path: pathOnSFTP(f, name), info: info, done: func() {}}, to)
 	}
+	start := time.Now()
 	o, err := b.Fs.NewObject(ctx, name)
 	if err != nil {
 		return err
+	}
+	now := newEntry(ctx, b.Fs, o, name, start)
+	if now.MTime == nil {
+		if now.MTime, err = b.TimeOnFTP(ctx, asked); err != nil {
+			return err
+		}
+	}
+	hasSize := is.Size == nil || now.Size != nil && *now.Size == *is.Size
+	isSame := func(a, b *time.Time) bool { return a == nil && b == nil || a != nil && b != nil && a.Equal(*b) }
+	if !hasSize || !isSame(now.MTime, is.MTime) || is.MTime == nil && !isSame(now.Listed, is.Listed) {
+		return errOther(name)
 	}
 	err = o.SetModTime(ctx, to)
 	var said *textproto.Error

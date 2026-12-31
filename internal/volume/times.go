@@ -251,14 +251,14 @@ func (w *writable) setTimeThere(ctx context.Context, at wire.Location, file Node
 var errOtherTime = errors.New("the file has got another time a moment ago") // no program gets it, see begin
 
 // hasOtherTime reports whether the base of a change has got another time and memory does not know that yet: with the old one, what a program saves now
-// would be a conflict with nobody.
+// would be a conflict with nobody. It can be the same time once more, but the number that the file has since then looks as if the server had it from us.
 func hasOtherTime(tx *sql.Tx, change int64, known *changes.Base) bool {
 	c, err := changes.Get(tx, change)
 	if err != nil || known == nil || c.Base == nil || known.MTime == nil || c.Base.MTime == nil { // Next says it if the change is not there any more
 		return false
 	}
 	isIt := known.Size == c.Base.Size && known.SHA256 == c.Base.SHA256 && (known.Version == 0 || known.Version == c.Base.Version)
-	return isIt && !known.MTime.Equal(*c.Base.MTime)
+	return isIt && (known.Version != c.Base.Version || !known.MTime.Equal(*c.Base.MTime))
 }
 
 // takesTimes puts into memory what such steps have done. The queue tells of each one, and so does the program that has waited for it. The one that comes

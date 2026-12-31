@@ -91,12 +91,14 @@ func setTime(ctx context.Context, b *rcl.Backend, path string, seen wire.Entry, 
 		}
 		_, isOnDisk := b.Fs.(*local.Fs)
 		hasSize := seen.Size == nil || before.Size == nil || *seen.Size == *before.Size
-		// A request whose answer was lost can have done it, or do it right now. Then the second look finds that.
-		hasIt := before.MTime != nil && (before.MTime.Equal(to) || !isOnDisk && changes.IsExactly(to, *before.MTime) || changes.IsEnd(to, *before.MTime))
+		// A request whose answer was lost can have done it, or do it right now. Then the second look finds that. If the disk has set its first or its last time
+		// in place of this one, it does so once more. Whether it has, or whether the file had that before, nobody can see.
+		hasIt := before.MTime != nil && (before.MTime.Equal(to) || !isOnDisk && changes.IsExactly(to, *before.MTime))
+		isAtEnd := before.MTime != nil && changes.IsEnd(to, *before.MTime)
 		switch {
 		case before.Kind == wire.Link:
 			return before, now, b.ErrLinkTime(path)
-		case before.Kind != wire.File || !hasSize || !hasIt && !isSeen(b, before, seen):
+		case before.Kind != wire.File || !hasSize || !hasIt && !isAtEnd && !isSeen(b, before, seen):
 			return before, now, errIsAnother
 		case hasIt:
 			return before, before, nil
@@ -104,7 +106,7 @@ func setTime(ctx context.Context, b *rcl.Backend, path string, seen wire.Entry, 
 		if err = b.SetTime(ctx, path, before, to); !errors.Is(err, rcl.ErrOther) {
 			break
 		}
-		err = errIsAnother
+		err, seen = errIsAnother, before // whose time is exact, and not only that of a list
 	}
 	if err != nil {
 		return before, now, err

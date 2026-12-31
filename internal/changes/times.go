@@ -37,7 +37,14 @@ func (t Timed) looksLike(e wire.Entry, b *Base) bool {
 	}
 	isTime := func(at *time.Time) bool { return at != nil && at.Equal(*b.MTime) }
 	hasSize := t.File == "" || e.Size == nil && b.Size == NoSize || e.Size != nil && *e.Size == b.Size
-	return hasSize && (isTime(e.MTime) || isTime(e.Listed))
+	return hasSize && (isTime(e.MTime) || isTime(e.Listed) && (b.IsWeak || e.MTime == nil && !t.hasExact()))
+}
+
+// hasExact reports whether the exact time of before is known. Then that of a list says nothing about a base with an exact one: somebody else can have saved
+// another file in the same minute. A base with the time of a list is always weak.
+func (t Timed) hasExact() bool {
+	before := t.Was[len(t.Was)-1].MTime
+	return before != nil && (t.Now.MTime == nil || !before.Equal(*t.Now.MTime)) // the same one is that of now, after a lost answer
 }
 
 // Is reports whether a base is this file, as it was before, or as it is now if it has the number already.

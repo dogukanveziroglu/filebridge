@@ -3,6 +3,7 @@ package transfer
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -314,5 +315,95 @@ func TestSetTimeThatFTPRefuses(t *testing.T) {
 	}
 	if err := sets("mine/a"); err != nil || !to.timeOn(t, "mine/a").Equal(aTime) {
 		t.Errorf("in another folder: %v", err)
+	}
+}
+
+// A file can have the last time of some disks by chance. The disk of this computer can keep a later one, so it gets that.
+func TestSetTimeOfAFileFromTheEnd(t *testing.T) {
+	t.Parallel()
+	to := localDisk(t)
+	to.write("a", "text")
+	end, later := time.Unix(math.MaxInt32, 0), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(to.root, "a"), end, end); err != nil {
+		t.Fatal(err)
+	}
+	files := New(runtime)
+	if _, _, err := files.SetTime(t.Context(), to.at("a"), to.seen(t, files, "a"), later); err != nil || !to.timeOn(t, "a").Equal(later) {
+		t.Errorf("it has %v, %v", to.timeOn(t, "a"), err)
+	}
+}
+
+// Somebody else saves the file right after the look. Theirs keeps its time, also where a request names only the path.
+func TestSetTimeWhileSomebodySaves(t *testing.T) {
+	t.Parallel()
+	c := startCloud(t)
+	const file = "files/anna b/docs/a.txt"
+	c.put(file, "text", 1_700_000_300)
+	looks, sets := -10, 0
+	c.instead = func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.Method {
+		case "PROPFIND":
+			if looks++; looks == 2 {
+				c.content[file], c.time[file] = "TEXT", time.Unix(1_700_000_400, 0).UTC()
+			}
+		case "PROPPATCH":
+			sets++
+			c.time[file] = aTime
+			w.WriteHeader(http.StatusMultiStatus)
+			fmt.Fprintf(w, `<d:multistatus xmlns:d="DAV:"><d:response><d:href>%s</d:href><d:propstat><d:prop><d:lastmodified/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>`, r.URL.EscapedPath())
+			return true
+		}
+		return false
+	}
+	files, to := New(runtime), c.connect(t, "/cloud/remote.php/dav/files/anna%20b/", "nextcloud")
+	seen, err := files.Look(t.Context(), to.at("a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	looks = 0
+	_, _, err = files.SetTime(t.Context(), to.at("a.txt"), seen, aTime)
+	if wantCode(t, err, wire.CodeChanged); sets != 0 {
+		t.Errorf("the file of somebody else has got another time, after %q", c.asks)
+	}
+}
+
+// Over FTP, a list can have the same minute for both, and only the question for the time of the file tells them apart.
+func TestSetTimeWhileSomebodySavesOverFTP(t *testing.T) {
+	t.Parallel()
+	var to *target
+	asked, sets := 0, 0
+	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	saves := func(text string, at time.Time) {
+		name := filepath.Join(to.root, "a")
+		if err := errors.Join(os.WriteFile(name, []byte(text), 0o600), os.Chtimes(name, at, at)); err != nil {
+			t.Error(err)
+		}
+	}
+	to = ftpServer(t, ftpConfig{before: func(command, argument string) string {
+		switch command {
+		case "FEAT":
+			return "211-Features:\r\n MDTM\r\n MFMT\r\n REST STREAM\r\n SIZE\r\n211 End"
+		case "MDTM":
+			info, err := os.Stat(filepath.Join(to.root, argument))
+			if err != nil {
+				t.Error(err)
+				return "550 no"
+			}
+			if asked++; asked == 1 { // it comes right after this answer
+				defer saves("next", old.Add(20*time.Second))
+			}
+			return "213 " + info.ModTime().UTC().Format("20060102150405")
+		case "MFMT":
+			sets++
+			return "213 Modify=20050607080910; " + argument
+		}
+		return ""
+	}})
+	saves("text", old)
+	files := New(runtime)
+	seen := to.seen(t, files, "a")
+	_, _, err := files.SetTime(t.Context(), to.at("a"), seen, aTime)
+	if wantCode(t, err, wire.CodeChanged); sets != 0 || asked < 2 {
+		t.Errorf("the file of somebody else has got another time, after %d questions for it", asked)
 	}
 }

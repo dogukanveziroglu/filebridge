@@ -968,7 +968,7 @@ func (e *edit) begin(ctx context.Context, h *handle, empties, isDone bool) error
 	n, last := e.row.N, shape{e.n, time.Time{}, e.text}
 	// If the server has it from a program here, everybody here has seen that, see brings, whatever this one has read of the file before. Only a program that
 	// empties the file can replace what somebody else has saved since: if it has seen that, its pair says so.
-	isOurs := e.base != nil && e.base.Version != 0
+	isOurs := e.base != nil && e.base.IsOurs()
 	if !isOurs {
 		how.Rebase = h.read
 	}

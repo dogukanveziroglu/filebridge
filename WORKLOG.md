@@ -1576,3 +1576,10 @@
 - **Done:** the server of the tests counts how many times each password comes, and the test looks only for the one that was typed. `TestSlowReader` reads what the engine has been asked with the lock of the other side.
 - **Result:** 0 of 240 runs fail beside the same load, and 30 of `TestSlowReader` pass with the race detector.
 - **Files:** `internal/testssh/testssh.go`, `internal/engine/{sealed,volumes}_front_test.go`, `cmd/filebridge/walk_test.go`
+
+## 2026-12-31 16:03 — Files of somebody else after a new time
+- **Found** by a review, each shown with a run: when a program had set the time of a file that somebody else had saved, another program that had seen only the version before could open it without emptying it and replace it, and nobody got a conflict. The same if both files were saved in one minute and the server lists only minutes, or if the new time was the one that the file had already. And a file of the same size that was saved right before the request got the time of the other one.
+- **Done:** only what a program here has written counts as seen by everybody. The time of a list counts only for a base that has nothing better. The file is compared once more right before the request, on this computer by its exact time. A file that has the last time of some disks by chance gets the new one.
+- **Price:** over FTP one more question for each new time. No base is weak that was not weak before, so no save reads more.
+- **Open:** FTP, SMB and Nextcloud take only a name, so for the time of one request another file can still come there.
+- **Files:** `internal/volume/{writer,times}.go`, `internal/changes/times.go`, `internal/rcl/times.go`, `internal/rcl/transfer/times.go`, `docs/design/volumes.md`
