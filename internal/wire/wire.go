@@ -288,6 +288,10 @@ type Entry struct {
 	// have it, and so has what an open says there. It is 0 if nobody has said it, and that of the owner alone if nobody may use it. Only the
 	// engine itself needs that.
 	Mode uint32 `json:"-"`
+	// Stamp changes whenever the content of a file does, and Hash is "<type>:<hash>" of its content. Both are "" unless a list has them without
+	// a further request. Only a comparison of two folders needs them, see docs/design/sync.md.
+	Stamp string `json:"-"`
+	Hash  string `json:"-"`
 }
 
 // Listing is one folder. Only a listing with Complete set may prove that

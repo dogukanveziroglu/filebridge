@@ -94,6 +94,7 @@ const titles: Record<Code | LocalCode, string> = {
   mount_unavailable: 'This computer cannot show servers as folders',
   not_supported: 'That is not possible here',
   no_room: 'There is not enough room on this computer',
+  needs_answer: 'Somebody has to decide something first',
   engine_unreachable: 'The engine cannot be reached',
   bad_answer: 'The answer could not be read',
   not_the_engine: 'Another program answers in place of the engine',

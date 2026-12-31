@@ -2036,3 +2036,10 @@
 - **Result:** the tests of the screens (2,059), of the commands and of `internal/{engine,rcl,api,policy,volume,spool,drops,imports,vault,store}` pass. The README script was run with a server that was off, slow, and gone in the middle of a file.
 - **Files:** `cmd/filebridge/wait.go`, `internal/usersession`, `internal/units`, `internal/engine/{contacts,shown}.go`, `internal/queue/plan.go`, `ui/src/screens/files/usePane.ts`, `ui/src/screens/connections/lastUse.ts`, `README.md`, `docs/design/engine.md`
 - **Next / open issue:** `TestVolumeReplacesNothingThatPeopleHaveBrought` failed once in `internal/queue` and not again in 60 runs of that case; the cause is not known. macOS and Windows were only compiled.
+
+## 2026-12-31 04:13 — The ground for comparing and syncing two folders
+- **Done:** the design and the rules stand on the newest state. The tables (migration 16), types, routes, parts in the queue and three new questions to the servers are there, translated through all layers. What nobody has filled yet says so, and nobody can reach any of it (`hasJobs`).
+- **Corrected in the rules:** a file of somebody else in an encrypted folder counted as one of ours, and a mirror would have deleted it. Nobody is offered to replace a folder in which something cannot go. Two empty files are the same.
+- **Decided:** renames also in the modes that delete nothing; a file against a folder in `copy` needs somebody; a part is known by `transfers.origin`; two rounds of work, for five and for three people.
+- **Result:** queue 937, engine 240 and 1,988 tests of the screens pass, and 300,000 new worlds of the model.
+- **Files:** `docs/design/sync.md`, `internal/{compare,jobs,queue,engine,api,state,wire}`, `ui/src/engine/types.ts`
