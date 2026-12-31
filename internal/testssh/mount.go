@@ -2,6 +2,7 @@ package testssh
 
 import (
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -13,6 +14,9 @@ func NeedMounts(t *testing.T) {
 	users, _ := os.ReadFile("/proc/self/uid_map")
 	ids := strings.Fields(string(users))
 	isAlone := os.Getuid() == 0 && len(ids) == 3 && ids[2] == "1"
+	if runtime.GOOS == "darwin" && os.Getenv("FILEBRIDGE_TEST_MOUNTS") == "" {
+		t.Skip("this test mounts something for a moment. If you want that, set FILEBRIDGE_TEST_MOUNTS=1")
+	}
 	if !isAlone && os.Getenv("FILEBRIDGE_TEST_MOUNTS") == "" {
 		t.Skip("this test mounts something. Run it with: go test -exec \"$PWD/scripts/alone.sh unshare -Urm\"")
 	}
