@@ -45,10 +45,10 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 68 | 37 |
 | 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 8 | 51 | 0 |
-| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 20 | 50 | 0 |
-| 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 4 | 6 | 0 |
+| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 22 | 50 | 0 |
+| 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 6 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 48 | 182 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 51 | 182 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -656,8 +656,8 @@ Mountain Duck has no browser window and no transfer window, so its column is mos
 | T39 Existing file: rename the new one, or rename the existing one, with a time stamp | - | yes ([cd-transfer]) | part: `suffix` and `backup_dir` rename the existing one | partial: only the new file gets another name, and none has a time stamp | 1 |
 | T40 Replaced local files go to the trash | - | yes ([cd-transfer]) | nothing | yes: into the trash of filebridge, not into that of the system | 1 |
 | T41 Untick single files before the transfer starts | - | yes ([cd-transfer]) | full: `files_from` filter per job (`fs/filter/filter.go:39`) | no | 5? |
-| T42 Speed limit for everything | - | yes ([cd-transfer]) | full: `core/bwlimit`; also limits by time of day | no | 1? |
-| T43 Speed limit for one transfer | - | yes ([cd-transfer]) | part: `bwlimit_file` in the job's own settings limits each file, not the whole transfer | no | 5? |
+| T42 Speed limit for everything | - | yes ([cd-transfer]) | full: `core/bwlimit`; also limits by time of day | yes: our own limiter, for programs in volumes too; to object stores other than S3, whole parts of a file go out at once | 1? |
+| T43 Speed limit for one transfer | - | yes ([cd-transfer]) | part: `bwlimit_file` in the job's own settings limits each file, not the whole transfer | yes: for the whole transfer, also while it runs | 5? |
 | T44 Limit the number of connections, per app and per bookmark | - | yes ([cd-transfer]) | full: `transfers`, `max_connections`, `connections` for SFTP | partial: only as a setting of an FTP or SFTP connection, and only tried without the whole program | 1 |
 | T45 Use a single connection for servers that allow only one | - | yes ([cd-transfer]) | part: `concurrency` for FTP can deadlock when set too low, as its own help text says (`backend/ftp/ftp.go:88`) | partial: only reading was tried, without the whole program | 1? |
 | T46 Large downloads in several parts at once | - | yes, over 100 MB ([cd-download]) | full: `multi_thread_streams`, from 256 MiB (`fs/config.go:469`) | no | 1 |
@@ -781,7 +781,7 @@ Cyberduck's `duck` is a separate download. It runs on macOS, Windows and Linux (
 | T119 Delete, make folder, make empty file | - | `--delete`, `--mkdir`, `--touch` ([cli]) | part: as in 3.1 | partial: nothing is deleted in object stores other than S3 | 1? |
 | T120 Edit | - | `--edit` ([cli]) | see 3.4 | no | 5 |
 | T121 Open a vault | - | `--vault` ([cli]) | nothing | no: only encrypted folders in the format of rclone, see P90 | 4 |
-| T122 Choose what happens with existing files; retry; speed limit; parallel transfers | - | `--existing`, `--retry`, `--throttle`, `--parallel` ([cli]) | full: options per job | partial: no number of tries, no speed limit and no number of files at a time | 1? |
+| T122 Choose what happens with existing files; retry; speed limit; parallel transfers | - | `--existing`, `--retry`, `--throttle`, `--parallel` ([cli]) | full: options per job | partial: no number of tries and no number of files at a time | 1? |
 | T123 Sign-in from options: user, password, key file, connection profile, "do not save" | - | `--username`, `--password`, `--identity`, `--profile`, `--nokeychain` ([cli]) | part: rclone options; a password on the command line is visible to other programs, so prefer a prompt or standard input | partial: every connection is saved; no connection profiles. A password is asked for or read from standard input | 1? |
 | T135 Settings from environment variables | - | yes ([cli]) | part: rclone reads `RCLONE_*`. Our own names are needed, because those must not change a connection (4.2) | partial: only the folder of the engine (`FILEBRIDGE_HOME`) | 1? |
 | T136 Addresses such as `sftp://user@host/~/folder/` or `s3:/bucket/file`, with `~` for the home folder | - | yes ([cli]) | nothing: rclone uses `remote:path` | partial: `~` was only tried without the whole program | 1? |
@@ -839,7 +839,7 @@ They cost little because the engine already has them. "No" here means that the d
 | N21 Open a ZIP or SquashFS file on a server as a folder | no | no | full, read only: `archive` | no: see P97 | 7? |
 | N22 Two-way sync with deletes and renames | no | no | full: `sync/bisync`; rclone calls it advanced and warns about data loss, so it needs extra checks | no | 5? |
 | N23 Check a folder against a list of hashes, make such a list | no | no | full: `operations/check`, `operations/hashsum` | no | 5? |
-| N24 Speed limits by time of day | no | no | full: `bwlimit` timetable | no | 5? |
+| N24 Speed limits by time of day | no | no | full: `bwlimit` timetable | yes: also by the day of the week, and off for an hour | 5? |
 | N25 Fetch a web address straight into a storage | no | no | full: `operations/copyurl` | no: see T58 | 5? |
 
 ## 5. Platforms

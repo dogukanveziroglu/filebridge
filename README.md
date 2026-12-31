@@ -21,6 +21,7 @@ What it can do now:
   with *Upload…*, also if the browser is on another computer,
 - go on with a copy by itself after a lost connection or a restart; pause, resume, cancel
   and try again what has failed,
+- limit the speed, for everything together, for some hours of the day, or for one transfer,
 - verify every copy before it counts as done, and name everything that was not copied, with
   the reason,
 - replace files that exist already at the target, or only those that were changed since; the old
@@ -156,6 +157,8 @@ something, go back to a folder first. A right click on a folder has *Work out th
 could not be read, both say that there can be more. In a bucket, each folder is a request for which the
 service can charge: after 10,000 of them you are asked.
 
+If a copy makes everything else on your line slow, limit its speed, see below.
+
 If a password is changed at the server, a copy waits. Enter the new one with *Change the
 sign-in* next to the connection, and the copy goes on.
 
@@ -189,6 +192,29 @@ what you have accepted, and *Take it back* makes filebridge ask again.
 There is no such question for online services and for Seafile, for a server to which another one sends filebridge on,
 and if the way goes over a proxy that `HTTPS_PROXY` names. The error says so, and what helps. If you have an authority
 of your own, add its certificate to those that your computer trusts, and nobody asks you.
+
+### Limiting the speed
+
+Choose *Limit the speed...* in the menu *Settings*. There is one limit for what goes out to servers and one for
+what comes from them. Each holds for everything together, however many files and connections there are:
+copies, what is read back to prove them, old versions, and what programs open and save in the folders of
+"A server as a folder of this computer". A limit holds at once, also for what is on its way, and after a
+restart.
+
+- *Add hours* gives some hours of the day other limits, such as 2 MB/s up from 08:00 to 23:00 and none
+  at night. They go by the clock of the computer with the engine.
+- As long as there is a limit, *Transfers* says which one holds. *No limit for an hour* turns all of them off
+  for that long, and *No limit* until you turn them on again. What you have set stays.
+- One transfer can have a limit of its own, also while it runs: open it, and press *Limit the speed...*.
+- A file that a program opens, and one that it saves, goes before the copies, and gets most of the speed as long as both
+  want something. The copies go on beside it. Lists of folders and sign-ins do not wait at all.
+- A copy within this computer has no limit, also not to a disk that the system has mounted from a network, and
+  neither has what a server does by itself. What goes from one server to another comes through this
+  computer, so it counts for both limits.
+- The lowest limit is 10 kB/s out and 50 kB/s in. With less, a program would take a slow file for a broken disk.
+
+An object store other than S3, such as Backblaze B2 or Azure, gets a large file in parts of many megabytes, each of
+them as fast as the line can. There the limit holds over time, and not in each second.
 
 ### In the background, and when you sign in
 
@@ -803,6 +829,10 @@ of filebridge cannot open your connections any more.
 ./filebridge transfers restore t_abcdefghijkl   # puts back what it has deleted, or moved to another connection
 ./filebridge transfers resume t_abcdefghijkl    # also: pause, cancel, retry, rm
 ./filebridge transfers clear                # takes those off the list that ended without a problem
+./filebridge limit --up 2M                  # at most 2 MB/s to all servers together; without anything, what is set
+./filebridge limit add --up 500k --from 08:00 --to 18:00 --days mon-fri    # other limits for some hours
+./filebridge limit off --for 1h             # also: limit off, limit on
+./filebridge transfers limit t_abcdefghijkl 1M   # for this one alone; cp --limit does it from the start
 ./filebridge mount c_abcdefghijkl:photos    # as a folder of this computer; also: mounts, unmount NAME
 ./filebridge share c_abcdefghijkl:bucket/report.pdf   # a link to a file in S3, with which others can open it; also: links
 ./filebridge versions c_abcdefghijkl:docs/report.txt  # its old versions; also: versions save ID:PATH VERSION [FILE]

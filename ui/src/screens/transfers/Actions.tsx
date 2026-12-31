@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { showBlocking } from '../../app/blocked'
 import { navigate, stay } from '../../app/router'
+import { TransferSpeedDialog } from '../../app/Speed'
 import { Button, IconButton } from '../../components/Button'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { toast, toastError } from '../../components/Toast'
@@ -17,9 +18,9 @@ import { formatCount, plural } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { stepsTo } from '../files/place'
 import { openQuestion } from './question'
-import { cancelText, connectionsOf, countOf, failedOf, hasEnded, isBeingFinished, isFromPage, isOnlyLate, isTooEarly, needsALook, oldVersionsOf, pauseNote, unsettledOf } from './words'
+import { cancelText, connectionsOf, copiesFiles, countOf, failedOf, hasEnded, isBeingFinished, isFromPage, isOnlyLate, isTooEarly, needsALook, oldVersionsOf, pauseNote, unsettledOf } from './words'
 
-type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'open' | 'remove' | 'solve' | 'restore'
+type ActionName = 'pause' | 'resume' | 'cancel' | 'retry' | 'open' | 'remove' | 'solve' | 'restore' | 'speed'
 
 /** How long the way to the trash waits for the engine to say which list it leads to. */
 const patience = 3_000
@@ -48,7 +49,7 @@ export function Actions({
 }) {
   const store = useEngine()
   const [busy, setBusy] = useState<ActionName | null>(null)
-  const [asking, setAsking] = useState<'cancel' | 'remove' | null>(null)
+  const [asking, setAsking] = useState<'cancel' | 'remove' | 'speed' | null>(null)
   const [question, setQuestion] = useState<Challenge | null>(null)
   const [seen, setSeen] = useState<string | null>(null)
   const { id, operation, state, reason, files, in_trash: inTrash } = transfer
@@ -150,6 +151,8 @@ export function Actions({
         (state === 'paused'
           ? button('resume', 'play', 'Resume', () => run('resume', () => store.resumeTransfer(id)))
           : button('pause', 'pause', 'Pause', () => run('pause', () => store.pauseTransfer(id)), pauseNote(transfer)))}
+      {/* A list has no room for it, and there the limit for everything is next to it. */}
+      {!compact && !ended && !isOfPrograms && copiesFiles(transfer) && button('speed', 'settings', 'Limit the speed…', () => setAsking('speed'))}
       {ended
         ? button('remove', 'close', 'Remove from the list', () => {
             if (failed > 0 || needsALook(transfer)) setAsking('remove')
@@ -157,6 +160,7 @@ export function Actions({
           })
         : !isTooLate && !isOfPrograms && button('cancel', 'stop', 'Cancel', () => setAsking('cancel'))}
 
+      {asking === 'speed' && <TransferSpeedDialog transfer={transfer} onClose={() => setAsking(null)} />}
       {asking === 'cancel' && (
         <ConfirmDialog
           title="Cancel this transfer?"

@@ -28,8 +28,8 @@ import type {
   Hello,
   Import,
   ImportChoice,
-  ImportSource,
   Imported,
+  ImportSource,
   ItemState,
   LinksAt,
   Listing,
@@ -54,14 +54,18 @@ import type {
   ProviderSummary,
   RestoreTrash,
   RetryChange,
-  SaveVersion,
   SavedVersion,
+  SaveVersion,
   SendDrop,
   Session,
   SharedLink,
   Size,
+  Speed,
+  SpeedLimits,
+  SpeedOff,
   Transfer,
   TransferItems,
+  TransferSpeed,
   Trash,
   TrustDecision,
   TypedAddress,
@@ -112,6 +116,26 @@ export class EngineClient {
   /** It neither starts nor ends an engine now. */
   setAtSignIn(body: AtSignInChange): Promise<AtSignIn> {
     return this.json('PUT', '/v1/at-sign-in', { body })
+  }
+
+  speed(signal?: AbortSignal): Promise<Speed> {
+    return this.json('GET', '/v1/speed', { signal })
+  }
+
+  setSpeed(body: SpeedLimits): Promise<Speed> {
+    return this.json('PUT', '/v1/speed', { body })
+  }
+
+  speedOff(body: SpeedOff): Promise<Speed> {
+    return this.json('POST', '/v1/speed/off', { body })
+  }
+
+  speedOn(): Promise<Speed> {
+    return this.json('POST', '/v1/speed/on')
+  }
+
+  setTransferSpeed(id: string, body: TransferSpeed): Promise<Transfer> {
+    return this.json('PUT', path`/v1/transfers/${id}/speed`, { body })
   }
 
   providers(signal?: AbortSignal): Promise<ProviderSummary[]> {

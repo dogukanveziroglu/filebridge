@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, use, useEffect, useSyncExternalStore } from 'react'
 import type { EngineStore, Loaded, State } from './store'
-import type { Change, Connection, Transfer, Volume } from './types'
+import type { Change, Connection, Speed, Transfer, Volume } from './types'
 
 const EngineContext = createContext<EngineStore | null>(null)
 
@@ -43,6 +43,11 @@ export function useNewConnections(used: readonly string[] = []): void {
 
 export function useTransfers(): Loaded<Transfer[]> {
   return useEngineState((state) => state.transfers)
+}
+
+/** The limits for the speed. */
+export function useSpeed(): Loaded<Speed> {
+  return useEngineState((state) => state.speed)
 }
 
 /** The folders of connections that this computer shows. */

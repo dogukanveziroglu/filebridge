@@ -120,6 +120,30 @@ test('files that failed and warnings never look like success', async () => {
   expect(detail()).toContain('An unfinished copy of "x" could not be deleted')
 })
 
+test('a limit for one transfer, while it runs, and the limits for all of them', async () => {
+  const { id } = fake.transfers.create({ sources: [photos], target: usb })
+  await step()
+  show()
+  // Nobody has set one, so the page says nothing about it.
+  expect(screen.queryByRole('region', { name: 'Speed' })).toBeNull()
+  await user.click(screen.getByRole('link', { name: '2024 Lisbon' }))
+  await user.click(screen.getByRole('button', { name: 'Limit the speed…' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Limit this transfer' }))
+  await user.selectOptions(dialog.getByRole('combobox', { name: 'Speed' }), '500 kB/s')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(detail()).toContain('limit 500 kB/s'))
+  expect(fake.transfers.get(id).speed_limit).toBe(500_000)
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  await user.click(screen.getByRole('link', { name: 'All transfers' }))
+  expect(rowOf('2024 Lisbon').getByText(/limit 500 kB\/s/)).toBeTruthy()
+  await act(() => store.setSpeed({ up: 2_000_000, down: 0, times: [] }))
+  const note = within(screen.getByRole('region', { name: 'Speed' }))
+  expect(note.getByRole('status').textContent).toBe('Speed: at most 2 MB/s up, no limit down.')
+  await user.click(note.getByRole('button', { name: 'No limit for an hour' }))
+  await waitFor(() => expect(fake.speed.off).toBe(true))
+})
+
 test('pause, resume and cancel, which asks first', async () => {
   fake.transfers.create({ sources: [photos], target: usb })
   await step()

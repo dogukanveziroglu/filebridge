@@ -12,12 +12,13 @@ import { Icon } from '../icons/Icon'
 import { visibleText } from '../lib/text'
 import { useRead } from '../screens/connections/read'
 import styles from './Settings.module.css'
+import { SpeedDialog } from './Speed'
 import { useThemeItems } from './ThemeMenu'
 
 /** What is about filebridge as a whole. It is one button, because a narrow window has no room for another. */
 export function SettingsMenu() {
   const colours = useThemeItems()
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState<'sign-in' | 'speed' | null>(null)
   return (
     <>
       <MenuButton
@@ -25,9 +26,10 @@ export function SettingsMenu() {
         variant="quiet"
         label="Settings"
         icon="settings"
-        items={[...colours, 'separator', { label: 'Start at the sign-in…', onSelect: () => setOpen(true) }]}
+        items={[...colours, 'separator', { label: 'Limit the speed…', onSelect: () => setOpen('speed') }, { label: 'Start at the sign-in…', onSelect: () => setOpen('sign-in') }]}
       />
-      {open && <SignInDialog onClose={() => setOpen(false)} />}
+      {open === 'sign-in' && <SignInDialog onClose={() => setOpen(null)} />}
+      {open === 'speed' && <SpeedDialog onClose={() => setOpen(null)} />}
     </>
   )
 }

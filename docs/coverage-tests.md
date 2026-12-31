@@ -179,6 +179,8 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T38: internal/acceptance: `TestReplaceAFolder`, `TestUpdateCopiesWhatWasChanged`, `TestKilledWhileFilesAreReplaced`, `TestReplaceInBrowser`; cmd/filebridge: `TestCopyFromStartToEnd`
 - T39: cmd/filebridge: `TestCopyFromStartToEnd`; internal/acceptance: `TestNameThatAppearsDuringTheCopy`, `TestCutConnectionDuringACopy`
 - T40: internal/acceptance: `TestReplaceAFolder`, `TestKilledWhileFilesAreReplaced`, `TestCancelledUploadReplacesNothing`
+- T42: internal/acceptance: `TestLimitWithTheWholeProgram`, `TestProgramsBesideALimit`; internal/rcl/transfer: `TestEveryWayKeepsTheLimits`, `TestBetweenServersKeepsTheLimits`, `TestOldVersionsKeepTheLimits`; internal/pace: `TestLimitHolds`, `TestConnectionsShareOneLimit`, `TestWhoWaitsGoesFirst`; ui/src/app/Speed.test.tsx: `a limit is set, is off for an hour with one click, and comes back`
+- T43: internal/acceptance: `TestLimitWithTheWholeProgram`; internal/pace: `TestLimitOfOneTransfer`; cmd/filebridge: `TestLimitOfOneTransfer`
 - T44: internal/rcl/transfer: `TestRoom`, `TestReadOverTheOnlyConnection`
 - T45: internal/rcl/transfer: `TestReadOverTheOnlyConnection`
 - T50: internal/acceptance: `TestCopyInBrowser`, `TestCancelledCopy`, `TestUploadsBreakOffOnGuardedServers`; internal/rcl/transfer: `TestInterruptedUpload`, `TestInterruptedDirectUpload`
@@ -234,6 +236,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - N18: internal/acceptance: `TestMoveBetweenFoldersSideBySide`, `TestSettingsOfRcloneWithEverythingInThem`
 - N19: see P90
 - N20: internal/acceptance: `TestSettingsOfRcloneWithEverythingInThem`
+- N24: internal/speed: `TestTimes`, `TestSummerTime`, `TestClock`, `TestOffForAnHour`, `TestRestart`; cmd/filebridge: `TestLimitCommand`; ui/src/app/Speed.test.tsx: `hours of the day get limits of their own`
 
 ## 5. Platforms
 

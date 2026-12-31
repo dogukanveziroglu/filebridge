@@ -26,6 +26,8 @@ import type {
   RemovedTransfer,
   RemovedVolume,
   RetryChange,
+  Speed,
+  SpeedLimits,
   Transfer,
   Volume,
   VolumeChange,
@@ -60,6 +62,8 @@ export interface State {
   gone: ReadonlySet<string>
   /** What programs have saved in volumes and what is not at the servers yet, the oldest first. */
   changes: Loaded<Change[]>
+  /** The limits for the speed. */
+  speed: Loaded<Speed>
 }
 
 export interface StoreOptions {
@@ -90,6 +94,7 @@ const signedOut: State = {
   volumes: nothing,
   gone: new Set(),
   changes: nothing,
+  speed: nothing,
 }
 
 /**
@@ -350,6 +355,15 @@ export class EngineStore {
   /** Puts the failed files of a transfer back into the queue. */
   retryTransfer = (id: string): Promise<Transfer> => this.control(id, 'retry')
 
+  /** Gives a copy a limit of its own, or takes it away with 0. */
+  setTransferSpeed = (id: string, limit: number): Promise<Transfer> => this.replaying(() => this.client.setTransferSpeed(id, { limit }), this.putTransfer)
+
+  /** Sets the limits for everything together. It turns them on if they were off. */
+  setSpeed = (limits: SpeedLimits): Promise<Speed> => this.replaying(() => this.client.setSpeed(limits), this.putSpeed)
+  /** Turns all limits off for so many seconds, or with 0 until `speedOn`. */
+  speedOff = (seconds: number): Promise<Speed> => this.replaying(() => this.client.speedOff({ seconds }), this.putSpeed)
+  speedOn = (): Promise<Speed> => this.replaying(() => this.client.speedOn(), this.putSpeed)
+
   /** Takes a finished or cancelled transfer off the list. It never deletes a file. */
   async removeTransfer(id: string): Promise<void> {
     await this.client.deleteTransfer(id)
@@ -552,6 +566,9 @@ export class EngineStore {
       } else if (event.name === 'change_removed') {
         const removed: RemovedChange = JSON.parse(event.data)
         this.hear(removed.id, null)
+      } else if (event.name === 'speed') {
+        const speed: Speed = JSON.parse(event.data)
+        this.putSpeed(speed)
       } else if (event.name === 'resync') {
         void this.sync()
       }
@@ -584,6 +601,7 @@ export class EngineStore {
         this.loadTransfers(signal),
         this.loadVolumes(signal),
         this.loadChanges(signal),
+        this.loadSpeed(signal),
       ])
     } while (this.syncAgain)
   }
@@ -608,6 +626,12 @@ export class EngineStore {
       (data) => this.set({ changes: { data, error: null } }),
     ).catch((err: unknown) => this.failed('changes', err))
   }
+
+  private async loadSpeed(signal: AbortSignal): Promise<void> {
+    await this.replaying(() => this.client.speed(signal), this.putSpeed).catch((err: unknown) => this.failed('speed', err))
+  }
+
+  private putSpeed = (data: Speed): void => this.set({ speed: { data, error: null } })
 
   private async loadEngine(signal: AbortSignal): Promise<void> {
     try {
@@ -656,7 +680,7 @@ export class EngineStore {
     }
   }
 
-  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes', err: unknown): void {
+  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes' | 'speed', err: unknown): void {
     if (isAbort(err) || this.state.link.state === 'signed_out') return
     this.set({ [what]: { data: this.state[what].data, error: toEngineError(err) } })
   }
