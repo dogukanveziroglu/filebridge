@@ -26,6 +26,7 @@ What it can do now:
   the reason,
 - replace files that exist already at the target, or only those that were changed since; the old
   versions go to the trash,
+- look into a picture or a text without copying it, and see what is known about a file,
 - rename and duplicate things, make folders and empty files, and delete things into a trash, from which
   they can be put back at any time, also in object stores that speak S3,
 - move things to another folder, also of another connection: then everything is copied and verified,
@@ -158,6 +159,14 @@ could not be read, both say that there can be more. In a bucket, each folder is 
 service can charge: after 10,000 of them you are asked.
 
 If a copy makes everything else on your line slow, limit its speed, see below.
+
+To see what is in a file, select it and press F3. filebridge shows pictures (PNG, JPEG, GIF and WebP, up to 20 MB) and the
+beginning of a text, and says of everything else what it is. A picture is read as a whole and of a text only the beginning, and
+nothing is saved on this computer.
+The arrow keys go to the next file. *Keep it beside the lists* gives the preview a column of its own, which follows what you
+select. Alt+Enter shows the details: the whole path, the size, the times, whose the file is, and what else the server says;
+what it does not say is named there too. A web page or a drawing (SVG) is shown as its text, because it can have a script in
+it. Copies and programs in mounted folders go first: if the server allows only a few connections, a preview waits for them.
 
 If a password is changed at the server, a copy waits. Enter the new one with *Change the
 sign-in* next to the connection, and the copy goes on.
@@ -641,7 +650,8 @@ Copy the address before you close the window. The page *Shared* lists the links 
 
 Many buckets in S3 and most Nextclouds keep what a file had in it before. A right click on a file has *Old versions…*: the list
 has these versions, and beside them what filebridge itself has replaced, which is in the trash. *Save to this computer* puts one
-of them into the folder for downloads, or into another one that you choose. The command line can do the same:
+of them into the folder for downloads, or into another one that you choose, and *Preview* shows what is in it. The command line can
+save them too:
 
 ```
 ./filebridge versions c_abcdefghijkl:docs/report.txt
@@ -839,6 +849,8 @@ of filebridge cannot open your connections any more.
 ./filebridge find c_abcdefghijkl:photos istanbul    # in all folders below; "*.jpg" fits a whole name
 ./filebridge find ~/Documents --files --larger 100M --newer 2026-12-01 --long
 ./filebridge size c_abcdefghijkl:photos     # everything below it, added up
+./filebridge info c_abcdefghijkl:docs/report.txt    # what is known about it; with --hash also its SHA-256
+./filebridge cat c_abcdefghijkl:docs/notes.txt      # what is in it, also for other programs: cat ... | grep error
 ./filebridge ls local:                      # this computer, from its root
 ./filebridge status
 ./filebridge providers                      # every type of server and service

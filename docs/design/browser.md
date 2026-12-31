@@ -1,6 +1,6 @@
 # Finding, opening and dropping files
 
-This belongs to `engine.md`: sections 7 (API, lists), 8 (queue, trash, replacing) and 11 (risks), and to the rows T6, T7, T9 to T11, T14, T17 to T19, T22 to T26, T30, T32, T69 to T73, T119, T130 and section 2.5 of `docs/coverage.md`. Built are slices 1 to 3 of section 7. *Tried* means that a program of ours has shown it, *read* that it is in a source or a manual. What nobody has checked is called open.
+This belongs to `engine.md`: sections 7 (API, lists), 8 (queue, trash, replacing) and 11 (risks), and to the rows T6, T7, T9 to T11, T14, T17 to T19, T22 to T26, T30, T32, T69 to T73, T119, T130 and section 2.5 of `docs/coverage.md`. Built are slices 1 to 3 and 5 of section 7. *Tried* means that a program of ours has shown it, *read* that it is in a source or a manual. What nobody has checked is called open.
 
 **The rules:**
 1. A file at a server is only replaced by a save if it is still the one that was opened. Otherwise nothing happens, and a person chooses.
@@ -143,10 +143,20 @@ The right to be started counts for nothing: on disks with exFAT or NTFS every fi
 **On the command line** `filebridge edit` starts `$VISUAL` or `$EDITOR` in this terminal, waits for its end, sends, and ends the edit. If nothing was changed by then, it can be a program whose window goes on by itself: "Nothing was changed. If the file is still open in a window, save it there. Press Enter when you are done." Without a terminal the edit stays, and the command names `filebridge edits stop ID`.
 
 ### Details and preview
-- **Details** are one window and one command (`info`), also for the permissions and headers of `services.md`. They follow the selection after 300 ms. They show what one request for this file says, and more only after a click. For two files they have two columns, and "Compare the content", which reads both. For many they have the number, the sum and the range of times.
-- *A checksum* that the service knows is shown with its type. One that a server would work out by reading the file, as over SFTP, needs the button "Work out the checksum" (SHA-256, by `Files.Digest` of `sync.md`), with progress and "Stop".
-- **Preview** (F3) shows pictures (PNG, JPEG, GIF, WebP, up to 20 MiB) and the first 256 KiB of a text, never as HTML. Everything else says what it is, with the button "Edit" or "Open to read". What is text is decided by the bytes: valid UTF-8 without NUL, or UTF-16 with a mark at its beginning. The space bar goes on selecting rows.
-- This changes a sentence in section 11 of `engine.md`, "remote files are never rendered by the web screens". SVG, PDF and video stay out. The answer has the type `application/octet-stream`, `nosniff` and `attachment`, and needs the token, so no address of it can be opened by itself. The owner has to agree (section 8).
+**The rule:** a file at a server is written by somebody else. Nothing in it ever acts as a part of the page, and looking at it changes nothing, neither at the server nor here. (A disk can note when a file was read last, as it does for every program. The details show that time.) The owner has agreed to pictures and texts of a server on the page, by exactly the rules below.
+
+- **Who decides is the engine,** by the bytes and never by the name or by what the server says (`internal/preview`). A page gets one of three things: a *picture* (PNG, JPEG, GIF, WebP, up to 20 MiB), the beginning of a *text*, or *nothing* with a sentence that says what the file is. HTML, SVG and everything with a script is a text. A text is valid UTF-8 without NUL, or UTF-16 with a mark at its beginning, and it always arrives in UTF-8. Other encodings look alike, so nobody guesses. PDF, sound and film say what they are: a PDF has scripts and needs a viewer that belongs to the page, and for the other two a browser wants an address that it can ask again and again.
+- **The answer is good for nothing but the script that has asked for it.** It needs the token, which no address, picture, frame, form or script of another page can send, and the engine refuses other origins before that. If a browser came by it all the same: the type is `application/octet-stream` with `nosniff`, `attachment` lets it only be saved, `sandbox`, `frame-ancestors 'none'` and `Cross-Origin-Resource-Policy: same-origin` keep it out of frames and other pages, and `no-store` out of the cache. In front of the bytes is a line of JSON that describes them (`wire.Preview`), so the answer itself is no picture, no page and no script. Without the token and the check of the origin, and also without the headers, a hostile page in a real browser still got nothing (*tried* with Chromium).
+- **A web session gets no more than that.** Whole files (`/content`, the command `cat`) are for programs only: whoever has got hold of a page could read every file at every server otherwise.
+- **The page** writes a text as text, with signs that turn it around or that nobody can see written out. It does so in pieces of at most 4,096 signs, each in a box of its own (`inPieces`): the time for one box grows with the square of its length if a text turns around often, and 256 KiB of Hebrew and Latin letters in turn held up Chromium for 17 seconds, now for less than one (*tried*). What somebody copies stays the same. A picture is unpacked with `createImageBitmap`, with one of four types that are fixed in the page, and drawn. So it never has an address. An earlier version of this paper wanted `img-src blob:`, but such an address can be opened in a window of its own, and that belongs to the page. The policy of the page stays as it is. An animated picture stands still, and the page says so. One picture is unpacked at a time, and one that nobody looks at any more is left out: with the keys held down in a folder of large ones, Chromium needed 2.7 GB before and 0.9 GB now (*tried*).
+- **A bomb** is a small file that needs a lot of memory once it is unpacked. The engine reads the size in pixels before the page gets a byte, and refuses more than 64 Mi pixels or a side of more than 32,767. A file names its size in several places, and a decoder can believe each of them (the second picture of a GIF can be larger than the GIF says itself), so the largest one counts. A JPEG that goes over the whole picture more than 100 times is refused too: 2,000 passes over 64 million pixels need 315 kB, and kept Chromium busy for six seconds (*tried*), so a file of 20 MiB would do so for many minutes. A decoder goes on behind a mark that does not exist, and behind a length that is too short, so passes behind these count too. And an animated file can have 10,000 pictures: before Chromium shows the first one, it goes through all those before it for each picture of a WebP, and 100,000 took ten seconds, 400,000 more than a minute (*tried*). For everything that was not found this way, the decoder of the browser is the last line, see section 8.
+- **What it costs.** One open of the file in the version of the row (`volume.Files.Open`), and at first 256 KiB of it; in an encrypted folder 192 KiB, because only whole blocks can be opened, and the next one would need a second request. The rest is read only of a picture that can be shown, and is sent only when all of it has come from one version: else the answer is `changed`. What has no size, such as an online document, is read up to 256 KiB and shown only if that is all of it. For a version that the service has kept, only the first part is asked for too (`GlanceAt`); one in the trash of filebridge is a file like others.
+- **It goes last.** One file at a time is read for each connection. If an option allows only so many connections, a preview waits as long as the steps of the transfers and the programs in mounted folders could need all of them, and it gives its connection back as soon as one of them comes, and begins once more (`volume.Guest`, `queue.Busy`). After 30 seconds it says so. Without such an option nobody knows how many a server allows, and there a preview takes one like the list of a folder. At most two whole pictures are in the memory of the engine.
+- **A quick walk through a list** asks for the first file at once and then only for the one on which somebody stays for 300 ms. What is still on its way ends. A silent server is named after four seconds, with "Stop", and gives up after 30.
+- **Where it is shown.** F3 opens a window, with "Previous" and "Next", also with the arrow keys. "Keep it beside the lists" puts it into a column that follows the selection of the pane with the keys, for windows from 1,000 pixels on. The column has two tabs, "Preview" and "Details". Old versions have "Preview" in their window. The space bar goes on selecting rows.
+- **Details** (Alt+Enter) are one window and one command (`info`), also for the permissions and headers of `services.md`: its parts are "General", "Permissions", "Checksums" and "What the service says", so what can be changed one day stands together. They show what one request for this thing says (`rcl.Backend.Info`), and name at the end what the server does not say. What a service has noted beside a file was often written by whoever has written the file, also the names: so `info` puts "Service says" in front of each line of it, and nobody takes a "sha-256" there for one that filebridge knows. More than 200 of them are only counted. In an encrypted folder, what the server says about its own form of the file is left out, but for the permissions and the owner. For several things there are their number, the sum of the known sizes and the range of times, from the list. *Later:* two files side by side, and "Compare the content".
+- *A checksum* that the service knows is shown with its type. One that a server would work out by reading the file, as over SFTP, needs the button "Work out the checksum" (SHA-256, by `queue.Files.SHA256`), with "Stop". It has no progress so far. It goes last too, so a long one can end because a copy needs the only connection.
+- `filebridge cat` prints a file in pieces of 4 MiB, each one in the version of the first. A terminal gets only a text, with every control sign written out.
 
 ### Recent files, lights, messages
 - **Recent files** are the last 1,000 files, or folders that went as a whole, whose item has ended as `done` or `failed`. A trigger in the database writes them. So nothing is missing after a crash, and the list stays when a transfer is removed. "Uploaded", "downloaded" and "copied" follow from which side is this computer. "Clear the list" empties it.
@@ -159,13 +169,13 @@ The right to be started counts for nothing: on disks with exFAT or NTFS every fi
 |---|---|---|
 | duplicate, paste | `POST /v1/transfers` with the own folder as the target; `free` in `internal/queue/names.go` (*tried*, with files and folders); `clipboard.ts` and `drag.ts` in `ui/src/screens/files`. `requestsFor` there puts hits from many folders into requests | files from the clipboard of the system, which need the drops of slice 3 |
 | new file | `NewFile` in `internal/engine/folder.go` and `internal/rcl/transfer/newfile.go`; the route, `touch` and the screens | |
-| walk | `internal/walk`, `internal/engine/walks.go`; the routes, `find`, `size` and the screens (`useSearch.ts`, `folderSizes.ts`) | `digest`, which slice 5 needs, and `Tree`. rclone's `operations/list` with `recurse` and `ListR` are not used: they go past our checks for lost entries (`internal/rcl/lost.go`) |
+| walk | `internal/walk`, `internal/engine/walks.go`; the routes, `find`, `size` and the screens (`useSearch.ts`, `folderSizes.ts`) | `digest`, if `sync.md` needs it, and `Tree`. rclone's `operations/list` with `recurse` and `ListR` are not used: they go past our checks for lost entries (`internal/rcl/lost.go`) |
 | edit | `placeOver`, `lookAtOld`, `replace`, `Old.Seen` in `internal/queue/replace.go` | the rule `replace_seen`: about 40 lines (*tried*); `AddPart`, `TakePart` |
 | what is a link | `lookOnSFTP`, `isLinkAt`; `Client.RealPath` of `github.com/pkg/sftp` (*tried* with OpenSSH, also through two links) | `IsLink` of `sync.md`, `RealPath` |
 | starting a program | `openCommand` and `hasBrowser` in `cmd/filebridge/browser_unix.go`, only in the command `ui` | `Open` in `internal/desktop`, and a line in `exec_packages.txt` |
-| details | `Look`, `Stat`; `lookOnSFTP` has mode, owner numbers and links (*tried* with OpenSSH); `ReadMetadata` in 13 backends, such as S3, Drive and OneDrive; not in SFTP, FTP, SMB and WebDAV (*read*) | one call that joins them |
+| details | `Info` in `internal/rcl/info.go`, `internal/rcl/transfer/info.go` and `through`; the route, `info` and the screens (`Look.tsx`, `useLook.tsx`) | two files side by side; changing anything |
 | symbolic link | `Client.Symlink` of `github.com/pkg/sftp`; it refuses a name in use, also at OpenSSH (*tried*). `netstorage` has a command, no other backend (*read*) | |
-| preview | `Files.Open` of `volume.Files`: ranges, versions, silent servers | the route |
+| preview | `internal/preview`, `internal/engine/contents.go`, `internal/api/contents.go`; the routes, `cat` and the screens (`Look.tsx`, `preview.ts`) | "Edit" and "Open to read" beside what cannot be shown, with slice 4 |
 | light, messages | `generations` in `internal/rcl/open.go`, `Service.Shut`; `github.com/godbus/dbus/v5`, linked for the vault | a function that reads the table |
 
 ## 5. The API, the commands, the screens
@@ -173,7 +183,7 @@ The right to be started counts for nothing: on disks with exFAT or NTFS every fi
 | Route | Result |
 |---|---|
 | `POST /v1/connections/{id}/files` `{path}` | 201 with the entry; 409 `exists` |
-| `POST /v1/walks` `{at: [location], find, count}` | 201 with the walk; one of the last two (`digest` comes with slice 5, and until then it is `bad_request`); 409 `in_use` with 16 walks |
+| `POST /v1/walks` `{at: [location], find, count}` | 201 with the walk; one of the last two; `digest` is `bad_request`, because a checksum has a route of its own; 409 `in_use` with 16 walks |
 | `GET /v1/walks/{id}?cursor=` | the walk with one page of 500 hits; clients ask every half second while it works |
 | `POST /v1/walks/{id}/go_on`, `DELETE /v1/walks/{id}` | after its question; its end, 204 |
 | `POST /v1/drops` `{target, target_has, on_conflict, files, bytes}` | 201 with the drop; `on_conflict` is `keep_both`, `skip`, `replace` or `update`, and `target_has` is that of `POST /v1/transfers`; 507 `no_room` |
@@ -183,7 +193,8 @@ The right to be started counts for nothing: on disks with exFAT or NTFS every fi
 | `POST /v1/edits/{id}/open` `{folder}` | 204; starts the program again, or shows the folder of the copy |
 | `POST /v1/edits/{id}/answer` `{question, choice, seen}` | 200 with the edit, for `theirs` and `again` with the new one; `choice` is `both`, `mine` (also "Put mine there", "Send it" and "Send the empty file"), `theirs` (also "Get the last version back"), `again` or `retry`. 409 `changed` if the question is another one by now |
 | `DELETE /v1/edits/{id}?keep=` | 204; the end. `keep` is a folder of this computer: a save on its way is cancelled first, the copy goes there, and the answer is 200 `{file}` with its name |
-| `GET /v1/connections/{id}/info?path=`; `/content?path=&size=&mtime=&from=&to=` | everything about one entry; the bytes of a file, at most 4 MiB; 409 `changed` if it is another file than the one that was shown |
+| `GET /v1/connections/{id}/info?path=&kind=`; `/checksum?path=&size=&mtime=` | everything about one thing; its SHA-256, after the whole file was read. `size` and `mtime` are those of the row, and can be left out |
+| `GET /v1/connections/{id}/preview?path=&size=&mtime=`, or `?path=&version=`; `/content?path=&size=&mtime=&from=&to=` | a line of JSON (`wire.Preview`, `wire.Content`), and then the bytes of what a page may show, or for programs only of a part of the file, at most 4 MiB. 409 `changed` if it is another file than the one that was shown, `in_use` if transfers or programs need the connection all the time |
 | `GET /v1/recent?cursor=`, `DELETE /v1/recent` | the newest first; empties it |
 | `GET /v1/connections/lights` | a list of `{connection, light, reason}`; the page asks every two seconds while it shows them |
 | `GET`, `PATCH /v1/settings` | what a person has chosen for all pages. A browser would forget it |
@@ -199,7 +210,7 @@ filebridge touch PATH...                         like mkdir; a name in use is an
 filebridge cp FILE TARGET --if-unchanged SIZE[,TIME]   replaces the file only if it still is as `info --json` has shown it
 filebridge find ID:PATH [TEXT] [--files|--folders] [--larger 10M] [--newer 2026-12-01] [--long|--json] [--yes]
 filebridge size ID:PATH... [--yes]               12.4 GB in 3,210 files and 118 folders
-filebridge info ID:PATH [--hash]                 filebridge cat ID:PATH
+filebridge info PATH [--hash]                    filebridge cat PATH
 filebridge edit ID:PATH                          filebridge open ID:PATH [--read]
 filebridge edits [list | open ID | answer ID both|mine|theirs|again|retry | keep ID [FOLDER] | stop ID]
 filebridge recent [--clear]                      filebridge ui [PATH]
@@ -220,7 +231,7 @@ New packages, none of which imports rclone: `internal/walk`, `drops`, `edits`, `
 
 ```go
 // internal/wire. The JSON names are those of the fields, in small letters with underscores.
-type NewWalk struct{ At []Location; Find *Find; Count, Digest bool } // one of the three. Digest (slice 5) reads the files of At to their ends
+type NewWalk struct{ At []Location; Find *Find; Count, Digest bool } // one of the three. Digest reads the files of At to their ends, and is not built
 type Find struct {
 	Name            string    // "" for all
 	Kind            EntryKind // file, folder or ""
@@ -260,19 +271,27 @@ type OldFile struct{ Size *int64; MTime *time.Time }
 // Transfer gets Origin: "edit:<id>", "drop:<id>" or "", and NewTransfer too, with json:"-". NewEdit has the fields of the route, and Settings and Recent those of the tables.
 type Info struct {
 	Entry
-	Shown               string // the whole path, as people at the server write it
-	LeadsTo             string // of a link, also where lists show what it leads to
-	Mode, Owner, Group  string // "rw-r--r--"; a name, or a number if the server says no more; "" if nobody knows
-	Created, Read       *time.Time
-	Type                string
-	Hashes, More        map[string]string // hashes that cost no reading; what else the service says, as it calls it
+	Shown              string // the whole path as the server knows it, or with the names of an encrypted folder
+	LeadsTo            string // of a link, also where lists show what it leads to
+	Mode, Owner, Group string // "rw-r--r--"; a name, or a number if the server says no more; "" if nobody knows
+	Created, Read      *time.Time
+	Type               string
+	Hashes, More       map[string]string // hashes that cost no reading; what else the service says, as it calls it
+	Encrypted          bool
+}
+type Preview struct { // the line in front of the bytes
+	Kind, Format  string // picture, text or nothing; png, jpeg, gif, webp, UTF-8, UTF-16, or what people call it
+	Width, Height int64
+	Moves, Whole  bool // more than one picture; false if the text goes on
+	Size          *int64
+	MTime         *time.Time
+	Bytes         int64
+	Refused       *ErrorPayload // why there is nothing to see
 }
 // queue.Files gets these. IsLink, Digest and Tree are those of sync.md.
 	// NewFile makes an empty file and replaces nothing: ErrExists. The name must not be in the list of the folder. After a Refused
 	// error nothing has happened, and after every other one the file can be there.
 	NewFile(ctx context.Context, at wire.Location) (wire.Entry, error)
-	// Info asks for one entry, and reads no file for it.
-	Info(ctx context.Context, at wire.Location) (wire.Info, error)
 	// RealPath says where a link leads in the end. cannot_write: out of the real path of the root, or the server does not say it.
 	RealPath(ctx context.Context, at wire.Location) (wire.Location, error)
 
@@ -355,10 +374,10 @@ A drop has no table: it is a folder until `send`, and then the `origin` of a tra
 |---|---|
 | `internal/queue/{replace,plan,service,rows,order}.go`, `internal/engine/core.go` | `replace_seen` beside `replace`: `replaces`, `placeOver`, `lookAtOld`, `takenSince`, `replace`, `check`, `isReplacing`, `mayReplace`; the two columns |
 | `internal/queue/part.go`, new; `origin.go` (slice 3) | `AddPart`, `TakePart`, `Told`; `From`, `Left` |
-| `queue.Files`, `ownFiles`, the fakes | `NewFile` (slice 1), `IsLink`, `RealPath`, `Digest` (4b), `Info` (5), `Tree` (8) |
+| `queue.Files`, `ownFiles`, the fakes | `NewFile` (slice 1), `IsLink`, `RealPath`, `Digest` (4b), `Tree` (8). `Info` (5) is only in `through`, because the queue does not need it |
 | `internal/api/server.go` | `check` and `readBody` let a piece of a drop through: another type, 4 MiB, 60 seconds; a session knows its desktop |
 | `internal/engine/core.go`, `internal/connection`, `internal/volume/place.go` | makes and closes the new services; `Unsent` before a connection goes; no volume gets the name or the place of `Open files` and `.incoming`; `incomingFolder` gets the home that was chosen with `--home` |
-| `internal/webui/webui.go` | `img-src 'self' blob:` (slice 5) |
+| `internal/volume`, `internal/queue/visit.go` (slice 5) | `Guest`, `Room.Most`, `Busy`: for whoever lets all others go first |
 | `ui/src/screens/files/{Pane,index,requests,usePane,drag}` | everything of section 5; `Picked.from` becomes the folder of each row, for hits |
 
 *With others:* `Tree`, `Digest`, `IsLink`, `News`, `AddPart` and `TakePart` are those of `sync.md`; whoever comes first builds them as they stand there. In place of its `Part.Run`, `transfers.run` and `?run=` there is one `origin`, `run:<id>` for a run. The permissions and headers of `services.md` are parts of "Details", to which its line in the menu leads. The table, the routes and the page of the settings are those of `transfers.md` and `connections.md`; this adds the part "Files". `transfers.md` says of `internal/desktop` that it never opens a file; that stays true for `Show`, and `Open` has the rules of section 3. `Old` of a `Thing` and `replace_seen` are one rule: `lookAtOld` compares.
@@ -374,7 +393,7 @@ A drop has no table: it is a folder until `send`, and then the `origin` of a tra
 | 4b | Edits with one question, `changed`, and `filebridge edit` at a terminal. Everything else that needs a person keeps the copy, prints its path, and ends with 1 | 35; 2,800 | the engine ends between any two steps of the table; every way to save of `vim`, `sed`, Python and LibreOffice; a save during a snapshot, during the upload and within the same second; `changed` with each answer, and a second change before the answer; links to a file, out of the connection and to nowhere; a save after the end, also over a newer version; an editor that comes back after three seconds; a lost database |
 | 4c | `desktop.Open`, copies to read, the other questions, the commands `open` and `edits` | 35; 2,500 | the program is there after a stop of the unit, where systemd is; no program is started for any name, first bytes or type of the list, nor without a desktop, and a photo with the right to be started opens; a copy to read that `sed -i` changes; each question with each answer; no end by itself before a new start of the computer; "Stop editing" with an unsent save; "Put back" from the trash |
 | 4d | The screens for edits, double-click, settings | 25; 1,800 | each state and question; a page that is loaded again; a session without a desktop; the keys alone |
-| 5 | Details, preview | 40; 2,300 | what each kind of server says; a picture that is none, a text with NUL, a file that changes between two pieces; HTML and SVG stay text; the answer cannot be opened as a page |
+| 5 | Details, preview. Built, but for two files side by side | 45; 3,700 | hostile files of each kind over SFTP, FTP, SMB, WebDAV and S3 and in encrypted folders, with the bytes counted at the server; a picture that is none, one with 100,000 × 100,000 pixels, a text with NUL, a file that changes in the middle; HTML and SVG stay text; the headers of each answer; a hostile page in a real browser that has the token; 40 rows quickly; a silent server; the only connection during a copy; memory |
 | 6 | Recent files, lights, messages | 40; 2,400 | every operation in the list, once, also after a crash; 100,000 files leave 1,000 rows; which messages come and which not, one for ten; no bus, a bus that does not answer; no file name in a message |
 | 7 | Another editor, symbolic link; pack and unpack after a design of its own | 25; 1,500 | a link never replaces anything; the program is one of the list of the system, never a text of a client; on a Mac, web pages open in it |
 | 8 | `Tree` for S3, if `sync.md` has not built it | 10; 700 | against the lists folder by folder; one request for 1,000 names; a list that breaks off is not whole |
@@ -389,14 +408,15 @@ Slices 1, 2, 3 and 4a can be built at the same time; whichever of 3 and 4a comes
 - *A link that looks like a file,* over WebDAV and at older Samba servers, is replaced by the saved file, and what it leads to stays as it was. The link is in the trash.
 - *A window that is open for more than 30 days after the end* of its edit can save where nobody looks.
 - *Copies of open and dropped files* are on the disk of this computer and in the backups of the user, also those of encrypted folders.
-- *A web session* can now open a file in a program of this computer, also a document with macros, about which the program then asks, and write files into `.incoming`. *A hostile picture* meets the decoder of the browser.
+- *A web session* can now open a file in a program of this computer, also a document with macros, about which the program then asks, and write files into `.incoming`. *A hostile picture* meets the decoder of the browser, as on every web site. It is one of four kinds, its size is known before, and it is not animated.
+- *Where nobody knows how many connections a server allows,* a preview can take one that a transfer would have got a moment later. The transfer then waits, as after the list of a folder.
 
 **Open, by trials:** the keys for cut, copy and paste in Safari (*tried* with WebKit on Linux: the menu, and dragging); what Safari and Firefox do with dropped folders, links and changed files; macOS as a whole, above all `open` from an engine that launchd has started; KDE; programs from a flatpak that save by renaming; a program that writes its file with pauses of more than two seconds (half of it would be sent first); `replace_seen` over SMB, WebDAV and FTP; whether a Mac can say what `open -t` would start; the type of a file on a Linux without `xdg-mime`.
 
 *Office documents on SharePoint* are changed by the service when it gets them, so size and hash are other ones afterwards (*read*, `webdav.md` and `onedrive.md` of rclone). Each save would ask, and the copy may not even pass its proof. Until somebody has tried it with an account: there (the vendor `sharepoint` or `sharepoint-ntlm` of WebDAV, a `documentLibrary` of OneDrive), what the look right after our own upload finds is the new base, with the warning "This service changes documents when it gets them, so filebridge cannot always notice if two people edit one."
 
 **For the owner:**
-1. May the page show pictures and texts of a server (section 3, "Preview")? If not, slice 5 has only details, and F3 opens a copy to read.
+1. *Answered:* the page may show pictures and texts of a server, by the rules of section 3, "Details and preview".
 2. Forty saves are forty old versions in the trash. Shall those in between, which only we have sent within one hour, be deleted for good when the edit ends? The first and the last one would stay.
 3. Shall a double-click on a file open it to edit, as in Cyberduck, or only to read?
 4. Shall copies to edit on a Mac have the mark of a file from the internet, too? Then the system warns, and some programs open them protected. Cyberduck sets it only for downloads (*read*), and so does this paper.

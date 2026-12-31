@@ -44,11 +44,11 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 | Heading | Rows | rclone: full | part | nothing | other | Status: yes | partial | form |
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 68 | 37 |
-| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 8 | 51 | 0 |
-| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 22 | 50 | 0 |
+| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 8 | 52 | 0 |
+| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 22 | 52 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 6 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 51 | 182 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 51 | 185 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -390,8 +390,8 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 | M32 Reload the folder | yes ([md-ui]) | - | full: `vfs/refresh`, `vfs/forget` (`vfs/rc.go:58,173`) | partial: only in the screens of filebridge, not in the menu of the file manager | 3 |
 | M33 Share and Request files | yes ([md-ui]) | yes | see 2.9 | partial: only a link to one file in S3 (M107); nobody can be asked for files; not in the menu of the file manager | 4 |
 | M34 Copy URL and Open URL | yes ([md-ui]) | yes | see 2.9 | partial: only a link to one file in S3 that ends (M107), and not in the menu of the file manager | 4 |
-| M35 Versions | yes ([md-ui]) | yes | see 2.8 | partial: only S3, Nextcloud and what filebridge itself has replaced (2.8); a version can be saved to this computer, but not opened; not in the menu of the file manager | 4 |
-| M36 Info window | yes ([md-ui]) | yes | see 3.5 | no | 3 |
+| M35 Versions | yes ([md-ui]) | yes | see 2.8 | partial: only S3, Nextcloud and what filebridge itself has replaced (2.8); a version can be looked at and saved to this computer, but not opened in a program; not in the menu of the file manager | 4 |
+| M36 Info window | yes ([md-ui]) | yes | see 3.5 | partial: only in filebridge itself, not in the menu of the file manager; nothing can be changed there yet | 3 |
 | M37 New bookmark for the current folder | yes ([md-ui]) | yes | part: `config/create` | partial: only in the screens of filebridge, not in the menu of the file manager | 3? |
 | M38 Open an SSH terminal in the current folder | yes, SFTP ([md-ui]) | yes ([sftp]) | nothing | no | 3 |
 | M39 New vault, lock vault, unlock vault | yes ([md-ui]) | yes | nothing | no | 4 |
@@ -627,8 +627,8 @@ Mountain Duck has no browser window and no transfer window, so its column is mos
 | T16 Show old versions and unfinished uploads in the list | - | yes ([cd-browser], [s3], [b2]) | part: `versions` option; `list-multipart-uploads` for S3 (`backend/s3/s3.go:3490`) | partial: only old versions, in a window of their own for one file | 5? |
 | T17 Folder badges: no access, read-only, upload-only | - | yes ([cd-browser]) | nothing | no | 5? |
 | T18 Folder size | yes ([md-info]) | yes ([md-info]) | full: `operations/size` | yes | 1 |
-| T130 One Info window that follows the selection, or several to compare files | not stated for Finder and Explorer | yes ([cd-browser]) | nothing | no | 5? |
-| T19 Quick Look preview with the space bar | downloaded files ([md-issues]) | macOS ([cd-browser]) | part: `operations/getfile` returns up to 2 MiB; larger files need a download | no | 5? |
+| T130 One Info window that follows the selection, or several to compare files | not stated for Finder and Explorer | yes ([cd-browser]) | nothing | partial: it follows the selection; two files are not shown side by side | 5? |
+| T19 Quick Look preview with the space bar | downloaded files ([md-issues]) | macOS ([cd-browser]) | part: `operations/getfile` returns up to 2 MiB; larger files need a download | partial: pictures (PNG, JPEG, GIF, WebP) and the beginning of a text, with F3; no PDF, sound or film | 5? |
 | T20 Open or copy the web address, also for several files | yes ([md-ui]) | yes ([cd-browser]) | see 2.9 | partial: see M34 | 4 |
 | T21 Open a terminal in the current folder: Terminal, iTerm2, OpenSSH, WSL, PuTTY | yes, SFTP ([md-ui]) | yes ([sftp]) | nothing | no: see M38 | 5? |
 | T22 Send a command to the server (SSH, FTP) | - | yes ([sftp], [ftp]) | nothing | no | 5? |

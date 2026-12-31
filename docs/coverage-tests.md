@@ -106,6 +106,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M33: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`; ui/src/screens/files/share.test.tsx: `a link is made only after the sentence that says who can open the file and until when`
 - M34: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`; ui/e2e/fake.share.spec.ts: `with the keys alone: a link from the menu to the clipboard, and into the list`
 - M35: internal/acceptance: `TestVersionsWithCommands`, `TestReplaceInBrowser`, `TestKilledWhileOldVersionsComeBack`; ui/src/screens/files/versions.test.tsx: `every version of a file in S3 can be saved, but not a deletion, and nothing is replaced`
+- M36: internal/acceptance: `TestInfoAndCat`, `TestPreviewInBrowser`; ui/src/screens/files/look.test.tsx: `the details say what the server says and what it does not, and the checksum only if somebody asks`
 - M37: internal/acceptance: `TestBrowseInBrowser`; ui/e2e/browse.spec.ts: `new files, second copies, the clipboard, and dragging`
 - M47: internal/acceptance: `TestDropsOnAFullDisk`; internal/volume/fusefront: `TestRoomToSave`; internal/spool: `TestRoom`
 - M50: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`; cmd/filebridge: `TestUnsentFilesAreInTheWay`
@@ -166,6 +167,8 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T15: ui/src/screens/files/files.test.tsx: `hidden files are counted until they are shown`; internal/acceptance: `TestCopyInAllDirections`
 - T16: internal/acceptance: `TestVersionsWithCommands`; ui/src/screens/files/versions.test.tsx: `every version of a file in S3 can be saved, but not a deletion, and nothing is replaced`
 - T18: internal/acceptance: `TestFindAndSize`, `TestFindAndSizeOnRealServers`; ui/src/screens/files/search.test.tsx: `the size of a folder stands in its row until the list is read again`
+- T130: ui/src/screens/files/look.test.tsx: `whoever goes through the list quickly asks for the first file and for the last one`, `the details say what the server says and what it does not, and the checksum only if somebody asks`
+- T19: internal/acceptance: `TestPreviewEverywhere`, `TestPreviewIsForThePageAlone`, `TestPreviewOfAFileThatChanges`, `TestPreviewInBrowser`; ui/src/screens/files/look.test.tsx: `a page, a drawing and a script are text, and nothing of them is a part of the page`
 - T20: see M34
 - T24: internal/acceptance: `TestBrowseInBrowser`; ui/src/screens/files/browse.test.tsx: `the list goes into the clipboard as the pane shows it, or only what is selected`
 - T25: internal/acceptance: `TestUploadInBrowser`, `TestDropFiles`, `TestKilledDuringADrop`
