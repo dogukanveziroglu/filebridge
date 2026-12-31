@@ -303,7 +303,7 @@ filebridge unmount NAME|FOLDER [--force]
 | … programs that start with more rights | `nosuid`, `nodev`, `noexec`, and no file can be started |
 | … settings that name a program, such as `core.fsmonitor` in the `.git` of a shared folder: a shell that shows the state of git would start it | the folders belong to nobody, so git refuses the repository until the user names it in `safe.directory`. Programs that go by the owner of a file and not of its folder, such as vim with `exrc`, are not kept from it |
 | Another program on the system bus says again and again that the computer goes to sleep | only the login manager counts, section 6 |
-| The store of the engine, through a lens on this computer | nobody can make a lens yet. Before that, `ownFiles` has to look through them |
+| The store of the engine, through a lens on this computer | every call goes through `through` first, which finds the place on this computer, and then `ownFiles` refuses it (*tested*), see [lenses.md](lenses.md) |
 | A lock-out by a wrong password | one call goes first, and then the gate is shut |
 | A web session | gets nothing new: it could copy the same files. But a volume stays mounted after its end, and `GET /v1/volumes` shows it |
 
