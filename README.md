@@ -47,6 +47,7 @@ What it can do now:
   browser is on another computer,
 - keep files in an encrypted folder on this computer or on a server, where nobody can read them or their names, and
   open the folders that rclone has encrypted,
+- open a vault of Cryptomator on this computer or on a server, see and copy what is in it, and lock it again,
 - show a folder as a connection of its own, or several folders of different servers side by side in one,
 - keep connections, their passwords and sign-ins in an encrypted file, with notes, groups and a folder
   for downloads,
@@ -75,7 +76,8 @@ What it cannot do yet:
 - let programs save in the folder of an object store,
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
-- write to what rclone keeps in several places (`union`, `chunker` and `compress`), and open a vault of Cryptomator,
+- write to what rclone keeps in several places (`union`, `chunker` and `compress`),
+- change anything in a vault of Cryptomator, or make a new one: it only reads there,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
 - connect without encryption (plain FTP, `http://`), except to this computer.
 
@@ -1323,6 +1325,40 @@ computer, and what you copy out is plain again. The sign-in, the trash and the w
 - A password with which something was written cannot become another one. For a new password, make a second encrypted
   folder and move everything into it.
 
+### A vault of Cryptomator
+
+A vault that an app of [Cryptomator](https://cryptomator.org) has made can be opened where it is, also if that is a
+folder of this computer:
+
+```
+./filebridge encrypt c_abcdefghijkl:backup/Letters          # sees that it is a vault, and asks for its passphrase
+./filebridge encrypt c_abcdefghijkl:backup/Letters --no-save    # the same, and does not save the passphrase
+./filebridge ls Letters:                                    # what is in it, with the real names and sizes
+./filebridge cp Letters:2026 ~/Documents
+./filebridge lock Letters
+./filebridge unlock Letters
+```
+
+On the screens, the folder says that it is a vault, with a button that opens it. The vault becomes a connection of its own,
+with a padlock, and you can copy out of it, search, preview files, compare it with another folder, and show it as a folder
+of this computer.
+
+- **filebridge only reads in a vault.** It changes nothing in it, and nothing past it in the folder at the server either:
+  a change there could damage it. To change something, use an app of Cryptomator.
+- **Its passphrase is saved** in the encrypted file with the other passwords, unless you say otherwise. Then you type it
+  after each start of filebridge, and what needs the vault waits until then.
+- **A locked vault stays locked,** also after a restart and with a saved passphrase, until you unlock it. A folder of this
+  computer that shows it is unmounted first and comes back afterwards. While a program has a file open there, or a transfer
+  reads in it, `lock` says so and does nothing. With `--anyway`, it locks the vault all the same.
+- You can lock and unlock it without a network too. filebridge keeps a copy of the two small files with which the
+  passphrase opens it, in the same encrypted file.
+- If another vault is suddenly in its place, nothing of that is shown. If somebody has given the vault a new passphrase,
+  filebridge asks for that one when you unlock it the next time.
+- A file in it that was damaged at the server, by a fault or by somebody, is not copied, and no program gets a part of it
+  that is not right.
+- Vaults of format 8 and 7 open, those with a key at a Cryptomator Hub do not. The app brings older ones to format 8.
+- Symbolic links in a vault are shown and not followed, and no copy has them.
+
 ### A folder as a connection of its own
 
 A folder that you need often can have a name of its own, and several folders of different servers can stand side by side
@@ -1339,7 +1375,7 @@ it. A file that is damaged there is not copied. A file of a `union` is that of i
 folder before that one is gone, it is not copied either: it could be an older version.
 
 `filebridge connections` shows below each connection what is built on it, and it can only be removed after those. As soon
-as there is a connection of this kind, or an encrypted folder, an older version of filebridge cannot open your
+as there is a connection of this kind, an encrypted folder or a vault, an older version of filebridge cannot open your
 connections any more: it says so and changes nothing.
 
 ## Online services

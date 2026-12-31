@@ -21,6 +21,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - P21: cmd/filebridge: `TestServiceIsGivenUp`
 - P22: internal/rcl: `TestEveryProviderSignsIn`
 - P163: cmd/filebridge: `TestServiceFromStartToEnd`; internal/rcl: `TestSearchForASite`
+- P28: see M124
 - P29: see P2
 - P30: see P3
 - P31: see P5
@@ -109,6 +110,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M35: internal/acceptance: `TestVersionsWithCommands`, `TestReplaceInBrowser`, `TestKilledWhileOldVersionsComeBack`; ui/src/screens/files/versions.test.tsx: `every version of a file in S3 can be saved, but not a deletion, and nothing is replaced`
 - M36: internal/acceptance: `TestInfoAndCat`, `TestPreviewInBrowser`; ui/src/screens/files/look.test.tsx: `the details say what the server says and what it does not, and the checksum only if somebody asks`
 - M37: internal/acceptance: `TestBrowseInBrowser`; ui/e2e/browse.spec.ts: `new files, second copies, the clipboard, and dragging`
+- M39: see M127
 - M47: internal/acceptance: `TestDropsOnAFullDisk`; internal/volume/fusefront: `TestRoomToSave`; internal/spool: `TestRoom`
 - M50: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`; cmd/filebridge: `TestUnsentFilesAreInTheWay`
 - M51: internal/acceptance: `TestVolumeFollowsTheServer`
@@ -146,6 +148,16 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M103: internal/rcl/transfer: `TestVersionsOfNextcloud`
 - M105: internal/acceptance: `TestReplaceAFolder`, `TestReplaceInBrowser`, `TestLinksAreNotReplacedOnRealServers`, `TestEncryptedFolderOnRealServers`, `TestVersionsWithCommands`, `TestKilledWhileFilesAreReplaced`, `TestKilledWhileOldVersionsComeBack`; internal/rcl/transfer: `TestReplace`
 - M107: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`, `TestLinkThatIsRefused`, `TestLinkAndTheEndOfTheEngine`
+- M124: internal/acceptance: `TestVolumeOfAVault`, `TestSeveralVaults`; internal/engine: `TestVaultOverServers`, `TestVaultAtAnObjectStore`, `TestVaultsOfOtherFormats`, `TestVaultWhoseServerFails`, `TestVaultWhileSomebodyRenames`, `TestNothingIsWrittenInAVault`; internal/rcl/vaults: `TestTheirs`, `TestDamaged`
+- M126: internal/acceptance: `TestVaultInBrowser`; ui/src/screens/encrypted/vault.test.tsx: `a folder with a vault says so, and its passphrase opens it`; cmd/filebridge: `TestEncryptOpensAVault`
+- M127: internal/acceptance: `TestVolumeOfAVault`, `TestVaultInBrowser`; internal/engine: `TestLockedVault`, `TestLockWhileACopyReads`; cmd/filebridge: `TestLockAndUnlock`
+- M128: internal/acceptance: `TestVolumeOfAVault`, `TestCopyWaitsForTheVault`
+- M129: internal/acceptance: `TestSeveralVaults`; internal/engine: `TestTwoWaysToAVault`
+- M131: internal/acceptance: `TestSeveralVaults`; internal/engine: `TestVaultOverServers`
+- M173: internal/acceptance: `TestSeveralVaults`; internal/rcl/vaults: `TestLock`
+- M174: internal/engine: `TestReadingInVaults`
+- M175: internal/acceptance: `TestVaultInBrowser`; ui/src/screens/encrypted/vault.test.tsx: `a vault is locked and unlocked`
+- M133: internal/acceptance: `TestVolumeOfAVault`; internal/engine: `TestVaultOverServers`
 - M135: internal/tray: `TestIconOnTheDesktop`, `TestMenu`, `TestClicks`; cmd/filebridge: `TestIconFollowsTheEngine`, `TestIconIsHiddenAndQuits`, `TestNoPlaceForAnIcon`
 - M136: internal/autostart: `TestRealSignIn`, `TestRealSignInWithOddPaths`, `TestRealSignInOpensNoWindow`; cmd/filebridge: `TestEngineStart`, `TestAtSignInOverTheAPI`; ui/src/app/Settings.test.tsx: `the start at the sign-in is switched on and off, and says what else has to be known`
 - M139: cmd/filebridge: `TestServerFromStartToEnd`; internal/acceptance: `TestCriterion16SecretsStayInside`
@@ -227,6 +239,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T117: internal/acceptance: `TestJobsWithCommands`, `TestUpdateCopiesWhatWasChanged`, `TestKilledWhileFilesAreReplaced`; cmd/filebridge: `TestCopyThatReplaces`
 - T118: cmd/filebridge: `TestCopyFromStartToEnd`, `TestOriginalsThatAreDeletedOnTheServer`; internal/acceptance: `TestCommandsMoveRenameDeleteAndPutBack`, `TestMoveBetweenConnections`, `TestCutConnectionsDuringAMoveBetweenServers`, `TestObjectStoreWithCommands`; internal/queue: `TestMoveAwayCrashAtEveryPoint`
 - T119: internal/acceptance: `TestCommandsMoveRenameDeleteAndPutBack`, `TestServerBehindABastion`, `TestTouch`, `TestKilledDuringAMove`, `TestAnswerToARenameIsLost`, `TestObjectStoreWithCommands`; cmd/filebridge: `TestFoldersAndPlacesOfTheEngine`
+- T121: cmd/filebridge: `TestEncryptOpensAVault`; internal/acceptance: `TestVolumeOfAVault`
 - T122: cmd/filebridge: `TestCopyFromStartToEnd`, `TestCopyThatReplaces`; internal/queue: `TestAttempts`; internal/acceptance: `TestKilledWhileFilesAreReplaced`
 - T123: internal/acceptance: `TestCommandLine`, `TestServerBehindABastion`; cmd/filebridge: `TestSecretFromTerminal`
 - T135: cmd/filebridge: `TestEngineProcess`

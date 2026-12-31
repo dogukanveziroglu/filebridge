@@ -11,7 +11,7 @@ The first four are no servers. Each of them only says where a thing is in anothe
 4. Nothing is written in an encrypted folder before its password has opened something there, or the whole folder was seen to be empty. A password with which something was written is never given up for another one.
 5. Where a connection leads never changes while another one is built on it or the queue has something there, unless somebody says that the same files are at the new place (`same_files`, see `connections.md`). So a place in the database means the same place for ever, or nothing.
 
-**In this slice:** all four over every kind of connection, also over an object store as far as [objects.md](objects.md) goes; `union`, `chunker` and `compress` as a source of copies; the import of all of them. **Not:** `cache` and `archive`; writing through the other three; changing the password of files; encrypting files where they are; Cryptomator, for which the places are left open that it needs.
+**In this slice:** all four over every kind of connection, also over an object store as far as [objects.md](objects.md) goes; `union`, `chunker` and `compress` as a source of copies; the import of all of them. **Not:** `cache` and `archive`; writing through the other three; changing the password of files; encrypting files where they are; Cryptomator, which has a layer of its own below this one.
 
 ## What a person sees
 
@@ -19,7 +19,7 @@ An encrypted folder is a folder on any server in which other programs see only n
 
 ## The lens
 
-`Below` follows a place through all lenses to the connection whose server has it. It is a calculation: it asks no server, so it does not matter whether something is at the place. (See "Room for Cryptomator".)
+`Below` follows a place through all lenses to the connection whose server has it. It is a calculation: it asks no server, so it does not matter whether something is at the place. A vault of Cryptomator ends the way like a server (see "Cryptomator").
 
 | Asked | Answer |
 |---|---|
@@ -53,7 +53,7 @@ What goes by the type or the backend of a connection asks for the place below fi
 
 **A reference must not lead** into a trash, because an erase could take it, nor to a place of the engine, which only `internal/engine` can check, nor to a connection of the type `ssh`, which has no files.
 
-**Room for Cryptomator.** The tree of a vault is flat at the server, and `Below` has to read there where a folder is. So it has a `ctx`, and the queue never calls it under a lock or in a transaction: it has other functions that never ask. The layer answers `MakeFolder`, `Move` and `TrashFolder` itself where one step is several at the server; the trash of a vault will be a folder of the vault. Names, bytes and the screens have the same shape. How all of that is meant is in [cryptomator.md](cryptomator.md), also what `Covers` says for a vault.
+**Cryptomator.** The tree of a vault is flat at the server, and only the server knows where a folder is. So a vault is no lens: `Below` ends there as at a server, and a layer below this one answers for it. That one asks for its own places at the server through all lenses again. So a vault can be in an encrypted folder and in another vault, and an alias, a combine and a hasher can stand on one, without a word about that here. How it works is in [cryptomator.md](cryptomator.md), also what `Covers` says for a vault.
 
 ## Every method of `queue.Files`
 
