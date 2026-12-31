@@ -262,6 +262,7 @@ func (a *app) explain(ctx context.Context, err error) {
 		a.sayHowToAnswer(wantsPerson(err))
 	case id != "" && (code == wire.CodeRemoteUnreachable || code == wire.CodeRemoteTimeout):
 		say(a.errOut, "To test \"%s\" alone, use: %s\n", a.labelOf(ctx, id), a.command("connections", "check", id))
+	case (code == wire.CodeLocked || code == wire.CodeWrongPassword || code == wire.CodeWrongVault) && fieldOf(err) != password && a.sayHowToUnlock(ctx, cmp.Or(id, a.about)):
 	case code == wire.CodeWrongPassword && fieldOf(err) != password && fieldOf(err) != "options": // these are about one that was just typed
 		a.sayHowToEnterPassword(ctx, cmp.Or(id, a.about))
 	case id != "" && code == wire.CodeBadRequest && fieldOf(err) == "target": // the folder of an encrypted one, see wire.NewTransfer.Unencrypted

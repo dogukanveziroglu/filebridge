@@ -39,6 +39,7 @@ type encrypting struct {
 	at            wire.Location
 	label, sheet  string
 	readable, yes bool
+	noSave        bool // the passphrase of a vault of Cryptomator
 	secrets       []string
 }
 
@@ -60,6 +61,10 @@ passwords as long as they like, so a short or common one will be found.
 If the folder has encrypted files already, also of rclone, the command asks for their password and shows what it
 opens before it adds the connection. With a wrong one, nothing is written. If there is a second password, add
 --secret password2.
+
+If the folder is a vault of Cryptomator, the command asks for its passphrase and adds it as a connection. filebridge
+only reads in it: you can copy out of it, and mount it for reading. "filebridge lock" and "filebridge unlock" close
+and open it again.
 
 The new connection has an ID of its own. Copy files into it like into any other one: what you copy to the folder
 below it would stay as it is.
@@ -96,6 +101,7 @@ with files needs --secret password and --yes. Each secret is a line of standard 
 	c.Flags().BoolVar(&e.readable, "readable-names", false, "encrypt only what is in the files; the server sees their names")
 	c.Flags().StringArrayVar(&e.secrets, "secret", nil, "ask for the `password`, or for password2 of a folder that has a second one; can be repeated")
 	c.Flags().StringVar(&e.sheet, "sheet", "", "write the recovery sheet to this new `file`")
+	noSaveFlag(c, &e.noSave)
 	yesFlag(c, &e.yes)
 	return c
 }
@@ -135,6 +141,12 @@ func (a *app) encrypt(ctx context.Context, e encrypting) error {
 	}
 	if err != nil {
 		return err
+	}
+	if look.State == wire.LookVault {
+		return a.openVault(ctx, e, label, canAsk)
+	}
+	if e.noSave {
+		return usageError{errors.New("--no-save is only for a vault of Cryptomator, and this folder is none")}
 	}
 	n := wire.NewConnection{Label: label, Type: encrypted, Options: map[string]string{}, BuildsOn: []wire.Reference{{Connection: e.at.Connection, Path: e.at.Path}}}
 	isNew := look.State != wire.LookEncrypted && look.State != wire.LookUnknown

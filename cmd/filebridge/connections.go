@@ -451,7 +451,7 @@ func (a *app) askSecrets(ctx context.Context, values map[string]string, secrets 
 }
 
 func (a *app) addConnection(ctx context.Context, n wire.NewDraft, options, on []string, flags setupFlags) error {
-	if n.Type == encrypted {
+	if n.Type == encrypted || n.Type == policy.Vault {
 		return usageError{errors.New("to make an encrypted folder, or to open one with its password, use: " + a.command("encrypt", "ID:PATH"))}
 	}
 	if n.Label == "" {

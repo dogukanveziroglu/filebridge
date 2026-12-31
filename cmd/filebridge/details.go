@@ -197,6 +197,15 @@ func (a *app) listConnections(ctx context.Context, group, order string) error {
 			}
 			return "accepted by you"
 		}},
+		{"VAULT", slices.ContainsFunc(all, func(c wire.Connection) bool { return c.Vault != nil }), func(c wire.Connection) string {
+			switch {
+			case c.Vault == nil:
+				return "-"
+			case c.Vault.Locked:
+				return "locked"
+			}
+			return "open"
+		}},
 		{"LABEL", true, func(c wire.Connection) string { return c.Label }}, // the last one, because it can be long
 	}
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
