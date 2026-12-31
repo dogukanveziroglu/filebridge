@@ -318,6 +318,7 @@ export function brakeTitle(kind: BrakeKind, brakes: readonly Brake[]): string {
   // from an earlier run.
   const isOld = ({ held, files }: Brake) => held && kind !== 'many_deleted' && (kind !== 'many_replaced' || files === 0)
   if (brakes.every(isOld)) return 'A question from an earlier comparison'
+  if (kind === 'other_side' && brakes.every(({ of }) => of > 0)) return 'This can be another disk than at the last run'
   // It can have new files.
   return kind === 'empty' && brakes.some(({ of }) => of > 0) ? 'The original has lost all of its files' : titles[kind]
 }
@@ -355,6 +356,11 @@ export function brakeTexts(brake: Brake, names: Names, more: { deleted: number; 
     case 'no_room':
       return [`${formatBytes(files)} are to be copied, and ${here} has ${formatBytes(of)} left.`]
     case 'other_side': {
+      if (of > 0) {
+        return [
+          `None of the ${plural(of, 'file')} that ${place} had at the last run is as it was, and nothing tells this disk from others. If it is not the right one, connect that one and compare again. If it is, choose “This is the right disk”.`,
+        ]
+      }
       const when = more.lastRun === null ? '' : `, on ${formatDay(more.lastRun).replace(/ \d+$/, '')}`
       return more.isLocal
         ? [`${place} is on another disk than at the last run${when}. If that disk is not connected, connect it and compare again. If this is the right one now, choose “This is the right disk”.`]

@@ -44,7 +44,7 @@ func disksOf(folder string) ([]Disk, error) {
 			on = i
 		}
 	}
-	disks := []Disk{{ID: idOfVolume(table[on])}}
+	disks := []Disk{volumeIs(table[on])}
 	for i, m := range table {
 		at := sameForm(placeOf(m))
 		kind := unix.ByteSliceToString(m.Fstypename[:])
@@ -53,20 +53,25 @@ func disksOf(folder string) ([]Disk, error) {
 		}
 		// The place as it is written, and not as it is compared.
 		parts, depth := strings.Split(strings.Trim(placeOf(m), "/"), "/"), strings.Count(strings.TrimSuffix(at, "/"), "/")-strings.Count(strings.TrimSuffix(name, "/"), "/")
-		disks = append(disks, Disk{Inside: strings.Join(parts[len(parts)-depth:], "/"), ID: idOfVolume(m)})
+		disk := volumeIs(m)
+		disk.Inside = strings.Join(parts[len(parts)-depth:], "/")
+		disks = append(disks, disk)
 	}
 	return disks, nil
 }
 
 func placeOf(m unix.Statfs_t) string { return unix.ByteSliceToString(m.Mntonname[:]) }
 
-func idOfVolume(m unix.Statfs_t) string {
-	if m.Flags&unix.MNT_LOCAL != 0 { // a server that is away would keep us waiting
+// volumeIs returns what a volume is known by, without its place.
+func volumeIs(m unix.Statfs_t) Disk {
+	isLocal := m.Flags&unix.MNT_LOCAL != 0
+	if isLocal { // a server that is away would keep us waiting
 		if id := uuidOfVolume(placeOf(m)); id != "" {
-			return id
+			return Disk{ID: id}
 		}
 	}
-	return unix.ByteSliceToString(m.Fstypename[:]) + " " + unix.ByteSliceToString(m.Mntfromname[:])
+	kind, from := unix.ByteSliceToString(m.Fstypename[:]), unix.ByteSliceToString(m.Mntfromname[:])
+	return Disk{ID: kind + " " + from, Vague: isLocal && !isNameOfDisk(kind, from)}
 }
 
 // uuidOfVolume asks for the attribute ATTR_VOL_UUID, which the system keeps in memory. See getattrlist(2).

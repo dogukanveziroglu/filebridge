@@ -89,8 +89,11 @@ test('each brake says what looks like an accident', () => {
   expect(asks(brake('many_deleted'), { first: ['photos/2019/a.jpg'] })).toBe('1,204 of 13,603 files in NAS would go to its trash. The first ones: photos/2019/a.jpg, …')
   expect(asks(brake('emptied_folder', { side: 'a', folder: 'photos/2019', files: 212, of: 212 }))).toBe('“photos/2019” in Documents had 212 files at the last run, and none of them is there now. Is a disk missing?')
   expect(asks(brake('went_back', { side: 'a', files: 40, of: 41 }))).toBe('Documents shows older versions of 40 files than at the last run. Was it restored from a backup? If you go on, they replace those in NAS.')
-  expect(asks(brake('other_side', { side: 'a' }))).toBe(
+  expect(asks(brake('other_side', { side: 'a', of: 0 }))).toBe(
     'Documents is on another disk than at the last run, on 26 December. If that disk is not connected, connect it and compare again. If this is the right one now, choose “This is the right disk”.',
+  )
+  expect(asks(brake('other_side', { side: 'a', files: 6, of: 5 }))).toBe(
+    'None of the 5 files that Documents had at the last run is as it was, and nothing tells this disk from others. If it is not the right one, connect that one and compare again. If it is, choose “This is the right disk”.',
   )
   expect(asks(brake('many_replaced', { files: 9_100, of: 12_411 }))).toBe('9,100 of 12,411 files in NAS would be replaced. If you have not changed so many, look at some of them in Documents first: a program can have damaged them.')
   expect(asks(brake('many_replaced', { files: 0, of: 12_411, held: true }))).toBe(
@@ -113,6 +116,8 @@ test('the title of a question does not say more than its sentences', () => {
   expect(brakeTitle('empty', [brake('empty', { side: 'a', of: 12 })])).toBe('The original has lost all of its files') // there can be new ones
   expect(brakeTitle('empty', [brake('empty', { side: 'a', of: 12, held: true })])).toBe('A question from an earlier comparison')
   expect(brakeTitle('emptied_folder', [brake('emptied_folder', { held: true }), brake('emptied_folder', { folder: 'x' })])).toBe('A folder has lost all of its files')
+  expect(brakeTitle('other_side', [brake('other_side', { of: 5 })])).toBe('This can be another disk than at the last run')
+  expect(brakeTitle('other_side', [brake('other_side', { of: 0 })])).toBe('This is not the place of the last run')
   expect(brakeTitle('many_deleted', [brake('many_deleted', { held: true })])).toBe('Very many files would be deleted')
   expect(brakeTitle('many_replaced', [brake('many_replaced', { files: 9_100, held: true })])).toBe('Very many files would be replaced')
   expect(brakeTitle('many_replaced', [brake('many_replaced', { files: 0, held: true })])).toBe('A question from an earlier comparison') // no replacement waits any more

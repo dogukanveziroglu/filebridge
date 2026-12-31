@@ -831,6 +831,12 @@ func brakeText(b wire.Brake, s sides) string {
 			at = s.job.A
 		}
 		switch {
+		case b.Of > 0:
+			place := it
+			if b.Folder != "" {
+				place = fmt.Sprintf("“%s” in %s", b.Folder, it)
+			}
+			return fmt.Sprintf("This can be another disk than at the last run: none of the %s that %s had then is as it was, and nothing tells this disk from others. If it is not the right one, connect that one and compare again. If it is, accept it.", files(b.Of), place)
 		case b.Folder != "":
 			return fmt.Sprintf("“%s” in %s is on another disk than at the last run. If that disk is not connected, connect it and compare again. If this is the right one now, accept it.", b.Folder, it)
 		case at.Connection != wire.LocalID:

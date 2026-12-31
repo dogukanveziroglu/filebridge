@@ -45,7 +45,7 @@ func disksOf(folder string) ([]Disk, error) {
 	if drive := filepath.VolumeName(name); here == "" {
 		here = sharedAs(drive)
 	}
-	return append([]Disk{{ID: here}}, below...), nil
+	return append([]Disk{{ID: here, Vague: place == "" && isDevice(here)}}, below...), nil
 }
 
 // asCompared returns a folder with a slash at its end, in the form in which two of them can be compared.
@@ -101,6 +101,10 @@ func sharedAs(drive string) string {
 	}
 	return folderIn(windows.UTF16ToString(target))
 }
+
+// isDevice reports whether sharedAs has found the name of a device, such as \Device\RamDisk0, which the next disk can have too. A drive that stands for a folder
+// has the path of that behind \??\.
+func isDevice(is string) bool { return strings.HasPrefix(is, `\Device\`) }
 
 // folderIn returns the folder of another computer in what Windows has behind a drive, such as
 // \Device\LanmanRedirector\;Z:000000000001a2b3\server\share. The number is that of the session, and another one tomorrow. Everything else stays as
