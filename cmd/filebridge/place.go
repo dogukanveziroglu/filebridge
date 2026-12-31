@@ -53,6 +53,48 @@ func (a *app) parsePlace(ctx context.Context, arg string) (wire.Location, error)
 	return at, checkUTF8(full) // also the folders above it
 }
 
+// parseListed is parsePlace for a command that also takes the name of a connection alone, as in "ls NAS". So a path on this computer has to look like one.
+func (a *app) parseListed(ctx context.Context, arg string) (wire.Location, error) {
+	path := filepath.ToSlash(arg)
+	begin, _, _ := strings.Cut(path, "/")
+	if filepath.VolumeName(arg) != "" || path == begin && slices.Contains([]string{".", "..", "~"}, begin) ||
+		path != begin && slices.Contains([]string{"", ".", "..", "~"}, begin) {
+		return a.parseTarget(ctx, arg)
+	}
+	return a.parseConnection(ctx, arg)
+}
+
+// matching puts the files in the place of a word such as *.jpg. No shell of Windows does that for a program, and no name there has such a sign.
+// Everywhere else, the shell has done it, and what is left can be a name.
+func matching(args []string) ([]string, error) {
+	if !ourNames.HasDrives {
+		return args, nil
+	}
+	return filesFor(args)
+}
+
+func filesFor(args []string) (all []string, err error) {
+	for _, arg := range args {
+		if _, _, isElsewhere := cutConnection(arg); isElsewhere || !strings.ContainsAny(arg[len(filepath.VolumeName(arg)):], "*?") {
+			all = append(all, arg)
+			continue
+		}
+		full, err := absolute(arg)
+		if err != nil {
+			return nil, err
+		}
+		found, err := filepath.Glob(strings.ReplaceAll(full, "[", "[[]")) // which is a sign like any other for the shells there
+		if err != nil {
+			return nil, err
+		}
+		if len(found) == 0 {
+			return nil, usageError{fmt.Errorf("nothing on this computer fits %q", arg)}
+		}
+		all = append(all, found...)
+	}
+	return all, nil
+}
+
 // onComputer returns where a full path of this computer is in the built-in connection.
 func onComputer(full string) (wire.Location, error) {
 	if ourNames.HasDrives && ourNames.IsNetworkPath(full) {

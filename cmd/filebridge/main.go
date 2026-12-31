@@ -17,6 +17,7 @@ import (
 )
 
 func main() {
+	called = calledAs(os.Args[0])
 	ctx := context.Background()
 	// Sent when the terminal window is closed, also several times, so another one never ends
 	// the program at once. A program that was started with nohup does not listen to it.

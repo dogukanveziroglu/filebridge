@@ -31,6 +31,7 @@ import (
 // TestMain lets the test binary act as the program, for tests that need a process.
 func TestMain(m *testing.M) {
 	if os.Getenv("FILEBRIDGE_TEST_MAIN") != "" {
+		os.Args[0] = "filebridge" // see calledAs
 		main()
 	}
 	if os.Getenv("FILEBRIDGE_TEST_WORDS") != "" { // the words of its own command line, see TestQuoteForTheShellsOfWindows

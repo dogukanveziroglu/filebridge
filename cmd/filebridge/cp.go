@@ -107,6 +107,10 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 			if chosen > 1 {
 				return usageError{errors.New("only one of --skip-existing, --replace and --update is possible")}
 			}
+			args, err := matching(args)
+			if err != nil {
+				return err
+			}
 			for i, arg := range args {
 				parse := a.parseSource
 				if i > 0 && i == len(args)-1 {

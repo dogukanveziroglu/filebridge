@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -67,6 +70,74 @@ func startWithAddresses(t *testing.T) (f *fakeEngine, asked func() string) {
 		defer mu.Unlock()
 		defer all.Reset()
 		return all.String()
+	}
+}
+
+// "ls NAS" is a connection, so its error sends whoever means a folder to ./NAS. That has to work.
+func TestListThisComputer(t *testing.T) {
+	f, asked := startWithAddresses(t)
+	t.Chdir(f.home)
+	t.Setenv("HOME", f.home)
+	t.Setenv("USERPROFILE", f.home)
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(path string) string {
+		return "/v1/connections/local/files?path=" + url.QueryEscape(strings.Trim(filepath.ToSlash(path), "/")) + " "
+	}
+	home := f.home
+	for arg, want := range map[string]string{
+		"./NAS": at(here + "/NAS"), "./NAS/": at(here + "/NAS"), ".": at(here), "../x": at(filepath.Dir(here) + "/x"), "~/NAS": at(home + "/NAS"), "~": at(home), filepath.Join(here, "NAS"): at(here + "/NAS"),
+		"NAS": "/v1/connections/" + nasID + "/files?path= ", "Music/x": "",
+	} {
+		r := f.run(t, "", "ls", arg)
+		if got := asked(); !strings.Contains(got, want) || (want == "") != (got == "") {
+			t.Errorf("ls %s asks %q, and not %q: %s", arg, got, want, r.errOut)
+		}
+	}
+}
+
+// Windows leaves *.jpg to the programs.
+func TestFilesForASign(t *testing.T) {
+	folder := t.TempDir()
+	t.Chdir(folder)
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.jpg", "b.jpg", "c.png", "a[1].txt", "a1.txt"} {
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func(args ...string) string {
+		all, err := filesFor(args)
+		for i, path := range all {
+			if filepath.IsAbs(path) && filepath.Dir(filepath.Clean(path)) == here {
+				all[i] = filepath.Base(path)
+			}
+		}
+		return fmt.Sprint(all, err)
+	}
+	for want, args := range map[string][]string{
+		"[a.jpg b.jpg NAS:*.jpg c.png] <nil>":      {"*.jpg", "NAS:*.jpg", "c.png"},
+		"[a[1].txt] <nil>":                         {"a[1].t?t"},
+		"[c.png] <nil>":                            {filepath.Join(here, "?.png")},
+		`[] nothing on this computer fits "*.gif"`: {"c.png", "*.gif"},
+	} {
+		if got := names(args...); got != want {
+			t.Errorf("%q: %s, and not %s", args, got, want)
+		}
+	}
+	if got, err := matching([]string{"*.jpg"}); err != nil || (len(got) == 2) != ourNames.HasDrives {
+		t.Errorf("on this system, *.jpg is %q, %v", got, err)
+	}
+}
+
+func TestMarkBeforeAPassword(t *testing.T) {
+	if got, err := readLine(bufio.NewReader(strings.NewReader("\ufeffhunter2\r\nnext\n"))); got != "hunter2" || err != nil {
+		t.Errorf("read %q, %v", got, err)
 	}
 }
 

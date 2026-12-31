@@ -163,6 +163,10 @@ output at the end is that of "filebridge transfers ID --json".`,
 }
 
 func (a *app) parseThings(ctx context.Context, args []string) ([]wire.Location, error) {
+	args, err := matching(args)
+	if err != nil {
+		return nil, err
+	}
 	things := make([]wire.Location, len(args))
 	for i, arg := range args {
 		var err error

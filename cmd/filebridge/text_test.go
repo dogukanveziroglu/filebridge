@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -94,6 +96,38 @@ func (badNames) Info(context.Context, wire.Location, wire.EntryKind) (wire.Info,
 
 // A server can put signs into a name that a terminal takes for commands, also newer ones than those that JSON writes out. A program still reads the
 // same name.
+// Whoever has downloaded the program for one system starts it under the name of that file, and no other one is in the PATH.
+func TestCommandsHaveTheNameOfTheFile(t *testing.T) {
+	here := t.TempDir()
+	t.Chdir(here)
+	here, err := os.Getwd() // which can lead to it on another way
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(here, "bin", "filebridge-new")
+	cases := map[string]string{
+		"filebridge": "filebridge", "./filebridge": "filebridge", filepath.Join(here, "FileBridge.exe"): "filebridge", "": "filebridge",
+		"filebridge-linux-amd64": "filebridge-linux-amd64", other: other,
+		filepath.Join(here, "filebridge-new"): "." + string(filepath.Separator) + "filebridge-new",
+	}
+	if runtime.GOOS == "windows" {
+		cases[`C:\Users\Ada Example\filebridge-new.exe`] = `& "C:\Users\Ada Example\filebridge-new.exe"`
+	} else {
+		cases["./filebridge-darwin-arm64"] = "./filebridge-darwin-arm64"
+		cases["/home/ada/my programs/filebridge-new"] = "'/home/ada/my programs/filebridge-new'"
+	}
+	for word, want := range cases {
+		if got := calledAs(word); got != want {
+			t.Errorf("%s is %s, and not %s", word, got, want)
+		}
+	}
+	called = calledAs("filebridge-new")
+	defer func() { called = "filebridge" }()
+	if got := (&app{}).command("engine", "stop"); got != "filebridge-new engine stop" {
+		t.Errorf("the line is %s", got)
+	}
+}
+
 func TestJSONForATerminal(t *testing.T) {
 	table, err := os.ReadFile("../../ui/src/lib/text.cases.json")
 	if err != nil {

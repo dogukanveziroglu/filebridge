@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -81,9 +82,29 @@ func (a *app) encode(value any) error {
 	return err
 }
 
+// called is what starts this program in the lines that it prints for people.
+var called = "filebridge"
+
+// calledAs returns the first word of the command line as somebody can type it again, if the file has another name, such as
+// ./filebridge-darwin-arm64 after a download. Nothing else would start it. PowerShell gives the full path in its place.
+func calledAs(word string) string {
+	folder, name := filepath.Split(word)
+	if name == "" || strings.TrimSuffix(strings.ToLower(name), ".exe") == "filebridge" {
+		return "filebridge"
+	}
+	if here, err := os.Getwd(); err == nil && filepath.IsAbs(word) && filepath.Clean(folder) == here {
+		return quote("." + string(filepath.Separator) + name)
+	}
+	line := quote(word)
+	if runtime.GOOS == "windows" && line != word {
+		line = "& " + line // PowerShell takes a word in quotes for a text
+	}
+	return line
+}
+
 // command returns a command line of this program that works for the same home folder.
 func (a *app) command(args ...string) string {
-	line := "filebridge"
+	line := called
 	if a.home != "" {
 		folder := a.home
 		// The full path, because the engine passes the line on to clients in other folders.
