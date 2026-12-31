@@ -1693,3 +1693,9 @@
 - **Result:** tried with the built program on a disk that says yes to every mode and keeps none: the engine does not start and changes nothing, and after the folder was moved, its connections are there. The standard folders on a usual disk were never concerned.
 - **Files:** `internal/home`, `cmd/filebridge/encrypt.go`, `docs/design/engine.md`, `README.md`
 - **Next / open issue:** the test for a Mac (`TestDiskThatIgnoresOwnership`) runs only in the CI. A stick that only one user can reach is refused too.
+
+## 2026-12-31 21:52 — What the design promises about security, one promise at a time
+- **Done:** No option of a connection names a file of the engine. The sign-in that this computer has at Google or Azure goes only to their servers. An import knows both marks of Windows in front of a path. `--json` writes control characters as codes. The engine starts only where the disk keeps its folders closed.
+- **Result:** The new tests for the corrections fail without them. All of `internal/rcl` (415), policy, imports and connection pass. The parts for a Mac and for Windows wait for the CI.
+- **Files:** `internal/rcl/guard.go`, `internal/engine/own.go`, `internal/policy/transport.go`, `internal/imports/files.go`, `internal/names/windows.go`, `cmd/filebridge/text.go`, `docs/design/engine.md`
+- **Next / open issue:** a saved connection to Google with `env_auth` and an address of its own is refused now, and the message says what helps.

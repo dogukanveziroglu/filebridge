@@ -2,12 +2,15 @@ package rcl
 
 import (
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -86,6 +89,57 @@ func TestNewSignInOfGcloud(t *testing.T) {
 		login("second")
 		if err := list(); err != nil {
 			t.Errorf("%s with %v: the new sign-in: %v", one.typ, one.options, err)
+		}
+		r.Invalidate(id)
+	}
+}
+
+// The sign-in that somebody has given to the programs of Google is for Google. A connection that is saved already is asked at each opening too.
+func TestAccountAtGoogleStaysThere(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	var heard []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		heard = append(heard, r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"items":[{"name":"a.txt","size":"1"}]}`)
+	}))
+	t.Cleanup(server.Close)
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		options map[string]string
+		code    wire.Code // "" if it is right
+		want    string    // what the server hears then
+	}{
+		"the account of this computer":   {map[string]string{"env_auth": "true"}, wire.CodeOptionInvalid, ""},
+		"with a sign-in beside it":       {map[string]string{"env_auth": "true", "token": `{"access_token":"mine"}`}, wire.CodeOptionInvalid, ""},
+		"with an empty key beside it":    {map[string]string{"env_auth": "true", "service_account_file": empty}, wire.CodeOptionInvalid, ""},
+		"an empty key":                   {map[string]string{"service_account_file": empty}, wire.CodeOptionInvalid, ""},
+		"no sign-in":                     {map[string]string{}, wire.CodeRemoteAuthFailed, ""},
+		"one with nothing in it":         {map[string]string{"token": "{}"}, wire.CodeRemoteAuthFailed, ""},
+		"one that rclone cannot read":    {map[string]string{"token": `{"access_token":5}`}, wire.CodeRemoteAuthFailed, ""},
+		"a sign-in for this connection":  {map[string]string{"token": `{"access_token":"mine"}`}, "", "Bearer mine"},
+		"a token for this connection":    {map[string]string{"access_token": "mine"}, "", "Bearer mine"},
+		"somebody who does not sign in ": {map[string]string{"anonymous": "true"}, "", ""},
+	} {
+		test.options["endpoint"], test.options["project_number"] = server.URL, "1"
+		id := s.add("c_1", "google cloud storage", test.options)
+		heard = nil
+		_, err := r.List(t.Context(), id, "bucket")
+		if test.code != "" {
+			if wantCode(t, err, test.code); len(heard) > 0 {
+				t.Errorf("%s: the server has heard %q", name, heard)
+			}
+		} else if err != nil || len(heard) == 0 || heard[0] != test.want {
+			t.Errorf("%s: %v; the server has heard %q", name, err, heard)
+		}
+		if err := s.Delete(id); err != nil {
+			t.Fatal(err)
 		}
 		r.Invalidate(id)
 	}

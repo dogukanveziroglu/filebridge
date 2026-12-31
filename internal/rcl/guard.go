@@ -25,6 +25,7 @@ import (
 	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/lib/encoder"
 	"github.com/rclone/rclone/lib/env"
+	"golang.org/x/oauth2"
 )
 
 type newFsFunc = func(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, error)
@@ -447,6 +448,12 @@ func (r *Runtime) mayOpenFolder(root string) error {
 	return r.mayOpen(root)
 }
 
+// isToken reports whether rclone can use a saved sign-in, see GetToken in lib/oauthutil/oauthutil.go.
+func isToken(text string) bool {
+	var token oauth2.Token
+	return json.Unmarshal([]byte(text), &token) == nil && token.AccessToken != ""
+}
+
 // largestPart is how much of a file fits into one packet of SFTP. Our library ends the connection when a larger packet than 256 KiB comes, and so
 // does OpenSSH. If OpenSSH is asked for more, it sends less, and most of what comes is in vain, see SFTPFile.WriteTo.
 const largestPart = 255 * fs.Kibi
@@ -464,13 +471,21 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 	if readsKeys(provider, options, values) {
 		o.readKeys()
 	}
-	// Some backends would ask for "rclone config" then, or say something else that helps nobody. Google Cloud Storage can still
-	// find credentials of this computer.
+	// Google Cloud Storage takes the account of this computer if a connection has no sign-in of its own that is of any use. That is only for the
+	// servers of Google.
+	isGoogle := provider == "google cloud storage"
+	isElsewhere := isGoogle && !policy.StaysAtService(provider, values)
+	if file := values["service_account_file"]; isElsewhere && file != "" && values["service_account_credentials"] == "" {
+		if key, err := os.ReadFile(env.ShellExpand(file)); err == nil && len(key) == 0 {
+			return nil, wire.Errorf(wire.CodeOptionInvalid, "the file in service_account_file is empty").WithField("service_account_file")
+		}
+	}
+	// Some backends would ask for "rclone config" then, or say something else that helps nobody.
 	if in, _ := policy.SignInOf(provider); in.Browser && !policy.SignsInOtherwise(values) {
 		switch token := values[in.Option]; {
-		case token == "" && provider != "google cloud storage":
+		case token == "" && (!isGoogle || isElsewhere):
 			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "nobody has signed in to this connection yet; sign in")
-		case token != "" && !json.Valid([]byte(token)):
+		case token != "" && (!json.Valid([]byte(token)) || isElsewhere && !isToken(token)):
 			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "the saved sign-in of this connection is damaged; sign in again")
 		}
 	}
