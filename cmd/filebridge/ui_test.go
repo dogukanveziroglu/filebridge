@@ -391,7 +391,7 @@ func TestUINeedsAnEngineWithScreens(t *testing.T) {
 	if r.code != exitError {
 		t.Errorf("code %d", r.code)
 	}
-	contains(t, "errors", r.errOut, "no engine is running", "Start it with: filebridge --home "+f.home+" engine run\n")
+	contains(t, "errors", r.errOut, "no engine is running", "Start it with: filebridge --home "+f.home+" engine start\n")
 	if _, err := os.Stat(filepath.Join(browser, "args")); err == nil {
 		t.Error("a browser was opened")
 	}

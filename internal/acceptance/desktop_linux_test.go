@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/godbus/dbus/v5"
+
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -208,6 +210,80 @@ func TestCopyWaitsForTheVault(t *testing.T) {
 	}
 	e.complete(id)
 	e.noAttempts(id)
+}
+
+// unlock opens the keyring that runs, as when the user types his password in for another program.
+func (d *desktop) unlock() {
+	d.t.Helper()
+	conn, err := dbus.Connect(strings.TrimPrefix(d.env[len(d.env)-1], "DBUS_SESSION_BUS_ADDRESS="))
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	defer conn.Close()
+	type secret struct {
+		Session           dbus.ObjectPath
+		Parameters, Value []byte
+		ContentType       string
+	}
+	service := conn.Object("org.freedesktop.secrets", "/org/freedesktop/secrets")
+	var none dbus.Variant
+	with := secret{Parameters: []byte{}, Value: []byte("password of the test"), ContentType: "text/plain"}
+	if err := service.Call("org.freedesktop.Secret.Service.OpenSession", 0, "plain", dbus.MakeVariant("")).Store(&none, &with.Session); err != nil {
+		d.t.Fatal(err)
+	}
+	const unlock = "org.gnome.keyring.InternalUnsupportedGuiltRiddenInterface.UnlockWithMasterPassword"
+	if err := service.Call(unlock, 0, dbus.ObjectPath("/org/freedesktop/secrets/collection/login"), with).Err; err != nil {
+		d.t.Fatal(err)
+	}
+}
+
+// At a sign-in, the engine can be there before the keyring, or before it is open. Nobody asks the engine for anything here, and it opens its store
+// all the same as soon as that needs no question. So the transfers and the folders that wait for it go on.
+func TestEngineStartsBeforeTheKeyring(t *testing.T) {
+	t.Parallel()
+	d := startDesktop(t)
+	logOut := d.logIn()
+	e := prepare(t, d.env[len(d.env)-1])
+	becomes := func(when string, want store.State) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); e.info().Store != string(want); time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: want %s, got %+v", when, want, e.info())
+			}
+		}
+	}
+	e.launch()
+	becomes("the first engine", store.Ready)
+	e.stop(syscall.SIGTERM)
+	logOut()
+
+	e.options = []string{"--unattended"}
+	e.launch()
+	becomes("without a keyring", store.Locked)
+	logOut = d.logInWithoutPassword()
+	time.Sleep(1500 * time.Millisecond) // the password comes a moment later, and whoever asks before that puts a question on the screen
+	if info := e.info(); len(info.Warnings) != 1 || !strings.Contains(info.Warnings[0], "has not given out the key") {
+		t.Errorf("the keyring was asked too early: %+v", info)
+	}
+	d.unlock()
+	becomes("after the sign-in", store.Ready)
+	e.stop(syscall.SIGTERM)
+	logOut()
+
+	// The user signs in without a password. The keyring refuses the first question here, because nobody is there who could answer it.
+	e.options = nil
+	d.logInWithoutPassword()
+	e.launch()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if info := e.info(); len(info.Warnings) == 1 && strings.Contains(info.Warnings[0], "is locked") {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("with a locked keyring: %+v", info)
+		}
+		_ = e.do(http.MethodGet, "/v1/connections", nil, nil) // the keyring may not have been there yet
+	}
+	d.unlock()
+	becomes("unlocked for another program", store.Ready)
 }
 
 // The user of a desktop never has to do anything for the store.

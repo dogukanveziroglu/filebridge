@@ -15,8 +15,8 @@ import { UnsentScreen } from '../screens/unsent'
 import styles from './App.module.css'
 import { Connecting, SignIn, Unreachable } from './Gate'
 import { linkTo, type ScreenName, useQuery, useScreen } from './router'
+import { SettingsMenu } from './Settings'
 import { StatusBar } from './StatusBar'
-import { ThemeMenu } from './ThemeMenu'
 import { useEngineWarnings, WarningStrip } from './Warnings'
 
 const names: Record<ScreenName, string> = {
@@ -79,7 +79,7 @@ function Shell() {
           <ScreenLink name="shared" />
           <ScreenLink name="connections" />
         </nav>
-        <ThemeMenu />
+        <SettingsMenu />
       </header>
       <WarningStrip warnings={warnings} />
       <main>

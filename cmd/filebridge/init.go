@@ -50,7 +50,7 @@ The engine must not run.`,
 			if err != nil {
 				return err
 			}
-			a.done("The store is ready. Start the engine with: " + a.command("engine", "run"))
+			a.done("The store is ready. Start the engine with: " + a.command("engine", "start"))
 			a.done("Keep a copy of the key file in a safe place: without it, nobody can open the store.")
 			say(a.errOut, "NOTICE: %s\n", store.KeyFileWarning(path))
 			return nil

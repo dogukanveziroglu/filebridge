@@ -20,6 +20,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
+	"github.com/dogukanveziroglu/filebridge/internal/autostart"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
@@ -51,6 +52,8 @@ type Options struct {
 	KeyFiles, Vault vault.Source
 	// InitCommand is the command that creates a store with a key file, for texts to the user.
 	InitCommand string
+	// Self is this engine as the system would start it.
+	Self autostart.Engine
 	// Debug turns on debug logging.
 	Debug bool
 	// Ready, if set, is called once the engine accepts requests.
@@ -253,6 +256,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Services:    b.Services(),
 			Walks:       b.Walks(),
 			Drops:       b.Drops(),
+			AtSignIn:    &atSignIn{engine: opts.Self},
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
 			Address:     address,
 			Logger:      logger,

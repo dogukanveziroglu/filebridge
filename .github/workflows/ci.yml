@@ -140,7 +140,7 @@ jobs:
           - { os: ubuntu-latest, parts: engine, race: -race }
           - { os: ubuntu-latest, parts: others, race: -race }
           - { os: ubuntu-latest, parts: mounts, race: -race }
-          - { os: ubuntu-latest, parts: people, race: -race }
+          - { os: ubuntu-latest, parts: people sign-in, race: -race }
           - { os: macos-latest, parts: rcl-files-1-of-2, race: -race }
           - { os: macos-latest, parts: rcl-files-2-of-2, race: -race }
           - { os: macos-latest, parts: programs-1-of-2 }
@@ -148,7 +148,7 @@ jobs:
           - { os: macos-latest, parts: queue state }
           - { os: macos-latest, parts: rcl-rest others, race: -race }
           # Servers as folders, with the client for NFS of the system.
-          - { os: macos-latest, parts: mounts }
+          - { os: macos-latest, parts: mounts sign-in }
     runs-on: ${{ matrix.os }}
     # The same part has taken 13 minutes on one of these computers and 26 on another one.
     timeout-minutes: 45
@@ -219,7 +219,7 @@ jobs:
           - { os: windows-latest, parts: queue-3-of-3 }
           - { os: windows-latest, parts: rcl-files-1-of-2 }
           - { os: windows-latest, parts: rcl-files-2-of-2 }
-          - { os: windows-latest, parts: rcl-rest others }
+          - { os: windows-latest, parts: rcl-rest others sign-in }
           - { os: windows-latest, parts: drives }
     runs-on: ${{ matrix.os }}
     # The same part has taken 13 minutes on one of these computers and 26 on another one.

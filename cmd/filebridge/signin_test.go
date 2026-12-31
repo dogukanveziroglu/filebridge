@@ -494,7 +494,7 @@ func TestEngineIsGoneDuringADraft(t *testing.T) {
 		if code := j.wait(t); code != exitError {
 			t.Errorf("exit code %d", code)
 		}
-		contains(t, "errors", j.errOut.String(), test.want, "engine run\n", "!could not be told")
+		contains(t, "errors", j.errOut.String(), test.want, "engine start\n", "!could not be told")
 	}
 	f := startFake(t)
 	f.steps, f.noEnd = []wire.Draft{failedStep(wire.CodeEngineStopping, "the engine is stopping")}, wire.Errorf(wire.CodeEngineStopping, "the engine is stopping")

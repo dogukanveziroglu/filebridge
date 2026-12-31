@@ -4,6 +4,7 @@ import { dependentsOf, isOnlyAWay, wayTo } from '../engine/jump'
 import { isBuilt } from '../engine/lens'
 import { askingTypes, canSignInAgain, refusesClient, usesBrowser } from '../engine/signin'
 import type {
+  AtSignIn,
   AllTrash,
   Challenge,
   Check,
@@ -162,6 +163,7 @@ export class FakeEngine {
     connections: () => this.connections,
     add: (entry, label, trusted, buildsOn) => this.addImported(entry, label, trusted, buildsOn),
   })
+  atSignIn: AtSignIn = { on: false, file: '', notes: [] }
   readonly volumes = new FakeVolumes({
     connections: this.connections,
     support: this.info.volumes,
@@ -269,6 +271,15 @@ export class FakeEngine {
     switch (route) {
       case 'GET /engine':
         return { status: 200, body: this.info }
+      case 'GET /at-sign-in':
+        return { status: 200, body: this.atSignIn }
+      case 'PUT /at-sign-in': {
+        const { on } = fields(body, 'on')
+        if (typeof on !== 'boolean') throw new Failure('bad_request', 'on is missing', { field: 'on' })
+        if (this.atSignIn.problem && !this.atSignIn.can_repair) throw new Failure('changed', `this was not changed: ${this.atSignIn.problem}`)
+        this.atSignIn = { on, file: on ? '/home/ada/.config/systemd/user/filebridge.service' : '', notes: this.atSignIn.notes }
+        return { status: 200, body: this.atSignIn }
+      }
       case 'GET /events':
         return { status: 200, body: this.stream(signal) }
       case 'GET /providers':

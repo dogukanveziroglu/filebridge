@@ -464,14 +464,14 @@ func TestNoEngine(t *testing.T) {
 	if r.code != exitError {
 		t.Errorf("exit code %d", r.code)
 	}
-	contains(t, "errors", r.errOut, "no engine is running", "the folder "+folder, "filebridge --home "+quote(folder)+" engine run")
+	contains(t, "errors", r.errOut, "no engine is running", "the folder "+folder, "filebridge --home "+quote(folder)+" engine start")
 
 	t.Setenv("FILEBRIDGE_HOME", folder)
 	r = runWith(t, os.Stdin, "engine", "stop")
 	if r.code != exitError {
 		t.Errorf("exit code %d", r.code)
 	}
-	contains(t, "errors", r.errOut, "no engine is running", "Start it with: filebridge engine run\n")
+	contains(t, "errors", r.errOut, "no engine is running", "Start it with: filebridge engine start\n")
 }
 
 func TestStatusAndStop(t *testing.T) {

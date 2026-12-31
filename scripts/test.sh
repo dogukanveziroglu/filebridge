@@ -358,6 +358,15 @@ drives_in_order() {
 	return $ended
 }
 
+# sign_in switches the start at the sign-in on and off for the user of the tests, or for one that it makes on Linux, and signs that one in and out.
+# Nobody would want that on a computer of his own.
+sign_in() {
+	[ -n "${GITHUB_ACTIONS:-}" ] || { echo "the part sign-in is only for the CI" >&2 && exit 2; }
+	wrapper='' FILEBRIDGE_TEST_SIGN_IN=1 start sign-in packages -run '^TestReal' ./internal/autostart
+	need sign-in TestRealSignIn TestRealSignInWithOddPaths
+	if windows; then need sign-in TestRealSignInOpensNoWindow; fi
+}
+
 # engine is for Linux. With the race detector its tests take 20 minutes and more beside the others, because they run one after the other.
 engine() {
 	linux || { echo "the part engine is only for Linux" >&2 && exit 2; }
@@ -369,6 +378,7 @@ engine() {
 # includes the licence list (internal/licences).
 others() {
 	local all unformatted
+	somewhere sign-in
 	if windows; then somewhere drives; else somewhere mounts; fi
 	if linux; then somewhere people && somewhere engine; fi
 	unformatted=$(gofmt -l cmd internal) || exit 1
@@ -421,7 +431,7 @@ for part; do
 		;;
 	lens-alias | lens-crypt | lens-readable) lens "${part#lens-}" ;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
-	state | engine | rcl-rest | others | mounts | people | drives) "${part/-/_}" ;;
+	state | engine | rcl-rest | others | mounts | people | drives | sign-in) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done
