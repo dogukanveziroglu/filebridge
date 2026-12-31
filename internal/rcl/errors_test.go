@@ -2,6 +2,7 @@ package rcl
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -66,6 +67,9 @@ func TestMapError(t *testing.T) {
 		{"ftp server that is full", &textproto.Error{Code: 421, Msg: "There are too many connections from your internet address."}, wire.CodeRemoteUnreachable},
 		{"ProFTPD that is full", &textproto.Error{Code: 530, Msg: "Sorry, the maximum number of clients (2) from your host are already connected."}, wire.CodeRemoteUnreachable},
 		{"ProFTPD that is full for everybody", &textproto.Error{Code: 530, Msg: "Sorry, the maximum number of allowed clients (30) are already connected."}, wire.CodeRemoteUnreachable},
+		{"vsftpd ends a connection with TLS", fmt.Errorf("open: %w", tls.RecordHeaderError{Msg: "received record with version 3030", RecordHeader: [5]byte([]byte("500 O"))}), wire.CodeRemoteUnreachable},
+		{"vsftpd ends the sign-in", fmt.Errorf("failed to make FTP connection to %q: %w", "a:21", tls.RecordHeaderError{RecordHeader: [5]byte([]byte("500 O"))}), wire.CodeRemoteError},
+		{"a server without TLS", tls.RecordHeaderError{RecordHeader: [5]byte([]byte("220 F"))}, wire.CodeRemoteError},
 		{"ftp server with too many users", &textproto.Error{Code: 530, Msg: "Too many users logged in, closing control connection"}, wire.CodeRemoteUnreachable},
 		{"ftp server that locks an account", &textproto.Error{Code: 530, Msg: "Maximum number of login attempts exceeded."}, wire.CodeRemoteAuthFailed},
 		{"ftp account that is locked", &textproto.Error{Code: 530, Msg: "Account locked: maximum number of failed logins reached."}, wire.CodeRemoteAuthFailed},

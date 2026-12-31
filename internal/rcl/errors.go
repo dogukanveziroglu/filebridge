@@ -278,7 +278,7 @@ func isUnreachable(err error) bool {
 	if isLostOnWindows(err) {
 		return true
 	}
-	if errors.As(err, new(*smb2.TransportError)) { // it does not say what has happened
+	if errors.As(err, new(*smb2.TransportError)) || isEndInPlainText(err) { // the first one does not say what has happened
 		return true
 	}
 	// The server has closed the connection before its answer.
@@ -363,6 +363,14 @@ func isFull(err error) bool {
 func isFullBeforeTLS(err error) bool {
 	var plain tls.RecordHeaderError
 	return errors.As(err, &plain) && string(plain.RecordHeader[:4]) == strconv.Itoa(closing)+" "
+}
+
+// isEndInPlainText reports whether vsftpd has ended a connection with TLS that was at work, for example because the one for the content was cut.
+// It says why without TLS, "500 OOPS: ...", and the TLS library has only the first bytes of that. During the sign-in it can also mean a
+// setting of the server that is wrong for good.
+func isEndInPlainText(err error) bool {
+	var plain tls.RecordHeaderError
+	return errors.As(err, &plain) && string(plain.RecordHeader[:]) == "500 O" && !strings.Contains(err.Error(), "failed to make FTP connection")
 }
 
 // signInTexts are how errors without a type begin that mean a wrong user name, password or key. rclone has no common type for

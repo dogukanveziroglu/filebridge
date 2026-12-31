@@ -660,7 +660,17 @@ func (f *foundFile) whole(ctx context.Context) (io.ReadCloser, error) {
 	if f.ftp != nil {
 		return f.ftp.Open(0)
 	}
-	return rcl.OpenAlone(ctx, f.o)
+	return f.alone(ctx)
+}
+
+// alone asks for the content of a file that was found. That can go over another connection than the question before, and also meet one that
+// had ended.
+func (f *foundFile) alone(ctx context.Context, options ...fs.OpenOption) (in io.ReadCloser, err error) {
+	err = f.b.AskAgain(ctx, func() error {
+		in, err = rcl.OpenAlone(ctx, f.o, options...)
+		return err
+	})
+	return in, err
 }
 
 // open asks for the content from a position on, to before another one.
@@ -691,7 +701,7 @@ func (f *foundFile) ask(ctx context.Context, from, to int64) (io.ReadCloser, err
 	if to == *f.now.Size && isFTP(f.b) {
 		last = -1 // or rclone cuts off what is too much, which nobody sees then
 	}
-	return rcl.OpenAlone(ctx, f.o, &fs.RangeOption{Start: from, End: last})
+	return f.alone(ctx, &fs.RangeOption{Start: from, End: last})
 }
 
 // canJump reports whether the server sends a file from the place that it is told. One for FTP can say so and send the start of the file
@@ -940,12 +950,17 @@ func (f *foundFile) isStillThere(ctx context.Context) error {
 		now.MTime = now.Listed
 		return f.has(ctx, f.o, now)
 	}
-	o, now, err := f.b.Find(ctx, f.path)
-	if err != nil {
+	var o fs.Object
+	var now wire.Entry
+	err := f.b.AskAgain(ctx, func() (err error) {
+		if o, now, err = f.b.Find(ctx, f.path); err != nil {
+			return err
+		}
+		rcl.Progress(ctx)
+		now, err = describe(ctx, f.b, f.path, o, now)
 		return err
-	}
-	rcl.Progress(ctx)
-	if now, err = describe(ctx, f.b, f.path, o, now); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	return f.has(ctx, o, now)
