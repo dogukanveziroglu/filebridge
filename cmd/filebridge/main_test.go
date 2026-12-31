@@ -321,6 +321,18 @@ func (noContacts) Subscribe(func(wire.Contact)) {}
 
 func startFake(t *testing.T) *fakeEngine {
 	t.Helper()
+	return startWith(t, noJobs{})
+}
+
+type anyJobs = api.Jobs // the field of an api.Jobs would hide its method of that name
+
+type noJobs struct{ anyJobs }
+
+func (noJobs) Subscribe(func(wire.Job), func(string), func(wire.Run)) {}
+
+// startWith is startFake with the given jobs.
+func startWith(t *testing.T, all api.Jobs) *fakeEngine {
+	t.Helper()
 	t.Setenv("FILEBRIDGE_HOME", "")                            // that of the caller must not matter
 	t.Setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22") // so that no test opens the browser of the user
 	f := &fakeEngine{home: t.TempDir(), listing: wire.Listing{Complete: true}}
@@ -337,6 +349,7 @@ func startFake(t *testing.T) *fakeEngine {
 		Walks:       &f.walks,
 		Speeds:      speedsOf{&f.speeds},
 		Contacts:    noContacts{},
+		Jobs:        all,
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
@@ -347,6 +360,7 @@ func startFake(t *testing.T) *fakeEngine {
 			}
 		}),
 	})
+	f.queue.calls = nil // the API has asked for the parts of the last engine
 	server.Start()
 	t.Cleanup(server.Close)
 

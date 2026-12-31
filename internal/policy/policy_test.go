@@ -205,6 +205,11 @@ func TestHasUser(t *testing.T) {
 			t.Errorf("%q: want %v", address, want)
 		}
 	}
+	for address, want := range map[string]string{"https://me:pw@nas.example": "me", "me%40home@nas.example": "me@home", "https://@nas.example": "", "https://nas.example/me@home": ""} {
+		if got := UserIn(address); got != want {
+			t.Errorf("%q: got %q, want %q", address, got, want)
+		}
+	}
 }
 
 func TestSplitURL(t *testing.T) {

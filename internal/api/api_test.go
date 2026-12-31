@@ -154,15 +154,16 @@ type fixture struct {
 	speeds   *fakeSpeeds
 	contacts *fakeContacts
 	shown    fakeShown
+	jobs     *fakeJobs
 	handler  http.Handler
 	log      bytes.Buffer
 }
 
-func newFixture() *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}, contents: &fakeContents{}, speeds: &fakeSpeeds{}, contacts: &fakeContacts{}}
+func newFixture(change ...func(f *fixture, cfg *Config)) *fixture {
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}, contents: &fakeContents{}, speeds: &fakeSpeeds{}, contacts: &fakeContacts{}, jobs: &fakeJobs{}}
 	redactor := redact.New()
 	redactor.Add(password)
-	f.handler = New(Config{
+	cfg := Config{
 		Backend:     f.fake,
 		Transfers:   f.queue,
 		Volumes:     f.volumes,
@@ -174,6 +175,7 @@ func newFixture() *fixture {
 		Contacts:    f.contacts,
 		Shown:       &f.shown,
 		Contents:    f.contents,
+		Jobs:        f.jobs,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
 		Address:     address,
 		Logger:      slog.New(redactor.Handler(slog.NewTextHandler(&f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),
@@ -182,7 +184,12 @@ func newFixture() *fixture {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			io.WriteString(w, screen)
 		}),
-	})
+	}
+	for _, one := range change {
+		one(f, &cfg)
+	}
+	f.handler = New(cfg)
+	f.queue.call = "" // it has asked for the parts of the last engine
 	return f
 }
 

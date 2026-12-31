@@ -307,6 +307,14 @@ func HasUser(address string) bool {
 	return err == nil && u.User != nil
 }
 
+// UserIn returns the name of that user, or "".
+func UserIn(address string) string {
+	if u, err := parseAddress(address); err == nil && u.User != nil {
+		return u.User.Username()
+	}
+	return ""
+}
+
 // afterScheme returns the position after "https://" or the like, or 0 if there is none. In
 // user:a://b@host, the password contains the "://".
 func afterScheme(address string) int {

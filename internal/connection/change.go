@@ -392,6 +392,14 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 	if err != nil {
 		return err
 	}
+	var jobs []string
+	run := ""
+	if s.Compared != nil {
+		if jobs, run, err = s.Compared(context.Background(), id); err != nil {
+			return err
+		}
+	}
+	uses.Jobs = len(jobs)
 	var all []string
 	shownAs := "folder"
 	if s.HasDrives {
@@ -408,6 +416,7 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 		{uses.Links, "1 link to a file", "%d links to files"},
 		{len(volumes), "1 " + shownAs + " of this computer that shows it", "%d " + shownAs + "s of this computer that show it"},
 		{len(behind), "1 connection that needs it", "%d connections that need it"},
+		{uses.Jobs, "1 comparison of folders that remembers its files", "%d comparisons of folders that remember their files"},
 	} {
 		if one.n == 1 {
 			all = append(all, one.what)
@@ -423,7 +432,7 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 		list = strings.Join(all[:last], ", ") + " and " + all[last]
 	}
 	inUse := wire.Errorf(wire.CodeInUse, "this connection has %s, and other files can be at the new place. If the same files are there, say so. If not, make a second connection", list)
-	inUse.Details = &wire.Details{Uses: &uses, Volumes: volumes, Connections: behind, SameFiles: true}
+	inUse.Details = &wire.Details{Uses: &uses, Volumes: volumes, Connections: behind, Jobs: jobs, Run: run, SameFiles: true}
 	return inUse
 }
 

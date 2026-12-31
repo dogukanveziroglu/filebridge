@@ -46,6 +46,14 @@ type fakeTransfers struct{ api.Transfers }
 
 func (fakeTransfers) Subscribe(func(wire.Transfer), func(string)) {}
 
+func (fakeTransfers) List(context.Context) ([]wire.Transfer, error) { return nil, nil }
+
+type anyJobs = api.Jobs // the field of an api.Jobs would hide its method of that name
+
+type fakeJobs struct{ anyJobs }
+
+func (fakeJobs) Subscribe(func(wire.Job), func(string), func(wire.Run)) {}
+
 type fakeVolumes struct{ api.Volumes }
 
 func (fakeVolumes) Subscribe(func(wire.Volume), func(string)) {}
@@ -75,6 +83,7 @@ func startWith(t *testing.T, screens http.Handler) *httptest.Server {
 		Changes:     fakeChanges{},
 		Speeds:      fakeSpeeds{},
 		Contacts:    fakeContacts{},
+		Jobs:        fakeJobs{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),

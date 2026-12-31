@@ -88,6 +88,8 @@ type Transfers interface {
 	// List returns the newest first.
 	List(ctx context.Context) ([]wire.Transfer, error)
 	Get(ctx context.Context, id string) (wire.Transfer, error)
+	// Parts returns those that a run has made and not taken back yet, the newest first. Nobody can do anything with them but look.
+	Parts(ctx context.Context, run string) ([]wire.Transfer, error)
 	// Items returns one page. An empty state means all, an empty cursor the first page.
 	Items(ctx context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error)
 	// Chosen returns one page of what the user has chosen, also folders.
@@ -158,6 +160,7 @@ type Config struct {
 	Speeds      Speeds
 	Contacts    Contacts
 	Shown       Shown
+	Jobs        Jobs
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -185,9 +188,28 @@ func New(cfg Config) http.Handler {
 	for _, rt := range s.allRoutes() {
 		s.add(rt)
 	}
+	parts := map[string]bool{}                         // their ids, because nothing says of one that is gone what it was. The calls come one after the other
+	all, _ := cfg.Transfers.List(context.Background()) // those of the last engine, of which there need not be any news before they go
+	for _, t := range all {
+		if isPart(t) {
+			parts[t.ID] = true
+		}
+	}
 	cfg.Transfers.Subscribe(
-		func(t wire.Transfer) { s.events.add(t.ID, wire.EventTransfer, s.transfer(t)) },
-		func(id string) { s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id}) })
+		func(t wire.Transfer) {
+			if isPart(t) {
+				parts[t.ID] = true
+				return
+			}
+			s.events.add(t.ID, wire.EventTransfer, s.transfer(t))
+		},
+		func(id string) {
+			if parts[id] {
+				delete(parts, id)
+				return
+			}
+			s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id})
+		})
 	cfg.Speeds.Subscribe(func(is wire.Speed) { s.events.add(wire.EventSpeed, wire.EventSpeed, is) })
 	cfg.Contacts.Subscribe(func(c wire.Contact) {
 		c.Failure = s.reason(c.Failure)
@@ -199,12 +221,16 @@ func New(cfg Config) http.Handler {
 	cfg.Changes.Subscribe(
 		func(c wire.Change) { s.events.add(c.ID, wire.EventChange, s.change(c)) },
 		func(id string) { s.events.add(id, wire.EventChangeRemoved, wire.RemovedChange{ID: id}) })
+	cfg.Jobs.Subscribe(
+		func(j wire.Job) { s.events.add(j.ID, wire.EventJob, s.job(j)) },
+		func(id string) { s.events.add(id, wire.EventJobRemoved, wire.RemovedJob{ID: id}) },
+		func(r wire.Run) { s.events.add(r.ID, wire.EventRun, s.run(r)) })
 	return s
 }
 
 func (s *server) allRoutes() []route {
 	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.signInRoutes(), s.walkRoutes(), s.dropRoutes(), s.contentRoutes(),
-		s.atSignInRoutes(), s.speedRoutes(), s.shownRoutes())
+		s.atSignInRoutes(), s.speedRoutes(), s.shownRoutes(), s.jobRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

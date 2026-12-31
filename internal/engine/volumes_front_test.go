@@ -136,6 +136,14 @@ func (s *hookedStore) Connection(id string) (store.Connection, error) {
 	return s.Memory.Connection(id)
 }
 
+func (s *hookedStore) Connections() ([]store.Connection, error) {
+	if s.isLocked.Load() {
+		s.asked.Add(1)
+		return nil, wire.Errorf(wire.CodeStoreLocked, "locked")
+	}
+	return s.Memory.Connections()
+}
+
 func (s *hookedStore) Delete(id string) error {
 	if s.deleting != nil {
 		s.deleting()

@@ -261,6 +261,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Speeds:      b.Speeds(),
 			Contacts:    b.Contacts(),
 			Shown:       b.LastShown(),
+			Jobs:        b.Jobs(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
 			Address:     address,
 			Logger:      logger,
@@ -382,6 +383,7 @@ type core interface {
 	Speeds() api.Speeds
 	Contacts() api.Contacts
 	LastShown() api.Shown
+	Jobs() api.Jobs
 	// StoreOpened is called once the store can be used, at the start or later.
 	StoreOpened()
 	// Warnings returns the problems the user should know about.
