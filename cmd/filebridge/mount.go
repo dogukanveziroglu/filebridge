@@ -454,6 +454,8 @@ func shortReason(reason *wire.ErrorPayload) string {
 		return "the server does not answer"
 	case wire.CodeRemoteAuthFailed:
 		return "the server refused the sign-in"
+	case wire.CodeCodeRequired:
+		return "the server wants a code; sign in to it"
 	}
 	return cmp.Or(reason.Message, string(reason.Code))
 }

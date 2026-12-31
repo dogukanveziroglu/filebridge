@@ -221,7 +221,7 @@ func TestHintAboutTheClientID(t *testing.T) {
 	f.wantDraft(t, r, exitOK, lastAddress)
 
 	f = startFake(t)
-	f.steps = []wire.Draft{signInStep(), done}
+	f.typ, f.steps = "onedrive", []wire.Draft{signInStep(), done}
 	r = f.atTerminal(t, []string{"connections", "sign-in", "c_1"}, talk{"begin again\nwith one of your own", ""}, talk{"here: ", lastAddress + "\n"})
 	f.wantDraft(t, r, exitOK, lastAddress)
 
@@ -237,10 +237,10 @@ func TestHintAboutTheClientID(t *testing.T) {
 		{"for Google", "drive", []string{"-o", "client_id=ID"}, nil, "", "one for a desktop app, and the app has to be published."},
 		{"for another service", "onedrive", []string{"-o", "client_id=ID"}, nil, "", "may send the browser to " + signInEnd},
 		{"as an answer", "drive", []string{}, []wire.Draft{question("client_id", wire.QuestionText, "")}, "ID\n", "one for a desktop app"},
-		{"saved", "sftp", nil, nil, "", "may send the browser to " + signInEnd},
+		{"saved", "onedrive", nil, nil, "", "may send the browser to " + signInEnd},
 	} {
 		f := startFake(t)
-		f.types, f.options = []string{test.typ}, options("client_id", "ID")
+		f.typ, f.types, f.options = test.typ, []string{test.typ}, options("client_id", "ID")
 		f.steps = append(test.steps, signInStep(), done)
 		args := []string{"connections", "sign-in", "c_1"}
 		if test.args != nil {

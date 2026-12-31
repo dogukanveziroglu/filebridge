@@ -119,6 +119,7 @@ func TestBlockedConnection(t *testing.T) {
 			{wire.Errorf(wire.CodeStoreLocked, "locked"), func(b *bench, id string) { b.Resume(b.t.Context(), id) }},
 			{wire.Errorf(wire.CodeStoreSaveFailed, "the disk is full"), func(b *bench, id string) { b.Retry(b.t.Context(), id) }},
 			{wire.Errorf(wire.CodeTrustRequired, "new key"), func(b *bench, _ string) { b.Recheck() }},
+			{wire.Errorf(wire.CodeCodeRequired, "sign in"), func(b *bench, _ string) { b.SignedIn() }},
 		} {
 			b := newBench(t)
 			b.files.servers[here].put("a", "a")
@@ -143,6 +144,40 @@ func TestBlockedConnection(t *testing.T) {
 			test.act(b, tr.ID)
 			if tr = b.finish(tr.ID); tr.Files.Done != 2 {
 				t.Errorf("%v: got %+v", test.err, tr.Files)
+			}
+		}
+	})
+}
+
+// A server behind another one wants a code, and that one too. A sign-in lets go on what waits for a person, wherever that is, and nothing that
+// waits for something else: to try a refused password again could lock an account.
+func TestSignInLetsOnlyThatGoOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, here, "c_1", "c_2", "c_3")
+		b.files.servers[here].put("a", "a")
+		between := &wire.Error{Code: wire.CodeCodeRequired, Message: "sign in", Details: &wire.Details{Connection: "c_gate", SignIn: "c_gate"}}
+		b.files.servers["c_1"].down = between
+		b.files.servers["c_2"].down = wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password")
+		b.files.servers["c_3"].down = wire.Errorf(wire.CodeTrustRequired, "new key")
+		var ids []string
+		for _, target := range []string{"c_1", "c_2", "c_3"} {
+			ids = append(ids, b.create("", at(target, ""), at(here, "a")).ID)
+		}
+		time.Sleep(time.Hour)
+		if d := b.get(ids[0]).Reason.Details; d == nil || d.SignIn != "c_gate" {
+			t.Errorf("the first one waits for %+v", d)
+		}
+		b.files.set(func() {
+			for _, server := range []string{"c_1", "c_2", "c_3"} {
+				b.files.servers[server].down = nil
+			}
+		})
+		b.SignedIn()
+		b.finish(ids[0])
+		time.Sleep(time.Hour)
+		for _, id := range ids[1:] {
+			if tr := b.get(id); tr.State != wire.TransferWaiting {
+				t.Errorf("%s: %s", id, tr.State)
 			}
 		}
 	})

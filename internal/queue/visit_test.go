@@ -1007,6 +1007,7 @@ func TestVisitGateOpensWithoutAProgram(t *testing.T) {
 		wire.CodeRemoteTimeout:     func(b *visits) {},
 		wire.CodeRemoteAuthFailed:  func(b *visits) { b.Changed("c_1") },
 		wire.CodeTrustRequired:     func(b *visits) { b.Recheck() },
+		wire.CodeCodeRequired:      func(b *visits) { b.SignedIn() },
 		wire.CodeStoreLocked:       func(b *visits) { b.StoreOpened() },
 		wire.CodeStoreSaveFailed:   func(b *visits) {},
 	} {

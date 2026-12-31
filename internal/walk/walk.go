@@ -783,8 +783,8 @@ func (s *Service) triesAgain(c *call) bool {
 		// that, so it gets only one more chance.
 		f.tries++
 		return isShut && f.tries < mostTries || f.tries == 1 && c.place.wasShut.After(c.began)
-	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreUninitialised, wire.CodeStoreLocked,
-		wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed: // the user has to do something
+	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreUninitialised,
+		wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed: // the user has to do something
 		return isShut
 	}
 	return false

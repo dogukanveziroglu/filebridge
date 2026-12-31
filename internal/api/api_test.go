@@ -48,8 +48,10 @@ type fake struct {
 	imports fakeImports
 	size    wire.Size
 	sized   []string // the arguments of the last Size
-	support wire.VolumeSupport
-	err     error
+	// answered are the arguments of the last AnswerSignIn or EndSignIn.
+	answered []string
+	support  wire.VolumeSupport
+	err      error
 }
 
 // wait waits for the delay, but not longer than the request lives.
@@ -123,6 +125,22 @@ func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 	}
 	return f.err
 }
+
+func (f *fake) SignIn(_ context.Context, connection string) (wire.ServerSignIn, error) {
+	return wire.ServerSignIn{ID: "s_1", Connection: connection, State: wire.SignInWorking}, f.err
+}
+func (f *fake) SignInNow(_ context.Context, id string) (wire.ServerSignIn, error) {
+	return wire.ServerSignIn{
+		ID: id, State: wire.SignInAsks, Step: 3, Title: "for " + password, Text: "not " + password, Said: "sent " + password,
+		Questions: []wire.SignInQuestion{{Text: "Code, and not " + password + ":", Echo: true}},
+		Error:     &wire.ErrorPayload{Code: wire.CodeRemoteAuthFailed, Message: "refused " + password},
+	}, f.err
+}
+func (f *fake) AnswerSignIn(_ context.Context, id string, a wire.SignInAnswer) (wire.ServerSignIn, error) {
+	f.answered = append([]string{id, fmt.Sprint(a.Step)}, a.Answers...)
+	return wire.ServerSignIn{ID: id, State: wire.SignInDone}, f.err
+}
+func (f *fake) EndSignIn(id string) error { f.answered = []string{"end of " + id}; return f.err }
 
 type fixture struct {
 	*fake

@@ -49,6 +49,7 @@ type realCore struct {
 	uses     *uses
 	trusted  *trusted
 	speeds   *speed.Service
+	started  chan struct{} // closed when all of these are there, see signedIn
 	// using makes sure that no connection is deleted or led somewhere else while a new transfer or a volume begins to use it.
 	using sync.RWMutex
 	// left is what the last engine has left behind, see volume.CleanUp.
@@ -75,7 +76,7 @@ func startCore(cfg rcl.Config, home, stateDir, mounts string, own func() []strin
 }
 
 func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts string, own func() []string) (*realCore, error) {
-	c, shown := &realCore{front: front, glances: newGlances()}, &shown{}
+	c, shown := &realCore{front: front, glances: newGlances(), started: make(chan struct{})}, &shown{}
 	cfg.MayOpen, cfg.Spool = shown.mayOpen, spoolFolder(stateDir)
 	forRclone := cfg
 	forRclone.Logger = slog.New(calmer{cfg.Logger.Handler()})
@@ -96,6 +97,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	if c.speeds, err = speed.Open(context.Background(), c.db, c.runtime.Pacer()); err != nil { // before the first step of the queue
 		return nil, errors.Join(err, c.Close())
 	}
+	c.runtime.SignedIn = c.signedIn
 	files := transfer.New(c.runtime)
 	c.versions = files
 	onDisks := withDrives(files, c.runtime)
@@ -139,6 +141,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		Store: cfg.Store, Connections: c.Service, Runtime: c.runtime, Catalog: catalog.Catalog{}, Redactor: cfg.Redactor, MayOpen: shown.mayOpen, MayBuildOn: c.mayBuildOnFolder,
 		CheckStart: func(path string) error { return checkFolder("start", path) },
 	})
+	close(c.started)
 	return c, nil
 }
 
@@ -304,6 +307,33 @@ func (c *realCore) Trust(ctx context.Context, challengeID, decision string) erro
 		c.volumes.Changed("")
 	}
 	return err
+}
+
+// SignIn implements api.SignIns, also for a connection that is built on the one to the server.
+func (c *realCore) SignIn(ctx context.Context, connection string) (wire.ServerSignIn, error) {
+	return c.runtime.SignIn(ctx, c.files.serverAt(wire.Location{Connection: connection}))
+}
+
+func (c *realCore) SignInNow(ctx context.Context, id string) (wire.ServerSignIn, error) {
+	return c.runtime.SignInNow(ctx, id)
+}
+
+func (c *realCore) AnswerSignIn(ctx context.Context, id string, a wire.SignInAnswer) (wire.ServerSignIn, error) {
+	return c.runtime.AnswerSignIn(ctx, id, a)
+}
+
+func (c *realCore) EndSignIn(id string) error { return c.runtime.EndSignIn(id) }
+
+// signedIn lets go on what has waited for a person at the sign-in to an SSH server. The queue begins before the rest of the engine is there, and
+// a phone can ring by itself then.
+func (c *realCore) signedIn(string) {
+	select {
+	case <-c.started:
+	default:
+		return
+	}
+	c.queue.SignedIn()
+	c.volumes.Changed("")
 }
 
 // TakeOver also lets transfers go on that wait for the answer about a server key, which can have come

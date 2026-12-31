@@ -367,6 +367,7 @@ type core interface {
 	Distrust(id string) error
 	api.Drafts
 	api.Imports
+	api.SignIns
 	Transfers() api.Transfers
 	Volumes() api.Volumes
 	Changes() api.Changes

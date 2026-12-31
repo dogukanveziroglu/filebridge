@@ -224,6 +224,9 @@ type Connection struct {
 	UsedAt *time.Time `json:"used_at"`
 	// Certificates are those of its server that this computer does not trust and the user has accepted, for this connection alone.
 	Certificates []Certificate `json:"certificates"`
+	// AsksPerson is true if its SSH server has wanted something from a person at the last sign-in, such as a one-time code. Then nothing happens
+	// there until somebody signs in, see ServerSignIn.
+	AsksPerson bool `json:"asks_person"`
 }
 
 // OptionValue is a stored option. For a secret only Set is filled in. For an
