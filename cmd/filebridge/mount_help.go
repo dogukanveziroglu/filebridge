@@ -77,7 +77,7 @@ before is empty.`,
 
 var drivesHelp = volumeHelp{
 	mount: `Show a connection, or a folder of it, as a drive of this computer. Every program can then open and search
-the files as if they were here. Programs can only read there so far, and --write is refused.
+the files as if they were here. With --write, they can also save, rename and delete them.
 
 Windows needs WinFsp for that, a free driver. An administrator has to install it once, from https://winfsp.dev.
 filebridge never does that by itself. It finds WinFsp without a new start.
@@ -99,6 +99,22 @@ mirrors the drive deletes nothing. But a stick or a disk can get the letter mean
 \\filebridge\NAME, which no disk ever gets. If the server does not answer, programs get an error after about 30
 seconds, and the drive works again as soon as the server does.
 
+What a program saves is safe on this computer as soon as the program has closed the file, and it is sent a
+moment later. If the server is away, it waits: "filebridge unsent" lists what is not there yet. The files for
+an encrypted connection wait there without encryption. The version before it goes to the trash of the
+connection, and so does what programs delete. If somebody else has changed the file meanwhile, both are kept,
+and yours gets another name. A program that is killed while it saves leaves its file in that list, and not at
+the server. At most 10 GiB can wait, and 1 GiB of the disk of this computer stays free: after that, programs
+hear that the disk is full. Where filebridge cannot keep the old version of a file, such as in object stores,
+programs can only read. --write=false ends that programs can save.
+
+Windows does not let a program hear it if filebridge was killed while the program had a file open there, and
+only closes it after that. Save such a file once more. The version before is still at the server.
+
+Programs see a symbolic link at the server as what it leads to, but they cannot delete what is behind a link to
+a folder. WebDAV and a few other servers do not say what is a link. Look for links there before you let a
+program delete a large folder.
+
 For Windows, names that differ only in case are one. If a folder at the server has both a.txt and A.TXT, one of
 them is shown as "a (2).txt". A character that Windows cannot have in a name is shown as one that looks like it.
 
@@ -111,7 +127,7 @@ exit code is 1, but the drive is there all the same. If it does not have the fol
 The drives come from WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
 https://github.com/winfsp/winfsp`,
 	mountExample: `  filebridge mount c_abcdefghijkl:
-  filebridge mount c_abcdefghijkl:documents S:
+  filebridge mount c_abcdefghijkl:documents S: --write
   filebridge mount c_abcdefghijkl:photos/2026 P: --at-start`,
 	remove: `Remove a drive from the list, after "filebridge unmount". The files at the server and the connection are not
 touched.`,
@@ -120,5 +136,6 @@ list with its letter, and "filebridge mount" with the same connection brings it 
 
 If programs use the drive, they are named, nothing happens, and the exit code is 1. A terminal counts too, as
 long as it is on the drive, and so does a window of the Explorer that shows it. With --force, it is unmounted
-at once, and programs get errors for the files that they have open.`,
+after two seconds at most, in which programs can end what they are saving. After that, they get errors for the
+files that they have open.`,
 }

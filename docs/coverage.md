@@ -348,7 +348,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| M1 Online mode: read on demand, upload when the program finishes saving, keep nothing after disconnect | yes ([md-online]) | - | part: `mount/mount` (`cmd/mountlib/rc.go:49`). With no cache rclone cannot open a file for reading and writing at once (`vfs/vfs.md`), so a small disk cache is needed and must be cleared on disconnect | partial: programs cannot save on Windows yet, and nowhere in an object store | 2 |
+| M1 Online mode: read on demand, upload when the program finishes saving, keep nothing after disconnect | yes ([md-online]) | - | part: `mount/mount` (`cmd/mountlib/rc.go:49`). With no cache rclone cannot open a file for reading and writing at once (`vfs/vfs.md`), so a small disk cache is needed and must be cleared on disconnect | partial: programs can save nowhere in an object store | 2 |
 | M2 Smart Synchronization mode: local cache, offline use, background upload, on a network volume | yes ([md-sync]) | - | part: `vfs_cache_mode=full` with write-back. Folder listings are kept in memory only, there is no offline pin and no conflict handling | no | 4 |
 | M3 Integrated mode on macOS (File Provider) | yes, version 5 ([md-integrated]) | - | nothing | no | 3 |
 | M4 Integrated mode on Windows (Cloud Files) | yes, version 5 ([md-integrated]) | - | nothing | no | 6 |
@@ -361,7 +361,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 | M160 Volume in the Finder sidebar, with an icon per service in Finder and Explorer | yes ([md-issues]); icons in 3.0.1 (changelog) | - | nothing | no | 2? |
 | M161 Choosing a connected bookmark in the menu shows its volume | yes ([md-ui]) | - | nothing | no | 2? |
 | M11 Fixed drive letter on Windows | yes ([md-ui]) | - | full: drive letter as mount point | yes: the CI has Windows Server 2025 for it | 6 |
-| M12 Read-only volume | yes ([md-ui]) | - | full: `read_only` (`vfs/vfscommon/options.go:44`) | yes: on Windows, there is no other kind so far | 2 |
+| M12 Read-only volume | yes ([md-ui]) | - | full: `read_only` (`vfs/vfscommon/options.go:44`) | yes | 2 |
 | M13 Reconnect volumes at sign-in (login item plus saved workspace) | yes ([md-prefs]) | - | nothing | partial: a folder that comes back after a sign-in was only tried by hand on Linux, over SSH; the two halves have tests | 2 |
 | M14 Unmount or ask when the connection fails; option to stay mounted | yes ([md-online]) | - | nothing | partial: a folder always stays, says what it waits for, and works again by itself; nobody can choose that it goes | 2? |
 | M162 Connect while the server cannot be reached and work with the cached files | yes ([md-compare]); fixes in 4.15.0 and 5.0.2 (changelog) | - | nothing: opening an `sftp` remote already needs the server (`backend/sftp/sftp.go:1638`), so the mount cannot start | partial: a folder can be there without its server, but no files are in it then | 3 |
@@ -589,7 +589,7 @@ These rows are limits and not features. "Yes" means that a test shows what fileb
 | M179 Explorer deletes a file before it writes the new one | happens; on S3 it leaves a delete marker ([s3]) | - | **nothing, and a risk**: a delete in the mount goes to the server at once (`vfs/file.go:682`). If the upload that follows fails, the server has neither version | no | 2 |
 | M150 Servers that need the file size before the upload starts (kDrive, PHP behind FastCGI) | fails in Online mode ([kdrive], [fastcgi]) | - | full: with the disk cache the size is known | no | 2 |
 | M151 File owner is lost when an editor saves through a temporary file | happens over SFTP ([sftp]) | - | nothing; same problem expected | no | 3? |
-| M152 Windows paths longer than 260 characters | files are missing unless long paths are enabled ([md-issues]) | - | unverified | partial: only in lists and for single steps on this computer, without the whole program; no folder shows a server on Windows yet | 6 |
+| M152 Windows paths longer than 260 characters | files are missing unless long paths are enabled ([md-issues]) | - | unverified | partial: on this computer only in lists and for single steps, without the whole program; on the drive of a server with all of it | 6 |
 | M153 Files starting with a dot hidden on Windows | only with an expert setting ([md-issues]) | - | unverified | no | 6? |
 | M154 Quick Look only for downloaded files | yes, a limit ([md-issues]) | - | nothing | no | 3? |
 | M155 Drag in Integrated mode moves instead of copies | macOS behaviour ([md-ui]) | - | nothing; needs a warning when it removes the source | no | 3? |

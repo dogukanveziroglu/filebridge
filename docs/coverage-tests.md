@@ -90,12 +90,12 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 
 ## 2. Mountain Duck features
 
-- M1: internal/acceptance: `TestVolume`, `TestDrive`, `TestVolumeFollowsTheServer`, `TestVolumeWithProgramsThatSave`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithAProgramThatThinks`
+- M1: internal/acceptance: `TestVolume`, `TestDrive`, `TestVolumeFollowsTheServer`, `TestVolumeWithProgramsThatSave`, `TestSavingOnADrive`, `TestSavingOnADriveWhileEnginesAreKilled`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithAProgramThatThinks`
 - M8: internal/acceptance: `TestVolumeAtStart`, `TestVolumesOverOnePlace`, `TestDrivesOfOtherConnections`
 - M9: internal/acceptance: `TestVolumeWithAMistakeInItsPath`, `TestVolumeOnAnotherDisk`
 - M10: internal/volume: `TestServiceNames`; ui/src/screens/connections/volumeWords.test.ts: `a new volume gets the name of its folder or its connection, with nothing that a name cannot have`
 - M11: internal/acceptance: `TestDriveKeepsItsLetter`, `TestDriveLettersThatWindowsKeeps`; internal/volume: `TestServiceLetters`
-- M12: internal/acceptance: `TestVolume`, `TestDrive`, `TestVolumeWithProgramsThatSave`; internal/volume/nfsfront: `TestMacReads`
+- M12: internal/acceptance: `TestVolume`, `TestDrive`, `TestVolumeWithProgramsThatSave`, `TestSavingOnADrive`; internal/volume/nfsfront: `TestMacReads`
 - M13: internal/acceptance: `TestVolumeAtStart`, `TestVolumeOfAKilledEngine`, `TestDriveKeepsItsLetter`; internal/autostart: `TestRealSignIn`
 - M14: internal/acceptance: `TestVolumeOfAServerInTrouble`, `TestVolumeWithANewPassword`, `TestDriveOfAServerInTrouble`, `TestDriveWithAWrongPassword`; ui/src/screens/connections/volumes.test.tsx: `a folder whose server is away waits by itself, and nobody is asked for anything`
 - M162: internal/acceptance: `TestVolumeAtStart`
@@ -148,7 +148,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M136: internal/autostart: `TestRealSignIn`, `TestRealSignInWithOddPaths`, `TestRealSignInOpensNoWindow`; cmd/filebridge: `TestEngineStart`, `TestAtSignInOverTheAPI`; ui/src/app/Settings.test.tsx: `the start at the sign-in is switched on and off, and says what else has to be known`
 - M139: cmd/filebridge: `TestServerFromStartToEnd`; internal/acceptance: `TestCriterion16SecretsStayInside`
 - M146: see L19
-- M152: internal/rcl: `TestLongPathsOfWindows`
+- M152: internal/rcl: `TestLongPathsOfWindows`; internal/acceptance: `TestSavingOnADriveUnderOddNames`
 - M157: internal/acceptance: `TestVolume`, `TestVolumeWithProgramsThatSave`
 - M158: internal/acceptance: `TestUpdateWhereTimesAreNotExact`, `TestUpdateComesBack`, `TestKilledWhileFilesAreReplaced`, `TestVolumeWithTimes`
 

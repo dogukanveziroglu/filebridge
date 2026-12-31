@@ -34,7 +34,7 @@ What it can do now:
 - delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
   FTP and WebDAV,
 - show a server or a service as a folder of this computer, or as a drive with a letter on Windows, so that every program can
-  read what is there, and on Linux and macOS also save there if you want that,
+  read what is there, and also save there if you want that,
 - start by itself when you sign in to the computer, with these folders,
 - make a link with which others can open a file in S3, for up to 7 days,
 - list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
@@ -67,7 +67,7 @@ What it cannot do yet:
 - open a file on the screens in another program, or show a PDF or a film there,
 - share a file at another service than S3, share a folder, or take back a link,
 - put an old version that S3 or Nextcloud has kept back in its place, or list those of another service,
-- let programs save on the drive of a server on Windows, and in the folder of an object store,
+- let programs save in the folder of an object store,
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
 - write to what rclone keeps in several places (`union`, `chunker` and `compress`), and open a vault of Cryptomator,
@@ -434,7 +434,9 @@ filebridge unmount S:                             # takes it away, and keeps it 
 What is said above about servers that do not answer, about changes at the server and about links holds here too. This is
 different:
 
-- **Programs can only read there so far.** `--write` is refused, and every change ends with "The media is write protected".
+- **Programs can only read there,** unless you mount it with `--write` or with the box *Programs can save, rename and delete
+  there*. Otherwise every change ends with "The media is write protected". Saving works as described
+  [below](#saving-in-such-a-folder), with some differences that are named there.
 - **The drive keeps its letter.** If you name none, it gets the last one that is free, from `Z:` on, because Windows gives the
   first free one to a disk or a stick. A letter that Windows keeps for a shared folder is refused, also if that is not
   connected. If something else has the letter when filebridge starts, the drive stays off, and *Connections* and
@@ -454,14 +456,16 @@ different:
   drive. On Windows 10, most programs cannot open names such as `aux` or `con.txt`.
 - **A file that has changed at the server** while a program has it open: that program gets an error at its next read, and until it
   closes the file, others hear that it is used by another process.
-- **With `unmount --force`,** a program gets an error for the files that it has open. A terminal on the drive counts as a program
-  that uses it, and so does a window of the Explorer that shows it.
+- **With `unmount --force`,** and when filebridge ends, programs have two seconds to finish what they are saving, and then they get
+  an error for the files that they have open. What they had not finished waits in *Not sent*. A terminal on the drive counts as a
+  program that uses it, and so does a window of the Explorer that shows it.
 - **Only you can use the drive,** and nothing can be started from it. An administrator of the computer can read it with a program
   for backups, as he can read your disk. `git` does not trust a repository there until you name it in
   `safe.directory`.
 
-The drive was tried on Windows Server 2025, which has the kernel of Windows 11, with programs of the command line. Nobody has
-tried the Explorer, Windows 10 or an ordinary Windows 11 yet.
+The drive was tried on Windows Server 2025, which has the kernel of Windows 11, with programs of the command line, and with a
+script that lets the Explorer copy, rename and delete. Nobody has tried it by hand yet, nor with an office program, Windows 10
+or an ordinary Windows 11.
 
 The drives come from WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
 <https://github.com/winfsp/winfsp>. It is free software of its own, under the GPL 3 with an exception for free software, and
@@ -570,6 +574,32 @@ like one on your disk. To change that later, unmount the folder first.
   here then. To save all of a file anew takes no such time. While the server is away, a program can go on only with
   files into which it has written before. After about a minute, programs find nothing in the folder until the server
   is back, also not what was not sent yet. *Not sent* still has that.
+
+*On Windows:*
+
+- **Windows tells no program that a file could not be closed well.** So filebridge says it as soon as a program writes: if your disk
+  is full, or the server does not let you save there. But if filebridge itself is killed in the middle of a save, a program that
+  only closes its file after that hears nothing. What it had written waits in *Not sent*, until you say that it is whole, and the
+  version before is still at the server.
+- **A program that is killed while it saves,** or that ends by itself with an error and has not closed the file, leaves it in *Not
+  sent*, and not at the server. filebridge knows that from the way in which Windows ends a program. If a command such as
+  `make > log` is killed, the terminal has the file open, and what was written until then counts as whole.
+- **A deletion is an error for the program if the server refuses it,** and so is a rename. Only a new file that a program wants to
+  have deleted when it closes it goes without an answer.
+- **Attributes stay as they are:** read-only, hidden and the like are accepted and change nothing, because no server knows them. So
+  are the time at which a file was made and the last read. Access lists are "The request is not supported". So do not use `/COPYALL`
+  or `/SEC` with `robocopy`: it says this error, copies nothing into a folder that it has just made, and can end with 0 all the
+  same.
+- **What Windows keeps beside a file,** such as the mark that it comes from the internet, is not saved. Programs that copy leave it out
+  without a word.
+- **`Thumbs.db` and `desktop.ini` stay on this computer,** as the lock files of office programs do. The Explorer makes them for
+  itself, and people at the server would find them in each folder.
+- **Who can use a file at the server** is nothing that programs on Windows see or change. What you save in the place of another file
+  keeps its rights, so a private file stays private. A new file gets what every new file has there.
+- **To change a part of a large file,** filebridge fetches all of it first. If that takes longer than ten seconds, the program has the
+  file open and waits with its first write, for up to 45 seconds. After that it gets an error, and nothing has changed. Try it again
+  a little later: the file is here then. To save all of a file anew takes no such time.
+- **While a program renames or deletes something and the server is slow,** other programs wait too when they open a file on this drive.
 
 ### Moving to another connection
 
