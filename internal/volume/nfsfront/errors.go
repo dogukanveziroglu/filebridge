@@ -54,7 +54,7 @@ func statusOf(err error) error {
 		return nfs3.ErrNoEnt
 	case wire.CodeNotAFolder:
 		return nfs3.ErrNotDir
-	case wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired, wire.CodeCodeRequired,
+	case wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeLocked, wire.CodeWrongVault, wire.CodeTrustRequired, wire.CodeCodeRequired,
 		wire.CodeStoreUninitialised, wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed:
 		return nfs3.ErrAcces
 	case wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout:

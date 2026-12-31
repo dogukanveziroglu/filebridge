@@ -220,6 +220,9 @@ func (r *recorder) Open(_ context.Context, at wire.Location, _ wire.Entry, from 
 func (r *recorder) Whole(_ context.Context, at wire.Location, _ int64) ([]byte, wire.Entry, error) {
 	return r.content(), r.entry(at), r.note("Whole", at)
 }
+func (r *recorder) Small(_ context.Context, connection string, paths []string, _ int64) ([][]byte, error) {
+	return make([][]byte, len(paths)), r.note("Small", wire.Location{Connection: connection, Path: strings.Join(paths, " ")})
+}
 func (r *recorder) Space(_ context.Context, at wire.Location) (wire.Space, error) {
 	return wire.Space{Free: new(int64(7))}, r.note("Space", at)
 }
@@ -661,8 +664,8 @@ func TestOwnFilesThroughLenses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d.files.files = &recorder{t: t}
 	l, ctx := d.through(), t.Context()
+	d.files.files = &recorder{t: t}
 	fine := at(filepath.Join(d.folder, "docs", "a.txt"))
 	for _, own := range []wire.Location{{Connection: "c_me", Path: ".config/filebridge"}, {Connection: "c_twice", Path: "me/.config/filebridge/connections.sealed"}, {Connection: "c_twice", Path: "disk/.config/filebridge/new"}} {
 		_, list := l.List(ctx, own)
@@ -703,8 +706,8 @@ func TestOwnFilesThroughAUnion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d.files.files = &recorder{t: t}
 	l, ctx := d.through(), t.Context()
+	d.files.files = &recorder{t: t}
 	fine := at(filepath.Join(d.folder, "docs", "a.txt"))
 	for _, id := range []string{"c_union", "c_chunks", "c_small", "c_behind"} {
 		for _, path := range []string{".config/filebridge", ".config/filebridge/connections.sealed"} {

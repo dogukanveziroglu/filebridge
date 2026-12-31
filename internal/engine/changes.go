@@ -82,6 +82,9 @@ func (u unsent) Save(ctx context.Context, id string, folder wire.Location) (wire
 	if p, err := u.core.files.Below(ctx, folder, wire.Folder); err != nil || p.Location != folder || !u.core.files.IsLocal(folder) {
 		return wire.Entry{}, wire.Errorf(wire.CodeBadRequest, "choose a folder of this computer for the copy").WithField("connection")
 	}
+	if err := u.core.files.readOnly(folder); err != nil {
+		return wire.Entry{}, wire.AboutField(err, "path")
+	}
 	if err := u.core.files.past("path", folder, wire.Folder); err != nil {
 		return wire.Entry{}, err
 	}

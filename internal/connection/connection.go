@@ -110,6 +110,8 @@ type Service struct {
 	Compared func(ctx context.Context, id string) (jobs []string, run string, err error)
 	// Names writes paths as rclone does. Without it, they stay as they are.
 	Names Names
+	// Vaults, if set, opens vaults of Cryptomator.
+	Vaults Vaults
 	// HasDrives says that the built-in connection begins with a list of drives, as on Windows, and not with one root folder.
 	HasDrives bool
 
@@ -191,6 +193,8 @@ func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Create
 	switch {
 	case c.Type == encrypted:
 		return s.createEncrypted(ctx, c, n.MakePassword)
+	case c.Type == policy.Vault:
+		return s.createVault(ctx, c, n.Remember == nil || *n.Remember)
 	case policy.Bases(c.Type) != nil: // without a password or a sign-in, so its options are saved as they were typed
 	default:
 		c.Options, err = s.runtime.Prepare(ctx, c)
@@ -583,6 +587,12 @@ func (s *Service) view(c store.Connection) wire.Connection {
 	for _, server := range s.serversOf(c, "", 0) {
 		v.Servers = append(v.Servers, server.ID)
 		v.Counts = v.Counts || server.Type == "s3" // through a union nothing can be deleted, and that has its files itself
+	}
+	if v.Counts && s.isInVault(c, 0) { // where nothing can be deleted either, and a folder is one like on a disk
+		v.Counts = false
+	}
+	if c.Type == policy.Vault {
+		v.Vault = &wire.Vault{Locked: s.Vaults != nil && s.Vaults.IsLocked(c), Remembered: c.Options[passwordOption] != ""}
 	}
 	if s.LastUsed != nil {
 		v.UsedAt = s.LastUsed(c.ID)

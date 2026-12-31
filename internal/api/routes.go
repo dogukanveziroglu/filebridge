@@ -32,6 +32,8 @@ func (s *server) routes() []route {
 		{pattern: "DELETE /v1/connections/{id}/certificates", status: http.StatusNoContent, handle: s.distrust},
 		{pattern: "POST /v1/connections/{id}/check", status: ok, handle: s.checkConnection},
 		{pattern: "POST /v1/connections/{id}/recovery", status: ok, handle: s.recovery},
+		{pattern: "POST /v1/connections/{id}/unlock", status: ok, handle: s.unlock, body: true},
+		{pattern: "POST /v1/connections/{id}/lock", status: ok, handle: s.lock, body: true},
 		{pattern: "POST /v1/encryption/look", status: ok, handle: s.look, body: true},
 		{pattern: "GET /v1/connections/{id}/files", status: ok, handle: s.files, query: []string{"path", "cursor"}},
 		{pattern: "GET /v1/connections/{id}/size", status: ok, handle: s.size, query: []string{"path", "kind", "for"}},
@@ -191,6 +193,22 @@ func (s *server) recovery(r *http.Request) (any, error) {
 		return nil, wire.Errorf(wire.CodeBadRequest, "the web screens cannot show a password again; use: filebridge connections recovery ID")
 	}
 	return s.Backend.Recovery(r.PathValue("id"))
+}
+
+func (s *server) unlock(r *http.Request) (any, error) {
+	var n wire.Unlock
+	if err := decode(r, &n); err != nil {
+		return nil, err
+	}
+	return s.Backend.Unlock(r.Context(), r.PathValue("id"), n)
+}
+
+func (s *server) lock(r *http.Request) (any, error) {
+	var n wire.Lock
+	if err := decode(r, &n); err != nil {
+		return nil, err
+	}
+	return s.Backend.Lock(r.Context(), r.PathValue("id"), n.Anyway)
 }
 
 func (s *server) look(r *http.Request) (any, error) {

@@ -80,7 +80,7 @@ func (f *finder) read(ctx context.Context, files Files, dir *folder, isStore boo
 	if err != nil {
 		return nil, err
 	}
-	if names.LeadsBack(listing.Entries, listing.FollowsLinks, dir.way()) > 0 {
+	if !listing.NoLoops && names.LeadsBack(listing.Entries, listing.FollowsLinks, dir.way()) > 0 {
 		return is, nil
 	}
 	if dir.above != nil {

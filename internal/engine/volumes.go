@@ -637,6 +637,7 @@ func (c *realCore) Delete(id string, force bool) error {
 	if err := c.Service.Delete(id, force); err != nil {
 		return err
 	}
+	c.files.vaults.table.Forget(id)
 	c.uses.forget(id)
 	c.contacts.forget(id)
 	c.trusted.forget(id)

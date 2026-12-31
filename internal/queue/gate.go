@@ -160,10 +160,16 @@ func waits(code wire.Code) bool {
 // change nothing, and at worst lock an account after too many wrong passwords.
 func blocks(code wire.Code) bool {
 	switch code {
-	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreSaveFailed:
+	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreSaveFailed,
+		wire.CodeLocked, wire.CodeWrongVault:
 		return true
 	}
 	return noStore(code)
+}
+
+// isOfFolder is true for errors that this computer finds out by itself about an encrypted folder or a vault. No server has said them.
+func isOfFolder(code wire.Code) bool {
+	return code == wire.CodeWrongPassword || code == wire.CodeLocked || code == wire.CodeWrongVault
 }
 
 // noStore is true for errors that mean that the store of the connections is not open.
@@ -626,7 +632,7 @@ func (s *Service) JustRefused(ctx context.Context, connection string, before, be
 		own := s.needsOf(wire.Location{Connection: connection}).connections
 		for _, name := range slices.Concat(own, before, behind) {
 			g := s.gates[name]
-			if g == nil || g.reason != nil && g.reason.Code == wire.CodeWrongPassword { // which no server has said
+			if g == nil || g.reason != nil && isOfFolder(g.reason.Code) { // which no server has said
 				continue
 			}
 			server, isOwn := g.server(name), slices.Contains(own, name)
@@ -745,7 +751,7 @@ func (s *Service) Changed(connection string, behind ...string) {
 	}
 	for c, g := range s.gates {
 		// An encrypted folder there can be the right one for its password now.
-		if g.reason != nil && g.reason.Code == wire.CodeWrongPassword && slices.ContainsFunc(s.places.Depends(wire.Location{Connection: c}), isChanged) {
+		if g.reason != nil && isOfFolder(g.reason.Code) && slices.ContainsFunc(s.places.Depends(wire.Location{Connection: c}), isChanged) {
 			changed = appendNew(changed, c)
 		}
 	}

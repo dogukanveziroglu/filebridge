@@ -216,7 +216,7 @@ func (s *Service) newComparison(ctx context.Context, n int64) (*comparison, erro
 			return err
 		})
 		if isChanged := i == 1 || !c.isOneWay(); err == nil && isChanged && !facts[i].Writes { // it could when the job was made, or was not there to say it
-			err = wire.Errorf(wire.CodeCannotWrite, "nothing can be written there")
+			err = notWritten(facts[i], "there")
 		}
 		if err != nil {
 			return nil, c.about(ctx, i, err)
@@ -756,7 +756,7 @@ func (r *readFolder) isElsewhere(ctx context.Context, c *comparison, side int, l
 		if err != nil {
 			return err
 		}
-		if names.LeadsBack(l.Entries, l.FollowsLinks, slices.Values(way)) > 0 {
+		if !l.NoLoops && names.LeadsBack(l.Entries, l.FollowsLinks, slices.Values(way)) > 0 {
 			r.unread[side] = "it seems to be a link that leads back to a folder above it"
 			return nil
 		}

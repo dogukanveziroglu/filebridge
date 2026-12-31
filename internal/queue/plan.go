@@ -898,6 +898,9 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 
 // leadsBack returns the folder above it that it seems to be, or nil, see names.LeadsBack.
 func (s *Service) leadsBack(ctx context.Context, r *run, it item, listing wire.Listing) (found *item, err error) {
+	if listing.NoLoops {
+		return nil, nil
+	}
 	err = s.read(r, func(tx *sql.Tx) error {
 		above, failed := []item{it}, error(nil)
 		steps := func(yield func(names.Step) bool) {

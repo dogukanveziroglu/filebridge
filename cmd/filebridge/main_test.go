@@ -231,6 +231,20 @@ func (f *fakeEngine) Look(_ context.Context, n wire.NewLook) (wire.Look, error) 
 	return look, nil
 }
 
+func (f *fakeEngine) Unlock(_ context.Context, id string, with wire.Unlock) (wire.Connection, error) {
+	if with.Password != "open sesame" {
+		return wire.Connection{}, wire.Errorf(wire.CodeWrongPassword, "This is not the passphrase of the vault.").WithField("password")
+	}
+	return wire.Connection{ID: id, Label: "Photos", Type: "cryptomator", Vault: &wire.Vault{Remembered: with.Remember}}, nil
+}
+
+func (f *fakeEngine) Lock(_ context.Context, id string, anyway bool) (wire.Connection, error) {
+	if id == "c_busy" && !anyway {
+		return wire.Connection{}, wire.Errorf(wire.CodeInUse, "A transfer still reads in “Photos”.")
+	}
+	return wire.Connection{ID: id, Label: "Photos", Type: "cryptomator", Vault: &wire.Vault{Locked: true}}, nil
+}
+
 func (f *fakeEngine) Recovery(id string) (wire.Recovery, error) {
 	if f.recovery == nil {
 		return wire.Recovery{}, wire.Errorf(wire.CodeBadRequest, "%s is no encrypted folder", id)

@@ -240,6 +240,9 @@ func (s *Service) check(ctx context.Context, c store.Connection, change wire.Con
 		r, err = s.checkPassword(ctx, c, change)
 		return r, c.Options, err
 	}
+	if c.Type == policy.Vault && len(change.Options) > 0 {
+		return r, nil, wire.Errorf(wire.CodeOptionDenied, "Unlock “%s” with its passphrase to save that one. Only an app of Cryptomator can give the vault itself another one.", c.Label).WithField("options")
+	}
 	r.from, r.where = c, s.where(c)
 	if r.plan, err = s.planOf(c, change); err != nil || !r.isNew() {
 		return r, c.Options, err

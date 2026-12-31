@@ -79,6 +79,8 @@ type Facts struct {
 	wire.SideFacts
 	// OneByOne says that Files.Detail knows more than a list: the time that a copy keeps, or a hash.
 	OneByOne bool
+	// ReadOnly says for people why Writes is false, if that is not the server but this program: it only reads in a vault of Cryptomator, for example.
+	ReadOnly error `json:"-"`
 }
 
 // Disk is a disk of this computer on which files of a folder are.

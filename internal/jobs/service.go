@@ -676,7 +676,7 @@ func (s *Service) withServer(at wire.Location, reason *wire.ErrorPayload) *wire.
 		return reason
 	}
 	switch reason.Code {
-	case wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout, wire.CodeRemoteError, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired:
+	case wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout, wire.CodeRemoteError, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeLocked, wire.CodeWrongVault, wire.CodeTrustRequired:
 		named := *reason
 		named.Message = fmt.Sprintf("“%s”: %s", s.Files.Label(at.Connection), reason.Message)
 		return &named

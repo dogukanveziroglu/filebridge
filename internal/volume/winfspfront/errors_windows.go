@@ -59,7 +59,7 @@ func statusOf(err error) windows.NTStatus {
 		return windows.STATUS_SHARING_VIOLATION
 	case wire.CodeCannotWrite:
 		return windows.STATUS_MEDIA_WRITE_PROTECTED
-	case wire.CodeRemoteDenied, wire.CodeCannotMove, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired, wire.CodeCodeRequired,
+	case wire.CodeRemoteDenied, wire.CodeCannotMove, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeLocked, wire.CodeWrongVault, wire.CodeTrustRequired, wire.CodeCodeRequired,
 		wire.CodeStoreUninitialised, wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed:
 		return windows.STATUS_ACCESS_DENIED
 	case wire.CodeRemoteUnreachable:

@@ -31,6 +31,12 @@ type disks interface {
 	objects
 	content
 	infos
+	small
+}
+
+// small reads many small files with as few ways to a server as possible, see rcl.Backend.SmallFiles.
+type small interface {
+	Small(ctx context.Context, connection string, paths []string, most int64) ([][]byte, error)
 }
 
 // withDrives returns the files as they are if this computer has one root folder.
@@ -536,4 +542,12 @@ func (o onDrives) MayWrite(at wire.Location) error {
 func (o onDrives) KnowsModes(at wire.Location) bool {
 	_, err := o.on(at)
 	return err == nil && o.files.KnowsModes(at)
+}
+
+// Small implements small. A drive has no far server behind it.
+func (o onDrives) Small(ctx context.Context, connection string, paths []string, most int64) ([][]byte, error) {
+	if connection == wire.LocalID {
+		return nil, errors.ErrUnsupported
+	}
+	return o.files.Small(ctx, connection, paths, most)
 }

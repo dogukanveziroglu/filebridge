@@ -61,6 +61,8 @@ type realCore struct {
 	// closedRoots has the ids of connections at whose server the last check could not list the root, while something waits for them, see
 	// hasRead.
 	closedRoots sync.Map
+	// unmounted has the ids of the volumes that Lock has taken away, by the id of the vault.
+	unmounted sync.Map
 	// warnings are about what programs have saved in volumes, see openSpool.
 	warnings []string
 }
@@ -110,6 +112,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	ours := newOwnFiles(onDisks, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
 	ours.shown, ours.incoming = shown, incomingFolder(home)
 	c.files = newThrough(ours, onDisks, c.runtime)
+	c.files.vaults.table.Learn, c.runtime.Vaults = c.runtime.LearnPassphrase, c.files.vaults
 	// Before the first step of the queue: whoever looks at the folder of a dead mount gets an error, or waits for another engine.
 	if c.left, err = volume.CleanUp(context.Background(), c.db, mounts, c.front); err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -135,6 +138,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	}
 	c.Service.LastUsed, c.Service.Alone, c.Service.Names = c.uses.at, c.alone, rcl.Names{}
 	c.Service.HasDrives, c.Service.Compared = c.runtime.HasDrives(), c.compared
+	c.Service.Vaults = c.files.vaults.table
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -176,6 +180,7 @@ func (n news) Changed(connection string, behind ...string) {
 		n.core.closedRoots.Delete(c) // a list that began before the change proves nothing about the new password
 		n.core.contacts.forget(c)
 	}
+	n.core.files.vaults.table.Changed()
 	n.Service.Changed(connection, behind...)
 	n.core.volumes.Changed(connection, behind...)
 }
@@ -614,6 +619,7 @@ func (c *realCore) Close() error {
 		errs = append(errs, c.db.Close())
 	}
 	if c.files != nil {
+		c.files.vaults.table.Close()
 		c.files.own.close()
 	}
 	return errors.Join(errs...)

@@ -360,6 +360,8 @@ type core interface {
 	Look(ctx context.Context, n wire.NewLook) (wire.Look, error)
 	Recovery(id string) (wire.Recovery, error)
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
+	Unlock(ctx context.Context, id string, with wire.Unlock) (wire.Connection, error)
+	Lock(ctx context.Context, id string, anyway bool) (wire.Connection, error)
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
 	Address(typed wire.TypedAddress) (wire.Address, error)
 	Export(n wire.NewExport) (wire.Export, error)

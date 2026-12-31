@@ -35,6 +35,7 @@ type through struct {
 	infos   infos
 	looks   looks
 	heads   heads
+	vaults  *inVaults // is behind own and the others, for every place at which the lenses end
 	*lens.Table
 }
 
@@ -62,18 +63,17 @@ var (
 	_ queue.Places = (*through)(nil)
 )
 
-func newThrough(own *ownFiles, files interface {
-	objects
-	content
-	infos
-}, l looks) *through {
+func newThrough(own *ownFiles, files disks, l looks) *through {
 	table := l.Lenses()
 	table.WithoutLinks = func(at wire.Location) wire.Location {
 		ctx, cancel := context.WithTimeout(context.Background(), own.patience)
 		defer cancel()
 		return own.withoutLinks(ctx, at)
 	}
-	return &through{own: own, objects: files, content: files, infos: files, looks: l, Table: table}
+	inVaults := withVaults(files, own.store)
+	own.files = inVaults
+	inVaults.around = &through{own: own, objects: inVaults, content: inVaults, infos: inVaults, looks: l, vaults: inVaults, Table: table}
+	return inVaults.around
 }
 
 // find returns the place of something whose kind nobody knows: the one of its two that has it. If its name can be written in only one way,
@@ -155,11 +155,11 @@ func (t *through) errorAt(ctx context.Context, err error, places ...lens.Place) 
 	return t.blame(places[0].Asked, t.looks.ErrorAt(ctx, err, places...))
 }
 
-// blame says for the queue which connection has the wrong password, because no server has refused it. rclone opens a union with all that is
+// blame says for the queue which connection has the wrong password or is a locked vault, because no server has refused anything. rclone opens a union with all that is
 // below it. No step goes through an encrypted folder there, so it is the union that waits, and only the details name the folder.
 func (t *through) blame(at wire.Location, err error) error {
 	e, ok := errors.AsType[*wire.Error](err)
-	if !ok || e.Code != wire.CodeWrongPassword {
+	if !ok || e.Code != wire.CodeWrongPassword && e.Code != wire.CodeLocked && e.Code != wire.CodeWrongVault {
 		return err
 	}
 	id := at.Connection
@@ -186,13 +186,32 @@ func (t *through) mayChange(ctx context.Context, at wire.Location, seals bool) e
 	return t.blame(at, err)
 }
 
-// readOnly returns cannot_write for a place at which filebridge only reads, see policy.IsReadOnly.
+// readOnly returns cannot_write for a place at which filebridge only reads: see policy.IsReadOnly, and everything in a vault of Cryptomator. That is so
+// too for what is past a vault, through the connection of its server.
 func (t *through) readOnly(at wire.Location) error {
+	for _, id := range t.Depends(at) {
+		if c, isVault := t.vaults.vault(id); isVault {
+			return errVaultReads(c.Label)
+		}
+	}
+	if t.own.store.State() == store.Ready { // only files on this computer can be used before, and they do not wait for it
+		if id, err := t.PastVault(at); err != nil {
+			return err
+		} else if id != "" {
+			return errPastVault(t.Label(id), id)
+		}
+	}
 	c, err := t.own.store.Connection(t.serverAt(at))
 	if err != nil || !policy.IsReadOnly(c.Type) || len(c.BuildsOn) == 0 { // whoever uses the connection gets the error
 		return nil
 	}
 	return wire.Errorf(wire.CodeCannotWrite, "filebridge does not write through “%s” yet, because a file there is in several places, and nobody could say for certain that all of them are right. Copy out of it, or choose one of its parts.", c.Label)
+}
+
+func errPastVault(label, id string) error {
+	err := wire.Errorf(wire.CodeCannotWrite, "This folder belongs to “%s”, a vault of Cryptomator. A change in it past the vault could damage it, so filebridge only reads there.", label)
+	err.Details = &wire.Details{Connection: id}
+	return err
 }
 
 // serverAt returns the connection whose server has a place, or as much of the way to it as the store says now.
@@ -372,7 +391,7 @@ func (t *through) Facts(ctx context.Context, at wire.Location) (queue.Facts, err
 	if isHidden, _ := p.Names(); isHidden { // see Names
 		facts.IgnoreCase = false
 	}
-	if t.readOnly(at) != nil {
+	if facts.ReadOnly = t.readOnly(at); facts.ReadOnly != nil {
 		facts.Writes, facts.Replaces, facts.Deletes, facts.Erases = false, false, false, false
 	}
 	return facts, nil
@@ -896,7 +915,7 @@ func (t *through) Names(ctx context.Context, at wire.Location) (queue.Names, err
 		return queue.Names{}, t.errorAt(ctx, err, p)
 	}
 	isHidden, longest := p.Names()
-	if n.Longest = longest; isHidden { // two names that differ only in case look like two at the server, whatever it does with case
+	if n.Longest = cmp.Or(longest, n.Longest); isHidden { // two names that differ only in case look like two at the server, whatever it does with case
 		n.IgnoreCase, n.CaseUnknown, n.Slash = false, false, ""
 	}
 	return n, nil
@@ -1321,7 +1340,7 @@ func (t *through) Info(ctx context.Context, at wire.Location, kind wire.EntryKin
 		return wire.Info{}, t.errorAt(ctx, err, p)
 	}
 	info.Entry = p.Entry(info.Entry)
-	if info.Encrypted = p.IsSealed(); info.Encrypted {
+	if info.Encrypted = info.Encrypted || p.IsSealed(); info.Encrypted {
 		info.Shown, info.LeadsTo, info.Type, info.Hashes, info.More = "", "", "", nil, nil
 	}
 	return info, nil
@@ -1355,7 +1374,9 @@ func (t *through) Room(at wire.Location) volume.Room {
 		return volume.Room{Connection: p.Asked.Connection, Streams: 1, Lists: 1}
 	}
 	room := t.own.Room(p.Location)
-	_, room.Longest = p.Names()
+	if _, longest := p.Names(); longest > 0 {
+		room.Longest = longest
+	}
 	room.Way = strings.Join(t.Depends(at), "\n")
 	return room
 }
@@ -1472,6 +1493,13 @@ func (t *through) pastSince(field string, at wire.Location, kind wire.EntryKind,
 	}
 	id, err := t.Past(at, kind, since)
 	if err != nil || id == "" {
+		return err
+	}
+	if _, isVault := t.vaults.vault(id); isVault {
+		err := errPastVault(t.Label(id), id)
+		if field != "" {
+			err.(*wire.Error).Details.Field = field
+		}
 		return err
 	}
 	refused := wire.Errorf(wire.CodeBadRequest, "This folder is encrypted. Use “%s”, or the files can be read there by everybody.", t.Label(id))
