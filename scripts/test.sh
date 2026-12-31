@@ -334,12 +334,28 @@ people() {
 }
 
 # drives has the tests that show a server as a drive of Windows. They have a computer for themselves: other tests ask all drives there are, and a
-# drive whose engine stands still lets everybody wait.
+# drive whose engine stands still lets everybody wait. So they run one after the other. The first one installs WinFsp, if FILEBRIDGE_TEST_WINFSP names
+# the installers; without that it has to be there.
 drives() {
 	windows || { echo "the part drives is only for Windows" >&2 && exit 2; }
-	FRONT_TEST_NEEDS_WINFSP=1 start drives packages ./internal/volume/winfspfront
+	start drives drives_in_order
+	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then need drives TestDriveAfterTheInstallation; fi
+	need drives TestDrive TestDriveOfAServerInTrouble TestDriveOfAKilledEngine TestDriveOfAnEngineKilledWhileItMounts \
+		TestDrivesOfOtherConnections TestDriveWithAWrongPassword TestDriveWithManyNames TestDriveWithOddNames \
+		TestDriveIsNeverAskedByItsEngine TestDriveLettersThatWindowsKeeps TestDriveKeepsItsLetter
+	need drives TestServiceLetters TestServiceFromAnotherSystem TestDrivesEnter TestCoreModel
 	need drives TestReadThroughADrive TestNobodyCanChangeAnything TestNoFolderLooksEmptyWhileTheServerIsAway TestNoFolderLooksEmptyAfterAKill \
-		TestKilledAtAnyMoment TestEngineThatStandsStill TestEngineNeverWaitsForItself TestAnotherUser
+		TestKilledAtAnyMoment TestEngineThatStandsStill TestEngineNeverWaitsForItself TestAnotherUser TestEngineOfAnotherUser TestLetterThatWasLeftBehind \
+		TestNewVersionWhileTheOldOneIsOpen TestProgramThatWantsAllItCanGet TestPlacesOnTheNetworkStay
+}
+
+drives_in_order() {
+	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then packages -run 'TestDriveAfterTheInstallation$' ./internal/acceptance || return 1; fi
+	FILEBRIDGE_TEST_WINFSP='' FILEBRIDGE_TEST_DRIVES=1 FRONT_TEST_NEEDS_WINFSP=1 packages -run '^TestDrive' -skip TestDriveAfterTheInstallation ./internal/acceptance
+	local ended=$?
+	packages -skip '^TestWrite' ./internal/volume || ended=1 # nobody can save there yet
+	FRONT_TEST_NEEDS_WINFSP=1 packages ./internal/volume/winfspfront || ended=1
+	return $ended
 }
 
 # engine is for Linux. With the race detector its tests take 20 minutes and more beside the others, because they run one after the other.
@@ -359,8 +375,8 @@ others() {
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront)|cmd/filebridge)(/|$)') || exit 1
 	if windows; then
-		# Nothing uses these two before a server can be shown as a drive there, and the part drives has the rest. And the commands would be with the
-		# programs, which do not run there yet.
+		# The part drives has the volumes, as far as programs only read, and nothing uses the spool there before they can save. And the commands would be
+		# with the programs, of which only those about drives run there yet.
 		start others packages $(echo "$all" | grep -v -E '/internal/(spool|volume)(/|$)') ./cmd/filebridge
 		# They are skipped where there is only one drive, where a disk makes no short names, or where a user may not do something.
 		need others TestDrivesAreListed TestTransfersOnDrives TestWhatIsOnNoDrive TestOwnFilesOnDrives TestNamesFromAnotherSystem TestOwnFilesOnWindows \

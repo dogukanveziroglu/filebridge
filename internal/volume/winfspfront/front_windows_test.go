@@ -36,6 +36,22 @@ func TestMain(m *testing.M) {
 // actAsEngine shows a few files until its input ends, and says "mounted" when they are there. Then the line "ask" makes it ask its own drive.
 func actAsEngine(drive string) {
 	s := someFiles()
+	if says := os.Getenv("FRONT_TEST_SAYS"); says != "" { // of another user, who has nothing in common with the test but this file
+		text := ""
+		m, err := newFront(slog.New(slog.DiscardHandler)).Mount(newServer("theirs.txt").view(), volume.Mount{Volume: "v_theirs", Name: "NAS", Place: drive})
+		if err != nil {
+			text = err.Error()
+		} else {
+			is := make([]uint16, windows.MAX_PATH)
+			n := uint32(len(is))
+			_ = windows.GetUserNameEx(windows.NameSamCompatible, &is[0], &n)
+			text = fmt.Sprintf("%s\n%s", windows.UTF16ToString(is), m.Places()[1])
+		}
+		_ = os.WriteFile(says+".part", []byte(text), 0o666)
+		_ = os.Rename(says+".part", says)
+		time.Sleep(time.Minute)
+		return
+	}
 	mounted, err := newFront(slog.New(slog.DiscardHandler)).Mount(s.view(), volume.Mount{Volume: "v_" + drive, Name: "engine " + drive[:1], Place: drive})
 	if err != nil {
 		fmt.Println(err)
@@ -712,6 +728,76 @@ func TestAnotherUser(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Two people work at one computer, each with an engine. Both can have the same letter, and neither gets anything of the other one.
+func TestEngineOfAnotherUser(t *testing.T) {
+	const name, password = "fb-neighbour", "Fb-7-strange"
+	m, at := mount(t, someFiles())
+	if text, code := run(t, "net", "user", name, password, "/add"); code != 0 {
+		t.Skipf("nobody can make a user here: %s", text)
+	}
+	t.Cleanup(func() { exec.Command("net", "user", name, "/delete").Run() })
+	open, err := os.MkdirTemp(os.Getenv("PUBLIC"), "filebridge-test-") // where the other user can start the program
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(open) })
+	run(t, "icacls", open, "/grant", name+":(OI)(CI)F")
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.ReadFile(self)
+	program, says := filepath.Join(open, "engine.exe"), filepath.Join(open, "says")
+	if err := errors.Join(err, os.WriteFile(program, binary, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	var env []uint16
+	for _, one := range []string{"FRONT_TEST_DRIVE=" + at[:2], "FRONT_TEST_SAYS=" + says, "SystemRoot=" + os.Getenv("SystemRoot"), "TEMP=" + open, "TMP=" + open} {
+		env = append(env, windows.StringToUTF16(one)...)
+	}
+	env = append(env, 0)
+	text := windows.StringToUTF16Ptr
+	start, is := windows.StartupInfo{Cb: uint32(unsafe.Sizeof(windows.StartupInfo{}))}, windows.ProcessInformation{}
+	const withProfile = 1
+	r, _, err := windows.NewLazySystemDLL("advapi32.dll").NewProc("CreateProcessWithLogonW").Call(uintptr(unsafe.Pointer(text(name))), uintptr(unsafe.Pointer(text("."))),
+		uintptr(unsafe.Pointer(text(password))), withProfile, uintptr(unsafe.Pointer(text(program))), 0,
+		windows.CREATE_UNICODE_ENVIRONMENT|windows.CREATE_NO_WINDOW, uintptr(unsafe.Pointer(&env[0])), uintptr(unsafe.Pointer(text(open))), uintptr(unsafe.Pointer(&start)), uintptr(unsafe.Pointer(&is)))
+	if r == 0 {
+		t.Fatalf("nobody can start a program as another user here: %v", err)
+	}
+	defer windows.CloseHandle(is.Thread)
+	defer windows.CloseHandle(is.Process)
+	defer windows.TerminateProcess(is.Process, 1)
+	said := ""
+	for end := time.Now().Add(time.Minute); said == "" && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		data, _ := os.ReadFile(says)
+		said = string(data)
+	}
+	t.Logf("the other engine says %q, and ours is at %q", said, m.Places())
+	who, share, _ := strings.Cut(said, "\n")
+	if !strings.HasSuffix(who, name) || !strings.HasPrefix(share, `\\filebridge\NAS `) || share == m.share {
+		t.Fatal("the other user has no drive with this letter and this name")
+	}
+	// Go opens everything with the right for backups, if its process has that. With it, an administrator can read every file on a disk too.
+	all, err := os.ReadDir(share + `\`)
+	t.Logf("with that right, this user sees %v, %v of the other one", all, err)
+	if text, code := run(t, "cmd", "/c", "type", share+`\theirs.txt`); code == 0 || strings.Contains(text, "text of") {
+		t.Errorf("without it, this user reads %q of the other one", text)
+	}
+	ours := func(when string) {
+		t.Helper()
+		for _, root := range []string{at, m.share + `\`} {
+			if all, err := os.ReadDir(root); err != nil || len(all) != 5 {
+				t.Errorf("%s: %s has %v, %v", when, root, all, err)
+			}
+		}
+	}
+	ours("beside the other engine")
+	windows.TerminateProcess(is.Process, 1)
+	windows.WaitForSingleObject(is.Process, 30_000)
+	ours("without the other engine")
 }
 
 func asUser(t *testing.T, name, password string, do func()) {
