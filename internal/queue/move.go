@@ -228,6 +228,9 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 	}
 	u, isTried, err := s.triedMove(ctx, r, t, &it)
 	isTried = isTried && s.goesOn(r, &it, u)
+	if err == nil && t.isPart() {
+		err = s.asksRun(ctx, r, t, it)
+	}
 	if err == nil && !isTried {
 		u, err = s.prepareMove(ctx, r, t, &it)
 		if err == nil && it.how != toTrash && !t.unencrypted {
@@ -242,8 +245,8 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 	if err == nil && it.isOver() {
 		err = s.lookAtOver(ctx, r, &it, u)
 	}
-	if err == nil && t.isPart() {
-		err = s.checkedBefore(ctx, r, it)
+	if t.isPart() {
+		err = s.sincePlan(ctx, r, t, it, err)
 	}
 	if err == nil {
 		err = s.beginMove(r, t, &it, &u)
@@ -259,6 +262,9 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 		s.conclude(r, it, queued, err, sqlf("UPDATE items SET kind = ? WHERE n = ?", it.kind, it.n))
 		if it.how == toTrash {
 			s.tidy(r, u.Target)
+		}
+		if t.isPart() {
+			s.leaveFolder(r, t, it, u, err)
 		}
 		return
 	}
@@ -489,10 +495,13 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 	if err == nil && found.Kind == wire.Link {
 		var rules Names
 		rules, err = s.rules(ctx, r, it.source)
-		hasShownTarget = !rules.ListsLinks
+		// But a run says after a rename that the file of its plan has the new name, and nobody can say that of such a link.
+		hasShownTarget = !rules.ListsLinks && !(t.isPart() && it.how == byMove)
 	}
 	if err == nil && !hasShownTarget {
-		err = it.seen.compare(found)
+		if err = it.seen.compare(found); err != nil && t.isPart() {
+			err = errOther(it.source)
+		}
 	}
 	if err != nil {
 		return u, err
@@ -649,6 +658,7 @@ func (c seen) compare(found wire.Entry) error {
 	case c.Kind != "" && c.Kind != found.Kind:
 	case found.Kind != wire.File: // the time of a folder changes with everything that is done in it
 		return nil
+	case c.Stamp != "" && found.Stamp != "" && c.Stamp != found.Stamp:
 	case c.Size != nil && found.Size != nil && *c.Size != *found.Size:
 	case mtime != nil && found.MTime != nil && !isSameTime(*mtime, *found.MTime):
 	default:
@@ -674,7 +684,11 @@ func isSameTime(a, b time.Time) bool {
 // needs a look before and after the rename: if its disk is not mounted, the only copy of the thing would
 // disappear below it. What stays in its folder proves the disk by itself.
 func (t transfer) leavesFolder(it item) bool {
-	return t.operation == wire.OperationMove && it.how == byMove && above(it.source) != t.target
+	into := t.target
+	if t.isPart() { // its things go into any folder of that side
+		into = above(it.goal(t))
+	}
+	return t.operation == wire.OperationMove && it.how == byMove && above(it.source) != into
 }
 
 // beginMove writes down a move before the server is asked for it.
@@ -843,7 +857,7 @@ func (s *Service) finishMove(r *run, t transfer, it item, u upload, again, ask b
 			// It can be the thing that is at the new place, and something else has its old name.
 			err = errBothPlaces
 		case errors.Is(err, ErrNotMoved), ask && errors.Is(err, ErrExists):
-			s.notMoved(r, t, it, u, nil)
+			s.notMoved(r, t, it, u, whyAgain(t, it, u))
 			return
 		case errors.Is(err, ErrExists):
 			_, name := split(u.Target.Path)
@@ -990,7 +1004,8 @@ func (s *Service) settleMove(r *run, t transfer, it item, u upload) {
 		s.moved(r, t, it, u, "")
 		return
 	}
-	ask := t.state != active || it.n == 0 || u.step == byMove && isInTrash(u.Target.Path)
+	ask := t.state != active || it.n == 0 || u.step == byMove && isInTrash(u.Target.Path) ||
+		t.isPart() // the last look can be days old, so the run looks once more first
 	if t.isVolume() {
 		defer s.stepped(r)
 	}
@@ -1061,7 +1076,11 @@ func (s *Service) settleChanged(r *run, t transfer, it item, u upload) {
 			return
 		}
 		if u.step == toTrash && !rules.HidesLinks { // nobody takes anything out of there
-			s.notMoved(r, t, it, u, errChanged(u.Source.Path))
+			err = errChanged(u.Source.Path)
+			if t.isPart() {
+				err = errOther(u.Source)
+			}
+			s.notMoved(r, t, it, u, err)
 			return
 		}
 		// It can have been moved, and then taken away by somebody who waits for new files there.
@@ -1187,6 +1206,9 @@ func (s *Service) missing(r *run, t transfer, it item, u upload, err error) {
 		if it.isOriginal() && isMissing(lookErr) {
 			lookErr = s.errOriginalGone(r, t, it)
 		}
+		if t.isPart() {
+			lookErr = s.sincePlan(s.ctx, r, t, it, lookErr)
+		}
 		s.notMoved(r, t, it, u, lookErr) // it has gone just now, or nobody can say so
 		return
 	}
@@ -1197,6 +1219,9 @@ func (s *Service) missing(r *run, t transfer, it item, u upload, err error) {
 	}
 	if gone == nil && t.isVolume() && u.step == byMove { // the program has named it, and hears that there is none
 		gone = missingFolder(above(u.Target))
+	}
+	if gone == nil && t.isPart() && u.step == byMove {
+		gone = errNoFolder(above(u.Target))
 	}
 	if gone == nil {
 		gone = wire.Errorf(wire.CodeRemoteError, "the folder for %q is gone: %s", shown(u.Target), message(err))
@@ -1231,7 +1256,7 @@ func notShownText(u upload) string {
 
 // moved writes down that a thing is at its new place. More statements belong to the same change.
 func (s *Service) moved(r *run, t transfer, it item, u upload, warning string, more ...statement) {
-	if u.step == toTrash && it.isOriginal() && u.receipt == nil && u.way == "" { // a relocation has notes of its own
+	if (u.step == toTrash && it.isOriginal() || it.isLookedInto(u)) && u.receipt == nil && u.way == "" { // a relocation has notes of its own
 		// The looks can take long, and a program can make the folder again meanwhile. Without this note, nobody would know
 		// then that the server has said yes. The tries so far were for the rename, and not for a look.
 		err := s.write(r, func(tx *sql.Tx) error {
@@ -1270,7 +1295,7 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string, m
 		if last, hasEnded = s.lastLook(r, t, it, u); !hasEnded {
 			return // the row is still there, and settle looks again
 		}
-		if last.isAbout { // it has looked since
+		if last.isAbout && !last.isOfRun { // it has looked since
 			warning = last.warning
 		}
 	}

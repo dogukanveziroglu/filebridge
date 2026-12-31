@@ -128,6 +128,12 @@ func (s *Service) relocateItem(ctx context.Context, r *run, t transfer, it item,
 	if errors.Is(err, errors.ErrUnsupported) { // somebody has changed the connection meanwhile
 		err = wire.Errorf(wire.CodeCannotMove, "filebridge cannot move or delete anything over this connection any more")
 	}
+	if t.isPart() && u.objects == nil {
+		if wire.CodeOf(err) == wire.CodeChanged && errors.As(err, new(*Refused)) { // which speaks of what somebody has chosen, and of a deletion
+			err = errOther(it.source)
+		}
+		err = s.sincePlan(ctx, r, t, it, err)
+	}
 	s.notRelocated(r, t, it, u, err)
 }
 
@@ -381,6 +387,9 @@ func (s *Service) relocate(ctx context.Context, r *run, it *item, u *upload, sto
 		if errors.Is(err, ErrAtWork) { // which is about this thing, so the others need not wait
 			atWork, err = err, nil
 		}
+		if err != nil && c.unchecked != nil {
+			atWork, err = c.unchecked, nil
+		}
 		return cmp.Or(err, c.unsaid)
 	}, u.Source)
 	err = cmp.Or(err, atWork)
@@ -440,6 +449,8 @@ type relocating struct {
 	// leave ends a call that has not begun, and waits says that this was done because there is no room for its lists.
 	leave context.CancelFunc
 	waits bool
+	// unchecked is why the run does not let the originals go. The outage of its other side is none of this server.
+	unchecked error
 }
 
 // needsRoom notes how many objects the call has found so far, and ends it if there is no room for them. The caller holds
@@ -456,6 +467,11 @@ func (c *relocating) counted(n Counted) error {
 	c.mu.Unlock()
 	if c.waits {
 		return c.noRoom(*c.u)
+	}
+	if c.u.way == wire.WayVersions && c.u.step == toTrash { // the first marker comes next, see below
+		if err := c.isChecked(); err != nil {
+			return err
+		}
 	}
 	u, kind := c.u, c.u.kind
 	if n.Kind != "" {
@@ -616,8 +632,30 @@ func handled(list []Object) (n int) {
 	return n
 }
 
+// isChecked asks the run right before the first original of a part can go, and then looks once more at the original.
+func (c *relocating) isChecked() error {
+	if c.it.entry == 0 {
+		return nil
+	}
+	var t transfer
+	err := c.Service.read(c.r, func(tx *sql.Tx) (err error) {
+		t, err = transferByNumber(tx, c.u.transfer)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if c.unchecked = c.checkedBefore(c.ctx, c.r, t, *c.it); c.unchecked == nil {
+		c.unchecked = c.isStillPlanned(c.r, *c.it)
+	}
+	return c.unchecked
+}
+
 // seal is the moment from which on the originals can go.
 func (c *relocating) seal() error {
+	if err := c.isChecked(); err != nil {
+		return err
+	}
 	others, err := c.namesakes(c.r, *c.u, *c.it, false)
 	if err != nil {
 		return err

@@ -132,7 +132,7 @@ func (q *request) use() {
 		leaves := it.source // for the trash beside it
 		if it.how != toTrash {
 			goal := it.goal(q.transfer)
-			replaces := it.how == byCopy && q.replaces() || it.isOver()
+			replaces := it.how == byCopy && q.canReplace(it) || it.isOver()
 			q.add(goal, kindOf(it.kind), replaces || it.how == toErase)
 			switch {
 			case replaces:
@@ -239,8 +239,8 @@ const isTaking = "(transfers.operation = 'move' AND items.how = 'copy')"
 // isRenameOver is true for a rename over a file, see over.go.
 const isRenameOver = "(items.how = 'move' AND coalesce(items.seen ->> '$.over.kind', '') <> '')"
 
-// isReplacing is true for a transfer that can replace files.
-const isReplacing = "(transfers.operation = 'copy' AND transfers.on_conflict IN ('replace', 'update', '" + exactly + "'))"
+// isReplacing is true for an item that can replace a file, see canReplace.
+const isReplacing = "(transfers.operation = 'copy' AND (transfers.on_conflict IN ('replace', 'update') OR transfers.on_conflict = '" + exactly + "' AND items.seen IS NOT NULL))"
 
 // openUploads are all uploads and moves that have begun. Their transfers can have been cancelled or
 // removed. A marker is only a place at its target. An upload that replaces a file has the place of that in
@@ -286,6 +286,11 @@ func (q *request) others(tx *sql.Tx, fn func(work) error) error {
 	if q.erases() {
 		queries = append(queries, sqlf(openTrash, q.n))
 	}
+	if q.isPart() { // within one step of a run, each path is in one part only, and the next step begins after the last one
+		queries[0].query, queries[0].args = queries[0].query+" AND transfers.origin <> ?", append(queries[0].args, q.origin)
+		queries[1].query += " AND uploads.transfer NOT IN (SELECT n FROM transfers WHERE origin = ? AND origin <> '')"
+		queries[1].args = append(queries[1].args, q.origin)
+	}
 	for _, one := range queries {
 		rows, err := tx.Query(one.query, one.args...)
 		if err != nil {
@@ -311,8 +316,10 @@ func (q *request) refuseOthers(tx *sql.Tx) error {
 	if err := q.others(tx, q.compare); err != nil {
 		return err
 	}
-	if err := q.refuseHeld(tx); err != nil {
-		return err
+	if !q.isPart() { // which would wait for ever because of one folder, see checkedBefore
+		if err := q.refuseHeld(tx); err != nil {
+			return err
+		}
 	}
 	for _, at := range q.takes.at {
 		// It is not at the name of its upload, so the paths do not tell.

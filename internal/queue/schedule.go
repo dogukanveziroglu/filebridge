@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -34,6 +35,7 @@ const (
 	settling // gives an upload its final name or deletes its rest; goes on after a pause and a cancellation
 	visiting // asks for a program that looks into a volume, or for the volume itself; no transfer has it, see visit.go
 	taking   // writes items for what programs have saved in volumes, see volumes.go; no transfer has it either
+	reaching // asks for a run that compares two folders, see Reach; no transfer has it either
 )
 
 // run is a step that is being done.
@@ -91,7 +93,11 @@ func (r *run) gatesAt(connections []string) []string {
 	if r.kind == visiting {
 		return withStore(connections)
 	}
-	names := append([]string{database, r.id}, withStore(connections)...)
+	names := []string{database, r.id}
+	if r.kind == reaching { // it writes nothing
+		names = nil
+	}
+	names = append(names, withStore(connections)...)
 	for _, c := range connections {
 		names = append(names, roomAt+c)
 	}
@@ -172,6 +178,7 @@ func (s *Service) startSteps() time.Duration {
 	p.share(leaving, jobs, func(j job) bool { return j.leaves && p.memory[j.n].target }, p.takeAway)
 	p.keep() // after the steps, which try more than the root
 	p.explain(jobs)
+	p.passed.ring()
 	return p.wait
 }
 
@@ -205,9 +212,16 @@ func (s *Service) findWork() (jobs []job, rests []step, unsent unsent, err error
 			r := &run{kind: settling}
 			var at, target wire.Location
 			var what, reason string
-			err := row.Scan(&r.upload, &r.transfer, &r.item, &at.Connection, &at.Path, &target.Connection, &target.Path, &what, &r.notBefore, &r.id, &reason)
+			var other sql.NullString
+			err := row.Scan(&r.upload, &r.transfer, &r.item, &at.Connection, &at.Path, &target.Connection, &target.Path, &what, &r.notBefore, &r.id, &reason, &other)
 			r.leadTo(s.needsOf(at, target)) // it looks at the copy of an original, unless nobody waits for that any more
 			r.named = []string{at.Connection, target.Connection}
+			if other.Valid { // and the run looks at its other side
+				var root otherSide
+				if err = errors.Join(err, damaged(json.Unmarshal([]byte(other.String), &root))); err == nil {
+					r.leadTo(needs{r.connections, r.servers}.and(s.places.Depends(root.Location)))
+				}
+			}
 			if what == toErase {
 				r.folder = at
 			}
@@ -216,10 +230,12 @@ func (s *Service) findWork() (jobs []job, rests []step, unsent unsent, err error
 			iif(step = 'trash', coalesce((SELECT target_connection FROM transfers WHERE n = uploads.transfer AND state <> 'cancelled'), ''), ''),
 			iif(step = 'trash', coalesce((SELECT target_path FROM transfers WHERE n = uploads.transfer), ''), ''), step, not_before,
 			coalesce((SELECT id FROM transfers WHERE n = uploads.transfer), ''),
-			coalesce((SELECT error FROM items WHERE n = uploads.item), '') FROM uploads
-			WHERE item <> 0 AND (way = '' OR `+isRest+`) OR item = 0 AND coalesce((SELECT state FROM transfers WHERE n = uploads.transfer), 'cancelled') = 'cancelled'
-				AND NOT EXISTS (SELECT 1 FROM uploads AS other WHERE other.transfer = uploads.transfer AND other.item <> 0)
-			ORDER BY not_before, n`)
+			coalesce((SELECT error FROM items WHERE n = uploads.item), ''),
+			iif(step = 'trash' AND receipt IS NOT NULL, (SELECT other FROM transfers WHERE n = uploads.transfer AND state <> 'cancelled'), NULL) FROM uploads
+			WHERE (item <> 0 AND (way = '' OR `+isRest+`) OR item = 0 AND coalesce((SELECT state FROM transfers WHERE n = uploads.transfer), 'cancelled') = 'cancelled'
+				AND NOT EXISTS (SELECT 1 FROM uploads AS other WHERE other.transfer = uploads.transfer AND other.item <> 0))
+				AND (? OR transfer NOT IN (`+partsOfRuns+`))
+			ORDER BY not_before, n`, isChecked)
 		return err
 	})
 	return jobs, rests, unsent, err
@@ -305,7 +321,7 @@ func (s *Service) findNext(tx *sql.Tx, t transfer, waiting int) (job, error) {
 					}
 					r.leadTo(s.needsOf(source, r.target))
 					if t.other != nil {
-						r.leadTo(needs{r.connections, r.servers}.and(s.places.Depends(*t.other)))
+						r.leadTo(needs{r.connections, r.servers}.and(s.places.Depends(t.other.Location)))
 					}
 					return step{run: r, notBefore: time.UnixMilli(r.notBefore), reason: reason}, err
 				}, "SELECT n, not_before, coalesce(error, ''), source_path, target_path"+toDo(stage)+" AND server = ?"+look.which+" ORDER BY not_before, n LIMIT ?", t.n, connection, server, most)
@@ -459,19 +475,26 @@ func (p *pass) use(r *run) {
 	}
 }
 
+// waitAt returns how long to wait at a gate until a step can try it, if nothing else happens. The caller holds the lock.
+func (s *Service) waitAt(g *gate, now time.Time) time.Duration {
+	switch {
+	case g.reason == nil:
+		return quietLimit - now.Sub(g.prober.moved)
+	case g.next.IsZero():
+		return time.Hour
+	case g.prober == nil:
+		return g.next.Sub(now)
+	}
+	return max(g.next.Sub(now), s.patience(g)-now.Sub(g.tried))
+}
+
 // ready reports whether a step can start now.
 func (p *pass) ready(st step) bool {
 	if g := p.closed(st.run, p.now); g != nil {
-		switch {
-		case g.reason == nil:
-			p.wait = min(p.wait, quietLimit-p.now.Sub(g.prober.moved))
-			return false
-		case g.prober == nil && !g.next.IsZero():
-			p.wait = min(p.wait, g.next.Sub(p.now))
-		case g.prober != nil && !g.next.IsZero():
-			p.wait = min(p.wait, max(g.next.Sub(p.now), p.patience(g)-p.now.Sub(g.tried)))
+		p.wait = min(p.wait, p.waitAt(g, p.now))
+		if g.reason != nil {
+			p.held[st.transfer] = g
 		}
-		p.held[st.transfer] = g
 		return false
 	}
 	// If it is longer than any pause, somebody has set the clock back.
@@ -561,7 +584,9 @@ func (p *pass) plan(j job) {
 	case !j.copies():
 		return // see move and share
 	case j.stage != "" && (j.stage != stateScan || j.asksForTimes()) && !m.target:
-		r.leadTo(p.needsOf(j.target))
+		if r.leadTo(p.needsOf(j.target)); j.other != nil {
+			r.leadTo(needs{r.connections, r.servers}.and(p.places.Depends(j.other.Location)))
+		}
 		do = func(ctx context.Context) { p.look(ctx, r, j.transfer, m) }
 	case j.stage == stateScan || j.stage == stateMake:
 		i := slices.IndexFunc(j.steps, p.ready)

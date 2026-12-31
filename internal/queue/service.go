@@ -61,6 +61,8 @@ type Service struct {
 	kept map[wire.Location]int
 	// turned rings when a call for a program that waits at a gate has to look again, and changes when a gate was shut or opened.
 	turned, changes bell
+	// passed rings after each look for steps, and every change of a gate causes one. Whoever waits in Reach looks again then.
+	passed bell
 	// rechecks counts how often the user has done something that can open a gate. rechecked has its
 	// value when that was last done for a gate, renewed when the sign-in of a connection was last changed or something of it was last
 	// mounted, and settled when the last question with a code was answered, such as the one about a server key.
@@ -103,6 +105,8 @@ type memory struct {
 	steps  map[string]time.Duration
 	behind map[int64]wire.Location
 	again  map[int64]int
+	// noLinks is when a part has last seen that a folder is no link, see isInside.
+	noLinks map[wire.Location]time.Time
 }
 
 // Open goes on with everything that the database holds. An interrupted step is not special:
@@ -120,7 +124,7 @@ func open(db *state.DB, files Files, places Places, logger *slog.Logger, room in
 		runs: map[*run]bool{}, gates: map[string]*gate{}, names: map[string]Names{}, memory: map[int64]*memory{},
 		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, renewed: map[string]uint64{}, settled: map[wire.Code]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
 		room: room, tooLarge: map[int64]need{},
-		heard: map[string]time.Time{}, visited: map[string]time.Time{}, kept: map[wire.Location]int{}, turned: newBell(), changes: newBell(), volumes: newForVolumes(),
+		heard: map[string]time.Time{}, visited: map[string]time.Time{}, kept: map[wire.Location]int{}, turned: newBell(), changes: newBell(), passed: newBell(), volumes: newForVolumes(),
 	}
 	// After two crashes in the same step it may be the step that ends the engine. Then it has
 	// to wait, for longer each time, so that the engine can be used and the rest goes on.
@@ -253,42 +257,12 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 		if err := q.refuse(tx); err != nil {
 			return err
 		}
+		if err := s.insert(tx, id, &q); err != nil {
+			return err
+		}
 		places := []wire.Location{q.target}
 		for _, it := range q.items {
-			q.connections = appendNew(q.connections, it.source.Connection)
 			places = append(places, it.source)
-		}
-		var asked any
-		if q.asked != nil {
-			asked = packJSON(q.asked)
-		}
-		err = tx.QueryRow(`INSERT INTO transfers (id, operation, connections, target_connection, target_path, target_mount, name, target_has, on_conflict, origin, state, created_at, apart, asked, unencrypted, speed_limit)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?) RETURNING n`,
-			id, q.operation, packJSON(q.connections), q.target.Connection, q.target.Path, q.mount, q.name, q.targetHas, q.onConflict, q.origin, time.Now().UnixMilli(), q.apart, asked, q.unencrypted, q.speedLimit).Scan(&q.n)
-		if err == nil {
-			err = exec(tx, sqlf("INSERT INTO sources (transfer, list) VALUES (?, ?)", q.n, packJSON(q.chosen)))
-		}
-		if err != nil {
-			return err
-		}
-		insert, err := tx.Prepare(insertItem)
-		if err != nil {
-			return err
-		}
-		defer insert.Close()
-		for i, it := range q.items {
-			it.transfer, it.server = q.n, s.serverOf(it.source)
-			if err := insert.QueryRow(it.values()...).Scan(&it.n); err != nil {
-				return err
-			}
-			if q.originals == nil {
-				continue
-			}
-			original := q.originals[i]
-			original.transfer, original.parent, original.server = q.n, it.n, it.server
-			if err := insert.QueryRow(original.values()...).Scan(&original.n); err != nil {
-				return err
-			}
 		}
 		if err := exec(tx, append(q.takesAlong(), askedFor(q.n, ""))...); err != nil {
 			return err
@@ -312,6 +286,49 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 	s.changed(id)
 	s.nudge()
 	return s.Get(ctx, id)
+}
+
+// insert writes down a new transfer with its items.
+func (s *Service) insert(tx *sql.Tx, id string, q *request) error {
+	for _, it := range q.items {
+		q.connections = appendNew(q.connections, it.source.Connection)
+	}
+	var asked, other any
+	if q.asked != nil {
+		asked = packJSON(q.asked)
+	}
+	if q.other != nil {
+		other = packJSON(q.other)
+	}
+	err := tx.QueryRow(`INSERT INTO transfers (id, operation, connections, target_connection, target_path, target_mount, name, target_has, on_conflict, origin, state, created_at, apart, asked, unencrypted, speed_limit, other)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?) RETURNING n`,
+		id, q.operation, packJSON(q.connections), q.target.Connection, q.target.Path, q.mount, q.name, q.targetHas, q.onConflict, q.origin, time.Now().UnixMilli(), q.apart, asked, q.unencrypted, q.speedLimit, other).Scan(&q.n)
+	if err == nil {
+		err = exec(tx, sqlf("INSERT INTO sources (transfer, list) VALUES (?, ?)", q.n, packJSON(q.chosen)))
+	}
+	if err != nil {
+		return err
+	}
+	insert, err := tx.Prepare(insertItem)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	for i, it := range q.items {
+		it.transfer, it.server = q.n, s.serverOf(it.source)
+		if err := insert.QueryRow(it.values()...).Scan(&it.n); err != nil {
+			return err
+		}
+		if q.originals == nil {
+			continue
+		}
+		original := q.originals[i]
+		original.transfer, original.parent, original.server = q.n, it.n, it.server
+		if err := insert.QueryRow(original.values()...).Scan(&original.n); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // check refuses what can never work, and fills in the default. isApart is that of the function of this name.

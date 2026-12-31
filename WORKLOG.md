@@ -2043,3 +2043,10 @@
 - **Decided:** renames also in the modes that delete nothing; a file against a folder in `copy` needs somebody; a part is known by `transfers.origin`; two rounds of work, for five and for three people.
 - **Result:** queue 937, engine 240 and 1,988 tests of the screens pass, and 300,000 new worlds of the model.
 - **Files:** `docs/design/sync.md`, `internal/{compare,jobs,queue,engine,api,state,wire}`, `ui/src/engine/types.ts`
+
+## 2026-12-31 18:58 — Comparing two folders: the rules, the servers and the parts, read line by line
+- **Found:** six faults. On Linux, a stick or a share that ignores case, and an SFTP server that does, counted as one that tells `Docs` and `docs` apart: after a new name in another case, the second run put the whole folder at the target into the trash. A cancelled run whose target never came back stood at "working" for ever. A deletion that happened late was "done" although nobody could look at what had gone. Also a walk without an end over a damaged table, and two sentences that were not true for a bucket.
+- **Done:** the folder itself is asked whether it ignores case. Ten minutes after a pause or a cancellation, the rest of an unfinished copy does not hold the run any more, and its notes say where that is. The table of the folders refuses a circle. Each correction has a test.
+- **Result:** the packages `compare`, `state`, `policy`, `rcl` and `rcl/transfer` pass, and so do `queue` and `jobs`, whose last changes were run again only with their own tests. The tests of jobs in `engine` and four acceptance tests of jobs pass.
+- **Files:** `internal/rcl/cases*.go`, `internal/rcl/transfer/facts.go`, `internal/queue/{part,plan,relocate}.go`, `internal/jobs/work.go`, `internal/state/schema.go`, `docs/design/sync.md`
+- **Next / open issue:** a WebDAV server that ignores case is not asked. A cancelled run still waits for a rename without an answer, also if the server never comes back. The check that two sides are not one folder does not know such disks yet.

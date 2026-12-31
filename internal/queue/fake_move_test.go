@@ -152,6 +152,9 @@ func (f *fakeFiles) Detail(ctx context.Context, at wire.Location) (wire.Entry, e
 	if !found || !v.isShown(path) && !v.asLink[path] {
 		return wire.Entry{}, missing(at.Path)
 	}
+	if e.Kind == wire.File && !v.keptTime.IsZero() {
+		e.MTime = &v.keptTime
+	}
 	return e, nil
 }
 

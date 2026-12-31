@@ -108,8 +108,8 @@ type transfer struct {
 	asked *wire.Location
 	// unencrypted says that its things may go into an encrypted folder as they are, see staysReadable.
 	unencrypted bool
-	speedLimit  int64          // for each of the two ways, in bytes per second, or 0
-	other       *wire.Location // of a part, see Part.Other
+	speedLimit  int64      // for each of the two ways, in bytes per second, or 0
+	other       *otherSide // of a part, see Part.Other
 }
 
 const transferColumns = `n, id, operation, connections, target_connection, target_path, name, target_has, target_mount, emptied, on_conflict, state,
@@ -223,10 +223,11 @@ type item struct {
 	outdated      bool // it was skipped although the file at the target differs; only the transfer counts that
 	how           string
 	seen          seen
-	trash         int64  // the number of what the item brings back from the trash or deletes for good, or 0
-	change        int64  // the one that it sends or deletes for a program in a volume, or 0
-	server        string // see Service.serverOf
-	entry         int64  // Thing.Key for a part of a run, or 0
+	trash         int64   // the number of what the item brings back from the trash or deletes for good, or 0
+	change        int64   // the one that it sends or deletes for a program in a volume, or 0
+	server        string  // see Service.serverOf
+	entry         int64   // Thing.Key for a part of a run, or 0
+	result        *Result // only for a new item of a part, see saveResult
 }
 
 // isOriginal reports whether an item stands for the original of something that goes to another connection. Its
@@ -264,6 +265,8 @@ type seen struct {
 	Over *seen `json:"over,omitempty"`
 	// Mode is who may use the two files of such a rename, as programs have to find them until its end.
 	Mode uint32 `json:"mode,omitempty"`
+	// Stamp is that of the plan of a run, see compare.Print.
+	Stamp string `json:"stamp,omitempty"`
 }
 
 // inTrashAt is what the item of something in the trash knows about it.
@@ -301,12 +304,12 @@ func scanItem(row scanner) (item, error) {
 
 // insertItem adds an item with its values and returns its number.
 const insertItem = `INSERT INTO items (transfer, parent, place, kind, source_connection, source_path, target_path, state, size, mtime, error, inside, existed,
-	verified, how, seen, trash, change, server, entry) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
+	verified, how, seen, trash, change, server, entry, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
 
 func (it item) values() []any {
 	return []any{it.transfer, it.parent, it.place, it.kind, it.source.Connection, it.source.Path, it.targetPath,
 		it.state, packSize(it.size), packTime(it.mtime), packReason(it.reason), it.inside, it.existed,
-		it.verified, cmp.Or(it.how, byCopy), packSeen(it.seen), it.trash, it.change, it.server, it.entry}
+		it.verified, cmp.Or(it.how, byCopy), packSeen(it.seen), it.trash, it.change, it.server, it.entry, packResult(it.result)}
 }
 
 func packSeen(s seen) any {
