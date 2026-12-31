@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -197,7 +196,7 @@ func (a *app) listLinks(ctx context.Context, at wire.Location) error {
 	}
 	slices.SortStableFunc(all, func(x, y wire.MadeLink) int { return y.CreatedAt.Compare(x.CreatedAt) })
 	if a.json {
-		return json.NewEncoder(a.out).Encode(all)
+		return a.encode(all)
 	}
 	if len(all) == 0 {
 		a.done("No link of filebridge works there.")

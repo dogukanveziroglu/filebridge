@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -77,6 +79,37 @@ func dangerous(r rune) bool {
 		return true
 	}
 	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+}
+
+// plainJSON does what escape does for a text in JSON, but in the way of JSON: a program reads the same as before, and a terminal does nothing with
+// the names of a server. JSON itself writes out only the oldest control characters.
+func plainJSON(text []byte) []byte {
+	var b []byte
+	done := 0 // text[:done] is in b
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRune(text[i:])
+		if r >= 0x7f && dangerous(r) && (r != utf8.RuneError || size > 1) {
+			b = append(b, text[done:i]...)
+			for _, unit := range utf16.Encode([]rune{r}) {
+				b = fmt.Appendf(b, `\u%04x`, unit)
+			}
+			done = i + size
+		}
+		i += size
+	}
+	if done == 0 {
+		return text
+	}
+	return append(b, text[done:]...)
+}
+
+// encode prints a value as JSON.
+func (a *app) encode(value any) error {
+	text, err := json.Marshal(value)
+	if err == nil {
+		_, err = fmt.Fprintf(a.out, "%s\n", plainJSON(text))
+	}
+	return err
 }
 
 // command returns a command line of this program that works for the same home folder.

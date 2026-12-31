@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 // The web screens use the same table, so that both show the same names in the same way.
@@ -78,5 +80,43 @@ func TestQuoteOnWindows(t *testing.T) {
 		if got := quoteOnWindows(word); got != want {
 			t.Errorf("%s: got %s, want %s", word, got, want)
 		}
+	}
+}
+
+// A server can put signs into a name that a terminal takes for commands, also newer ones than those that JSON writes out. A program still reads the
+// same name.
+func TestJSONForATerminal(t *testing.T) {
+	table, err := os.ReadFile("../../ui/src/lib/text.cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct{ Text string }
+	if err := json.Unmarshal(table, &cases); err != nil {
+		t.Fatal(err)
+	}
+	names := []string{"a\u009b2J", "\x7f", "photo\u202egpj.exe", "\U000e0061", "plain ş 日本 👩\u200d🚀", `\u009b`, "\x1b]0;x\a"}
+	for _, c := range cases {
+		names = append(names, c.Text)
+	}
+	f := startFake(t)
+	for _, name := range names {
+		f.listing.Entries = append(f.listing.Entries, wire.Entry{Name: name, Path: name, Kind: wire.File})
+	}
+	r := f.run(t, "", "ls", "c_1:", "--json")
+	if text := strings.TrimSuffix(r.out, "\n"); text != escape(text) {
+		t.Errorf("a terminal would do something with %q", text)
+	}
+	var got wire.Listing
+	if err := json.Unmarshal([]byte(r.out), &got); err != nil || len(got.Entries) != len(names) {
+		t.Fatalf("%v, %d entries", err, len(got.Entries))
+	}
+	for i, name := range names {
+		if want := strings.ToValidUTF8(name, "\ufffd"); got.Entries[i].Name != want {
+			t.Errorf("%q has become %q", want, got.Entries[i].Name)
+		}
+	}
+	var out strings.Builder
+	if err := (&app{out: &out}).encode([]string{"a\u009b2J"}); err != nil || out.String() != `["a\u009b2J"]`+"\n" {
+		t.Errorf("got %q, %v", out.String(), err)
 	}
 }
