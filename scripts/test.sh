@@ -314,7 +314,8 @@ others() {
 			TestOwnFilesThroughLensesOnDrives TestEncryptedFolderOnADriveIsKnown TestBuiltBehindALinkToAnotherDrive TestRestOfDrivesThroughLenses \
 			TestPlaceOfAFileThatWaits TestNamesOfWindowsInEncryptedFolders TestEncryptedFolderBehindAShortName \
 			TestEncryptedFolderOnADriveThatStandsForAFolder TestAnswersOfDrives TestFileThatOthersCanUseOnWindows \
-			TestEraseWhereSomethingOfAnotherKindIs TestEraseLeavesWhatIsOfOthers TestEraseLooksBehindNoLink
+			TestEraseWhereSomethingOfAnotherKindIs TestEraseLeavesWhatIsOfOthers TestEraseLooksBehindNoLink \
+			TestVaultOfWindows TestDamagedDataProtection
 		return
 	fi
 	start others packages $all

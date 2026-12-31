@@ -781,6 +781,68 @@ func TestWhereTheKeyIs(t *testing.T) {
 	}
 }
 
+// fileVault is a vault that has its keys in files, as that of Windows.
+type fileVault struct{ *fakeSource }
+
+func (fileVault) Path(name string) string { return "/folder/" + name }
+
+// The vault of Windows has a file, and the answers of the system have reasons of their own.
+func TestWhereTheKeyIsOnWindows(t *testing.T) {
+	system := fileVault{newSource("windows")}
+	cfg := Config{Dir: t.TempDir(), KeyFiles: newSource("file"), Vault: system, InitCommand: "filebridge init"}
+	system.err = vault.ErrLocked
+	s := open(t, cfg)
+	wantState(t, s, Locked)
+	_, err := s.Connections()
+	wantTexts := func(name string, err error, texts ...string) {
+		t.Helper()
+		for _, want := range texts {
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: %v, want a text with %q", name, err, want)
+			}
+		}
+	}
+	wantTexts("first start", err, "there is no store for connections yet", "without your Windows password", "filebridge init")
+	if files := content(t, cfg.Dir); len(files) != 0 {
+		t.Errorf("%d files without a key", len(files))
+	}
+	must(t, s.Close())
+
+	system.err = nil
+	openAndWait(cfg).Close()
+	path := system.Path(slices.Collect(maps.Keys(system.keys))[0])
+	before := load(t, filepath.Join(cfg.Dir, fileName))
+	for _, test := range []struct {
+		name string
+		cfg  Config
+		err  error
+		want []string
+	}{
+		{"locked", cfg, vault.ErrLocked, []string{path, "without your Windows password"}},
+		{"lost", cfg, vault.ErrLost, []string{path, "an administrator has reset", "give it back its old value", "If the key is lost"}},
+		{"no file", cfg, vault.ErrNotFound, []string{path + " does not exist", "Put it back", "If the key is lost"}},
+		{"damaged", cfg, errors.New("it is damaged"), []string{"it is damaged", "a copy of that file", "If the key is lost"}},
+		{"another system", Config{Dir: cfg.Dir, Vault: newSource("keychain")}, nil, []string{"a file that only Windows can open", "does not have"}},
+	} {
+		system.set(func() { system.err = test.err })
+		s := open(t, test.cfg)
+		wantState(t, s, Locked)
+		_, err := s.Connections()
+		wantTexts(test.name, err, test.want...)
+		must(t, s.Close())
+	}
+	for name := range system.keys { // of another store
+		system.set(func() { system.err, system.keys[name] = nil, bytes.Repeat([]byte{7}, 32) })
+	}
+	s = open(t, cfg)
+	wantState(t, s, WrongKey)
+	_, err = s.Connections()
+	wantTexts("another key", err, "the key in the file "+path+" does not fit")
+	if len(system.keys) != 1 || !bytes.Equal(before, load(t, filepath.Join(cfg.Dir, fileName))) {
+		t.Errorf("the store was changed, or there are %d keys", len(system.keys))
+	}
+}
+
 // A key can be gone for ever, for example when the keyring was reset. Then the text says how to
 // begin again.
 func TestLostKey(t *testing.T) {

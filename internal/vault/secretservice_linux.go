@@ -39,7 +39,7 @@ var answerLimit = 10 * time.Second
 type secretService struct{}
 
 // System returns the vault of this system. Whether there is one shows when it is used.
-func System() Source { return secretService{} }
+func System(string) Source { return secretService{} }
 
 // Kind implements Source.
 func (secretService) Kind() string { return "secret-service" }

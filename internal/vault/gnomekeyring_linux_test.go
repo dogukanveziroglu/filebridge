@@ -68,7 +68,7 @@ func TestInsideGnomeKeyring(t *testing.T) {
 	defer bus.Close()
 
 	stop := startKeyring(t, bus, "--unlock")
-	source := System()
+	source := System("")
 	if source.Kind() != "secret-service" {
 		t.Errorf("the kind is %q", source.Kind())
 	}
@@ -152,15 +152,15 @@ func TestInsideQuestionWithoutAnswer(t *testing.T) {
 		}
 	}
 	get := func(ctx context.Context) error {
-		_, err := System().Get(ctx, "key")
+		_, err := System("").Get(ctx, "key")
 		return err
 	}
 
 	// The question for the password of the first collection is taken back.
 	stop := startKeyring(t, bus)
 	keyring := owner()
-	giveUp(func(ctx context.Context) error { return System().Put(ctx, "key", newKey(1)) })
-	wantError(t, System(), "key", ErrNotFound)
+	giveUp(func(ctx context.Context) error { return System("").Put(ctx, "key", newKey(1)) })
+	wantError(t, System(""), "key", ErrNotFound)
 	if now := owner(); now != keyring {
 		t.Errorf("the keyring was %s and is %q now", keyring, now)
 	}
@@ -168,7 +168,7 @@ func TestInsideQuestionWithoutAnswer(t *testing.T) {
 
 	// The one for unlocking stays, and the next one waits behind it.
 	stop = startKeyring(t, bus, "--unlock")
-	if err := System().Put(newContext(t), "key", newKey(1)); err != nil {
+	if err := System("").Put(newContext(t), "key", newKey(1)); err != nil {
 		t.Fatal(err)
 	}
 	stop()

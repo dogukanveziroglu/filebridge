@@ -288,7 +288,7 @@ func wantUnavailable(t *testing.T) {
 	defer func(limit time.Duration) { answerLimit = limit }(answerLimit)
 	answerLimit = 200 * time.Millisecond
 	start := time.Now()
-	wantError(t, System(), "key", ErrUnavailable)
+	wantError(t, System(""), "key", ErrUnavailable)
 	if took := time.Since(start); took > answerLimit+time.Second {
 		t.Errorf("this took %v", took)
 	}
@@ -315,7 +315,7 @@ func TestNoBus(t *testing.T) {
 func TestNoServiceUntilLater(t *testing.T) {
 	startBus(t)
 	wantUnavailable(t)
-	source := System()
+	source := System("")
 	wantError(t, source, "key", ErrUnavailable)
 
 	new(fakeService).start(t)
