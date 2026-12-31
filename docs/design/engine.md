@@ -450,6 +450,8 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 | `POST /v1/engine/stop` | 202 |
 | `GET`, `PUT /v1/at-sign-in` `{on}` | 200 `{on, file, program, problem, can_repair, notes}`: whether the system starts this engine when the user signs in, and where that is written. `program` is there if another program would be started, and `problem` if none would be, or if somebody else has made or changed the file. 409 `changed` for that |
 | `GET`, `PUT /v1/speed` `{up, down, times}` | 200 with the limits for the speed, whether they are `off` and `until` when, those of `now`, and when they change the next time; see "A limit for the speed" in section 8 |
+| `GET`, `POST`, `DELETE /v1/pause` | 200 with the pause for everything; see "A pause for everything" in section 8 |
+| `GET`, `PUT /v1/notices` `{show, names}`; `GET`, `PUT /v1/front` `{page, front}` | what the icon tells with notifications, and whether somebody looks at a page; see [tray.md](tray.md), section 7 |
 | `POST /v1/speed/off` `{seconds}`, `POST /v1/speed/on` | 200 with the same; 0 seconds are "until somebody turns them on" |
 | `GET /v1/providers` | type and title of every visible backend |
 | `GET /v1/providers/{type}` | the form schema |
@@ -685,6 +687,49 @@ The lowest limit is 10 kB/s for what goes out and 50 kB/s for what comes in. mac
 **The hours of the day** (`internal/speed`) are a list. The first entry that fits counts, and otherwise the two limits for all other times. Only what the clock on the wall shows counts: an hour that comes twice in autumn has its limits twice, and one that is missing in spring begins right after it. An entry whose end is not later than its begin goes on into the next day, and its days say when it begins. The engine looks at the clock once a minute instead of waiting for the next change: the clock can be set, the computer can sleep or come into another time zone. Go reads the zone only once, so the engine asks the system for it each time (`localTime`). "Off for an hour" has an end in time. If the clock was set back by more than five minutes since, the hour is over, or it could last for a day. All of that is in the table `speed`, and the limit of a transfer in its row.
 
 *Not solved:* over FTP, what is on its way when a connection for content is closed in the middle does not count, because nobody hears of it. Through a `compress`, what goes to an SFTP, FTP or SMB server counts before it is packed, so the limit is lower than it says. A program that cuts a file that it has not open to a new size gets 30 seconds for what has to be fetched, with or without a limit.
+
+### A pause for everything
+
+A train with a bad line, a hotel that counts megabytes, a talk with a beamer, or a deletion that somebody sees too late: one click makes everything wait (M67). `internal/queue/everything.go` has it, because all work that nobody looks at goes through the gates of the queue already.
+
+**What waits**, and what goes on:
+
+| | |
+|---|---|
+| Every transfer: copies, moves, deletions, what comes back from the trash, deleting for good | waits, also a new one, and one that somebody makes on the screens meanwhile. *Rejected: a rename or a deletion that a person has just asked for goes on, because it needs no megabytes.* Then "everything is paused" would need a list of exceptions, and whoever presses the button because the wrong folder is just being deleted could not stop that |
+| What programs have saved in a mounted folder | waits on this computer, and is safe there. The program hears nothing of it |
+| Comparisons and runs: the look, reading files, the work | wait where they are. The parts of a run stay as they are, so their half files go on |
+| A run that a script or later a schedule begins during the pause | comes later and is not left out. Several of them are one: a run of the same folders that waits already is that run. The command ends at once with a code of its own, see below |
+| A list on the screens, a search, the size of a folder, a preview, a download in the browser, a new folder, the check of a connection or of a new job (`queue.Asked`) | go on. Somebody looks at the screen and wants to see it, and it ends when he looks away |
+| What programs read in a mounted folder, and what they rename and delete there | goes on. A program that waits stands still, and the desktop with it. **The words say so wherever the pause is**, because that can be many megabytes: who wants none at all unmounts the folder |
+| What was asked of a server already | comes to its end: a rename, the name for a copy that is complete, the end of an upload in parts. The rest of an unfinished copy of a volume or of a transfer that somebody cancels is deleted. None of that sends or reads a file. Where such an end would have to read one to prove something, it is looked at again after the pause (`hasContent`) |
+
+**One gate in front of all others.** `Service.everything` is a gate with the reason `paused`, and it is the first one in `closed`. A step that may pass has `run.passes`. So nothing has to be done for each transfer: a transfer that somebody has paused stays paused after the end, a new one waits, and no state is written that a crash could leave half done. Steps that have begun are stopped as a pause of their transfer stops them (`interrupt`), under the lock with which the gate is closed, so no step can begin in between. That costs no attempt, half files stay, and the item goes back into the queue. What a program has saved is sent as a whole again afterwards, as after a lost line, because these copies cannot go on in the middle.
+
+A transfer that waits for it says `waiting` with the reason `paused` in front of every other reason: what a server wants from a person is asked after the pause. `retryable` is true, because nobody has to do anything for this one transfer. In the list of unsent files the reason is the same. A half gives its name to something else at once, as that of a paused transfer.
+
+**How long.** `POST /v1/pause` with `{}` is until somebody ends it, with `{"seconds": 3600}` for a time of up to seven days, and with `{"until": "08:00"}` until the clock on the wall shows that the next time. The engine works that out, so the icon, the screens and the commands mean the same morning. A pause in a pause sets the end anew, so of two clicks at the same moment the last one counts, for everybody.
+
+**It is one row** in the table `pause`, with its begin and its end. The row is written first, and then the gate is closed or opened, so what the answer says is also true after a crash. It outlasts the engine and the computer: whoever pauses in the train and closes the lid means the train. That it is over is worked out from the row and the clock, and needs no write, so a full disk cannot keep it going.
+- *The clock is set forward,* or the computer was off: the end has passed, and the pause is over.
+- *It is set back by more than five minutes:* the pause then lasts at most as long as it was asked for, from that moment. So it neither ends in the hotel nor lasts for a year. The limits for the speed do it the other way round, because there the safe side is another one.
+
+**A pause that somebody forgets** is a backup that does not come for weeks. So it is said everywhere: a bar on each page of the screens with *Go on*, the first lines of the menu of the icon and its two bars, `filebridge status`, and a notification when it has lasted for a day without an end, and then once in a week. A run that waits for it is not stopped after 24 hours, and does not count as one that needs somebody: the pause itself is said, once. The same holds for a run that waits for another run or for a transfer in the same folder: as long as everything is paused, that one waits too, so the pause is the reason (`orAll`).
+
+**A command that waits for its transfer or its run** ends with the exit code 6 as soon as everything is paused, and says until when, and that the work goes on by itself then. Nothing is taken back. *Rejected: it waits.* A script at night would hang for days with nobody who hears of it, and the next one beside it. *Rejected: 1, as for a transfer that somebody has paused.* That one does not go on by itself. A look without `--yes` is ended, because nobody would read its plan. If another transfer is in the way of a new one and waits for the end of the pause, the code is 6 only if somebody has asked for that one with the same words, as the backup of the night before. Otherwise the work of this command does not come by itself, and the code is 1.
+
+**The room.** Programs go on saving, and their files stay here. If four fifths of the room for unsent files are used, `GET /v1/changes/room` says `is_low`, the event `room` tells it, and it is something that needs somebody: on the screens, in the menu and as a notification. It ends below seven tenths. The same without a pause, if a server is away for days.
+
+| Route | Result |
+|---|---|
+| `GET /v1/pause` | 200 `{paused, since, until}`; `until` is null if it has no end |
+| `POST /v1/pause` `{seconds, until}` | 200 with the same. 400 for both at once, for more than seven days, and for what is no time of a day |
+| `DELETE /v1/pause` | 200 with the same, also if nothing was paused |
+| `GET /v1/changes/room` | 200 `{used, most, is_low}`, in bytes |
+
+The events `pause` and `room` have the same data.
+
+**What the attack on it has found.** Random scenarios with a pause at any moment (`TestModelWithPauses`, one of four runs of all other models of the queue, with `FILEBRIDGE_MODEL_PAUSES` each of them, and one of three worlds of `TestMeet`) have shown two faults. A version whose rename had worked, with all answers lost, was given up as not sent, because the proof would have had to read the file: so `errAfterPause` counts as no answer (`saysNothing`). And a program that deleted a file right after the pause had stopped the sending of it was refused, because the rest of the upload had the place for a moment: now it waits for that (`restsOf`), also if something else than a pause has broken the upload off. While everything is paused, these tests make sure that no upload begins and nothing is read, and `TestPauseWithTheWholeProgram` counts the bytes on the line.
 
 ### When something fails
 
