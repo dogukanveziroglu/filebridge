@@ -32,7 +32,7 @@ What it can do now:
 - delete for good what is in the trash, on this computer, over SFTP and SMB and in S3, and in part over
   FTP and WebDAV,
 - show a server or a service as a folder of this computer, on Linux and on a Mac, so that every program can read
-  what is there, and also save there if you want that,
+  what is there, and on Linux also save there if you want that,
 - make a link with which others can open a file in S3, for up to 7 days,
 - list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
   of them to this computer,
@@ -63,7 +63,8 @@ What it cannot do yet:
 - open or preview a file on the screens,
 - share a file at another service than S3, share a folder, or take back a link,
 - put an old version that S3 or Nextcloud has kept back in its place, or list those of another service,
-- show a server as a folder on macOS and Windows, and let programs save in the folder of an object store,
+- show a server as a folder on Windows, and let programs save in the folder of a server on a Mac, or of an object
+  store anywhere,
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
 - write to what rclone keeps in several places (`union`, `chunker` and `compress`), and open a vault of Cryptomator,
@@ -999,7 +1000,8 @@ tests of the screens, also those in a real browser, are described in
   its threat model
 - [Web screens](ui/README.md): how they are built and how to work on them
 - [Coverage checklist](docs/coverage.md): the features we aim for, and the evidence each
-  one needs before it counts as done
+  one needs before it counts as done. If you build one of them, change its status there and name its
+  tests in [docs/coverage-tests.md](docs/coverage-tests.md); a test compares both files
 - [Project plan](PLAN.md) (in Turkish)
 
 ## Licence

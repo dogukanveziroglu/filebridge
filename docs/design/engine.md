@@ -1036,7 +1036,7 @@ A place in `cp`, `mv`, `rename`, `rm`, `mkdir`, `touch`, `find`, `size` and `ui`
 
 `share` prints what a link means and asks, and without a terminal it wants `--yes`. The address stands alone on standard output. `connections rm` says how many links go on working without the connection.
 
-**Not built yet:** links at other services than S3, putting back old versions, file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, writing through `union`, `chunker` and `compress`, `cache` and `archive`, Cryptomator, capabilities, accepting unencrypted servers, volumes on macOS and Windows, and imports from other programs than rclone and ssh.
+**Not built yet:** links at other services than S3, putting back old versions, file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, writing through `union`, `chunker` and `compress`, `cache` and `archive`, Cryptomator, capabilities, accepting unencrypted servers, volumes on Windows, saving in volumes on macOS, and imports from other programs than rclone and ssh.
 
 ### Acceptance criteria (automated tests unless stated otherwise)
 
