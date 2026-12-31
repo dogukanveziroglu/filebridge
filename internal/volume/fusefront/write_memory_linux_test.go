@@ -62,6 +62,8 @@ func (w writable) in(folder volume.Node, name string) string {
 
 func (w writable) IsShared() bool { return w.isShared }
 
+func (w writable) Here(volume.Node, string) (volume.Node, bool) { return volume.Node{}, false }
+
 func (w writable) Look(ctx context.Context, folder volume.Node, name string) (volume.Node, error) {
 	return w.memory.Look(ctx, w.Now(folder), name)
 }
@@ -113,6 +115,8 @@ func (w writable) Room() int64 {
 	defer w.mu.Unlock()
 	return cmp.Or(w.room, math.MaxInt64)
 }
+
+func (w writable) MakesRoom() error { return nil }
 
 func (w writable) Longest(volume.Node) int {
 	w.mu.Lock()
@@ -350,6 +354,8 @@ func (f *writableFile) Truncate(ctx context.Context, size int64) error {
 	f.w.has("cut", at)
 	return nil
 }
+
+func (*writableFile) Made(iofs.FileMode) error { return nil }
 
 func (f *writableFile) SetTime(ctx context.Context, at time.Time) error {
 	f.w.mu.Lock()

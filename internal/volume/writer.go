@@ -849,6 +849,16 @@ func (w *writes) withRoom(do func() error) error {
 	}
 }
 
+// MakesRoom implements Writable.
+func (w *writable) MakesRoom() error {
+	return w.writes.withRoom(func() error {
+		if w.with.Spool.Room() < 1 {
+			return &spool.FullError{Missing: 1}
+		}
+		return nil
+	})
+}
+
 // baseFor is the version that a program may replace, if the server has something at the place: the one that it has seen, or if it has seen
 // none, what the server has. The caller holds the lock.
 func (w *writes) baseFor(by Program, at wire.Location, server *changes.Base) *changes.Base {
@@ -862,7 +872,7 @@ func (w *writes) baseFor(by Program, at wire.Location, server *changes.Base) *ch
 		return new(p.base)
 	}
 	// It can have read an older version. The time of the file says nothing about that: whoever has copied another one there can have kept it.
-	if by != (Program{}) && !server.IsOurs() && w.pairs.canHaveLost(by, at) {
+	if by != (Program{}) && !server.IsOurs() && w.pairs.canHaveLost(by, at, server.MTime) {
 		return &changes.Base{Size: server.Size, MTime: server.MTime, Unknown: true}
 	}
 	return server

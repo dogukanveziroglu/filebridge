@@ -19,6 +19,8 @@ const (
 	// drift is how far the start of a program can be from the one that the last engine has written down. Each engine finds out anew when the
 	// computer was started, and somebody can have set the clock meanwhile.
 	drift = time.Minute
+	// unseenFor is how long before a crash of the engine somebody else can have changed a file that a program has read before, see canHaveLost.
+	unseenFor = 24 * time.Hour
 )
 
 // pairs knows which version of a file each program has last opened for reading or saved. Only that may be replaced or deleted by it, or
@@ -159,6 +161,9 @@ func (p *pairs) sees(by Program, at wire.Location, is pair) {
 func (p *pairs) tidies() {
 	runs := map[int]bool{}
 	hasEnded := func(by programKey) bool {
+		if by.pid == everybody { // since another start of the computer, that is somebody else, see loads
+			return false
+		}
 		if _, isKnown := runs[by.pid]; !isKnown {
 			runs[by.pid] = p.runs(by.pid)
 		}
@@ -194,13 +199,18 @@ func (p *pairs) forgets(by Program, at wire.Location) {
 func (p *pairs) has(at wire.Location) bool { return len(p.known[at]) > 0 }
 
 // drops is for a place where something else can be since a moment that looks the same, or in it: nobody knows any more which of the two a program has
-// seen before. One of ours is known by its number.
+// seen before. One of ours is known by its number. But if all programs count as one, that would refuse a rename of the other file to one that has never seen ours.
 func (p *pairs) drops(at wire.Location, when time.Time) {
 	for spot := p.recent.Front(); spot != nil; {
 		is := spot.Value.(*pair)
 		here := spot
 		spot = spot.Next()
-		if is.key.at.Connection == at.Connection && isIn(is.key.at.Path, at.Path) && is.base.Version == 0 && is.when.Before(when) {
+		if is.key.at.Connection != at.Connection || !isIn(is.key.at.Path, at.Path) || !is.when.Before(when) {
+			continue
+		}
+		if is.key.pid == everybody {
+			is.base, is.seen, is.missed = changes.Base{Unknown: true}, wire.Entry{}, nil
+		} else if is.base.Version == 0 {
 			p.removes(here)
 			p.dropped[is.key] = true
 		}
@@ -298,12 +308,20 @@ func (p *pairs) follows(from, to wire.Location) {
 	}
 }
 
-// canHaveLost reports whether a program can have opened a file and nobody knows which version that was.
-func (p *pairs) canHaveLost(by Program, at wire.Location) bool {
+// canHaveLost reports whether a program can have opened a file and nobody knows which version that was. The server has one of this time now.
+func (p *pairs) canHaveLost(by Program, at wire.Location, mtime *time.Time) bool {
 	for folder, until := range p.unseen {
-		if folder.Connection == at.Connection && isIn(at.Path, folder.Path) && by.Start.Before(until) {
+		if folder.Connection != at.Connection || !isIn(at.Path, folder.Path) || !by.Start.Before(until) {
+			continue
+		}
+		// For all programs together this would count for as long as the computer runs, and every file that one of them writes anew would be a conflict. So only what
+		// somebody has changed not long before the crash is one: whoever has read an old file has read the one that is still there.
+		if by.PID != everybody || mtime == nil || mtime.After(until.Add(-unseenFor)) {
 			return true
 		}
+	}
+	if by.PID == everybody { // it never ends, and with too many files that would be all of them for ever
+		return false
 	}
 	key := pairKey{p.keyOf(by), at}
 	return p.dropped[key] || p.lost[key.programKey]

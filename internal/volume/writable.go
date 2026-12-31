@@ -282,6 +282,28 @@ func (e *edit) setTime(at time.Time) error {
 	return nil
 }
 
+// Made implements File. As in Create, the bits go to the server with the file.
+func (h *handle) Made(mode fs.FileMode) error {
+	c := h.volume.writes
+	c.mu.Lock()
+	e, n := h.edit, int64(0)
+	if e != nil {
+		n = e.row.N
+	}
+	c.mu.Unlock()
+	if e == nil {
+		return nil
+	}
+	defer c.with.Steps.Hold(n)() // as in SetTime
+	err := c.step(func(tx *sql.Tx) (_, _ []int64, err error) {
+		return []int64{n}, nil, changes.SetMode(tx, n, changes.NewMode(mode, changes.ModeMade))
+	}, func() { e.mode = mode.Perm() })
+	if wire.CodeOf(err) == wire.CodeNotFound && err != nil { // it was deleted meanwhile
+		return nil
+	}
+	return err
+}
+
 // Flush implements File.
 func (h *handle) Flush() error { return h.closes(true) }
 
@@ -1065,7 +1087,7 @@ func (w *writable) Create(ctx context.Context, folder Node, name string, how Acc
 			return nil, err
 		}
 		var is known
-		if !isThere {
+		if !isThere && !w.with.IsKept(name) { // whatever the server has with a name that stays here, this is another file
 			if err := w.isFreeName(ctx, folder, written, ""); err != nil {
 				return nil, err
 			}
@@ -1978,7 +2000,7 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 			// seen what is in it, the deletion must say so.
 			isSent := isOurs && is.Seen != nil && f.isIt(*is.Seen)
 			isOwn := is.Seen == nil || isSent && f.Base.IsOurs()
-			if c.pairs.of(by, is.At) == nil && !isOwn && c.pairs.canHaveLost(by, is.At) {
+			if c.pairs.of(by, is.At) == nil && !isOwn && c.pairs.canHaveLost(by, is.At, is.Seen.MTime) {
 				c.pairs.sees(by, is.At, pair{base: changes.Base{Unknown: true}})
 			}
 			c.hasMade(by, to, wire.File)

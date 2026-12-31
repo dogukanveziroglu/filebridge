@@ -227,3 +227,9 @@ type Mounted interface {
 	Number() uint32         // the one that the system has for it, for CleanUp and Abort
 	Ended() <-chan struct{} // closed when also the last program has closed its files, and the number means nothing any more
 }
+
+// Explained is a Mounted that can know why it has gone.
+type Explained interface {
+	// WhyGone is for people, and empty if it was somebody else.
+	WhyGone() string
+}

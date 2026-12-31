@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,8 +46,12 @@ var (
 	errMoved = errors.New("this version is not being written any more")
 )
 
-// isForPeople reports whether there is anything to see of a change. A program that only has the file open has changed nothing.
-func isForPeople(c changes.Change) bool { return c.Newest() != 0 }
+// isForPeople reports whether there is anything to see of a change. A program that only has the file open has changed nothing. How Finder shows a folder is no
+// file of the user, and there is one in each folder that he has opened.
+func isForPeople(c changes.Change) bool {
+	_, name := split(c.At.Path)
+	return c.Newest() != 0 && !(c.State == wire.ChangeKept && strings.TrimPrefix(name, "._") == ".DS_Store")
+}
 
 // isInTheWay reports whether a volume or a connection cannot go because of a change. What was deleted counts as what is in the trash of the
 // connection.
