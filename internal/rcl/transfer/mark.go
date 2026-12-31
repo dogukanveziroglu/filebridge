@@ -54,7 +54,7 @@ func (t *Files) Mark(ctx context.Context, u queue.Upload) error {
 					isThere, err = keepMarker(ctx, to, last)
 				}
 				if err == nil && !isThere {
-					_, err = newFiles(to, "", 0, i).Put(ctx, strings.NewReader(markText), newMarker(name))
+					_, err = newFiles(to, "", 0, i, false).Put(ctx, strings.NewReader(markText), newMarker(name))
 				}
 				return err
 			}

@@ -20,27 +20,30 @@ const forOthers iofs.FileMode = 0o077
 
 // newFiles returns the target for uploads under a new name. On the local disk and on an SFTP server, nobody can lead such an upload to
 // another file, see PutNew. old is the file that the new one will replace, or "", and shuts are the bits of others that it must not have.
-func newFiles(to *rcl.Backend, old string, shuts iofs.FileMode, i *item) fs.Fs {
+func newFiles(to *rcl.Backend, old string, shuts iofs.FileMode, i *item, comes bool) fs.Fs {
 	switch to.Fs.(type) {
 	case *local.Fs, *sftp.Fs:
 		return newTarget{to.Fs, to, old, shuts, i}
 	}
-	return evenly(to.Fs)
+	return evenly(to.Fs, comes)
 }
 
 // evenly returns the target for an upload that sends what is there, see rcl.InPieces. It is another one only for the backends that read with a
 // large buffer, and no lens is one.
-func evenly(f fs.Fs) fs.Fs {
+func evenly(f fs.Fs, comes bool) fs.Fs {
 	if server, ok := f.(*smb.Fs); ok {
-		return smbTarget{server}
+		return smbTarget{server, comes}
 	}
 	return toFTP(f)
 }
 
-type smbTarget struct{ *smb.Fs }
+type smbTarget struct {
+	*smb.Fs
+	comes bool // see rcl.InRequests
+}
 
 func (t smbTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
-	return t.Fs.Put(ctx, rcl.InPieces(ctx, in), src, options...)
+	return t.Fs.Put(ctx, rcl.InRequests(ctx, in, t.comes), src, options...)
 }
 
 // Features has PutStream, which rclone takes if nobody knows the size.

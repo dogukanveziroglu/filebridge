@@ -40,7 +40,7 @@ func TestAhead(t *testing.T) {
 		"at once": strings.NewReader(content), "with its end": iotest.DataErrReader(strings.NewReader(content)), "in halves": iotest.HalfReader(strings.NewReader(content)),
 	} {
 		var closed atomic.Int32
-		a := newAhead(closing{in, &closed}, most)
+		a := newAhead(closing{in, &closed}, false, most)
 		if got, err := io.ReadAll(a); err != nil || string(got) != content {
 			t.Errorf("%s: %d bytes, %v", name, len(got), err)
 		}
@@ -53,7 +53,7 @@ func TestAhead(t *testing.T) {
 	}
 	// A limit that comes and goes, and changes: the parts are of all sizes, and blocks are used again.
 	random := rand.New(rand.NewPCG(7, 7))
-	uneven := newAhead(io.NopCloser(strings.NewReader(content)), func() int {
+	uneven := newAhead(io.NopCloser(strings.NewReader(content)), false, func() int {
 		if random.IntN(3) == 0 {
 			return math.MaxInt
 		}
@@ -64,12 +64,12 @@ func TestAhead(t *testing.T) {
 	}
 	_ = uneven.Close()
 	broken := errors.New("broken")
-	a := newAhead(io.NopCloser(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(broken))), most)
+	a := newAhead(io.NopCloser(io.MultiReader(strings.NewReader("abc"), iotest.ErrReader(broken))), false, most)
 	if got, err := io.ReadAll(a); string(got) != "abc" || !errors.Is(err, broken) {
 		t.Errorf("a broken file: %q, %v", got, err)
 	}
 	_ = a.Close()
-	a = newAhead(io.NopCloser(strings.NewReader(content)), most) // nobody takes it
+	a = newAhead(io.NopCloser(strings.NewReader(content)), false, most) // nobody takes it
 	if err := a.Close(); err != nil {
 		t.Error(err)
 	}
@@ -77,7 +77,7 @@ func TestAhead(t *testing.T) {
 		t.Error("a closed one gives something")
 	}
 	synctest.Test(t, func(t *testing.T) {
-		a := newAhead(io.NopCloser(&drops{300_000}), most)
+		a := newAhead(io.NopCloser(&drops{300_000}), false, most)
 		defer a.Close()
 		for all, part := 0, make([]byte, 1<<20); ; {
 			begun := time.Now()
@@ -92,6 +92,60 @@ func TestAhead(t *testing.T) {
 			}
 		}
 	})
+}
+
+// far is a source that needs a time for each request, and then a time for each byte.
+type far struct {
+	left    int
+	request time.Duration
+	speed   float64 // in bytes per second
+}
+
+func (f *far) Read(p []byte) (int, error) {
+	n := min(len(p), f.left)
+	if n == 0 {
+		return 0, io.EOF
+	}
+	time.Sleep(f.request + time.Duration(float64(n)/f.speed*float64(time.Second)))
+	f.left -= n
+	return n, nil
+}
+
+// If each read is a request, as over SMB, a copy from a server far away is as fast as its requests are large. On a slow line they are small, so that
+// the target hears something.
+func TestAheadOfAServerFarAway(t *testing.T) {
+	const size = 64 << 20
+	most := func() int { return math.MaxInt }
+	for _, request := range []time.Duration{time.Millisecond, 10 * time.Millisecond, 60 * time.Millisecond, 150 * time.Millisecond, 240 * time.Millisecond, 600 * time.Millisecond} {
+		synctest.Test(t, func(t *testing.T) {
+			begun := time.Now()
+			a := newAhead(io.NopCloser(&far{size, request, 100e6}), true, most)
+			defer a.Close()
+			if n, err := io.Copy(io.Discard, struct{ io.Reader }{a}); n != size || err != nil {
+				t.Fatal(n, err)
+			}
+			if took, limit := time.Since(begun), 72*request+800*time.Millisecond; took > limit {
+				t.Errorf("with %v for a request, 64 MiB took %v, and not %v", request, took, limit)
+			}
+		})
+	}
+	for asks, limit := range map[bool]time.Duration{false: 6 * time.Second, true: 12 * time.Second} { // the first request is larger
+		synctest.Test(t, func(t *testing.T) {
+			a := newAhead(io.NopCloser(&far{1 << 20, 50 * time.Millisecond, 12_000}), asks, most)
+			defer a.Close()
+			for part := make([]byte, 1<<20); ; {
+				begun := time.Now()
+				if _, err := a.Read(part); err == io.EOF {
+					break
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if waited := time.Since(begun); waited > limit {
+					t.Fatalf("on a slow line, the target has heard nothing for %v", waited)
+				}
+			}
+		})
+	}
 }
 
 // What has come from the source goes to the target, also if nothing more comes for a while.

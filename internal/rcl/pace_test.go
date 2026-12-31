@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/pace"
 
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/fs/object"
 	"github.com/rclone/rclone/fs/operations"
 )
@@ -160,6 +162,42 @@ func TestPartsOfAServiceKeepTheLimit(t *testing.T) {
 	}
 }
 
+// The library for Koofr does not say for which upload a request is. The limit of a transfer holds there all the same, and that for everything only once.
+func TestLimitOfATransferToKoofr(t *testing.T) {
+	const size = 1_000_000
+	r, s := testRuntime(t, nil)
+	var came atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if n, _ := io.Copy(io.Discard, r.Body); strings.HasSuffix(r.URL.Path, "/files/put") {
+			came.Add(n)
+			answerJSON(w, http.StatusOK, `{"name":"film","type":"file","size":1000000}`)
+			return
+		}
+		answerJSON(w, http.StatusOK, `{"mounts":[{"id":"m1","isPrimary":true}],"files":[],"name":"","type":"dir"}`)
+	}))
+	t.Cleanup(server.Close)
+	id := s.add("c_1", "koofr", map[string]string{"provider": "other", "endpoint": server.URL, "user": "me", "password": obscure.MustObscure("x")})
+	own := pace.New()
+	own.Set(1<<30, 1<<30)
+	r.pacer.Set(1<<30, 1<<30)
+	if err := r.Use(pace.With(t.Context(), pace.Who{Own: own}), []string{id}, func(ctx context.Context, b []*Backend) error {
+		ctx, sending := b[0].Sending(ctx, false)
+		in := io.NopCloser(io.LimitReader(endless{}, size))
+		if sending.Leaves != nil {
+			in = sending.Leaves(in)
+		}
+		if _, err := b[0].Fs.Put(ctx, in, object.NewStaticObjectInfo("film", time.Now(), size, true, nil, nil)); err != nil {
+			return err
+		}
+		return sending.Done(size)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if all, mine := r.pacer.Passed(pace.Up), own.Passed(pace.Up); came.Load() < size || mine != size || all < size || all > came.Load() {
+		t.Errorf("%d bytes have come, %d have kept the limit of the transfer, and %d that for everything", came.Load(), mine, all)
+	}
+}
+
 // If a backend sends content where nobody looks, the limit holds all the same, and from the next file on it holds while the file is read.
 func TestHiddenRequests(t *testing.T) {
 	r, s := testRuntime(t, nil)
@@ -184,6 +222,38 @@ func TestHiddenRequests(t *testing.T) {
 		return nil
 	})
 }
+
+// Not every upload of which nobody has seen the content is hidden: some services have the content already, and a small file can look like a question. If
+// one of them changed how all others count, the limit would not hold for what a service gets in parts, or at once.
+func TestWhatIsNotHidden(t *testing.T) {
+	const large = 1_000_000
+	for _, test := range []struct {
+		provider        string
+		size            int64
+		waits, isHidden bool
+	}{{"jottacloud", large, false, false}, {"mailru", large, false, false}, {"kdrive", 20_000, true, false}, {"kdrive", large, true, true}} {
+		r := &Runtime{pacer: pace.New()}
+		r.pacer.Set(1<<30, 1<<30)
+		b := &Backend{opening: &opening{}}
+		r.paceRequests(b.opening, test.provider, nowhere{})
+		b.opening.sending.isHidden.Store(false) // as with a client that was found
+		ctx, sending := b.Sending(r.withFlow(t.Context()), false)
+		if err := sending.Done(test.size); err != nil {
+			t.Fatal(err)
+		}
+		if waited := r.pacer.Passed(pace.Up); waited != 0 != test.waits || test.waits && waited != test.size {
+			t.Errorf("%s with %d bytes: %d have kept the limit", test.provider, test.size, waited)
+		}
+		if _, next := b.Sending(ctx, false); (next.Leaves != nil) != test.isHidden {
+			t.Errorf("%s with %d bytes: the next file counts while it is read: %v", test.provider, test.size, next.Leaves != nil)
+		}
+	}
+}
+
+// nowhere is a server that nobody has.
+type nowhere struct{ fs.Fs }
+
+func (nowhere) Features() *fs.Features { return &fs.Features{} }
 
 // The end of a new object is read only after the last look at its name. Then it goes, and does not wait for its turn: somebody else could get the
 // name meanwhile. An object store other than S3 gets what is read at once, see Sending.

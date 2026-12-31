@@ -33,6 +33,8 @@ type Service struct {
 	pacer *pace.Pacer
 	now   func() time.Time // tests have another clock
 
+	saving sync.Mutex // held while the file changes, and before mu
+
 	mu     sync.Mutex
 	limits wire.SpeedLimits
 	// since is when somebody has turned the limits off, or zero, and until when that ends, or zero.
@@ -45,7 +47,7 @@ type Service struct {
 
 // Open reads the limits. From then on they hold, until Close.
 func Open(ctx context.Context, db *state.DB, pacer *pace.Pacer) (*Service, error) {
-	return open(ctx, db, pacer, time.Now)
+	return open(ctx, db, pacer, localTime)
 }
 
 func open(ctx context.Context, db *state.DB, pacer *pace.Pacer, now func() time.Time) (*Service, error) {
@@ -116,7 +118,7 @@ func (s *Service) SetSpeed(ctx context.Context, limits wire.SpeedLimits) (wire.S
 	if err != nil {
 		return wire.Speed{}, err
 	}
-	return s.save(ctx, limits, time.Time{}, time.Time{})
+	return s.save(ctx, &limits, time.Time{}, time.Time{})
 }
 
 // SpeedOff turns the limits off, for a time or until SpeedOn.
@@ -129,40 +131,39 @@ func (s *Service) SpeedOff(ctx context.Context, off wire.SpeedOff) (wire.Speed, 
 	if off.Seconds > 0 {
 		until = now.Add(time.Duration(off.Seconds) * time.Second)
 	}
-	s.mu.Lock()
-	limits := s.limits
-	s.mu.Unlock()
-	return s.save(ctx, limits, now, until)
+	return s.save(ctx, nil, now, until)
 }
 
 // SpeedOn ends SpeedOff.
 func (s *Service) SpeedOn(ctx context.Context) (wire.Speed, error) {
-	s.mu.Lock()
-	limits := s.limits
-	s.mu.Unlock()
-	return s.save(ctx, limits, time.Time{}, time.Time{})
+	return s.save(ctx, nil, time.Time{}, time.Time{})
 }
 
-func (s *Service) save(ctx context.Context, limits wire.SpeedLimits, since, until time.Time) (wire.Speed, error) {
-	text, err := json.Marshal(limits)
+// save keeps limits, or those that there are if limits is nil. If the file cannot take them, the old ones hold: otherwise others would hold than the
+// answer says, until the next start of the engine.
+func (s *Service) save(ctx context.Context, limits *wire.SpeedLimits, since, until time.Time) (wire.Speed, error) {
+	s.saving.Lock() // so that two calls leave the same in the file and in the memory, and none takes back what the other has set
+	defer s.saving.Unlock()
+	s.mu.Lock()
+	is := s.limits
+	s.mu.Unlock()
+	if limits != nil {
+		is = *limits
+	}
+	text, err := json.Marshal(is)
 	if err != nil {
 		return wire.Speed{}, err
 	}
-	err = s.db.Write(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT INTO speed (n, limits, off_since, off_until) VALUES (1, ?, ?, ?) ON CONFLICT (n) DO UPDATE SET limits = excluded.limits, off_since = excluded.off_since, off_until = excluded.off_until",
-			string(text), toMilli(since), toMilli(until)); err != nil {
-			return err
-		}
-		s.mu.Lock() // here, so that two calls leave the same in the file and in the memory
-		defer s.mu.Unlock()
-		s.limits, s.since, s.until = limits, since, until
-		return nil
-	})
-	if err != nil {
+	if err := s.db.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.Exec("INSERT INTO speed (n, limits, off_since, off_until) VALUES (1, ?, ?, ?) ON CONFLICT (n) DO UPDATE SET limits = excluded.limits, off_since = excluded.off_since, off_until = excluded.off_until",
+			string(text), toMilli(since), toMilli(until))
+		return err
+	}); err != nil {
 		return wire.Speed{}, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.limits, s.since, s.until = is, since, until
 	return s.apply(), nil
 }
 

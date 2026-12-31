@@ -75,8 +75,8 @@ func (a *app) limitAddCommand() *cobra.Command {
 		Use:   "add",
 		Short: "Give some hours of the day limits of their own",
 		Long: `Give some hours of the day limits of their own. In these hours they take the place of the limits that
-"filebridge limit --up" and "--down" set. If two times are about the same hour, the first one in the
-list counts.
+"filebridge limit --up" and "--down" set, both of them: if you give only --up, there is no limit for
+what comes in these hours. If two times are about the same hour, the first one in the list counts.
 
 The clock of this computer decides. If --to is not later than --from, it is on the next day, and --days
 says on which days it begins: "--days fri --from 22:00 --to 06:00" ends on Saturday. The days are mon,

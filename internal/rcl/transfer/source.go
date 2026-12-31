@@ -46,6 +46,10 @@ type source struct {
 	goes func(content io.ReadCloser) io.ReadCloser
 	// readsAhead says that the target need not wait for the source. The end of the file can be read long before it is sent then.
 	readsAhead bool
+	// asks says that each read is a request to the server, see largeRequest.
+	asks bool
+	// comes says that the file is not on this computer, so its content can wait for the limit for what comes.
+	comes bool
 
 	turn *queue.Turn // how the bytes are changed on their way, or nil
 	size int64       // with turn: of what the target gets, or -1
@@ -154,7 +158,11 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 	}
 	from := io.ReadCloser(in)
 	if s.readsAhead && (s.Object.Size() < 0 || s.Object.Size() > smallPart) {
-		from = newAhead(in, func() int { return pace.In(ctx).Piece(pace.Down) })
+		most := pace.In(ctx).Piece
+		if s.asks {
+			most = pace.In(ctx).Request
+		}
+		from = newAhead(in, s.asks, func() int { return most(pace.Down) })
 	}
 	r := &reading{ReadCloser: s.leaves(from), want: s.Size(), hasher: hasher}
 	if s.turn != nil {

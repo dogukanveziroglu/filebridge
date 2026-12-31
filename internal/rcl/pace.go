@@ -4,11 +4,13 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync/atomic"
 
 	"github.com/dogukanveziroglu/filebridge/internal/pace"
 
+	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/fserrors"
 )
@@ -50,12 +52,22 @@ type paced struct {
 	io.ReadCloser
 	ctx context.Context
 	way pace.Way
+	// asks says that each Read is a request, see pace.Flow.Request.
+	asks bool
 }
 
 // Read gives small parts, so that others come in between, and gives each one only when it has had its turn. So what a server sends waits in the
 // connection, and that is what slows a server down.
+//
+// Only the limit for this way counts for how much that is. A limit for the other one must not make requests small: with 10 kB/s for what goes out,
+// a file came from an SMB server in requests of 2,500 bytes.
 func (p *paced) Read(b []byte) (int, error) {
-	n, err := p.ReadCloser.Read(b[:min(len(b), pieceIn(p.ctx))])
+	flow := pace.In(p.ctx)
+	most := flow.Piece(p.way)
+	if p.asks {
+		most = flow.Request(p.way)
+	}
+	n, err := p.ReadCloser.Read(b[:min(len(b), most)])
 	if n > 0 {
 		if err := takeTurn(p.ctx, p.way, n); err != nil {
 			return 0, err
@@ -72,14 +84,28 @@ func pieceIn(ctx context.Context) int {
 
 // InPieces makes a backend send what is there. rclone puts something between the backend and the file that fills all of a buffer before it gives
 // anything away, and that of a backend can have megabytes. With a limit, the server would hear nothing for minutes.
-func InPieces(ctx context.Context, in io.Reader) io.Reader { return inPieces{in, ctx} }
+func InPieces(ctx context.Context, in io.Reader) io.Reader {
+	return inPieces{in, func() int { return pieceIn(ctx) }}
+}
+
+// InRequests is InPieces for a backend that sends each part as a request of its own and waits for the answer. comes says that the content is from a
+// server. Then the limit for what comes counts as well, or it would take long until a large part is there.
+func InRequests(ctx context.Context, in io.Reader, comes bool) io.Reader {
+	flow := pace.In(ctx)
+	return inPieces{in, func() int {
+		if comes {
+			return min(flow.Request(pace.Up), flow.Request(pace.Down))
+		}
+		return flow.Request(pace.Up)
+	}}
+}
 
 type inPieces struct {
 	io.Reader
-	ctx context.Context
+	most func() int
 }
 
-func (p inPieces) Read(b []byte) (int, error) { return p.Reader.Read(b[:min(len(b), pieceIn(p.ctx))]) }
+func (p inPieces) Read(b []byte) (int, error) { return p.Reader.Read(b[:min(len(b), p.most())]) }
 
 // Comes makes content that a server sends keep the limits.
 func Comes(ctx context.Context, in io.ReadCloser) io.ReadCloser {
@@ -94,7 +120,8 @@ func (o *pacedObject) Open(ctx context.Context, options ...fs.OpenOption) (io.Re
 	if err != nil {
 		return nil, err
 	}
-	return Comes(ctx, in), nil
+	_, isSMB := o.Object.Fs().(*smb.Fs)
+	return &paced{ReadCloser: in, ctx: ctx, way: pace.Down, asks: isSMB}, nil
 }
 
 func (o *pacedObject) UnWrap() fs.Object { return o.Object }
@@ -107,7 +134,8 @@ func (o *pacedObject) Metadata(ctx context.Context) (fs.Metadata, error) {
 	return fs.GetMetadata(ctx, o.Object)
 }
 
-// Paced returns a file whose content keeps the limits. For a lens, that is the same file, and what it reads from is another one.
+// Paced returns a file whose content keeps the limits. For a lens, that is a copy of the file which reads from another one. The file itself stays as
+// it is, because somebody can still have to rename it, and a backend does that only for its own objects.
 func Paced(o fs.Object) fs.Object {
 	one := func(o fs.Object) fs.Object {
 		if _, isPaced := o.(*pacedObject); isPaced || o.Fs().Features().IsLocal {
@@ -115,10 +143,23 @@ func Paced(o fs.Object) fs.Object {
 		}
 		return &pacedObject{o}
 	}
-	if Below(o, one) {
+	if !isLens(o) {
+		return one(o)
+	}
+	lens := copyOf(o)
+	below(lens, one, true)
+	return lens
+}
+
+// copyOf returns another object with the same content.
+func copyOf(o fs.Object) fs.Object {
+	is := reflect.ValueOf(o)
+	if is.Kind() != reflect.Pointer || is.Elem().Kind() != reflect.Struct {
 		return o
 	}
-	return one(o)
+	other := reflect.New(is.Type().Elem())
+	other.Elem().Set(is.Elem())
+	return other.Interface().(fs.Object)
 }
 
 func isLens(o fs.Object) bool { return Below(o, func(o fs.Object) fs.Object { return o }) }
@@ -130,6 +171,10 @@ type sending struct {
 	bytes   atomic.Int64 // in the requests that pacedRequests has seen
 	// isHidden says that the content of an upload is not in them, or that there are none.
 	isHidden atomic.Bool
+	// knowsContent says that the service gets nothing of a file whose content it has already, see takesHashes.
+	knowsContent atomic.Bool
+	// hidesCall says that its requests do not say for which upload they are, see withoutCall.
+	hidesCall atomic.Bool
 }
 
 // Upload is what somebody has to know who sends a file, see Sending.
@@ -157,7 +202,12 @@ func (b *Backend) Sending(ctx context.Context, isLast bool) (context.Context, *U
 	case anyProvider([]*opening{b.opening}, func(provider string) bool { return provider == "compress" }): // which sends less than it gets
 		return ctx, &Upload{}
 	}
-	return ctx, &Upload{ctx: ctx, of: s, before: s.bytes.Load()}
+	u := &Upload{ctx: ctx, of: s, before: s.bytes.Load()}
+	if who, _ := pace.WhoIn(ctx); s.hidesCall.Load() && who.Own != nil { // the requests keep only the limit for everything
+		own := pace.WithFlow(ctx, who.Own.Flow(pace.Who{IsAwaited: who.IsAwaited}))
+		u.Leaves = func(content io.ReadCloser) io.ReadCloser { return &paced{ReadCloser: content, ctx: own, way: pace.Up} }
+	}
+	return ctx, u
 }
 
 // Sent returns how much of so many bytes that a backend has read is on its way. The rest is still in its memory. With other uploads over the same
@@ -170,14 +220,18 @@ func (u *Upload) Sent(read int64) int64 {
 }
 
 // Done is called when an upload of a size was good. If a backend sends content in another way than we know, that shows here. Then the time for it
-// comes afterwards, and from the next file on it counts while it is read. Other uploads at the same time can only hide that for a while. A
-// service that has the content already gets nothing, and then this waits in vain, once.
+// comes afterwards, and from the next file on it counts while it is read. Other uploads at the same time can only hide that for a while.
+//
+// A small file proves nothing: kDrive gets one with the type of the file, so a "package.json" looks like a question.
 func (u *Upload) Done(size int64) error {
-	if missing := size - u.Sent(size); size > 0 && missing > size/2 {
-		u.of.isHidden.Store(true)
-		return takeTurn(u.ctx, pace.Up, int(missing))
+	missing := size - u.Sent(size)
+	if size <= 0 || missing <= size/2 || u.of.knowsContent.Load() {
+		return nil
 	}
-	return nil
+	if size > mostAsked {
+		u.of.isHidden.Store(true)
+	}
+	return takeTurn(u.ctx, pace.Up, int(missing))
 }
 
 // countedKey marks the context of an upload that is counted already while it is read.
@@ -210,7 +264,7 @@ func (p *pacedRequests) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Body == nil || req.Body == http.NoBody || ctx.Value(countedKey{}) != nil || isQuestion(req) {
 		return p.next.RoundTrip(req)
 	}
-	if pace.In(ctx) == nil { // not every backend passes the context of an upload on
+	if pace.In(ctx) == nil { // see withoutCall
 		ctx = p.r.withFlow(ctx)
 	}
 	with := req.WithContext(req.Context())
@@ -276,6 +330,15 @@ func (b *pacedBody) Close() error {
 // joiners are the backends that have their files at others. Each of those passes through the guard by itself.
 var joiners = map[string]bool{"alias": true, "archive": true, "cache": true, "chunker": true, "combine": true, "compress": true, "crypt": true, "hasher": true, "union": true}
 
+// takesHashes are the services among uploadClients that are asked with the hash of a file first, and get nothing of it if they have the content
+// already. Nothing is hidden then. A copy of 4 GB would stand still for hours at its end otherwise, and what comes after it would go out as fast as the
+// line can: Jottacloud gets nothing before the whole file was read.
+var takesHashes = map[string]bool{"jottacloud": true, "mailru": true}
+
+// withoutCall are the services among uploadClients whose library takes no context. What goes there keeps the limit of its transfer while the file is
+// read, and that for everything in the requests.
+var withoutCall = map[string]bool{"koofr": true}
+
 // uploadClients are the HTTP clients with which a backend sends files, by the names of the fields that lead to them. Only these fields are read:
 // much else in a backend is shared with other goroutines, such as its options, which lead to the store of all connections.
 //
@@ -334,6 +397,12 @@ func (r *Runtime) paceRequests(o *opening, provider string, f fs.Fs) {
 		return
 	}
 	o.sending.goesOut.Store(true)
+	if takesHashes[provider] {
+		o.sending.knowsContent.Store(true)
+	}
+	if withoutCall[provider] {
+		o.sending.hidesCall.Store(true)
+	}
 	isSeen := false
 	for _, fields := range uploadClients[provider] {
 		client := httpClient(f, fields...)

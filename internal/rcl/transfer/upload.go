@@ -167,6 +167,7 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	// The source has answered, even if the copy is already at the target. Comparing it there can take a long time.
 	say(queue.Progress{State: wire.ItemCopying})
 	src := newSource(ctx, o, to, u.Item)
+	src.asks, src.comes = from.Any(isSMB), from.IsAway()
 	if err := src.turned(u.Turn, u.Target.Path); err != nil {
 		return receipt, err
 	}
@@ -413,7 +414,7 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, sh
 		// gets the name.
 		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
 	}
-	target := newFiles(to, old, shuts, i)
+	target := newFiles(to, old, shuts, i, src.comes)
 	src.goes = sending.Leaves
 	defer func() { src.goes = nil }()
 	o, err := operations.Copy(ctx, target, nil, name, src)
@@ -490,7 +491,8 @@ func status(err error) int {
 // tells a slow copy from one that hangs.
 //
 // sent says how much of what was read has gone. A backend can collect a part of a file before it sends it, and with a limit for the speed that takes
-// far longer than to read it.
+// far longer than to read it. A source that is still read shows life too: some services get 48 MiB at once, and some take the hash of a whole file before
+// they send any of it.
 func follow(ctx context.Context, size int64, sent func(read int64) int64, say func(queue.Progress)) (stop func()) {
 	stats := accounting.Stats(ctx)
 	done := make(chan struct{})
@@ -498,7 +500,7 @@ func follow(ctx context.Context, size int64, sent func(read int64) int64, say fu
 	wg.Go(func() {
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
-		last := int64(0)
+		last, lastRead := int64(0), int64(0)
 		for {
 			select {
 			case <-done:
@@ -507,16 +509,17 @@ func follow(ctx context.Context, size int64, sent func(read int64) int64, say fu
 				return
 			case <-tick.C:
 			}
-			now := sent(stats.GetBytes())
-			if now == last {
+			read := stats.GetBytes()
+			now := sent(read)
+			if now == last && read == lastRead {
 				continue
 			}
-			last = now
+			last, lastRead = now, read
 			rcl.Progress(ctx)
 			if size >= 0 {
 				now = min(now, size) // a part that was sent twice counts twice
 			}
-			say(queue.Progress{State: wire.ItemCopying, Bytes: now})
+			say(queue.Progress{State: wire.ItemCopying, Bytes: now, Read: read})
 		}
 	})
 	return func() {
