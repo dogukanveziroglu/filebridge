@@ -64,7 +64,7 @@ What it cannot do yet:
 - rename or delete in other object stores than S3, such as Azure or Google Cloud Storage; and in S3,
   replace files or move something into another bucket or to another connection,
 - reach FTP, WebDAV, S3 and SMB servers through an SSH server,
-- open or preview a file on the screens,
+- open a file on the screens in another program, or show a PDF or a film there,
 - share a file at another service than S3, share a folder, or take back a link,
 - put an old version that S3 or Nextcloud has kept back in its place, or list those of another service,
 - let programs save on the drive of a server on Windows, and in the folder of an object store,
@@ -98,18 +98,19 @@ all the same.
 
 ## First steps
 
-Start the engine. It runs until you press Ctrl+C, or until `./filebridge engine stop`. `engine start` does the same in the
-background, see below:
+Start the engine. It does all the work, in the background, until `./filebridge engine stop`:
 
 ```
-./filebridge engine run
+./filebridge engine start
 ```
+
+`./filebridge engine run` does the same in the terminal, and shows there what it says, until you press Ctrl+C.
 
 On a desktop, the first start puts a key for the saved connections into your keyring, and on Windows
 into a file that only your account can open. On a server without a desktop, run
 `./filebridge init --key-file ~/filebridge.key` once before it (see "Where connections are kept").
 
-Open the screens from a second terminal. Over SSH, the command prints an address and a code
+Then open the screens in your browser. Over SSH, the command prints an address and a code
 instead:
 
 ```
@@ -162,7 +163,7 @@ service can charge: after 10,000 of them you are asked.
 
 If a copy makes everything else on your line slow, limit its speed, see below.
 
-To see what is in a file, select it and press F3. filebridge shows pictures (PNG, JPEG, GIF and WebP, up to 20 MB) and the
+To see what is in a file, double-click it, or select it and press F3. filebridge shows pictures (PNG, JPEG, GIF and WebP, up to 20 MB) and the
 beginning of a text, and says of everything else what it is. A picture is read as a whole and of a text only the beginning, and
 nothing is saved on this computer.
 The arrow keys go to the next file. *Keep it beside the lists* gives the preview a column of its own, which follows what you
@@ -371,10 +372,10 @@ itself.
   does not have what programs have saved and what was not sent yet. To copy something into it with filebridge,
   choose the connection as the target.
 
-Only you can look into the folder, but every program that you start can. filebridge does not start together
-with your computer yet. When you start the engine after that, the folders with `--at-start` come back. If the
-engine was killed, all folders come back that were there. Until then, programs say "Transport endpoint is not
-connected".
+Only you can look into the folder, but every program that you start can. After a restart of the computer, the
+folders with `--at-start` come back as soon as the engine runs. That is at your next sign-in if you have switched
+`engine at-sign-in` on, see above, and otherwise when you start the engine yourself. If the engine was killed, all
+folders come back that were there. Until then, programs say "Transport endpoint is not connected".
 
 #### On a Mac
 
@@ -950,6 +951,34 @@ service can charge: after 10,000 of them you are asked, and `--yes` is the answe
 `--secret NAME` asks for the value without showing it. When standard input is not a
 terminal, it reads one line for each secret instead. `--json` prints the engine's answers
 as they are, one in each line. `--help` explains every command.
+
+### A backup every night
+
+A script needs no more than the exit code. This one is silent if all is well, and otherwise says what is wrong, for the mail
+that cron can send, and ends with 1:
+
+```
+#!/bin/sh
+# Copies what is new or changed in ~/Documents into the folder "laptop" on the server NAS. The folder has to be there.
+timeout -s INT 4h filebridge cp --update ~/Documents NAS:laptop >~/backup.log 2>&1
+code=$?
+case $code in
+0) ;; # everything is there, and was read back and compared
+4) echo "The backup is there, but something was left out:"; grep '^skipped:' ~/backup.log ;;
+*) echo "THE BACKUP HAS FAILED ($code):"; tail -n 20 ~/backup.log; exit 1 ;;
+esac
+```
+
+- **`timeout` is needed.** If the server does not answer, `cp` waits until it does, also for days: that is right while you
+  are there, and a script would never say that its backup is missing. After four hours, this one ends with 124. The transfer is
+  paused then. `filebridge transfers` shows it, and `filebridge transfers cancel ID` gives it up. The next night begins a new one.
+- **If the server wants something from you,** such as a new password or an answer about its key, `cp` ends with 1 at once.
+- **4 is no failure.** Symbolic links are left out, for example, and named. Look at the list once, and decide.
+- What the target has and you have deleted here stays there. The old versions of changed files are in the trash of the server, and
+  `filebridge trash empty NAS --replaced --older-than 30d --yes` in the same script keeps those of a month.
+- **The engine has to run already,** so switch `engine at-sign-in` on. If it does not run, the script says that. Do not let cron
+  start it on a desktop: the key for your connections is in your keyring, which cron cannot reach, and that engine would have
+  no connections until you stop it and start it yourself. With a key file, as on a server, that is no problem.
 
 ### Another server, user or folder
 

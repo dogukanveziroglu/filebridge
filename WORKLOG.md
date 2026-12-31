@@ -2037,3 +2037,9 @@
 - **Result:** If a program with a file at a silent server starts another one while somebody asks about it, macOS says nothing about it until that server answers (run 53142337380). Saving beside that: 49.0 s before, 1.04 s now; the unmount: 10.03 s without a name before, 5.0 s with it now (run 53143931241). That this was the cause of the two open files in run 53057203817 follows from its times and was not seen again.
 - **Files:** `internal/volume/nfsfront/{looks,pen,programs_darwin,mount_darwin}.go`, `docs/design/volumes.md` section 12, `scripts/test.sh`
 - **Next / open issue:** `TestVolumeWithACode` failed once on a fast Mac (run 53143931241), probably because a list still counted.
+
+## 2026-12-31 18:45 — The first hour of somebody who has just installed filebridge
+- **Done:** Used the whole program as a person with a NAS and a laptop: screens, commands, mounted folder, encrypted folder, plug pulled, engine killed. Corrected what was small: the first step at the first start, plain words for errors of servers and for the fields of a server, a double click that shows a file, addresses in the path field, sentences that were not true, beginner's words in the commands, a tested script for a nightly backup in the README.
+- **Result:** Nothing was lost in any step. One fault corrected: the search for the password of an encrypted folder kept a core busy for 30 seconds after it had found it. One open: an engine that cron starts on a desktop has no way to the keyring and stays without connections.
+- **Files:** `internal/rcl/{search,plainly}.go`, `ui/src/screens/{files,connections}`, `cmd/filebridge`, `README.md`
+- **Next / open issue:** `cp` waits without end if the server is away (an option to give up), the screens open at the first connection and not where the person was, a new port after each start of the engine.
