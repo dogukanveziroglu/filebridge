@@ -45,10 +45,10 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 69 | 37 |
 | 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 9 | 52 | 0 |
-| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 22 | 52 | 0 |
-| 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 6 | 0 |
+| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 24 | 52 | 0 |
+| 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 7 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 52 | 186 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 54 | 187 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -685,11 +685,11 @@ Mountain Duck has no browser window and no transfer window, so its column is mos
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| T62 Compare two folders and show the difference | - | yes, before a synchronization ([cd-sync]) | full: `operations/check` with a combined report (`fs/operations/rc.go:751`) | no | 5 |
-| T63 Synchronize: download only | - | yes ([cd-sync]) | full: `sync/copy` | partial: both folders need the same name; not tried from an object store, or from a server that keeps no times | 5 |
-| T64 Synchronize: upload only | - | yes ([cd-sync]) | full: `sync/copy` | partial: both folders need the same name; not for object stores and for servers that keep no times | 5 |
+| T62 Compare two folders and show the difference | - | yes, before a synchronization ([cd-sync]) | full: `operations/check` with a combined report (`fs/operations/rc.go:751`) | yes | 5 |
+| T63 Synchronize: download only | - | yes ([cd-sync]) | full: `sync/copy` | partial: from an FTP server or an online service, nothing that is gone there is deleted here; never tried with a real online service | 5 |
+| T64 Synchronize: upload only | - | yes ([cd-sync]) | full: `sync/copy` | partial: never tried with a real online service | 5 |
 | T65 Synchronize: both directions, newer file wins, nothing deleted | - | yes, "mirror" ([cd-sync]) | part: two `sync/copy` runs with `update`. `sync/bisync` also deletes and is called an advanced command by rclone | no: only one direction at a time, see T63 and T64 | 5 |
-| T66 Untick single files in the preview | - | yes ([cd-sync]) | part: `files_from` | no | 5 |
+| T66 Untick single files in the preview | - | yes ([cd-sync]) | part: `files_from` | yes | 5 |
 | T67 Copy between two different servers | - | yes, through this computer ([cd-copy]) | full: `sync/copy`, `operations/copyfile`, through this computer | yes | 1 |
 | T68 Copy on the server without downloading | yes, table in [features] | yes ([cd-copy]) | part: most backends. Missing in rclone but present in Cyberduck: SMB, SFTP servers with the copy extension (rclone offers hard links instead, `backend/sftp/sftp.go:613`), DRACOON, iRODS | no: only renames and moves in S3 are copied by the service | 1 |
 
@@ -776,7 +776,7 @@ Cyberduck's `duck` is a separate download. It runs on macOS, Windows and Linux (
 |---|---|---|---|---|---|
 | T115 List, with details | - | `--list`, `--longlist` ([cli]) | full: `operations/list` | yes | 0 |
 | T116 Download and upload, with wildcards | - | `--download`, `--upload` ([cli]) | full: `operations/copyfile`, `sync/copy` | partial: no wildcards for names on a server | 0? |
-| T117 Synchronize | - | `--synchronize` ([cli]) | see 3.3 | partial: one direction at a time; both folders need the same name; not for object stores and for servers that keep no times | 5 |
+| T117 Synchronize | - | `--synchronize` ([cli]) | see 3.3 | partial: one direction at a time; never tried with a real online service | 5 |
 | T118 Copy and move, also between servers | - | `--copy`, `--move` ([cli]) | full: `operations/copyfile`, `operations/movefile`, `sync/copy`, `sync/move` | partial: nothing can be moved in object stores other than S3, out of an S3 bucket, or as a folder from an FTP server to another connection | 1? |
 | T119 Delete, make folder, make empty file | - | `--delete`, `--mkdir`, `--touch` ([cli]) | part: as in 3.1 | partial: nothing is deleted in object stores other than S3 | 1? |
 | T120 Edit | - | `--edit` ([cli]) | see 3.4 | no | 5 |
@@ -803,9 +803,9 @@ Cyberduck's `duck` is a separate download. It runs on macOS, Windows and Linux (
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
 | N1 Desktop app on Linux | no: macOS and Windows only ([md-install]) | no; only the command line tool runs on Linux ([cli]) | full engine: `mount` and `mount2` | partial: it runs in the browser, without a window of its own and an entry in the menu | 1 |
-| N2 Scheduled synchronization | no | no: its page suggests `cron` with the command line tool ([cd-sync]) | nothing: no scheduler | no: a script can call `cp --update`, but filebridge starts nothing by itself | 5 |
-| N3 Scheduled backup that keeps old versions | no | no | part: `backup_dir`, `suffix` | no: old versions are kept, but filebridge starts nothing by itself | 5 |
-| N4 Preview of every copy, overwrite and delete before a job runs | - | partial: preview for a manual synchronization ([cd-sync]) | full: `dry_run`, `operations/check` | no: only S3 and deleting for good say before how much it will be | 5 |
+| N2 Scheduled synchronization | no | no: its page suggests `cron` with the command line tool ([cd-sync]) | nothing: no scheduler | no: a script can call `run NAME --yes`, but filebridge starts nothing by itself | 5 |
+| N3 Scheduled backup that keeps old versions | no | no | part: `backup_dir`, `suffix` | no: a job keeps what it deletes and replaces in the trash, but filebridge starts nothing by itself, and no old version goes by itself | 5 |
+| N4 Preview of every copy, overwrite and delete before a job runs | - | partial: preview for a manual synchronization ([cd-sync]) | full: `dry_run`, `operations/check` | partial: only for a comparison of two folders; for a copy or a move of chosen things, only S3 says before how much it will be | 5 |
 | N5 Direct copy between two servers, without passing through this computer | - | no: files pass through this computer unless one server can do it alone ([cd-copy]) | part: server-side copy inside one service. Between two different servers nothing: one of them must run a program | no | 7 |
 | N6 Transfer between computers that run filebridge | no | no | part: `serve/start` with `sftp` or `webdav`; finding and pairing computers is ours | no | 7 |
 | N7 State of my other computers: online, free space, last seen | no | no | part: `core/disks`, `core/stats` on each one | no | 7 |
@@ -821,7 +821,7 @@ These are defaults for the whole app, not options that the user has to find.
 | N10 Every copy is checked by hash; a file that could not be checked is not shown as done | no: a setting, and only for some services ([features]) | no: same | part: see the row on hash checks in 3.2. FTP and SMB have no hash and WebDAV has one only with some servers, so we need a second read or a clear "not verified" state | yes | 1 |
 | N11 Deleted files go to a trash first, on servers without one too | no | no: only where the service has one (Google Drive, iRODS) | part: `backup_dir` | partial: in object stores only S3, where files cannot be replaced; never tried at an online service | 1? |
 | N12 Append-only mode per bookmark: add files, never change or delete | no | no | part: `immutable` refuses changed files in copy jobs; it does not cover deletes or mounts | no | 2? |
-| N13 When the state is unclear, nothing is deleted on the server | no: see the "Do Not Sync" and the changed-file rows in 2.2 and 2.4 | - | part: `max_delete` limits, `bisync` safety checks | partial: synchronization does not exist yet | 3 |
+| N13 When the state is unclear, nothing is deleted on the server | no: see the "Do Not Sync" and the changed-file rows in 2.2 and 2.4 | - | part: `max_delete` limits, `bisync` safety checks | partial: a WebDAV server does not say what is a link, so a file behind one can go to the trash there; both directions do not exist yet | 3 |
 | N14 Rules also apply behind wrapper backends and connection strings | - | - | nothing: rclone checks each remote on its own | partial: the question about the key of an unknown server was only tried there without the whole program | 1? |
 | N15 User's `RCLONE_*` environment variables cannot change a connection | - | - | nothing: they override the config file (`fs/configmap.go`) | yes | 0? |
 | N16 Local interface only on `127.0.0.1` and only with a key | - | - | part: rclone's server supports a user and password; ours is separate | yes | 0 |
@@ -837,7 +837,7 @@ They cost little because the engine already has them. "No" here means that the d
 | N19 Encrypt any storage in rclone's own format | no, Cryptomator only | no, Cryptomator only | full: `crypt` | yes: see P90 | 5? |
 | N20 Compress, split large files, add missing hashes | no | no | full: `compress` (tier 4), `chunker` (tier 4), `hasher` (tier 4) | partial: as for P94 to P96 | 7? |
 | N21 Open a ZIP or SquashFS file on a server as a folder | no | no | full, read only: `archive` | no: see P97 | 7? |
-| N22 Two-way sync with deletes and renames | no | no | full: `sync/bisync`; rclone calls it advanced and warns about data loss, so it needs extra checks | no | 5? |
+| N22 Two-way sync with deletes and renames | no | no | full: `sync/bisync`; rclone calls it advanced and warns about data loss, so it needs extra checks | no: only one direction at a time, see T63 and T64 | 5? |
 | N23 Check a folder against a list of hashes, make such a list | no | no | full: `operations/check`, `operations/hashsum` | no | 5? |
 | N24 Speed limits by time of day | no | no | full: `bwlimit` timetable | yes: also by the day of the week, and off for an hour | 5? |
 | N25 Fetch a web address straight into a storage | no | no | full: `operations/copyurl` | no: see T58 | 5? |

@@ -64,40 +64,46 @@ func withDisks(t *testing.T, test func(t *testing.T, p *place, mount func(script
 		if program == "" {
 			t.Skip("the program of OpenSSH for files is not installed")
 		}
-		base := t.TempDir()
-		needDisks(t, base)
-		e := start(t)
-		// It does nothing but keep the world, until its input is closed.
-		world := exec.Command("cat")
-		inOwnWorld(base, `echo ready`)(world)
-		testssh.InheritNothing(world)
-		in, err := world.StdinPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, err := world.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := world.Start(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			in.Close()
-			world.Wait()
-		})
-		if _, err := out.Read(make([]byte, 1)); err != nil {
-			t.Fatal(err)
-		}
-		pid := world.Process.Pid
-		server := startDiskServer(t, base, program)
-		server.wrap = enter(pid)
-		p := &place{engine: e, root: seenBy(pid, base), connection: e.addTrustedWith(server.options()), remote: true, server: server}
-		test(t, p, func(script string, args ...string) {
-			t.Helper()
-			mounts(t, pid, base, script, args...)
-		})
+		test(serverWithDisks(t, program, ""))
 	})
+}
+
+// serverWithDisks starts a server in a world of its own, in which a script has mounted disks, and an engine that uses it.
+func serverWithDisks(t *testing.T, program, script string) (_ *testing.T, p *place, mount func(script string, args ...string)) {
+	t.Helper()
+	base := t.TempDir()
+	needDisks(t, base)
+	e := start(t)
+	// It does nothing but keep the world, until its input is closed.
+	world := exec.Command("cat")
+	inOwnWorld(base, script+"\necho ready")(world)
+	testssh.InheritNothing(world)
+	in, err := world.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := world.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := world.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		in.Close()
+		world.Wait()
+	})
+	if _, err := out.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	pid := world.Process.Pid
+	server := startDiskServer(t, base, program)
+	server.wrap = enter(pid)
+	p = &place{engine: e, root: seenBy(pid, base), connection: e.addTrustedWith(server.options()), remote: true, server: server}
+	return t, p, func(script string, args ...string) {
+		t.Helper()
+		mounts(t, pid, base, script, args...)
+	}
 }
 
 // Another disk, a folder of the same one, and a single file are mounted somewhere in what was deleted. On

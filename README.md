@@ -27,6 +27,8 @@ What it can do now:
 - replace files that exist already at the target, or only those that were changed since; the old
   versions go to the trash,
 - look into a picture or a text without copying it, and see what is known about a file,
+- compare two folders, on this computer or on any two servers, show what is new, changed, renamed or deleted before
+  anything happens, and then make the second one like the first; keep that as a job, for a backup,
 - rename and duplicate things, make folders and empty files, and delete things into a trash, from which
   they can be put back at any time, also in object stores that speak S3,
 - move things to another folder, also of another connection: then everything is copied and verified,
@@ -59,6 +61,7 @@ let us keep that are listed in the [engine design](docs/design/engine.md), secti
 
 What it cannot do yet:
 
+- carry changes between two folders in both directions, and begin a job by itself at a certain time or after a change,
 - delete anything for good at an online service, folders over WebDAV, and anything on FTP and WebDAV
   servers that it does not know: there, what is in the trash still takes up space,
 - rename or delete in other object stores than S3, such as Azure or Google Cloud Storage; and in S3,
@@ -635,7 +638,7 @@ Shift when you let go, it moves, after a question.
   left out, and the list says so.
 - If a server has damaged a copy, it is named as failed and stays there. Delete it before the next
   update: it can have the size and the time of a good one, and would count as unchanged.
-- What only the target has stays there: this is a copy, and not a mirror.
+- What only the target has stays there: this is a copy, and not a mirror. For that, see the next section.
 - *Trash* lists old versions apart from what you have deleted. If its name is taken when it comes back,
   an old version gets another one, such as `report (2).pdf`. They take up space until you delete them
   for good, so a copy that runs every night needs a `trash empty --replaced --older-than 30d` now and
@@ -645,6 +648,54 @@ Shift when you let go, it moves, after a question.
 - For a moment, no file has the name. Over FTP and on some SFTP servers, a file that another program
   saves under it just then is lost. If the connection breaks in that moment, filebridge waits up to
   two and a half minutes until it is certain what the server has done.
+
+### Comparing two folders
+
+Open the original on one side and its copy on the other, and press *Compare…*. Say which one is the original, and
+whether the other one only gets what is new and changed, or becomes the same. filebridge reads both and changes
+nothing. Then it shows what would happen, in groups: new files, changed ones, those with another name, and those that
+only the copy has. Open a group to look at each file, and take the tick away from what shall stay as it is. The
+button says what it will do, such as "Copy 214 files to NAS and delete 12 there", or "End without changes" if nothing
+is left: filebridge only remembers at the end what shall stay. The same with commands:
+
+```
+./filebridge compare ~/Pictures c_abcdefghijkl:backup/Pictures                 # only looks, and says what differs
+./filebridge compare ~/Pictures c_abcdefghijkl:backup/Pictures --delete-extra  # the second one becomes like the first
+./filebridge runs show r_abcdefghijkl                    # every file of that plan
+./filebridge runs start r_abcdefghijkl                   # does what it says
+./filebridge jobs add Photos ~/Pictures c_abcdefghijkl:backup/Pictures --delete-extra --leave-out "*.tmp"
+./filebridge run Photos                                  # looks again; at a terminal it asks whether to begin
+./filebridge run Photos --yes                            # for a script: only what nobody has to decide
+./filebridge runs Photos                                 # what each run has done
+```
+
+- What is deleted or replaced goes to the trash of that side, also in S3. The report has a button that puts the
+  deleted files back, and `./filebridge trash --run r_abcdefghijkl` lists everything.
+- `cp` puts a folder into the target, and `compare` looks at the two folders themselves: after
+  `cp ~/Pictures NAS:backup`, compare with `NAS:backup/Pictures`.
+- Right before each deletion filebridge asks the original once more for this one name, and looks whether its disk is
+  still the same one. If a file was changed since the plan, it stays, and the report says so.
+- If a plan looks like an accident, it waits for a second answer: the original is empty, a disk is missing or is
+  another one, or much more than usual would be deleted or replaced. No script can answer that in advance. New files
+  are copied all the same.
+- A comparison remembers what both sides had. So the next one finds what was renamed and does not send it again, and
+  sees what somebody has changed in the copy. `run --yes` leaves alone what is not as it was at the last run. Its exit
+  code is 4 if something waits for you, and 1 if something has failed. If you have decided something in a plan and not
+  begun it yet, `run --yes` does nothing for a day, and says how to begin or to end that plan.
+- A run goes on after a crash, and can be paused. It waits for a server that is away, wants a code from you, or shows a
+  certificate that you have not accepted. The page *Jobs* has all runs and says which ones need you. A command without
+  a terminal ends then with the code 1 and says what to do, and the run goes on by itself after that.
+- A run keeps the limits for the speed. `transfers limit` is not for a part of a run: set the limits for everything.
+- An FTP server and an online service cannot prove that a file is gone. With one of them as the original, new and
+  changed files are copied, and nothing is deleted.
+- What is not copied is named: links and special files of this computer, names that the other side cannot have, and
+  folders that could not be read. A folder with something like that in it is not deleted. Files that a computer makes
+  by itself, such as `.DS_Store`, are left out, unless you want them.
+- S3 shows no times in its lists, and some servers show none that count. There, a first comparison often cannot tell
+  whether two files of one size are the same. The plan has them in a group of their own, and filebridge can read both.
+- Old versions stay in the trash of the target until you delete them. For a backup, run
+  `trash empty --older-than 30d` now and then.
+- No job begins by itself yet. Let `cron` or a timer call `./filebridge run Photos --yes`, while the engine runs.
 
 ### Deleting and the trash
 
@@ -933,6 +984,7 @@ of filebridge cannot open your connections any more.
 ./filebridge trash empty --older-than 30d --yes    # without a question, for example every night
 ./filebridge trash empty --replaced         # only the old versions of files that were replaced
 ./filebridge trash empty --transfer t_abcdefghijkl   # only the originals of this move
+./filebridge trash empty --run r_abcdefghijkl   # only what this run of a comparison has deleted and replaced
 ./filebridge trash delete ID                # only this one
 ./filebridge trash forget ID                # takes off the list what you have deleted yourself
 ./filebridge trash forget --missing c_abcdefghijkl   # everything there that filebridge has looked for in vain
@@ -946,6 +998,7 @@ of filebridge cannot open your connections any more.
 ./filebridge limit off --for 1h             # also: limit off, limit on
 ./filebridge transfers limit t_abcdefghijkl 1M   # for this one alone; cp --limit does it from the start
 ./filebridge mount c_abcdefghijkl:photos    # as a folder of this computer; also: mounts, unmount NAME
+./filebridge compare ~/Pictures c_abcdefghijkl:backup/Pictures   # what differs; also: run, runs, jobs
 ./filebridge share c_abcdefghijkl:bucket/report.pdf   # a link to a file in S3, with which others can open it; also: links
 ./filebridge versions c_abcdefghijkl:docs/report.txt  # its old versions; also: versions save ID:PATH VERSION [FILE]
 ./filebridge find c_abcdefghijkl:photos istanbul    # in all folders below; "*.jpg" fits a whole name

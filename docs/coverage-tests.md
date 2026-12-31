@@ -195,8 +195,10 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T57: internal/acceptance: `TestCutConnectionDuringACopy`; internal/queue: `TestAttempts`
 - T137: cmd/filebridge: `TestCopyFromStartToEnd`; internal/acceptance: `TestKilledDuringACopy`, `TestCopyInBrowser`
 - T139: ui/src/screens/files/upload.test.tsx: `the browser asks before the page goes as soon as something was dropped, also behind another screen`; cmd/filebridge: `TestCommandsSayWhatIsOnlyHere`
-- T63: internal/acceptance: `TestUpdateCopiesWhatWasChanged`, `TestUpdateComesBack`, `TestKilledDuringACopy`
-- T64: internal/acceptance: `TestUpdateCopiesWhatWasChanged`, `TestReplaceInBrowser`, `TestKilledWhileFilesAreReplaced`; internal/queue: `TestNightlyCopies`
+- T62: internal/acceptance: `TestJobsInBrowser`, `TestJobsWithCommands`, `TestJobsBetweenAllKindsOfSides`; internal/jobs: `TestMeet`; internal/compare: `TestModel`
+- T63: internal/acceptance: `TestJobsBetweenAllKindsOfSides`, `TestJobsOfAKilledEngine`, `TestJobsWithServersInTrouble`, `TestJobsWithACode`, `TestJobsPausedAndCancelled`, `TestJobsWhenADiskOfAServerIsGone`, `TestUpdateCopiesWhatWasChanged`
+- T64: internal/acceptance: `TestJobsBetweenAllKindsOfSides`, `TestJobsOfAKilledEngine`, `TestJobsWithServersInTrouble`, `TestJobsWithACertificate`, `TestJobsWithALimit`, `TestJobsWithADiskThatComesAndGoes`, `TestJobsWhenADiskIsGone`, `TestJobsWithCommands`, `TestUpdateCopiesWhatWasChanged`; internal/queue: `TestNightlyCopies`
+- T66: internal/acceptance: `TestJobsInBrowser`; ui/src/screens/jobs/jobs.test.tsx: `a plan says what will happen, and its button has the numbers of what is still ticked`; internal/jobs: `TestMeet`
 - T67: internal/acceptance: `TestCopyInAllDirections`, `TestKilledDuringACopy`, `TestUploadsBreakOffOnGuardedServers`
 - T69: internal/acceptance: `TestVolumeWithProgramsThatSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeOfAnEngineKilledWhileProgramsSave`
 - T72: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithAProgramThatGoesOn`
@@ -218,7 +220,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T114: internal/acceptance: `TestCriterion12UnreachableServers`
 - T115: cmd/filebridge: `TestList`; internal/acceptance: `TestCommandLine`, `TestServerBehindABastion`
 - T116: cmd/filebridge: `TestCopyFromStartToEnd`; internal/acceptance: `TestServerBehindABastion`, `TestCutConnectionDuringACopy`, `TestKilledDuringACopy`
-- T117: cmd/filebridge: `TestCopyThatReplaces`; internal/acceptance: `TestUpdateCopiesWhatWasChanged`, `TestKilledWhileFilesAreReplaced`
+- T117: internal/acceptance: `TestJobsWithCommands`, `TestUpdateCopiesWhatWasChanged`, `TestKilledWhileFilesAreReplaced`; cmd/filebridge: `TestCopyThatReplaces`
 - T118: cmd/filebridge: `TestCopyFromStartToEnd`, `TestOriginalsThatAreDeletedOnTheServer`; internal/acceptance: `TestCommandsMoveRenameDeleteAndPutBack`, `TestMoveBetweenConnections`, `TestCutConnectionsDuringAMoveBetweenServers`, `TestObjectStoreWithCommands`; internal/queue: `TestMoveAwayCrashAtEveryPoint`
 - T119: internal/acceptance: `TestCommandsMoveRenameDeleteAndPutBack`, `TestServerBehindABastion`, `TestTouch`, `TestKilledDuringAMove`, `TestAnswerToARenameIsLost`, `TestObjectStoreWithCommands`; cmd/filebridge: `TestFoldersAndPlacesOfTheEngine`
 - T122: cmd/filebridge: `TestCopyFromStartToEnd`, `TestCopyThatReplaces`; internal/queue: `TestAttempts`; internal/acceptance: `TestKilledWhileFilesAreReplaced`
@@ -232,9 +234,10 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 ## 4. Features neither product has
 
 - N1: internal/acceptance: `TestFirstStartOnADesktop`, `TestCopyInBrowser`, `TestVolumeInBrowser`; cmd/filebridge: `TestUIOpensTheBrowser`
+- N4: internal/acceptance: `TestJobsInBrowser`, `TestJobsWithCommands`, `TestJobsBetweenAllKindsOfSides`; internal/jobs: `TestMeet`
 - N10: internal/acceptance: `TestCopyInAllDirections`, `TestCorruptedUploads`, `TestMoveToRealServers`; internal/queue: `TestUnverifiedCopy`; internal/rcl/transfer: `TestCopy`
-- N11: internal/acceptance: `TestMoveRenameDeleteAndPutBack`, `TestRoundTripOnGuardedServers`, `TestReplaceAFolder`, `TestMoveBetweenConnections`, `TestKilledDuringAMove`, `TestTrashInBrowser`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestObjectStore`, `TestKilledInAnObjectStore`
-- N13: internal/acceptance: `TestAnswerToADeletionIsLost`, `TestSomethingElseIsAtThePlace`, `TestStrangersInTheTrashStay`, `TestWhatArrivesLateStays`, `TestLateDeletionHitsNothing`, `TestVolumeStopsAtLinks`
+- N11: internal/acceptance: `TestMoveRenameDeleteAndPutBack`, `TestRoundTripOnGuardedServers`, `TestReplaceAFolder`, `TestMoveBetweenConnections`, `TestKilledDuringAMove`, `TestTrashInBrowser`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestObjectStore`, `TestKilledInAnObjectStore`, `TestJobsBetweenAllKindsOfSides`
+- N13: internal/acceptance: `TestAnswerToADeletionIsLost`, `TestSomethingElseIsAtThePlace`, `TestStrangersInTheTrashStay`, `TestWhatArrivesLateStays`, `TestLateDeletionHitsNothing`, `TestVolumeStopsAtLinks`, `TestJobsWhenADiskIsGone`, `TestJobsWhenADiskOfAServerIsGone`, `TestJobsWithADiskThatComesAndGoes`; internal/jobs: `TestMeet`, `TestChecksAskTenNamesOfAList`
 - N14: internal/acceptance: `TestCriterion8RefusedConnections`, `TestFolderThatOthersNeedStays`, `TestEncryptedFolderOnRealServers`; internal/engine: `TestThrough`, `TestOwnFilesThroughAVault`; internal/rcl: `TestUnknownServerGetsNoLogin`, `TestOverrideIsRefused`
 - N15: internal/acceptance: `TestCriterion1Environment`; internal/rcenv: `TestInit`
 - N16: internal/acceptance: `TestCriterion15Strangers`; internal/api: `TestStrangersAtEveryRoute`

@@ -2138,3 +2138,52 @@
 - **Result:** 2,063 tests of the screens and the types and linter pass; all 137 browser tests passed before the last small corrections, and those of jobs again after them. Also driven with the program itself: deletions, putting back, a pause, an end in the middle, and a server that refuses the password.
 - **Files:** `ui/src/screens/jobs/`, `ui/src/fake/{jobs,compare,patterns}.ts`, `ui/src/engine/`, `ui/e2e/fake.jobs.spec.ts`
 - **Next / open issue:** no route lists what somebody has left as it is; the totals of a run count what a brake holds.
+
+## 2026-12-31 13:50 — Comparing two folders: all of it together, with the built program
+- **Done:** the three parts of round two are one branch, and people can reach it: `hasJobs` is gone. `internal/acceptance/jobs_test.go` compares folders between this computer, OpenSSH, Samba, vsftpd, Apache, an object store and an encrypted folder, with random trees and edits, kills, pauses, cancels, networks that are cut or stand still, and disks that are pulled out; the same once in the browser and once with the commands. A part of its own in the CI. README, coverage list and engine design say what works now.
+- **Found and corrected,** each with a test:
+  - A file with an accent in its name never got its new version from an FTP server into an object store.
+  - An old name stayed at the target, and nobody said why, although somebody had found out by reading that the new one was there already.
+  - When the disk of the original went during the copies, each file that was left failed by itself. The run looks at its disks before each part now, and waits.
+  - One broken connection of an FTP server ended a whole run, or left a folder out of it. A run asks once more now.
+  - An encrypted folder that somebody sets up in the target after the plan is left alone.
+  - A plan says the mode with which it was made, also if the job has another one by now. A wrong pattern is named without an error code in front of it.
+- **Result:** all tests of `internal/{jobs,queue,engine,connection,api,client}` and `cmd/filebridge`, the 2,061 of the screens and all browser tests with the fake engine pass. Every pair of the seven kinds passes with kills, pauses and trouble, twice each; 250 worlds of `TestMeet` and 1,500 random plans pass. 10,000 small files over SFTP: 13 s, and 0.1 s for a look that finds nothing.
+- **Next / open issue:** vsftpd ends some uploads of a megabyte over TLS with 426 in every try, also those of a plain copy; nobody knows why yet. Nothing of this has run on macOS and Windows. Then slice 2, both directions.
+- **Files:** `internal/acceptance/jobs*_test.go`, `internal/jobs/{checks,work,settle_fold,requests}.go`, `internal/queue/part.go`, `internal/engine/jobs.go`, `scripts/test.sh`, `.github/workflows/ci.yml`, `docs/`, `README.md`
+
+## 2026-12-31 14:35 — Comparing two folders, read by somebody who believes no sentence of it
+- **Done:** twelve findings about what the plan, the waiting run and the report say, eleven corrected here. The worst: in the mode that everybody begins with, a full backup had "0 files", and 400 folders counted as 400 files; a comparison that never came to its end said "There is no difference"; "Put back the 2 deleted files" put old versions into a bucket beside the new files; the arrow keys gave the third answer to a question at once.
+- **Also:** the most common mistake, one folder too high, is noticed in both modes. Files that nobody can tell apart are named before they are replaced. A run says which server it waits for.
+- **Result:** the tests of jobs, API, commands and queue about this pass, all pairs of servers with two worlds each, and 2,066 tests of the screens. Nothing was deleted or replaced that the plan had not named, and no secret was shown.
+- **Files:** `cmd/filebridge/{compare,runs}.go`, `internal/jobs/{settle,settle_brakes,service,work}.go`, `internal/queue/versions.go`, `ui/src/screens/jobs/`, `docs/design/sync.md`
+
+## 2026-12-31 14:37 — Comparing two folders, read by somebody who wants to lose a file
+- **Done:** a mirror no longer empties its own original through a second connection, also beside servers that show no times or hide names; if the target is a folder in the original, the run is stopped. A deletion asks for both Unicode forms of the last name alone. The one real loss was older than this work, in a bucket, and has an entry of its own.
+- **Tried:** 16 worlds with a second program and kills over this computer, OpenSSH, Samba and Apache, 15 more with names that are one for one server and two for another, 28 with a database that was put back, four jobs at once, mounted folders at either side, exchanged disks, full disks, and a trash that nobody can write.
+- **Open:** if another disk is mounted at the place of the target during the copies, unfinished copies stay on the first one. Not tried: a jump of the clock of this computer, a kill at each single step, an encrypted folder while a second program works in it.
+- **Files:** `internal/jobs/{look,checks}.go`, `docs/design/sync.md`
+
+## 2026-12-31 15:40 — Comparing two folders, on top of all other work
+- **Done:** the ten commits stand behind certificates, one-time codes, limits for the speed, drives, renames over a file and the preview, and were tried with each of these.
+- **Found and corrected,** each with a test:
+  - A server that wants a code: `run` and `runs start` in a script waited for ever without a word, and the job did not say that it needs somebody. Now the command ends with what to do, the page has *Sign in*, and the run goes on after that.
+  - While a part is at work, a run between two servers says for which one it waits.
+  - `transfers limit` could give a limit to one part of a run, which was over with that part. It is refused, with the reason.
+  - On Windows, a file whose folder had become a file since the plan failed with the words of the disk and not with "changed since the comparison". The same for its folder at the target.
+  - A run into a bucket was stopped with "seems to be the folder" of the original, although only the name of one folder was the same, if the target did not let anybody read that. The folder is left alone now. Found by 1 of 400 random worlds.
+  - A time after the year 9999 beside an object in S3 made that file the newer one. It counts as unknown, as everywhere.
+- **CI:** the random worlds of `internal/jobs` kept the part `others` beyond its 30 minutes on Linux. They have a part of their own, `compare`, and the longest tests of the parts of a run are shared out by their time. On macOS, `rcl-rest` runs beside programs now, and without the race detector, because `others` was too long there too.
+- **Decided:** `jobs rm` refuses a job whose run was paused in the middle of its work, as the page does. If the disk of this computer is full, requests and runs say so in the words of the queue.
+- **Windows and macOS:** the feature ran there for the first time. But for the folder that had become a file, only tests were wrong: how a command is quoted, a disk that ignores case, and a folder that the tests with Apache have already. That was repeated here on such a disk in memory (`tmpfs` with `casefold`), with 60 worlds and all tests of jobs.
+- **Held:** certificates of either side, also one that changes during the work; the limits for all transfers; a program that renames a file over one that a run wants to replace or to delete; lists with something that no entry names.
+- **Result:** the whole packages `compare`, `jobs`, `queue`, `engine`, `rcl`, `rcl/transfer`, `api`, `connection`, `client` and the commands pass on Linux, all acceptance tests of jobs, 2,109 tests of the screens, the browser tests of jobs, and 600 new worlds of `TestMeet`. The CI ran on all three systems, and what failed there because of this work is corrected.
+- **Open:** a real online service, a look at the page on a Mac and on Windows. Then slice 2, both directions, and slice 3, the schedule.
+- **Files:** `internal/jobs/{look,service,requests,work}.go`, `internal/queue/{copy,schedule,service}.go`, `internal/engine/jobs.go`, `internal/rcl/transfer/detail.go`, `cmd/filebridge/compare.go`, `ui/src/screens/jobs/`, `internal/acceptance/jobs_waits_test.go`
+
+## 2026-12-31 18:54 — Comparing folders: the engine, the commands and the page, read line by line
+- **Found:** An answer such as "Leave it" was lost if nothing else was left to do in a plan, and the next run of a script deleted the file. A file that is missing at an object store after a failed copy, a pause or an early end was not named. "Nothing was different" was said although something was, and the notes of a run were not in its report. Questions held from an earlier run said things that are not true any more. A part of a run that was in the way was named by an id that no list has. Open panes and the trash kept old lists after a run.
+- **Done:** A plan without work has an end ("End without changes"), and `runs choose` names the command for it. The page and the commands name what is missing at the target and how to put it back. The texts say only what is known. Errors name the run and not its part. Paths can be typed in both forms of a letter with an accent. A check in the acceptance tests that could never be true is one now.
+- **Result:** All tests of the commands, the engine and the screens pass, and those that compare folders with the built program, also in a browser. Pairs with Apache and vsftpd, and macOS and Windows, are left to the CI.
+- **Files:** `cmd/filebridge/{compare,runs}.go`, `internal/engine/{jobs,core}.go`, `ui/src/screens/{jobs,files,trash,unsent}`, `internal/acceptance/jobs_test.go`, `docs/design/sync.md`, `README.md`
+- **Next / open issue:** "They are the same" still counts as something that needs somebody (`internal/jobs/service.go`). A run with `--yes` replaces a plan in which somebody is still choosing.

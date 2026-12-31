@@ -76,11 +76,13 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `internal/links`, `internal/rcl/share` | links with which others can open a file: the list and its rules, which do not import rclone, and what each service can do; see [services.md](services.md) | 1 |
 | `internal/walk` | goes through all folders below a place, to find something or to add up the sizes; does not import rclone; see [browser.md](browser.md) | 2 |
 | `internal/drops` | keeps the files that a page hands over until the queue has copied them; does not import rclone; see [browser.md](browser.md) | 2 |
+| `internal/compare` | the rules by which two folders are compared, as pure functions; see [sync.md](sync.md) | 5 |
+| `internal/jobs` | jobs that make one folder like another one: looks, plans, the work in parts of the queue, the memory of both sides; does not import rclone; see [sync.md](sync.md) | 5 |
 | `internal/items`, `internal/watch`, `internal/content` | item ids, change detection, verified local copies | 3 |
 | `ui/` | the web screens in TypeScript and React; `ui/README.md` describes them | 1 |
 | `apple/`, `windows/` | Swift (0 trial, 3), Windows shell (6) | |
 
-`internal/rcl/safety` and everything of phase 3 and later do not exist yet. Of `internal/volume`, saving on Windows is missing.
+`internal/rcl/safety` and everything of phase 3 and later but `internal/compare` and `internal/jobs` do not exist yet. Of `internal/volume`, saving on Windows is missing.
 
 **Import rule, checked by a test:** only `internal/rcl` and packages below it import `github.com/rclone/...`. An rclone upgrade then touches one folder.
 
@@ -490,7 +492,7 @@ A draft has `state`, `step`, `question`, `sign_in`, `note` (what the provider ha
 | `GET /v1/ui/tickets/{id}` | the same without `ticket`; the id is a hash of the ticket and no secret |
 | `POST /v1/ui/session` `{ticket}` | 201 `{token, client, proof_key}`; no token needed; a wrong, old or used ticket answers 401 `unauthorized` |
 
-Later in phase 1, `check` also returns the capabilities (section 8). Reserved for later phases: `/v1/clients`. The routes of `/v1/volumes` and `/v1/changes` are in sections 7 and 11 of [volumes.md](volumes.md), those of links and old versions in sections 5, 9 and 10 of [services.md](services.md), and those of `/v1/walks` and `/v1/drops` in section 5 of [browser.md](browser.md).
+Later in phase 1, `check` also returns the capabilities (section 8). Reserved for later phases: `/v1/clients`. The routes of `/v1/volumes` and `/v1/changes` are in sections 7 and 11 of [volumes.md](volumes.md), those of links and old versions in sections 5, 9 and 10 of [services.md](services.md), those of `/v1/walks` and `/v1/drops` in section 5 of [browser.md](browser.md), and those of `/v1/jobs` and `/v1/runs`, with the parameter `run` of `/v1/trash` and `/v1/transfers`, in section 9 of [sync.md](sync.md).
 
 **Form schema.** Each field has `name`, `kind` (text, password, bool, int, float, size, duration, time, tristate, list, choice, multi_choice, encoding, connection_ref), help, default, `required`, `advanced`, `class`, `choices`, `only_choices` and `provider` (rclone's filter, including the `!A,B` form). An unknown type becomes `text`. Fields are a list, not a map: `koofr.password` exists three times with different provider filters. Hidden backends are left out. Options that rclone hides from its own form are included as `advanced`, so that clients know the class of everything that can be stored.
 
@@ -562,6 +564,8 @@ If an error is about a server on the way or below the connection in the request,
 Our own SQLite queue is the only truth. rclone jobs live in memory, are renumbered at restart and expire, so they are used only as the wrapper in `Do`.
 
 This part copies, moves things to another connection, gives things another place in their own connection (another folder, another name, or the trash and back), and deletes for good what is in the trash. Nothing at a target is ever overwritten: if the user wants a file to be replaced, the old one goes to the trash.
+
+A comparison of two folders does its work with the same queue: a part of a run is a transfer with the origin `run:<id>`. Neither the list of the transfers nor their events have it, nobody but its run can pause or remove it, and right before each deletion and each rename the queue asks the run whether that is still right ([sync.md](sync.md), section 4).
 
 ### Routes
 
@@ -1113,6 +1117,7 @@ The engine sends no telemetry and no crash reports, and never updates itself.
    - `TestChangeInBrowser` gives a connection a new address of the same server, which needs no password, makes a second connection for another server, and enters a password in a window that is out of date, which no server gets.
    - `TestUploadInBrowser` drops files from the disk into a pane and chooses them in the browser, among them an empty folder, a link and two files of the same name, and compares what is at the server in the end.
    - `TestPreviewInBrowser` looks into files at the server that want to be a part of the page, and lets pages of another origin try to read or to show one, also with the token of the session.
+   - `TestJobsInBrowser` compares two folders, leaves a file out, begins, puts back what was deleted, saves it as a job, waits for a server that is away, and gets a second question when the original is empty.
    - `TestManyTabsInBrowser` opens seven tabs during a copy, pauses it in the first one and resumes it in the last.
 4. **Real servers on Linux.** The `sftp-server` of OpenSSH, Samba, Apache, vsftpd and ProFTPD run without root in the tests of `internal/rcl/transfer`, where they are installed, and CI fails if one of them was skipped. Pure-FTPd of the packages needs root, so CI knows its habits only from the FTP server of the tests; `realFTP` runs one that was built with `--with-nonroot`. MinIO and Versity do the same for object stores, in `internal/acceptance` ([objects.md](objects.md), "Real servers"). Later in phase 1, in Docker: OpenSSH without a shell and Nextcloud.
 5. **Chaos tests** with the real program (section 13, "Copying"). Afterwards every `done` file matches its hash, nothing older is lost and no temporary file remains. Some need a disk or a vault of their own and are skipped where the system does not allow that; CI makes sure that they run on Linux. The tests that mount something run only in a namespace of their own, in which they need no root and leave nothing behind (`scripts/test.sh mounts`). In the CI they run a second time without one, because only there `fusermount3` is a program with more rights, as for people.
@@ -1335,6 +1340,18 @@ The tests look at the disk through the cipher of rclone, some of them with the p
 7. The web screens make an encrypted folder, open one of rclone, show a grey file, and correct a wrong password for which a copy waits (`TestEncryptedInBrowser`).
 8. An `rclone.conf` with everything that rclone can build on a server comes over, shows the same files, and rclone reads what was written here (`TestSettingsOfRcloneWithEverythingInThem`).
 9. One folder of a server is mounted through its own connection, an encrypted folder, one in that, an `alias` and a `combine`. Two files with one size and one time swap their names, by people and by programs, through each of them, and a program saves another text of the same length. All folders show it, and what a shell adds to a file that it has open meanwhile replaces none of them (`TestVolumesOverOnePlace`). If programs in two such volumes take turns, both show what a disk would have after each step (`TestVolumesWhereFilesChangePlaces`).
+
+### Comparing two folders (automated, `internal/acceptance`)
+
+The sides are this computer, OpenSSH, Samba, Apache, vsftpd, an object store and an encrypted folder, in pairs in which each of them is the original once and the target once. The tests change files as another program would, on the disk of the server or in its bucket, and look there. After each run they ask whether every content that was at one of the two sides is still at a side or in a trash, whether the plan has named each file that differed and none that did not, and whether the next plan is empty.
+
+1. Random trees, a mirror, random edits at both sides, and a mirror again, three times (`TestJobsBetweenAllKindsOfSides`).
+2. The same while the engine is killed during the look and the work (`TestJobsOfAKilledEngine`), while somebody pauses, goes on and cancels (`TestJobsPausedAndCancelled`), and while the network to both servers is cut and stands still (`TestJobsWithServersInTrouble`).
+3. A disk of this computer with the original, or one below it, is away before the look, goes during it, or goes right before the first deletion. Nothing is deleted because of that, and the run says what is missing (`TestJobsWhenADiskIsGone`). The disk of either side is pulled out and put back at any moment (`TestJobsWithADiskThatComesAndGoes`).
+4. At a server nobody says that a disk is missing. The empty folder brings up a question, and without an answer nothing is deleted (`TestJobsWhenADiskOfAServerIsGone`).
+5. The same with the commands: a look, a job, a run for a script, a brake and its answer (`TestJobsWithCommands`), and in the browser (`TestJobsInBrowser`).
+6. Both servers want a one-time code, or the target has a certificate that nobody has accepted, and another one in the middle of the work. The run says for which side it waits, a command of a script ends with what to do, the server hears nothing before the answer, and after it the run goes on by itself, with nothing failed (`TestJobsWithACode`, `TestJobsWithACertificate`). A limit for the speed holds for the parts of a run (`TestJobsWithALimit`).
+7. On Windows, a folder of a drive and one of a server, both ways: paths as people write them, a file that a program keeps for itself, and a name that no disk of Windows can have (`TestDriveComparedWithAServer`). Two spellings of one folder are one place (`TestSidesInOtherSpellings`, `internal/engine`).
 
 ### Copying (automated, `internal/acceptance`)
 

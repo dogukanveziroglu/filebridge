@@ -63,21 +63,22 @@ packages() { ${world:-} go test $RACE -count=1 -timeout 40m -v ${wrapper:+-exec 
 # others count as one or two. This only decides who gets which test: if it is wrong, one computer is done later than the others.
 seconds='
 internal/queue:
-TestUnmountAtEveryPoint 876 TestMoveAwayCrashAtEveryPoint 727 TestReplaceWithoutTheDisk 643
-TestStoreCrashAtEveryPoint 620 TestEraseBesideAFileThatIsGoneAtEveryPoint 572 TestReplaceCrashAtEveryPoint 530
-TestCrashAtEveryPoint 500 TestDoubtModel 480 TestSendModelThroughLenses 463 TestSendModel 450 TestRealBackend 445
-TestMoveCrashAtEveryPoint 410 TestDoubtModelThroughLenses 390 TestMoveModel 365 TestVaultModel 332
-TestVolumeModelEncrypted 320 TestServerAtWorkHoldsUpNobody 300 TestVolumeModelCombined 293
-TestMoveModelThroughLenses 287 TestVolumeReplacesNothingThatPeopleHaveBrought 274 TestEraseCancelAtEveryPoint 265
-TestVolumeModel 265 TestDeleteManyFiles 230 TestVolumesAtRandom 229 TestModel 215 TestStoreModel 205
-TestVolumesSwapWhatIsKnown 198 TestWhatWaitsHoldsUpNobody 196 TestReplaceModel 180 TestStoreCancelAtEveryPoint 170
-TestManyDoubts 139 TestStopAtEveryPointOfTheSecondHalf 137 TestOriginalsModelThroughLenses 127
-TestCopyWithoutItsNameIsLost 122 TestSameCopySeveralTimes 121 TestVolumeTogether 115 TestLostAnswer 104
+TestPartCrashAtEveryPoint 896 TestUnmountAtEveryPoint 876 TestMoveAwayCrashAtEveryPoint 727
+TestReplaceWithoutTheDisk 643 TestStoreCrashAtEveryPoint 620 TestEraseBesideAFileThatIsGoneAtEveryPoint 572
+TestReplaceCrashAtEveryPoint 530 TestCrashAtEveryPoint 500 TestDoubtModel 480 TestPartModel 476
+TestSendModelThroughLenses 463 TestSendModel 450 TestRealBackend 445 TestMoveCrashAtEveryPoint 410
+TestDoubtModelThroughLenses 390 TestMoveModel 365 TestVaultModel 332 TestVolumeModelEncrypted 320
+TestServerAtWorkHoldsUpNobody 300 TestVolumeModelCombined 293 TestMoveModelThroughLenses 287
+TestVolumeReplacesNothingThatPeopleHaveBrought 274 TestEraseCancelAtEveryPoint 265 TestVolumeModel 265
+TestDeleteManyFiles 230 TestVolumesAtRandom 229 TestModel 215 TestStoreModel 205 TestVolumesSwapWhatIsKnown 198
+TestWhatWaitsHoldsUpNobody 196 TestReplaceModel 180 TestStoreCancelAtEveryPoint 170 TestManyDoubts 139
+TestStopAtEveryPointOfTheSecondHalf 137 TestOriginalsModelThroughLenses 127 TestCopyWithoutItsNameIsLost 122
+TestSameCopySeveralTimes 121 TestPartInAStore 115 TestVolumeTogether 115 TestLostAnswer 104
 TestTwoDeletesWithoutAnAnswer 103 TestEraseLostAnswerAtEveryPoint 97 TestEraseCrashAtEveryPoint 95
 TestOriginalsModel 90 TestInTheWay 64 TestVisitModel 64 TestManyFilesOfOneFolder 59 TestManySaves 59
 TestMoveAwayInTheWay 56 TestEraseVeryMany 50 TestNoConnectionLeftBesideALens 45 TestPauseAndCancelMoves 45
-TestSendCrash 42 TestManyInTheWay 36 TestMoveWithoutTheDatabase 36 TestProgramCrash 36 TestReasonBetweenTwoTries 31
-TestDamagedList 28 TestUnmountBeforeTheRename 28
+TestSendCrash 42 TestManyInTheWay 36 TestMoveWithoutTheDatabase 36 TestProgramCrash 36 TestPartWithoutItsDisk 34
+TestReasonBetweenTwoTries 31 TestDamagedList 28 TestUnmountBeforeTheRename 28
 
 internal/acceptance:
 TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16
@@ -111,10 +112,10 @@ TestEraseOnFTPFollowsNoLinkToTheTrash 20 TestTidyOnFTPGoesOn 20 TestEraseOnFTPWh
 
 # share prints the tests of a folder that are for one of several computers, the longest first. Each test goes to
 # the computer that has the least to do so far. So every one goes somewhere, also if nobody has named it here. The
-# programs with volumes are in the part "mounts".
+# programs with volumes are in the part "mounts", and those that compare folders in the part "jobs".
 share() { # FOLDER NUMBER OF
 	local files others='TestMain'
-	[ "$1" != internal/acceptance ] || others='TestMain|TestVolume.*'
+	[ "$1" != internal/acceptance ] || others='TestMain|TestVolume.*|TestJobs.*'
 	files=$(go list -f '{{join .TestGoFiles " "}} {{join .XTestGoFiles " "}}' "./$1") || return 1
 	(cd "$1" && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files) | cut -c6- | tr -d '(' | grep -vxE "$others" |
 		SECONDS_OF=$seconds awk -v folder="$1:" '
@@ -198,12 +199,27 @@ programs() { # NUMBER OF
 	fi
 }
 
+# jobs has the programs that compare two folders, over every kind of server. They wait most of the time, so each of their random worlds is played twice.
+jobs() {
+	FILEBRIDGE_ACCEPTANCE_KILLS=${FILEBRIDGE_ACCEPTANCE_KILLS:-20} start jobs packages -run '^TestJobs' -skip 'InBrowser$' ./internal/acceptance
+	if linux; then
+		need jobs TestJobsBetweenAllKindsOfSides TestJobsOfAKilledEngine TestJobsPausedAndCancelled TestJobsWithServersInTrouble TestJobsWithCommands TestJobsWithACode TestJobsWithACertificate TestJobsWithALimit \
+			TestJobsWithADiskThatComesAndGoes TestJobsWhenADiskIsGone TestJobsWhenADiskOfAServerIsGone
+	fi
+}
+
+# compare has the packages for that. With the race detector, their random worlds would keep the part others beyond its time.
+compare() {
+	start compare packages ./internal/compare ./internal/jobs
+	need compare TestMeet TestMeetCases TestServiceModel
+}
+
 # lens runs the tests about files once more, through a connection that is built on another one: an alias, or an encrypted folder with
 # hidden or with readable names. See lensVariable in internal/acceptance/places_test.go. The race detector knows only the tests and not the program, so it says nothing new here.
 lens() { # KIND
 	local files tests
 	files=$(cd internal/acceptance && grep -lE 'onThisComputer|overSFTP|atEveryPlace|overEverySFTP|onEveryRoad' *_test.go) &&
-		tests=$(cd internal/acceptance && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files | cut -c6- | tr -d '(' | grep -vE '^TestMain$|^TestVolume|InBrowser$') || exit 1
+		tests=$(cd internal/acceptance && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files | cut -c6- | tr -d '(' | grep -vE '^TestMain$|^TestVolume|^TestJobs|InBrowser$') || exit 1
 	RACE='' FILEBRIDGE_LENS=$1 start "lens-$1" packages -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/acceptance
 	if linux; then
 		need "lens-$1" TestMoveRenameDeleteAndPutBack TestDeleteForGood TestReplaceAFolder TestMoveBetweenConnections TestKilledDuringAMove \
@@ -359,7 +375,7 @@ drives() {
 	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then need drives TestDriveAfterTheInstallation; fi
 	need drives TestDrive TestDriveOfAServerInTrouble TestDriveOfAKilledEngine TestDriveOfAnEngineKilledWhileItMounts \
 		TestDrivesOfOtherConnections TestDriveWithAWrongPassword TestDriveWithManyNames TestDriveWithOddNames \
-		TestDriveIsNeverAskedByItsEngine TestDriveLettersThatWindowsKeeps TestDriveKeepsItsLetter TestCertificatesThatTheSystemChecks TestOnlyTheSystemSaysWhoIsTrusted
+		TestDriveIsNeverAskedByItsEngine TestDriveLettersThatWindowsKeeps TestDriveKeepsItsLetter TestDriveComparedWithAServer TestCertificatesThatTheSystemChecks TestOnlyTheSystemSaysWhoIsTrusted
 	need drives TestServiceLetters TestServiceFromAnotherSystem TestDrivesEnter TestCoreModel
 	need drives TestReadThroughADrive TestNobodyCanChangeAnything TestNoFolderLooksEmptyWhileTheServerIsAway TestNoFolderLooksEmptyAfterAKill \
 		TestKilledAtAnyMoment TestEngineThatStandsStill TestEngineNeverWaitsForItself TestAnotherUser TestEngineOfAnotherUser TestLetterThatWasLeftBehind \
@@ -416,18 +432,19 @@ engine() {
 others() {
 	local all unformatted
 	somewhere sign-in
+	somewhere compare
 	if windows; then
 		somewhere drives
 		somewhere drives-saving
 	elif [ "$(uname)" = Darwin ]; then
-		all_shares mounts 1 2
+		all_shares mounts 1 2 && somewhere jobs
 	else
-		somewhere mounts
+		somewhere mounts && somewhere jobs
 	fi
 	if linux; then somewhere people && somewhere engine; fi
 	unformatted=$(gofmt -l cmd internal) || exit 1
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
-	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront)|cmd/filebridge)(/|$)') || exit 1
+	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront|compare|jobs)|cmd/filebridge)(/|$)') || exit 1
 	if windows; then
 		# The parts drives and drives-saving have the volumes and the spool. And the commands would be with the programs, of which only those about drives run
 		# there yet.
@@ -463,7 +480,7 @@ others() {
 	fi
 }
 
-[ $# -gt 0 ] || set -- queue state programs lens-alias lens-crypt lens-readable rcl others mounts $(if linux; then echo engine; fi)
+[ $# -gt 0 ] || set -- queue state programs jobs compare lens-alias lens-crypt lens-readable rcl others mounts $(if linux; then echo engine; fi)
 for part; do
 	case $part in
 	queue | programs | rcl-files) "${part/-/_}" 1 1 ;;
@@ -481,7 +498,7 @@ for part; do
 		;;
 	lens-alias | lens-crypt | lens-readable) lens "${part#lens-}" ;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
-	state | engine | rcl-rest | others | mounts | people | drives | drives-saving | sign-in) "${part/-/_}" ;;
+	state | jobs | compare | engine | rcl-rest | others | mounts | people | drives | drives-saving | sign-in) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done
