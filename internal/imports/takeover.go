@@ -193,11 +193,11 @@ func (s *Service) unchanged(ctx context.Context, p *preview) error {
 	if p.view.Path == "" {
 		return nil
 	}
-	data, _, err := s.computer.readFirst(ctx, []string{p.view.Path})
+	files, _, err := s.usual(ctx, p.view.Source, []string{p.view.Path})
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	same := err == nil && sha256.Sum256(data) == p.sum
+	same := err == nil && sumOfFiles(files) == p.sum
 	for pattern, sum := range p.included {
 		same = same && sumOf(s.computer.include(pattern)) == sum
 	}
@@ -286,7 +286,7 @@ func (t *taking) connection(one wire.ChosenEntry) (store.Connection, error) {
 		t.trusts = append(t.trusts, e)
 	}
 	return store.Connection{ID: connection.NewID(), Label: label, Type: e.view.Type, Root: e.view.Root, Options: options,
-		Details: store.Details{Note: e.view.Note}}, nil
+		Details: store.Details{Note: e.view.Note, Groups: e.view.Groups, Start: e.view.Start, DownloadTo: e.view.DownloadTo}}, nil
 }
 
 // complete returns the options of an entry with what was missing.
@@ -298,6 +298,9 @@ func (t *taking) complete(e *entry, one wire.ChosenEntry) (map[string]string, er
 		}
 	}
 	options := maps.Clone(e.options)
+	if one.UseAgent && !isSSH(e.view.Type) {
+		return nil, wire.Errorf(wire.CodeOptionInvalid, "only a server with SSH takes a key from the SSH agent").WithField("use_agent")
+	}
 	if one.UseAgent && (slices.Contains(needs, "key_file_pass") || slices.Contains(needs, "pass")) {
 		if one.Secrets["key_file_pass"] != "" {
 			return nil, wire.Errorf(wire.CodeOptionInvalid, "enter the passphrase or use the SSH agent; with the agent, nobody needs it").WithField("use_agent")

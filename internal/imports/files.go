@@ -33,6 +33,7 @@ var (
 	statFile = os.Stat
 	readFile = connection.ReadUsual
 	findAll  = filepath.Glob
+	readDir  = os.ReadDir
 	diskTime = func() <-chan time.Time { return time.After(10 * time.Second) }
 )
 
@@ -66,8 +67,13 @@ func (c computer) places(source string) ([]string, error) {
 	if !filepath.IsAbs(c.home) {
 		return nil, wire.Errorf(wire.CodeInternal, "the system does not say where the home folder is")
 	}
-	if source == wire.ImportSSH {
+	switch source {
+	case wire.ImportSSH:
 		return []string{filepath.Join(c.home, ".ssh", "config")}, nil
+	case wire.ImportFileZilla, wire.ImportCyberduck, wire.ImportWinSCP:
+		return c.placesOfPrograms(source), nil
+	case wire.ImportFilebridge:
+		return nil, nil
 	}
 	var places []string
 	folders := []string{c.getenv("XDG_CONFIG_HOME"), filepath.Join(c.home, ".config")}

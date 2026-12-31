@@ -369,7 +369,7 @@ export class FakeEngine {
       case 'GET /imports/*':
         return { status: 200, body: id === 'sources' ? this.imports.sources : this.imports.get(id) }
       case 'POST /imports':
-        return { status: 201, body: this.imports.create(fields(body, 'source', 'data', 'password') as unknown as NewImport) }
+        return { status: 201, body: this.imports.create(fields(body, 'source', 'data', 'files', 'password', 'without_password') as unknown as NewImport) }
       case 'POST /imports/*/connections': {
         const { entries } = fields(body, 'entries') as unknown as ImportChoice
         for (const each of entries) fields(each, 'key', 'label', 'secrets', 'use_agent', 'trust')

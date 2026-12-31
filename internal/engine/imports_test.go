@@ -102,7 +102,7 @@ func TestImportFromTheFilesOfRcloneAndSSH(t *testing.T) {
 	}, "\n"))
 
 	sources, err := c.ImportSources(t.Context())
-	if err != nil || len(sources) != 2 || !sources[0].Found || !sources[1].Found {
+	if err != nil || len(sources) < 2 || !sources[0].Found || !sources[1].Found {
 		t.Fatalf("got %+v, %v", sources, err)
 	}
 	fromSSH, err := c.NewImport(t.Context(), wire.NewImport{Source: wire.ImportSSH})

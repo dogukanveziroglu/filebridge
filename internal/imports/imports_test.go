@@ -36,7 +36,7 @@ func TestSources(t *testing.T) {
 	sources := func() []wire.ImportSource {
 		t.Helper()
 		all, err := w.ImportSources(t.Context())
-		if err != nil || len(all) != 2 || all[0].Source != wire.ImportRclone || all[1].Source != wire.ImportSSH {
+		if err != nil || len(all) < 2 || all[0].Source != wire.ImportRclone || all[1].Source != wire.ImportSSH {
 			t.Fatalf("got %+v, %v", all, err)
 		}
 		return all

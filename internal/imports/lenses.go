@@ -1,6 +1,7 @@
 package imports
 
 import (
+	"cmp"
 	"context"
 	"path"
 	"path/filepath"
@@ -228,7 +229,14 @@ func (s *Service) mayBuildIn(ctx context.Context, folders []wire.Reference, toge
 
 // coming returns an entry as it could be saved, with an id that no saved connection has.
 func (e *entry) coming() store.Connection {
-	c := store.Connection{ID: "entry " + e.view.Key, Label: e.view.Label, Type: e.view.Type, Root: e.view.Root}
+	c := store.Connection{ID: "entry " + e.view.Key, Label: e.view.Label, Type: e.view.Type, Root: e.view.Root, Options: map[string]string{}}
+	if e.through != nil {
+		c.Options[jumpOption] = cmp.Or(e.through.leads, "entry "+e.through.view.Key)
+		whole := e.whole()
+		for _, name := range []string{"socks_proxy", "http_proxy"} { // nobody goes both ways
+			c.Options[name] = whole[name]
+		}
+	}
 	for _, one := range e.bases {
 		r := wire.Reference{Connection: one.connection, Path: one.path, Name: one.name}
 		if one.entry != nil {

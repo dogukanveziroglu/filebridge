@@ -8,7 +8,7 @@ import { formatCount, plural } from '../../lib/format'
 import { checkText } from '../encrypted/words'
 import { challengeIn, type Checked, type Checks, isStillAWay, reachedOf } from './checks'
 import styles from './Imported.module.css'
-import { programName } from './importWords'
+import { joined, programName } from './importWords'
 import { useRead } from './read'
 
 /**
@@ -132,7 +132,7 @@ export function NoServers({ onAdd, onImport }: { onAdd: () => void; onImport: ()
       }
     >
       <p>Add a server or a cloud service to see its files next to those of this computer.</p>
-      {programs.length > 0 && <p>filebridge has found the settings of {programs.join(' and ')} on this computer.</p>}
+      {programs.length > 0 && <p>filebridge has found the settings of {joined(programs)} on this computer.</p>}
     </EmptyState>
   )
 }

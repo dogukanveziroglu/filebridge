@@ -38,6 +38,7 @@ const (
 	keyPublic // only the public half, so the SSH agent has the other one
 	keyUnreadable
 	keySilent // its disk does not answer
+	keyPuTTY  // in the form of PuTTY, which only PuTTY and its friends can read
 )
 
 // lookAtKey reads a file with a private key.
@@ -54,6 +55,9 @@ func (c computer) lookAtKey(path string) keyFile {
 }
 
 func whatKey(data []byte) keyFile {
+	if bytes.HasPrefix(data, []byte("PuTTY-User-Key-File")) {
+		return keyPuTTY
+	}
 	_, err := ssh.ParsePrivateKey(data)
 	if err == nil {
 		return keyUsable
@@ -151,6 +155,9 @@ func (b *builder) checkSSH(e *entry, c found.Connection) {
 		e.note(found.LeftOut, "pubkey_file", "The certificate %s is left out: %s.", path, why)
 	}
 	b.chooseKey(e, c)
+	if hasSites(b.source) {
+		b.leaveKeyOut(e)
+	}
 	path, pem := e.options["key_file"], e.options["key_pem"]
 	fromAgent := isOn(e.options["key_use_agent"])
 	switch {
@@ -161,7 +168,7 @@ func (b *builder) checkSSH(e *entry, c found.Connection) {
 				e.need(missing, "key_file_pass", "The key has a passphrase.")
 				b.tellWhatStandsIn(e, halfIn(connection.PEM(pem)), "this key")
 			}
-		case keyPublic, keyUnreadable:
+		case keyPublic, keyUnreadable, keyPuTTY:
 			e.block(badKey, "key_pem", "The key in key_pem cannot be read.")
 		}
 	case path == "" && fromAgent, path == "" && b.source == wire.ImportRclone && e.lacks("pass"):
@@ -189,6 +196,35 @@ func (b *builder) checkSSH(e *entry, c found.Connection) {
 	}
 }
 
+// leaveKeyOut takes a key file away that nobody can use here. The sites of these programs often come from another computer, and their keys
+// are mostly in the form of PuTTY. The server is the same one without it, and perhaps it takes a password or a key of the SSH agent.
+func (b *builder) leaveKeyOut(e *entry) {
+	path, why := e.options["key_file"], ""
+	if path == "" {
+		return
+	}
+	switch b.lookAt(path) {
+	case keyMissing:
+		why = "it is not on this computer"
+	case keyPuTTY:
+		why = "it is in the form of PuTTY. " + connection.FromPuTTY(runtime.GOOS)
+	case keySilent:
+		why = errSilent.Error()
+	case keyUnreadable:
+		why = "nobody can read it"
+	case keyPublic:
+		if b.agent {
+			return
+		}
+		why = "it is only the public half of a key, and filebridge cannot find the SSH agent that has the other one"
+	default:
+		return
+	}
+	delete(e.options, "key_file")
+	e.view.Notes = slices.DeleteFunc(e.view.Notes, func(n wire.ImportNote) bool { return n.Field == "key_file" })
+	e.note(badKey, "key_file", "The key %s is left out: %s.", path, why)
+}
+
 // chooseKey takes one of the keys that ssh would try one after the other, because a connection of rclone has only one: the
 // first that can be used as it is, or else the first that lacks its passphrase, and of these one that the SSH agent has.
 func (b *builder) chooseKey(e *entry, c found.Connection) {
@@ -204,7 +240,7 @@ func (b *builder) chooseKey(e *entry, c found.Connection) {
 			} else {
 				locked = append(locked, path)
 			}
-		case keyUnreadable, keySilent:
+		case keyUnreadable, keySilent, keyPuTTY:
 			unreadable = append(unreadable, path)
 		default: // only the public half is here
 			if b.agentHas(b.half(path)) {
@@ -389,6 +425,8 @@ func (b *builder) checkKeyFile(e *entry, path string, fromAgent bool) {
 		e.block(badKey, "key_file", "The key %s is not on this computer.", path)
 	case what == keyUnreadable:
 		e.block(badKey, "key_file", "The key %s cannot be read.", path)
+	case what == keyPuTTY:
+		e.block(badKey, "key_file", "The key %s is in the form of PuTTY. %s", path, connection.FromPuTTY(runtime.GOOS))
 	case what == keySilent:
 		e.block(badKey, "key_file", "The key %s cannot be read: %v.", path, errSilent)
 	case what == keyLocked && e.lacks("key_file_pass"):

@@ -48,7 +48,7 @@ test('a key is asked for once, and the button stays in reach in a narrow window'
 test('a file from another place can be chosen', async ({ page }) => {
   await page.goto('/connections?import=')
   const chooser = page.waitForEvent('filechooser')
-  await page.getByRole('button', { name: 'Another rclone file…' }).click()
+  await page.getByRole('button', { name: 'Choose a file…' }).click()
   await (await chooser).setFiles({ name: 'rclone.conf', mimeType: 'text/plain', buffer: Buffer.from('[nas]\ntype = sftp\n') })
   await expect(title(page, 'Import connections from rclone')).toBeVisible()
   await page.getByRole('searchbox').fill('server-200')
@@ -117,7 +117,7 @@ for (const size of [
 
 test('something that is missing gets the focus and is in sight, also if the search has hidden it', async ({ page }) => {
   await page.goto('/connections?import=')
-  await page.getByLabel('File with the settings of rclone').setInputFiles({ name: 'rclone.conf', mimeType: 'text/plain', buffer: Buffer.from('[]') })
+  await page.getByLabel('Files with the settings of another program').setInputFiles({ name: 'rclone.conf', mimeType: 'text/plain', buffer: Buffer.from('[]') })
   await page.getByRole('checkbox', { name: 'server-190' }).check()
   await page.getByRole('searchbox').fill('server-02')
   await expect(page.getByRole('checkbox', { name: 'server-190' })).toHaveCount(0)

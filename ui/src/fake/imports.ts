@@ -26,6 +26,9 @@ function entry(key: string, { options = {}, notes = [], ...rest }: Rough): Impor
     type: 'sftp',
     root: '',
     note: '',
+    groups: [],
+    start: '',
+    download_to: '',
     state: 'ready',
     suggested: true,
     needs: [],
@@ -42,7 +45,7 @@ function entry(key: string, { options = {}, notes = [], ...rest }: Rough): Impor
 
 const has = ({ notes }: ImportEntry, ...codes: string[]) => notes.some(({ code }) => codes.includes(code))
 /** Whether the engine leaves it to the user to choose the entry. */
-const isDoubtful = (each: ImportEntry) => has(each, 'same_entry', 'git_server', 'other_settings')
+const isDoubtful = (each: ImportEntry) => has(each, 'same_entry', 'git_server', 'other_settings', 'read_only')
 
 /** One of each kind that rclone.conf can have. */
 const fromRclone = () => [
@@ -250,6 +253,57 @@ const fromSSH = () => {
   ]
 }
 
+/** The sites of FileZilla. Without its master password, their own passwords are missing. */
+const fromFileZilla = (isOpen: boolean) => {
+  const asked: Rough = isOpen
+    ? {}
+    : {
+        state: 'needs',
+        needs: ['pass'],
+        notes: [['missing', 'pass', 'The password is locked with the master password of FileZilla. Enter the password of the server here.']],
+      }
+  return [
+    entry('Clients/Web shop', {
+      ...asked,
+      label: 'Web shop',
+      type: 'ftp',
+      root: '/',
+      start: 'htdocs/www',
+      download_to: '/home/user/shop',
+      groups: ['Clients'],
+      note: 'Ask Ayşe first.',
+      options: { host: 'shop.example.com', user: 'anna', explicit_tls: 'true', ...(isOpen && { pass: secret }) },
+      notes: [
+        ...(asked.notes ?? []),
+        ['encrypted_now', 'explicit_tls', 'FileZilla does not insist on encryption there. filebridge does: if the server cannot do that, the connection will not work.'],
+        ['left_out', '', 'Active mode is left out: filebridge opens every connection itself, as almost all servers want it.'],
+      ],
+    }),
+    entry('Clients/Deploy', {
+      label: 'Deploy',
+      groups: ['Clients'],
+      state: 'needs',
+      needs: ['pass'],
+      options: { host: 'deploy.example.com', user: 'deploy' },
+      notes: [
+        ['bad_key', 'key_file', 'The key /home/user/.ssh/deploy.ppk is left out: it is in the form of PuTTY. This makes one in the usual form: puttygen FILE -O private-openssh -o NEWFILE'],
+        ['missing', 'pass', 'Enter a password, or use the SSH agent.'],
+      ],
+    }),
+  ]
+}
+
+/** What several bookmarks of Cyberduck give. */
+const fromCyberduck = (names: readonly string[]) =>
+  names.map((name) =>
+    entry(name.replace(/\.duck$/, ''), {
+      options: { host: 'mac.example.com', user: 'anna' },
+      state: 'needs',
+      needs: ['pass'],
+      notes: [['missing', 'pass', 'Cyberduck and Mountain Duck keep it in the key store of the system, where filebridge does not look. Enter it here.']],
+    }),
+  )
+
 /** A file of a large company. */
 const many = () =>
   Array.from({ length: 200 }, (_, n) =>
@@ -260,13 +314,16 @@ const many = () =>
   )
 
 /**
- * The settings of other programs. The usual file of rclone is encrypted with the password "open". A file that
- * is sent gives 200 entries, unless it is encrypted too, has only comments, or has no "[".
+ * The settings of other programs. The usual file of rclone is encrypted with the password "open", and so are the passwords in the one of
+ * FileZilla. A file that is sent gives 200 entries, unless it is encrypted too, has only comments, or has no "[". Several files are
+ * bookmarks of Cyberduck.
  */
 export class FakeImports {
   readonly sources: ImportSource[] = [
     { source: 'rclone', path: '/home/user/.config/rclone/rclone.conf', found: true, encrypted: true },
     { source: 'ssh', path: '/home/user/.ssh/config', found: true, encrypted: false },
+    { source: 'filezilla', path: '/home/user/.config/filezilla/sitemanager.xml', found: true, encrypted: true },
+    { source: 'cyberduck', path: '/home/user/.duck/Bookmarks', found: false, encrypted: false },
   ]
   /** Whether the engine knows the SSH agent. */
   agent = true
@@ -288,25 +345,35 @@ export class FakeImports {
     this.open.clear()
   }
 
-  create({ source, data, password = '' }: NewImport): Import {
+  create({ source: named, data, files, password = '', without_password: without = false }: NewImport): Import {
+    if (files) return this.keep('cyberduck', '', fromCyberduck(files.map(({ name }) => name)))
+    if (named === '' && data === undefined) throw new Failure('bad_request', 'the source is missing', { field: 'source' })
+    const source = named || 'rclone' // the only one of which files are sent here
     const usual = this.sources.find((each) => each.source === source)
     if (!usual) throw new Failure('bad_request', `there is no source "${source}"`, { field: 'source' })
     const text = data === undefined ? null : atob(data)
     if (text === null && !usual.found) throw new Failure('path_not_found', `there is no file ${usual.path}`)
     if (text === '') throw new Error('The screens must not send an empty file: the engine would read the usual one.')
     const encrypted = text === null ? usual.encrypted : text.includes('RCLONE_ENCRYPT_V')
+    if (source === 'filezilla') {
+      if (password === 'open' || without) return this.keep(source, usual.path, fromFileZilla(!without))
+      throw new Failure('password_required', 'the passwords in the file are locked', { field: 'password', source })
+    }
     if (encrypted && password !== 'open') {
       throw new Failure('password_required', password ? 'the password does not open the file' : 'the file has a password', { field: 'password' })
     }
     const empty = text?.startsWith('#') === true
     if (text !== null && !empty && !encrypted && !text.includes('[')) {
-      throw new Failure('file_invalid', 'line 1 is no part of a file with the settings of rclone', { line: 1 })
+      throw new Failure('file_invalid', 'filebridge does not know from which program this file is')
     }
-    const all = text === null || encrypted ? (source === 'ssh' ? fromSSH() : fromRclone()) : empty ? [] : many()
+    return this.keep(source, text === null ? usual.path : '', text === null || encrypted ? (source === 'ssh' ? fromSSH() : fromRclone()) : empty ? [] : many())
+  }
+
+  private keep(source: string, path: string, all: ImportEntry[]): Import {
     const preview: Import = {
       id: `i_${++this.count}`,
       source,
-      path: text === null ? usual.path : '',
+      path,
       expires_at: new Date(Date.now() + minutes * 60_000).toISOString(),
       agent: this.agent,
       warnings: source === 'ssh' ? ['line 12 of config has a word that filebridge does not know, and was left out'] : [],

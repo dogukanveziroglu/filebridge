@@ -11,15 +11,18 @@ import type { Connection, Import } from '../../engine/types'
 import styles from './Import.module.css'
 import { ImportPreview } from './ImportPreview'
 import { ImportSources } from './ImportSources'
-import { carryOver, type Choices, mostBytes, noChoices, requestFor } from './imports'
+import { carryOver, type Choices, mostBytes, mostTogether, noChoices, requestFor } from './imports'
 import { overText, overTitle, programName } from './importWords'
 
-/** Where a preview comes from: the usual file of a program, or one that the user has picked. */
+/** Where a preview comes from: the usual file of a program, or those that the user has picked. */
 interface Origin {
   source: string
-  file: File | null
+  /** None for the usual one. */
+  files: readonly File[]
   /** The file was open before, and what was typed for it stays. */
   again: boolean
+  /** The user has gone on without the master password. */
+  without?: boolean
 }
 
 /**
@@ -46,7 +49,7 @@ export function ImportPage({
   const [preview, setPreview] = useState<Import | null>(null)
   const [choices, setChoices] = useState<Choices>(noChoices)
   const [origin, setOrigin] = useState<Origin | null>(null)
-  const [asking, setAsking] = useState<{ origin: Origin; wrong: number } | null>(null)
+  const [asking, setAsking] = useState<{ origin: Origin; wrong: number; only: string } | null>(null)
   const [opening, setOpening] = useState<string | null>(null)
   const [error, setError] = useState<EngineError | null>(null)
   const [arrived, setArrived] = useState<{ id: string; again: boolean } | null>(null)
@@ -81,7 +84,7 @@ export function ImportPage({
     const settle = (found: Import) => {
       if (attempt.signal.aborted) return
       setPreview(found)
-      setOrigin(found.path === '' ? null : { source: found.source, file: null, again: true })
+      setOrigin(found.path === '' ? null : { source: found.source, files: [], again: true })
       setChoices(noChoices)
     }
     client.importPreview(id, attempt.signal).then(settle, (err: unknown) => {
@@ -98,26 +101,28 @@ export function ImportPage({
     navigate('connections', { import: arrived.id }, { replace: arrived.again })
   }, [arrived])
 
-  const open = async (from: Origin, password = '') => {
+  const open = async (from: Origin, password = '', without = from.without === true) => {
     if (opening !== null) return
-    setOpening(from.file ? 'file' : from.source)
+    setOpening(from.files.length > 0 ? 'file' : from.source)
     setError(null)
     const visit = visits.current
     try {
-      const next = await client.newImport(await bodyOf(from, password))
+      const next = await client.newImport(await bodyOf(from, password, without))
       if (visits.current !== visit) {
         await client.deleteImport(next.id)
         return
       }
       setChoices((all) => (from.again && preview ? carryOver(all, preview, next) : noChoices))
       setPreview(next)
-      setOrigin(from)
+      setOrigin({ ...from, without })
       setAsking(null)
       setArrived({ id: next.id, again: from.again })
     } catch (err) {
       if (visits.current !== visit) return
       const failure = toEngineError(err)
-      if (failure.code === 'password_required') setAsking((last) => ({ origin: from, wrong: password ? (last?.wrong ?? 0) + 1 : 0 }))
+      if (failure.code === 'password_required') {
+        setAsking((last) => ({ origin: from, wrong: password ? (last?.wrong ?? 0) + 1 : 0, only: failure.details?.source ?? '' }))
+      }
       else setError(failure)
     } finally {
       setOpening(null)
@@ -135,11 +140,12 @@ export function ImportPage({
     >
       {asking ? (
         <PasswordStep
-          program={programName(asking.origin.source)}
+          program={programName(asking.only || asking.origin.source || 'rclone')}
           wrong={asking.wrong}
           busy={opening !== null}
           error={error}
           onOpen={(password) => void open(asking.origin, password)}
+          onWithout={asking.only === '' ? undefined : () => void open(asking.origin, '', true)}
           onBack={() => {
             setAsking(null)
             setError(null)
@@ -149,7 +155,7 @@ export function ImportPage({
         <ImportSources
           opening={opening}
           error={error}
-          onOpen={(source, file) => void open({ source, file, again: false })}
+          onOpen={(source, files) => void open({ source, files, again: false })}
         />
       ) : shown ? (
         <ImportPreview
@@ -186,15 +192,16 @@ export function ImportPage({
 
 const invalid = (message: string) => new EngineError({ code: 'file_invalid', message, retryable: false })
 
-/** Reads the file of the user, if there is one. Its errors are about this file and not about filebridge. */
-async function bodyOf({ source, file }: Origin, password: string) {
-  if (file && file.size > mostBytes) {
-    throw invalid(`“${file.name}” is larger than 1 MiB, so it cannot be a file with the settings of ${programName(source)}`)
-  }
+/** Reads the files of the user, if there are any. Its errors are about these files and not about filebridge. */
+async function bodyOf({ source, files }: Origin, password: string, without: boolean) {
+  const large = files.find(({ size }) => size > mostBytes)
+  if (large) throw invalid(`“${large.name}” is larger than 1 MiB, so it cannot be a file with the settings of another program`)
+  if (files.reduce((sum, { size }) => sum + size, 0) > mostTogether) throw invalid('these files are larger than 4 MiB together; choose fewer of them')
   // Without content, the engine would read the usual file, and the user would take it for this one.
-  if (file?.size === 0) throw invalid(`“${file.name}” is empty`)
-  return requestFor(source, file, password).catch(() => {
-    throw invalid(`the browser could not read “${file?.name ?? ''}”, perhaps because it has changed; choose it again`)
+  const [only] = files
+  if (files.length === 1 && only?.size === 0) throw invalid(`“${only.name}” is empty`)
+  return requestFor(source, files, password, without).catch(() => {
+    throw invalid(`the browser could not read ${files.length === 1 ? `“${only?.name ?? ''}”` : 'one of the files'}, perhaps because it has changed; choose it again`)
   })
 }
 
@@ -204,6 +211,7 @@ function PasswordStep({
   busy,
   error,
   onOpen,
+  onWithout,
   onBack,
 }: {
   program: string
@@ -212,6 +220,8 @@ function PasswordStep({
   busy: boolean
   error: EngineError | null
   onOpen: (password: string) => void
+  /** Goes on without it, if only the passwords in the file are locked. */
+  onWithout: (() => void) | undefined
   onBack: () => void
 }) {
   const [password, setPassword] = useState('')
@@ -234,16 +244,20 @@ function PasswordStep({
         else input.current?.focus()
       }}
     >
-      <p>This file is protected with a password. filebridge needs it once and does not keep it.</p>
+      <p>
+        {onWithout
+          ? `${program} has locked the passwords in this file with its master password. filebridge needs it once and does not keep it. Without it, you enter the password of each server yourself.`
+          : 'This file is protected with a password. filebridge needs it once and does not keep it.'}
+      </p>
       <PasswordField
         ref={input}
         // It is the only thing to do on this page.
         // oxlint-disable-next-line jsx-a11y/no-autofocus
         autoFocus
-        label={`Password of the ${program} configuration`}
+        label={onWithout ? `Master password of ${program}` : `Password of the ${program} configuration`}
         value={password}
         readOnly={busy} // or the answer would be about something else than what stands there
-        error={empty ? 'Fill this in.' : wrong > seen ? 'This password does not open the file.' : undefined}
+        error={empty ? 'Fill this in.' : wrong > seen ? (onWithout ? 'This is not the master password of this file.' : 'This password does not open the file.') : undefined}
         onChange={(value) => {
           setPassword(value)
           setEmpty(false)
@@ -255,6 +269,11 @@ function PasswordStep({
         <Button variant="primary" submit busy={busy}>
           Open
         </Button>
+        {onWithout && (
+          <Button onClick={onWithout} disabled={busy}>
+            Go on without it
+          </Button>
+        )}
         <Button onClick={onBack} disabled={busy}>
           Back
         </Button>

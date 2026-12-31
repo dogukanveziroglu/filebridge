@@ -20,8 +20,11 @@ import (
 // showPreview shows some entries of a preview: where each one leads, which files it reads, and what is different.
 func (r *importRun) showPreview(ctx context.Context, w io.Writer, preview wire.Import, entries []wire.ImportEntry) error {
 	from := preview.Path
-	if r.file != "" {
-		from = r.file
+	if len(r.files) > 0 {
+		from = strings.Join(r.files[:min(len(r.files), 3)], ", ")
+		if more := len(r.files) - 3; more > 0 {
+			from += fmt.Sprintf(" and %d more", more)
+		}
 	}
 	say(w, "From %s\n", from)
 	sayWarnings(w, preview)
@@ -56,7 +59,7 @@ func (r *importRun) showPreview(ctx context.Context, w io.Writer, preview wire.I
 	}
 	sayNotes(w, "Why something cannot be imported:", blocked, func(wire.ImportEntry, wire.ImportNote) bool { return true })
 	sayNotes(w, "What is missing:", withState(entries, wire.ImportNeeds), isMissing)
-	if !preview.Agent && slices.ContainsFunc(possible, func(e wire.ImportEntry) bool { return r.agentHelps(e.Needs...) }) {
+	if !preview.Agent && slices.ContainsFunc(possible, func(e wire.ImportEntry) bool { return isSSH(e) && r.agentHelps(e.Needs...) }) {
 		say(w, "\nThe SSH agent cannot be used: the engine was started without it.\n")
 	}
 	sayNotes(w, "What is different or left out:", possible, func(e wire.ImportEntry, n wire.ImportNote) bool {
@@ -85,11 +88,16 @@ func sayWarnings(w io.Writer, preview wire.Import) {
 	}
 }
 
-// agentHelps reports whether the SSH agent can take the place of one of these options. Without a key file, SSH asks the agent
-// too, so that can also be a password.
+// agentHelps reports whether the SSH agent can take the place of one of these options of a server with SSH. Without a key file, SSH and the
+// programs for file transfers ask the agent too, so that can also be a password. For rclone, the engine takes it by itself.
 func (r *importRun) agentHelps(fields ...string) bool {
-	return slices.Contains(fields, keyPassphrase) || r.source == wire.ImportSSH && slices.Contains(fields, "pass")
+	return slices.Contains(fields, keyPassphrase) || r.source != wire.ImportRclone && slices.Contains(fields, "pass")
 }
+
+func isSSH(e wire.ImportEntry) bool { return e.Type == "sftp" || e.Type == onlyAWay }
+
+// isOpen are the options that an entry can lack and that are no secret.
+var isOpen = map[string]bool{"user": true, "account": true, "share_name": true}
 
 // sayRenewals says what is there already with another sign-in, password or key than in the file, and what gives it the new one.
 func (r *importRun) sayRenewals(ctx context.Context, w io.Writer, entries []wire.ImportEntry) error {
@@ -210,7 +218,7 @@ func leadsTo(e wire.ImportEntry, form wire.Provider) []string {
 	}
 	if host := e.Options["host"].Value; host != "" {
 		if port := e.Options["port"].Value; port != "" {
-			host = net.JoinHostPort(host, port)
+			host = net.JoinHostPort(strings.Trim(host, "[]"), port) // an address of IPv6 can have them already
 		}
 		if user := e.Options["user"].Value; user != "" {
 			host = user + "@" + host
@@ -243,6 +251,15 @@ func leadsTo(e wire.ImportEntry, form wire.Provider) []string {
 	}
 	if e.Root != "" {
 		more = append(more, "folder: "+e.Root)
+	}
+	if e.Start != "" {
+		more = append(more, "begins in: "+e.Start)
+	}
+	if e.DownloadTo != "" { // where files of others end up on this computer
+		more = append(more, "downloads to: "+e.DownloadTo)
+	}
+	if len(e.Groups) > 0 {
+		more = append(more, "groups: "+strings.Join(e.Groups, ", "))
 	}
 	if e.ServerKey != nil {
 		more = append(more, "server key: "+keyWords(*e.ServerKey))
@@ -291,6 +308,18 @@ func needWords(field string) string {
 		return "the passphrase of its key"
 	case "pass", "password":
 		return "the password"
+	case "user":
+		return "the user name"
+	case "access_key_id":
+		return "the access key"
+	case "secret_access_key":
+		return "the secret key"
+	case "key":
+		return "the key of the account"
+	case "account":
+		return "the name of the account"
+	case "share_name":
+		return "the name of the share"
 	}
 	return "the option " + field
 }

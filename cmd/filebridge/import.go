@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -40,34 +41,102 @@ const (
 )
 
 func (a *app) importCommand() *cobra.Command {
+	r := &importRun{app: a}
 	c := &cobra.Command{
-		Use:   "import",
-		Short: "Take over connections that rclone or SSH know already",
-		Long: `Take over connections from the settings of rclone and SSH. Without another word, the command shows
-which of these settings are on this computer. They stay as they are: filebridge only reads them, and
-later changes there do not come over.`,
+		Use:   "import [FILE...]",
+		Short: "Take over connections that other programs know already",
+		Long: `Take over connections from rclone, SSH, FileZilla, Cyberduck, Mountain Duck and WinSCP, and from a file that
+"filebridge export" has written. Without another word, the command shows which of these programs have
+settings on this computer. They stay as they are: filebridge only reads them, and later changes there do
+not come over.
+
+With a FILE, filebridge finds out itself from which program it is. The words below name one program, and
+"filebridge import PROGRAM --help" says what comes from it.`,
 		Example: `  filebridge import
   filebridge import rclone
-  filebridge import ssh --only nas`,
-		Args: usage(cobra.NoArgs),
-		RunE: func(cmd *cobra.Command, _ []string) error { return a.importSources(cmd.Context()) },
+  filebridge import filezilla --preview
+  filebridge import WinSCP.ini --only "Clients/Web shop"
+  filebridge import from-anna.json`,
+		Args: usage(cobra.ArbitraryArgs),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return r.runWith(cmd.Context(), args)
+			}
+			if r.isAsked() {
+				return usageError{errors.New("name a program or a file, such as: " + a.command("import", "rclone"))}
+			}
+			return a.importSources(cmd.Context())
+		},
 	}
+	r.addFlags(c)
 	c.AddCommand(
 		a.importFromCommand(wire.ImportRclone, "Take over connections from rclone", `Take over connections from the configuration of rclone. Without FILE, the file is the one that the
 variable RCLONE_CONFIG names, or the one at the usual place.`),
 		a.importFromCommand(wire.ImportSSH, "Take over servers from the configuration of SSH", `Take over servers from the configuration of SSH. Without FILE, that is ~/.ssh/config with all files that
-it includes. Of any other FILE, only the file itself is read.`))
+it includes. Of any other FILE, only the file itself is read.`),
+		a.importFromCommand(wire.ImportFileZilla, "Take over the sites of FileZilla", `Take over the sites of FileZilla. Without FILE, that is sitemanager.xml at its usual place. A FILE can also be
+one that FileZilla has exported.
+
+The passwords in the file come along. If FileZilla has locked them with a master password, the command asks
+for that. Only Enter goes on without it, and then the passwords have to be entered one by one.`),
+		a.importFromCommand(wire.ImportCyberduck, "Take over the bookmarks of Cyberduck and Mountain Duck", `Take over the bookmarks of Cyberduck and Mountain Duck. Without FILE, these are all bookmarks of this
+computer. A FILE is a bookmark, which ends with .duck, or a folder with some.
+
+The passwords do not come along: both programs keep them in the key store of the system, where filebridge does
+not look. The command asks for them.`),
+		a.importFromCommand(wire.ImportWinSCP, "Take over the sites of WinSCP", `Take over the sites of WinSCP. An installed WinSCP keeps them in the registry of Windows, where filebridge does
+not look. "Tools, Export/Backup Configuration" of its window for signing in writes them into a FILE. Without
+FILE, on Windows, that is WinSCP.ini at its usual place.
+
+The passwords in the file come along, unless there is a master password.`),
+		a.importFromCommand(wire.ImportFilebridge, "Take over connections from a file of \"filebridge export\"", `Take over connections from a FILE that "filebridge export" has written, here or on another computer. There are no
+passwords in it, so the command asks for them.`))
 	return c
+}
+
+func (r *importRun) addFlags(c *cobra.Command) {
+	c.Flags().StringArrayVar(&r.only, "only", nil, "take the connection with this `name`, without a question; can be repeated")
+	c.Flags().StringArrayVar(&r.secrets, "secret", nil, "read what a connection lacks from a line of standard input, as `NAME:OPTION`; can be repeated")
+	switch r.source {
+	case wire.ImportRclone, "":
+		c.Flags().BoolVar(&r.filePassword, "file-password", false, "the first line of standard input is the password of the file, if it has one")
+	case wire.ImportFileZilla:
+		c.Flags().BoolVar(&r.filePassword, "file-password", false, "the first line of standard input is the master password of FileZilla, if there is one")
+	}
+	c.Flags().BoolVar(&r.all, "all", false, "take everything that is ready and makes sense, without a question")
+	c.Flags().BoolVar(&r.preview, "preview", false, "only show what is there")
+	c.Flags().BoolVar(&r.noKeys, "no-server-keys", false, "do not take over the server keys that are known already")
+}
+
+// isAsked reports whether a flag wants something of a file.
+func (r *importRun) isAsked() bool {
+	return r.all || r.preview || r.noKeys || r.filePassword || len(r.only) > 0 || len(r.secrets) > 0
+}
+
+// runWith runs with the files that somebody has named.
+func (r *importRun) runWith(ctx context.Context, files []string) error {
+	if slices.Contains(files, "") { // such as a variable that a script has not set
+		return usageError{errors.New("the name of the file is empty; leave it out for the usual place")}
+	}
+	r.files = files
+	return r.run(ctx)
 }
 
 func (a *app) importFromCommand(source, short, long string) *cobra.Command {
 	r := &importRun{app: a, source: source}
-	ofFileToo := ""
-	if source == wire.ImportRclone {
+	ofFileToo, use, args := "", source+" [FILE]", cobra.MaximumNArgs(1)
+	switch source {
+	case wire.ImportRclone:
 		ofFileToo = " If the\nfile itself has a password, it is the first line, and --file-password says so."
+	case wire.ImportFileZilla:
+		ofFileToo = " The master\npassword of FileZilla is the first line, and --file-password says so. Without that, the passwords are missing."
+	case wire.ImportCyberduck:
+		use, args = source+" [FILE...]", cobra.ArbitraryArgs
+	case wire.ImportFilebridge:
+		use, args = source+" FILE", cobra.ExactArgs(1)
 	}
 	c := &cobra.Command{
-		Use:   source + " [FILE]",
+		Use:   use,
 		Short: short,
 		Long: long + `
 
@@ -79,8 +148,7 @@ Scripts say with --only or --all what to take. What leads to the same place as a
 taken again then, and that is no error. If the address or the user name in the file has changed, it is
 another connection, and the old one stays.
 
-A server that SSH reaches through another one comes together with that one. So does an encrypted folder of
-rclone, or everything else that is built on another connection, together with what it is built on.
+` + aboutWays(source) + `
 
 The exit code is 1 if something that --only names cannot be taken, or is there already, but with another
 password than in the file. Nothing is saved then, and the command says how to give the saved connection
@@ -102,30 +170,30 @@ no --secret, nothing is saved, and the command says which one to add.` + ofFileT
 If SSH or rclone know the key of a server already, filebridge can trust the same key. The preview shows
 its fingerprint. The command asks for that at the terminal, and does it with --only and --all. With
 --no-server-keys, filebridge asks at the first contact instead.`,
-		Example: fmt.Sprintf(`  filebridge import %[1]s
-  filebridge import %[1]s --preview
-  filebridge import %[1]s --only nas --only backup
-  filebridge import %[1]s --only nas --secret nas:pass <password.txt`, source),
-		Args: usage(cobra.MaximumNArgs(1)),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			if len(args) == 1 {
-				if args[0] == "" { // such as a variable that a script has not set
-					return usageError{errors.New("the name of the file is empty; leave it out for the usual place")}
-				}
-				r.file = args[0]
-			}
-			return r.run(cmd.Context())
-		},
+		Example: fmt.Sprintf(`  filebridge import %[1]s%[2]s
+  filebridge import %[1]s%[2]s --preview
+  filebridge import %[1]s%[2]s --only nas --only backup
+  filebridge import %[1]s%[2]s --only nas --secret nas:pass <password.txt`, source, map[string]string{wire.ImportFilebridge: " FILE", wire.ImportWinSCP: " WinSCP.ini"}[source]),
+		Args: usage(args),
+		RunE: func(cmd *cobra.Command, args []string) error { return r.runWith(cmd.Context(), args) },
 	}
-	c.Flags().StringArrayVar(&r.only, "only", nil, "take the connection with this `name`, without a question; can be repeated")
-	c.Flags().StringArrayVar(&r.secrets, "secret", nil, "read what a connection lacks from a line of standard input, as `NAME:OPTION`; can be repeated")
-	if source == wire.ImportRclone {
-		c.Flags().BoolVar(&r.filePassword, "file-password", false, "the first line of standard input is the password of the file, if it has one")
-	}
-	c.Flags().BoolVar(&r.all, "all", false, "take everything that is ready and makes sense, without a question")
-	c.Flags().BoolVar(&r.preview, "preview", false, "only show what is there")
-	c.Flags().BoolVar(&r.noKeys, "no-server-keys", false, "do not take over the server keys that are known already")
+	r.addFlags(c)
 	return c
+}
+
+// aboutWays says what comes together.
+func aboutWays(source string) string {
+	switch source {
+	case wire.ImportRclone, wire.ImportSSH, wire.ImportFilebridge:
+		return `A server that SSH reaches through another one comes together with that one. So does an encrypted folder of
+rclone, or everything else that is built on another connection, together with what it is built on.`
+	case wire.ImportWinSCP:
+		return `A server that WinSCP reaches through a tunnel comes together with the server on the way. The folders of the
+sites become groups.`
+	case wire.ImportCyberduck:
+		return "The labels of a bookmark become groups, and its comment the note."
+	}
+	return "The folders of the sites become groups, and a comment becomes the note."
 }
 
 func (a *app) importSources(ctx context.Context) error {
@@ -165,8 +233,8 @@ func (a *app) importSources(ctx context.Context) error {
 // importRun is one run of a command that imports.
 type importRun struct {
 	*app
-	source string
-	file   string // "" for the usual place
+	source string   // "" as long as nobody knows it
+	files  []string // none for the usual place
 	only   []string
 	all    bool
 	// preview is true if nothing shall be taken over.
@@ -200,6 +268,7 @@ func (r *importRun) run(ctx context.Context) error {
 	}
 	// The engine keeps the passwords of the file in memory as long as the preview lives.
 	defer r.forget(ctx, preview.ID)
+	r.source = cmp.Or(r.source, preview.Source)
 	if r.preview {
 		if r.json {
 			_, err := fmt.Fprintf(r.out, "%s\n", answer)
@@ -291,49 +360,101 @@ func cutSecret(secret string) (name, option string) {
 // isBlank reports whether a text for pick has no name in it.
 func isBlank(text string) bool { return strings.TrimSpace(strings.ReplaceAll(text, ",", " ")) == "" }
 
-// isUsual reports whether the named file is the one at the usual place. The engine reads that one itself, with the files that
-// it includes.
-func (r *importRun) isUsual(ctx context.Context) (bool, error) {
+// usual returns the source of which the named file, or the folder with bookmarks, is at the usual place, or "". The engine reads that one
+// itself, with the files that it includes.
+func (r *importRun) usual(ctx context.Context, name string) (string, error) {
 	look := func(path string) (os.FileInfo, error) { // its disk can be one that does not answer
 		return wait(ctx, func() (os.FileInfo, error) { return os.Stat(path) })
 	}
-	named, err := look(r.file)
+	named, err := look(name)
 	if err != nil {
-		return false, ctx.Err() // whoever reads it says why
+		return "", ctx.Err() // whoever reads it says why
 	}
 	var all []wire.ImportSource
 	if _, err := r.call(ctx, http.MethodGet, importsPath+"/sources", nil, &all); err != nil {
-		return false, err
+		return "", err
 	}
 	for _, s := range all {
-		if s.Source != r.source || !s.Found {
+		if r.source != "" && s.Source != r.source || !s.Found {
 			continue
 		}
 		if usual, err := look(s.Path); err == nil && os.SameFile(named, usual) {
-			return true, nil
+			return s.Source, nil
 		}
 	}
-	return false, ctx.Err()
+	return "", ctx.Err()
 }
 
-// read returns the request for the preview. It has the content of the file if that is not at the usual place.
+// read returns the request for the preview. It has the content of the files if they are not at the usual place.
 func (r *importRun) read(ctx context.Context) (wire.NewImport, error) {
 	request := wire.NewImport{Source: r.source}
 	what := "the file"
 	// The engine does not know this variable, because it can have been started without the settings of the user's shell.
-	if r.file == "" && r.source == wire.ImportRclone && rcenv.UserConfig != "" {
-		r.file, what = rcenv.UserConfig, "the file that RCLONE_CONFIG names"
+	if len(r.files) == 0 && r.source == wire.ImportRclone && rcenv.UserConfig != "" {
+		r.files, what = []string{rcenv.UserConfig}, "the file that RCLONE_CONFIG names"
 	}
-	if r.file == "" {
+	if len(r.files) == 0 {
 		return request, nil
 	}
-	if usual, err := r.isUsual(ctx); err != nil || usual {
-		r.file = ""
+	if len(r.files) == 1 {
+		if usual, err := r.usual(ctx, r.files[0]); err != nil || usual != "" {
+			r.files, request.Source = nil, usual
+			return request, err
+		}
+	}
+	files, err := r.bookmarks(ctx)
+	if err != nil {
 		return request, err
 	}
+	together := 0
+	for _, name := range files {
+		data, err := r.content(ctx, name, what)
+		if err != nil {
+			return request, err
+		}
+		if together += len(data); together > api.MaxImports {
+			return request, fmt.Errorf("the files have more than %s together; name fewer of them", formatSize(api.MaxImports))
+		}
+		if len(files) == 1 {
+			request.Data = new(base64.StdEncoding.EncodeToString([]byte(data)))
+			break
+		}
+		request.Files = append(request.Files, wire.ImportFile{Name: filepath.Base(name), Data: base64.StdEncoding.EncodeToString([]byte(data))})
+	}
+	return request, nil
+}
+
+// bookmarks returns the named files, with the bookmarks in a folder in place of the folder.
+func (r *importRun) bookmarks(ctx context.Context) (files []string, err error) {
+	if r.source != "" && r.source != wire.ImportCyberduck {
+		return r.files, nil
+	}
+	for _, name := range r.files {
+		inside, err := wait(ctx, func() ([]os.DirEntry, error) { return os.ReadDir(name) })
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil { // it is a file, or whoever reads it says why that does not work
+			files = append(files, name)
+			continue
+		}
+		before := len(files)
+		for _, e := range inside {
+			if strings.EqualFold(filepath.Ext(e.Name()), ".duck") && !strings.HasPrefix(e.Name(), ".") {
+				files = append(files, filepath.Join(name, e.Name()))
+			}
+		}
+		if len(files) == before {
+			return nil, fmt.Errorf("the folder %s has no bookmarks of Cyberduck or Mountain Duck, which end with .duck", name)
+		}
+	}
+	return files, nil
+}
+
+func (r *importRun) content(ctx context.Context, name, what string) (string, error) {
 	// A pipe can be a file too, and then nobody knows when it ends.
 	data, err := wait(ctx, func() (string, error) {
-		f, err := os.Open(r.file)
+		f, err := os.Open(name)
 		if err != nil {
 			return "", err
 		}
@@ -341,20 +462,19 @@ func (r *importRun) read(ctx context.Context) (wire.NewImport, error) {
 		data, err := io.ReadAll(io.LimitReader(f, api.MaxImport+1))
 		return string(data), err
 	})
-	if err != nil {
-		if ctx.Err() != nil {
-			return request, err
-		}
-		return request, fmt.Errorf("cannot read %s: %w", what, err)
+	switch {
+	case ctx.Err() != nil && err != nil:
+		return "", err
+	case err != nil && r.source == "" && errors.Is(err, os.ErrNotExist) && len(r.files) == 1 && !strings.ContainsAny(name, "./\\"):
+		return "", usageError{fmt.Errorf("there is no program %q that filebridge knows, and no such file; to see the programs, use: %s", name, r.command("import"))}
+	case err != nil:
+		return "", fmt.Errorf("cannot read %s: %w", what, err)
+	case len(data) > api.MaxImport:
+		return "", fmt.Errorf("%s has more than %s, so it is no such configuration: %s", what, formatSize(api.MaxImport), name)
+	case data == "":
+		return "", fmt.Errorf("%s is empty: %s", what, name)
 	}
-	if len(data) > api.MaxImport {
-		return request, fmt.Errorf("%s has more than %s, so it is no such configuration: %s", what, formatSize(api.MaxImport), r.file)
-	}
-	if data == "" {
-		return request, fmt.Errorf("%s is empty: %s", what, r.file)
-	}
-	request.Data = new(base64.StdEncoding.EncodeToString([]byte(data)))
-	return request, nil
+	return data, nil
 }
 
 // open asks the engine for the preview, and the user for the password of the file if it has one.
@@ -367,9 +487,19 @@ func (r *importRun) open(ctx context.Context, request wire.NewImport) (preview w
 		if wire.CodeOf(err) != wire.CodePasswordRequired || try > 0 && !r.atTerminal() || try == 3 {
 			return preview, answer, err
 		}
+		onlyPasswords := false // the file can be read without it
+		if e, ok := errors.AsType[*wire.Error](err); ok && e.Details != nil {
+			onlyPasswords = e.Details.Source != ""
+		}
 		if !r.atTerminal() {
 			password, isThere := r.lines[ofFile]
 			switch {
+			case !isThere && onlyPasswords:
+				if !r.json {
+					say(r.errOut, "The passwords in this file are locked with the master password of FileZilla, so they do not come along. To give it as the first line of standard input, add: %s\n", flagOf(ofFile))
+				}
+				request.WithoutPassword = true
+				continue
 			case !isThere:
 				return preview, nil, fmt.Errorf("the file is protected with a password. Give it as the first line of standard input, and say so with: %s", flagOf(ofFile))
 			case password == "":
@@ -378,12 +508,25 @@ func (r *importRun) open(ctx context.Context, request wire.NewImport) (preview w
 			request.Password = password
 			continue
 		}
-		if try == 0 {
+		question := "Password of the file"
+		switch {
+		case onlyPasswords && try == 0:
+			say(r.errOut, "The passwords in this file are locked with the master password of FileZilla. filebridge needs it once and does not keep it.\n")
+		case onlyPasswords:
+			say(r.errOut, "This is not the master password of this file.\n")
+		case try == 0:
 			say(r.errOut, "This file is protected with a password. filebridge needs it once and does not keep it.\n")
-		} else {
+		default:
 			say(r.errOut, "This password does not open the file.\n")
 		}
-		request.Password, err = r.readSecret(ctx, "Password of the file")
+		if onlyPasswords {
+			question = "Master password (only Enter goes on without it, and then you enter the passwords one by one)"
+		}
+		request.Password, err = r.readSecret(ctx, question)
+		if onlyPasswords && err == nil && request.Password == "" {
+			request.WithoutPassword = true
+			continue
+		}
 		if errors.Is(err, io.EOF) || err == nil && request.Password == "" {
 			err = errors.New("the file needs a password, and none was given")
 		}
@@ -412,14 +555,17 @@ func (r *importRun) explain(err error) error {
 		// It was there at the time of the preview, so nobody was asked for what it lacks. The engine wanted to save it once more.
 		e = wire.Errorf(wire.CodeChanged, "the connection for %s was deleted meanwhile, and others need it", d.Entry)
 	}
-	args := []string{"import", r.source}
+	args := []string{"import"}
+	if r.source != "" {
+		args = append(args, r.source)
+	}
 	hint := ""
 	switch e.Code {
 	case wire.CodePathNotFound:
 		hint = "If the file is somewhere else, name it: " + r.command(append(args, "FILE")...)
 	case wire.CodeChanged, wire.CodeNotFound: // the file or a saved connection is another one, or the preview is over
-		if r.file != "" {
-			args = append(args, quote(r.file))
+		for _, name := range r.files {
+			args = append(args, quote(name))
 		}
 		hint = "Nothing was imported. Begin again with: " + r.command(args...)
 	default:
@@ -808,7 +954,7 @@ func (r *importRun) answer(m *missing, agent bool) error {
 
 // canUseAgent reports whether the SSH agent can stand in for what is missing.
 func (r *importRun) canUseAgent(m *missing, agent bool) bool {
-	return agent && !m.noAgent && r.agentHelps(m.field) && !slices.ContainsFunc(m.entries, hasCertificate)
+	return agent && !m.noAgent && r.agentHelps(m.field) && !slices.ContainsFunc(m.entries, func(e wire.ImportEntry) bool { return hasCertificate(e) || !isSSH(e) })
 }
 
 func isOut(questions []*missing, e wire.ImportEntry) bool {
@@ -899,7 +1045,16 @@ func (r *importRun) askMissing(ctx context.Context, m *missing, agent bool) erro
 	default:
 		prompt += " (only Enter leaves this out)"
 	}
-	value, err := r.readSecret(ctx, prompt)
+	var value string
+	var err error
+	if isOpen[m.field] && r.atTerminal() { // no secret, and people want to see what they type
+		say(r.errOut, "%s: ", prompt)
+		if value, err = r.readLine(ctx); err == nil {
+			value, err = strings.TrimSpace(value), checkText(prompt, value)
+		}
+	} else {
+		value, err = r.readSecret(ctx, prompt)
+	}
 	if err != nil {
 		return err
 	}

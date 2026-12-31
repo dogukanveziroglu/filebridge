@@ -67,6 +67,7 @@ test('the address says who and where', () => {
   expect(server({ host: '192.0.2.10', user: 'backup', port: '2222' })).toBe('backup@192.0.2.10:2222')
   expect(server({ host: 'nas.example.com' })).toBe('nas.example.com')
   expect(server({ host: '2001:db8::1', port: '22' })).toBe('[2001:db8::1]:22')
+  expect(server({ host: '[2001:db8::1]', port: '22' })).toBe('[2001:db8::1]:22') // as an address or another program writes it
   expect(server({ url: 'https://cloud.example.com/dav', user: 'team', vendor: 'nextcloud' })).toBe('https://cloud.example.com/dav')
   expect(server({ provider: 'AWS', region: 'eu-central-1' })).toBe('AWS')
   expect(server({ provider: 'Minio', endpoint: 's3.example.com' })).toBe('s3.example.com')

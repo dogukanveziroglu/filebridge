@@ -88,7 +88,7 @@ async function openRclone() {
 async function openFile(content: string | Uint8Array<ArrayBuffer>) {
   await show()
   await user.click(button('Import'))
-  await user.upload(await screen.findByLabelText('File with the settings of rclone'), new File([content], 'my.conf'))
+  await user.upload(await screen.findByLabelText('Files with the settings of another program'), new File([content], 'my.conf'))
 }
 
 /** What the next previews have, in place of all that the fake engine knows. */
@@ -756,7 +756,7 @@ test('another screen does not end the preview, nor what was typed', async () => 
 test('a file from another place is sent, and a long list can be searched', async () => {
   await openFile(new Uint8Array([91, 255, 93])) // "[", a byte that is not UTF-8, "]"
   await title('Import connections from rclone')
-  expect(requests('POST /v1/imports')).toEqual([{ source: 'rclone', data: btoa('[\u00ff]') }])
+  expect(requests('POST /v1/imports')).toEqual([{ source: '', data: btoa('[\u00ff]') }])
   expect(importButton().textContent).toBe('Import 177 connections')
 
   await user.type(screen.getByRole('searchbox', { name: 'Search' }), 'server-07')
@@ -771,15 +771,15 @@ test('a file that cannot be one is not read or sent', async () => {
   await openFile('# only a comment')
   await screen.findByRole('heading', { name: 'There is nothing to import' })
   act(() => navigate('connections', { import: '' }))
-  await user.upload(await screen.findByLabelText('File with the settings of rclone'), new File(['no settings'], 'a.txt'))
+  await user.upload(await screen.findByLabelText('Files with the settings of another program'), new File(['no settings'], 'a.txt'))
   await screen.findByRole('heading', { name: 'The file cannot be read' })
   // The engine would take no content for the wish to read the usual file.
-  await user.upload(screen.getByLabelText('File with the settings of rclone'), new File([], 'empty.conf'))
+  await user.upload(screen.getByLabelText('Files with the settings of another program'), new File([], 'empty.conf'))
   await screen.findByText(/“empty.conf” is empty/)
   const large = new File([], 'film.mkv')
   Object.defineProperty(large, 'size', { value: 3_000_000_000 })
   const read = vi.spyOn(large, 'arrayBuffer')
-  await user.upload(screen.getByLabelText('File with the settings of rclone'), large)
+  await user.upload(screen.getByLabelText('Files with the settings of another program'), large)
   await screen.findByText(/“film.mkv” is larger than 1 MiB/)
   expect(read).not.toHaveBeenCalled()
   expect(requests('POST /v1/imports')).toHaveLength(2)
@@ -797,7 +797,7 @@ test('a program without settings is named and cannot be chosen', async () => {
 test('the first server can come from another program', async () => {
   fake.connections.splice(1)
   await show()
-  await screen.findByText('filebridge has found the settings of rclone and SSH on this computer.')
+  await screen.findByText('filebridge has found the settings of rclone, SSH and FileZilla on this computer.')
   await user.click(button('Look at them'))
   await title('Import connections')
   expect(window.location.search).toBe('?import=')

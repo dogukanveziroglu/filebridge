@@ -16,6 +16,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/signin"
+	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -588,11 +589,18 @@ func question(o *fs.Option) wire.Question {
 // Obscure returns what a person has typed as it is saved: passwords in rclone's obscured form, and
 // everything else as it is. The redactor learns both.
 func (r *Runtime) Obscure(typ string, typed map[string]string) (map[string]string, error) {
+	return r.ObscureFor(typ, typed, r.redactor)
+}
+
+// ObscureFor is Obscure with a redactor that learns the secrets in place of the one of the engine: that one never forgets, and most of
+// what a file has is perhaps not taken over.
+func (r *Runtime) ObscureFor(typ string, typed map[string]string, redactor *redact.Redactor) (map[string]string, error) {
 	ri, err := fs.Find(typ)
 	if err != nil {
 		return nil, wire.Errorf(wire.CodeNotFound, "unknown provider %q", typ)
 	}
-	r.learnAll(typ, typed)
+	other := Runtime{redactor: redactor}
+	other.learnAll(typ, typed)
 	saved := maps.Clone(typed)
 	for name, value := range typed {
 		if strings.ContainsAny(value, "\r\n") {
@@ -604,6 +612,6 @@ func (r *Runtime) Obscure(typ string, typed map[string]string) (map[string]strin
 			}
 		}
 	}
-	r.learnAll(typ, saved)
+	other.learnAll(typ, saved)
 	return saved, nil
 }

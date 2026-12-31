@@ -44,7 +44,7 @@ func (s *server) importView(i wire.Import) wire.Import {
 	i.Warnings = s.redacted(i.Warnings)
 	entries := make([]wire.ImportEntry, len(i.Entries))
 	for n, e := range i.Entries {
-		e.Needs, e.LeadsTo, e.BuildsOn, e.Notes = list(e.Needs), list(e.LeadsTo), list(e.BuildsOn), append([]wire.ImportNote{}, e.Notes...)
+		e.Groups, e.Needs, e.LeadsTo, e.BuildsOn, e.Notes = list(e.Groups), list(e.Needs), list(e.LeadsTo), list(e.BuildsOn), append([]wire.ImportNote{}, e.Notes...)
 		if e.Options == nil {
 			e.Options = map[string]wire.OptionValue{}
 		}

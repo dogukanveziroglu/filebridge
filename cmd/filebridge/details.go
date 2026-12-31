@@ -297,7 +297,7 @@ func sortConnections(all []wire.Connection, order string) {
 func serverOf(c wire.Connection) string {
 	if host := c.Options["host"].Value; host != "" {
 		if port := c.Options["port"].Value; port != "" {
-			return net.JoinHostPort(host, port)
+			return net.JoinHostPort(strings.Trim(host, "[]"), port) // an address of IPv6 can have them already
 		}
 		return host
 	}
