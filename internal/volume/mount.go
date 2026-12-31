@@ -2,6 +2,7 @@ package volume
 
 import (
 	"context"
+	"os"
 	"slices"
 	"time"
 
@@ -202,15 +203,21 @@ func (s *Service) show(v *volume) (Mounted, error) {
 	var place string // without the links that have come on the way since
 	var isOurs bool
 	closed := s.closedOthers(v)
-	err := s.onDisk(r.place, func(ctx context.Context) error {
+	err := s.onDiskOf(r.place, func(ctx context.Context) error {
 		real, isMissing, err := s.checkPlace(ctx, r.place, r.at(), v, closed)
 		switch {
 		case err != nil:
 			return err
-		case isMissing && !r.isOurs:
+		case isMissing && !r.isOurs && !s.makesFolders():
 			return badPlace("The folder %s is not there any more. Make it again, or choose another place.", r.place)
-		case isMissing:
-			err = makePlace(ctx, real)
+		}
+		if !r.isOurs && s.makesFolders() { // the list comes from another computer. As with a new volume, the row comes first.
+			if err := s.takesPlace(v); err != nil {
+				return err
+			}
+		}
+		if isMissing {
+			err = s.makePlace(ctx, real)
 		}
 		place, isOurs = real, isMissing || s.isOwn(real, v)
 		return err
@@ -253,7 +260,18 @@ func (s *Service) cleanUp(v *volume) (isOthers bool, err error) {
 	if s.fronts.isOfAnother(v.id, number) { // the system has given it to a mount of this engine
 		number = 0
 	}
-	err = s.onDisk(place, func(context.Context) error { return s.cfg.Front.CleanUp(place, number) })
+	err = s.onDiskOf(place, func(context.Context) error {
+		if err := s.cfg.Front.CleanUp(place, number); err != nil {
+			return err
+		}
+		if s.makesFolders() { // while macOS takes a mount away, its table does not have that any more, and whoever looks at the place waits
+			_, _ = os.Lstat(place)
+		}
+		return nil
+	})
+	if wire.CodeOf(err) == wire.CodeRemoteTimeout { // it can be the disk, but that has been there when the folder was made
+		err = wire.Errorf(wire.CodeRemoteTimeout, "The system has not said in time that nothing is mounted at %s any more. After a crash, it can need some seconds to take that away. Try it again then.", place).WithField("place")
+	}
 	if isOthers = wire.CodeOf(err) == wire.CodeInUse; err != nil && !isOthers {
 		return false, err
 	}
@@ -266,6 +284,17 @@ func (s *Service) cleanUp(v *volume) (isOthers bool, err error) {
 	defer s.mu.Unlock()
 	v.leftover = Leftover{}
 	return isOthers, nil
+}
+
+// takesPlace writes down that the folder of a volume is one of the engine.
+func (s *Service) takesPlace(v *volume) error {
+	if err := s.write("UPDATE volumes SET ours = 1 WHERE id = ?", v.id); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v.isOurs = true
+	return nil
 }
 
 func (s *Service) setMounted(v *volume, mounted bool) error {
@@ -326,7 +355,11 @@ func (s *Service) finish(v *volume, l *live) {
 		defer s.mu.Unlock()
 		v.live, v.state, v.space, v.left = nil, wire.VolumeOff, nil, time.Now()
 		if !l.isWanted {
-			v.reason = &wire.ErrorPayload{Code: wire.CodeChanged, Message: "Another program has unmounted this folder."}
+			text := "Another program has unmounted this folder."
+			if s.makesFolders() { // there the system does it too, and nobody can say who it was
+				text = "Another program has unmounted this folder, or macOS has, which does that if filebridge stands still for half a minute."
+			}
+			v.reason = &wire.ErrorPayload{Code: wire.CodeChanged, Message: text}
 		}
 		s.announce(v.id)
 	})

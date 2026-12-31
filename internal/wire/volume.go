@@ -77,6 +77,12 @@ type Program struct {
 type VolumeSupport struct {
 	Problem *ErrorPayload `json:"problem"` // CodeMountUnavailable, or null
 	Folder  string        `json:"folder"`  // in which a volume is if nobody names another place
+	// OnlyRead says for people why programs can save in no folder of this computer, or nothing.
+	OnlyRead string `json:"only_read"`
+	// ClosesFiles says that an unmount with force ends what programs have open there. Otherwise they keep it until they close it.
+	ClosesFiles bool `json:"closes_files"`
+	// MakesFolders says that the place of a volume has to be one where nothing is yet, because the engine makes every folder itself.
+	MakesFolders bool `json:"makes_folders"`
 }
 
 // The names of the events about volumes, see EventTransfer. The data of EventVolume is a Volume.

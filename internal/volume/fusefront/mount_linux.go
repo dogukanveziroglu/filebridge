@@ -78,17 +78,17 @@ func (f *front) Mount(v volume.View, m volume.Mount) (volume.Mounted, error) {
 func (f *front) mount(v volume.View, m volume.Mount) (_ *mounted, err error) {
 	if m.IsOurs {
 		// It is opened before anything is mounted there, because the path leads to the volume afterwards.
-		below, done, err := volume.OpenOwn(m.Place)
+		below, err := volume.OpenOwn(m.Place)
 		if err != nil {
 			return nil, wire.Errorf(wire.CodeBadRequest, "The folder %s cannot be opened: %s", m.Place, textOf(err))
 		}
-		defer done()
+		defer below.Close()
 		// fusermount3 goes into the folder and asks for the right to write. Without the right to read, nobody can take it for an empty one
 		// meanwhile.
-		if err := os.Chmod(below, volume.ToMount); err != nil {
+		if err := below.Chmod(volume.ToMount); err != nil {
 			return nil, wire.Errorf(wire.CodeBadRequest, "The folder %s cannot be changed: %w", m.Place, err)
 		}
-		defer os.Chmod(below, volume.Closed)
+		defer below.Chmod(volume.Closed)
 	}
 	tree := newTree(v, m.Volume)
 	tree.log = f.log

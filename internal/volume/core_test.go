@@ -16,6 +16,26 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
+// Fronts whose client reads no more than the size that it was told have to find that out first.
+func TestIsUnmeasured(t *testing.T) {
+	size, at := int64(0), time.Date(2026, 12, 24, 18, 0, 7, 0, time.UTC)
+	for _, test := range []struct {
+		entry   wire.Entry
+		isWhole bool
+		want    bool
+	}{
+		{wire.Entry{Kind: wire.File, MTime: &at}, false, true},
+		{wire.Entry{Kind: wire.File}, false, true},
+		{wire.Entry{Kind: wire.File, Size: &size, MTime: &at}, false, false},
+		{wire.Entry{Kind: wire.File, Size: &size, MTime: &at}, true, false},
+		{wire.Entry{Kind: wire.Folder}, false, false},
+	} {
+		if n := nodeOf("a", test.entry, time.Now(), test.isWhole); n.IsUnmeasured() != test.want {
+			t.Errorf("%+v: %v", n, n.IsUnmeasured())
+		}
+	}
+}
+
 // What programs do not see, and what they see in another way.
 func TestCoreNames(t *testing.T) {
 	const id = "abcdefghijklmnopqrstuvwx27"

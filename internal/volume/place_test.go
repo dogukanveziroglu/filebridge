@@ -2,6 +2,7 @@ package volume
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,5 +283,162 @@ func TestServiceFolderWasMoved(t *testing.T) {
 	}
 	if err := c.s.Remove(t.Context(), v.ID); err != nil || mode(filepath.Join(large, "NAS")) != none {
 		t.Errorf("removed: %v", err)
+	}
+}
+
+// On a Mac, a dead mount goes away and the folder below it is there again. So only a folder that the engine has made can be the place of a volume, however
+// another one has come there, and nothing of that one is changed.
+func TestServiceMakesEveryFolder(t *testing.T) {
+	c := newServiceComputer(t)
+	front := func() { c.cfg.Front = limitedFront{c.front} }
+	front()
+	c.open(t)
+	in := func(name string) string { return filepath.Join(c.home, name) }
+	if err := errors.Join(os.Mkdir(in("empty"), 0o755), os.Mkdir(in("full"), 0o700), os.WriteFile(in("full/a"), []byte("mine"), 0o600), os.WriteFile(in("file"), nil, 0o600),
+		os.Symlink("empty", in("link")), os.Mkdir(in("closed"), 0o700), os.Mkdir(in("closed/inside"), 0o700), os.Chmod(in("closed"), 0o500)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(in("closed"), 0o700) }) // or it cannot be deleted
+	wantRefusal := func(what, text string, err error) {
+		t.Helper()
+		e, ok := errors.AsType[*wire.Error](err)
+		if !ok || e.Code != wire.CodeBadRequest || e.Details == nil || e.Details.Field != "place" || !strings.Contains(e.Message, text) {
+			t.Errorf("%s: %v, want %q", what, err, text)
+		}
+	}
+	const isThere = "is there already, and on a Mac filebridge has to make this folder itself"
+	other := c.create(t, wire.NewVolume{Name: "other"})
+	for place, text := range map[string]string{"empty": isThere, "link": in("empty") + " " + isThere, "full": isThere, "closed": isThere, "file": "is not a folder"} {
+		_, err := c.s.Create(t.Context(), wire.NewVolume{Connection: "c_NAS", Name: "new", Place: in(place), ReadOnly: true})
+		wantRefusal("a new one at "+place, text, err)
+		to := in(place)
+		_, err = c.s.Change(t.Context(), other.ID, wire.VolumeChange{Place: &to})
+		wantRefusal("another place, "+place, text, err)
+	}
+	wantRefusal("the root folder", "", isThereAt("/"))
+	if mode(in("empty")) != 0o755 || mode(in("full")) != 0o700 || mode(in("closed")) != 0o500 || mode(other.Place) != Closed {
+		t.Error("a refusal has changed something")
+	}
+
+	// What a person does with the folder while the volume is off. At a new start of the engine nobody touches it either.
+	for what, change := range map[string]func(place string) error{
+		"replaced": func(place string) error { return errors.Join(os.Remove(place), os.Mkdir(place, 0o755)) },
+		"opened":   func(place string) error { return os.Chmod(place, 0o755) },
+		"opened, with a file": func(place string) error {
+			return errors.Join(os.Chmod(place, 0o755), os.WriteFile(place+"/a", nil, 0o600))
+		},
+		"replaced by a link": func(place string) error { return errors.Join(os.Remove(place), os.Symlink(in("empty"), place)) },
+		"replaced, folder to read": func(place string) error {
+			return errors.Join(os.Remove(place), os.Mkdir(place, 0o755), os.Mkdir(place+"/b", 0o755))
+		},
+	} {
+		for _, hasCrashed := range []bool{false, true} {
+			what := fmt.Sprintf("%s, crashed: %v", what, hasCrashed)
+			v := c.create(t, wire.NewVolume{Name: "NAS", AtStart: true})
+			if hasCrashed {
+				c.mount(t, v.ID)
+			}
+			if err := change(v.Place); err != nil {
+				t.Fatal(err)
+			}
+			if hasCrashed {
+				c.crash(t)
+				c.start(t)
+				front()
+				c.open(t)
+			}
+			_, err := c.s.Mount(t.Context(), v.ID) // it also waits for what the start does
+			wantRefusal(what, isThere, err)
+			if real, _ := filepath.EvalSymlinks(v.Place); mode(real) != 0o755 {
+				t.Errorf("%s: the folder has the mode %o now", what, mode(real))
+			}
+			if hasCrashed && len(c.s.Warnings()) != 0 { // somebody has asked for it since
+				t.Errorf("%s: %q", what, c.s.Warnings())
+			}
+			if err := c.s.Remove(t.Context(), v.ID); err != nil || mode(v.Place) == none {
+				t.Errorf("%s: removed with the folder of the user: %v", what, err)
+			}
+			if err := os.RemoveAll(v.Place); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// The folder above it is another one, through a link, and somebody has a folder with this name there.
+	if err := errors.Join(os.Mkdir(in("disk"), 0o700), os.MkdirAll(in("disk2/NAS"), 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	v := c.create(t, wire.NewVolume{Name: "NAS", Place: in("disk/NAS")})
+	if err := errors.Join(os.Rename(in("disk"), in("disk old")), os.Symlink(in("disk2"), in("disk"))); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.s.Mount(t.Context(), v.ID)
+	wantRefusal("behind a link", in("disk2/NAS")+" "+isThere, err)
+	if err := c.s.Remove(t.Context(), v.ID); err != nil || mode(in("disk2/NAS")) != 0o755 {
+		t.Errorf("behind a link: removed %v, and the folder of the user has the mode %o", err, mode(in("disk2/NAS")))
+	}
+
+	// What an engine leaves behind that has crashed is its own: right after the row, right after the folder, and in the middle of a mount.
+	for what, change := range map[string]func(place string) error{
+		"no folder yet": os.Remove,
+		"just made":     func(string) error { return nil },
+		"to mount":      func(place string) error { return os.Chmod(place, ToMount) },
+		"to look":       func(place string) error { return os.Chmod(place, toLook) },
+	} {
+		v := c.create(t, wire.NewVolume{Name: "NAS"})
+		c.crash(t)
+		if err := change(v.Place); err != nil {
+			t.Fatal(err)
+		}
+		c.start(t)
+		front()
+		c.open(t)
+		if c.mount(t, v.ID); mode(v.Place) != Closed {
+			t.Errorf("%s: the folder has the mode %o", what, mode(v.Place))
+		}
+		if _, err := c.s.Unmount(t.Context(), v.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.s.Remove(t.Context(), v.ID); err != nil || mode(v.Place) != none {
+			t.Errorf("%s: the folder stays: %v", what, err)
+		}
+	}
+	// The list was lost, and the closed folder is still there.
+	if err := os.Mkdir(filepath.Join(c.cfg.Folder, "left"), Closed); err != nil {
+		t.Fatal(err)
+	}
+	c.mount(t, c.create(t, wire.NewVolume{Name: "left"}).ID)
+
+	// The list comes from another computer, on which the folder was one of the user.
+	for _, isThereToo := range []bool{true, false} {
+		r := row{id: newID(), connection: "c_NAS", name: fmt.Sprint("copied ", isThereToo), place: in(fmt.Sprint("copied ", isThereToo)), isReadOnly: true}
+		if err := c.s.save(r, true); err != nil {
+			t.Fatal(err)
+		}
+		if isThereToo {
+			if err := os.Mkdir(r.place, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c.crash(t)
+		c.start(t)
+		front()
+		c.open(t)
+		if isThereToo {
+			_, err := c.s.Mount(t.Context(), r.id)
+			wantRefusal("a folder of the user on another computer", isThere, err)
+			continue
+		}
+		c.mount(t, r.id)
+		if _, err := c.s.Unmount(t.Context(), r.id, false); err != nil || mode(r.place) != Closed {
+			t.Errorf("made for a list of another computer: %o, %v", mode(r.place), err)
+		}
+		c.mount(t, r.id) // it knows that the folder is its own
+		if _, err := c.s.Unmount(t.Context(), r.id, false); err != nil {
+			t.Error(err)
+		}
+		if err := c.s.Remove(t.Context(), r.id); err != nil || mode(r.place) != none {
+			t.Errorf("it stays after the volume: %v", err)
+		}
 	}
 }
