@@ -94,7 +94,8 @@ type Job struct {
 	LastRun *Run       `json:"last_run"` // the newest, also if it is at work
 	// LastComplete is the end of the last run that was done or needs_you.
 	LastComplete *time.Time `json:"last_complete"`
-	// Needs says why the job needs somebody: waits, stopped, not_seen, late or entries, the first that is true; or "".
+	// Needs says why the job needs somebody: waits, stopped, not_seen, late, empty or entries, the first that is true; or "". empty: the original had no file at
+	// all in the last run, although the target has some, so nothing was copied.
 	Needs string `json:"needs"`
 	// NeedsYou is the number of the last run that has ended, but for those that somebody has cancelled.
 	NeedsYou  int64     `json:"needs_you"`
@@ -199,6 +200,7 @@ type StepCounts struct {
 type LookProgress struct {
 	Folders      int64      `json:"folders"`       // read at both sides
 	FoldersKnown int64      `json:"folders_known"` // read or found so far
+	Unread       int64      `json:"unread"`        // of Folders: nobody could read them, or not completely. From the plan on
 	FilesA       int64      `json:"files_a"`
 	FilesB       int64      `json:"files_b"`
 	NewestA      *time.Time `json:"newest_a"` // the time of the newest file, so that people notice swapped sides

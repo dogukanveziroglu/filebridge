@@ -1593,7 +1593,7 @@ export interface Job extends NewJob {
   /** The end of the last run that was `done` or `needs_you`. */
   last_complete: string | null
   /** Why it needs somebody. */
-  needs: 'waits' | 'stopped' | 'not_seen' | 'late' | 'entries' | ''
+  needs: 'waits' | 'stopped' | 'not_seen' | 'late' | 'empty' | 'entries' | ''
   /** How many entries of the last run wait for somebody. */
   needs_you: number
   created_at: string
@@ -1702,6 +1702,8 @@ export interface LookProgress {
   folders: number
   /** Read or found so far. */
   folders_known: number
+  /** How many of `folders` nobody could read, or not completely. From the plan on. */
+  unread: number
   files_a: number
   files_b: number
   /** The time of the newest file. */

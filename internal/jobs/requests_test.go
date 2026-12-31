@@ -1533,6 +1533,7 @@ func TestRequestsNeeds(t *testing.T) {
 		complete *time.Time
 		created  time.Duration
 		open     int64
+		isEmpty  bool
 		want     string
 	}{
 		{name: "nothing", want: ""},
@@ -1556,10 +1557,11 @@ func TestRequestsNeeds(t *testing.T) {
 		{name: "after changes", schedule: onChange, seen: true, complete: ago(4 * day), want: needsLate},
 		{name: "never complete", schedule: nightly, seen: true, created: 4 * day, want: needsLate},
 		{name: "entries", result: wire.ResultNeedsYou, open: 1, want: needsEntries},
+		{name: "an empty original", result: wire.ResultNeedsYou, open: 2, isEmpty: true, want: needsEmpty},
 		{name: "done", result: wire.ResultDone, want: ""},
 	} {
 		j := wire.Job{NewJob: wire.NewJob{Schedule: test.schedule}, Seen: test.seen, Paused: test.paused, LastRun: test.run, LastComplete: test.complete, NeedsYou: test.open, CreatedAt: *ago(test.created)}
-		if got := s.needs(j, test.result); got != test.want {
+		if got := s.needs(j, test.result, test.isEmpty); got != test.want {
 			t.Errorf("%s: got %q, want %q", test.name, got, test.want)
 		}
 	}

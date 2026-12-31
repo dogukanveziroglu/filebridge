@@ -20,7 +20,7 @@ import { canComeBack, isBusy } from '../trash/words'
 import { Entries } from './Entries'
 import { patiently } from './rows'
 import styles from './Jobs.module.css'
-import { brakeTexts, endText, type Found, giveUpText, lastName, linesOf, lookTexts, type Names, nothingText, progressText, reportText, stayTexts, workOf } from './words'
+import { brakeTexts, endText, type Found, giveUpText, hasCopiedNothing, lastName, linesOf, lookTexts, type Names, nothingText, progressText, reportText, stayTexts, workOf } from './words'
 
 /** What a run waits for, and what helps. */
 export function Waits({ job, run }: { job: Job; run: Run }) {
@@ -204,12 +204,13 @@ export function Report({ job, run, names, needsYou }: { job: Job; run: Run; name
   const { data: connections } = useConnections()
   const { deleted: all, kinds } = workOf(linesOf(run))
   const stay = stayTexts(run, names)
+  const isEmpty = hasCopiedNothing(run)
   return (
     <>
       <section aria-label="The end" className={styles['report']}>
         <h2>{endText(run, needsYou)}</h2>
         {(steps.done > 0 || steps.failed > 0) && <p>{reportText(run, names)}</p>}
-        {result === 'done' && steps.done === 0 && <p>{nothingText(run, names, job.name === '')}</p>}
+        {(isEmpty || (result === 'done' && steps.done === 0)) && <p>{nothingText(run, names, job.name === '')}</p>}
         {stay.length > 0 && (
           <ul className={styles['stay']}>
             {stay.map((text) => (
@@ -217,7 +218,7 @@ export function Report({ job, run, names, needsYou }: { job: Job; run: Run; name
             ))}
           </ul>
         )}
-        {result === 'needs_you' && steps.failed === 0 && <p>“Compare again” shows once more what needs you, with what you can choose.</p>}
+        {result === 'needs_you' && steps.failed === 0 && !isEmpty && <p>“Compare again” shows once more what needs you, with what you can choose.</p>}
         {/* Such as a folder whose list lacks something: no row says that, and it is among what needs somebody. */}
         <Notes run={run} />
         {result === 'stopped' && reason && <ErrorPanel title={errorTitle(reason, connections)} error={fromPayload(reason)} />}

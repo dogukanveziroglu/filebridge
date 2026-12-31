@@ -44,7 +44,10 @@ func Brakes(a, b Numbers, mayDelete *int64, held []wire.Brake) []wire.Brake {
 		old.Held = true
 		brakes = append(brakes, old)
 	}
-	return brakes
+	// All that a side would lose because the other one is empty is one question, and its answer counts for how much that is, too.
+	return slices.DeleteFunc(brakes, func(b wire.Brake) bool {
+		return b.Kind == wire.BrakeManyDeleted && slices.ContainsFunc(brakes, func(e wire.Brake) bool { return e.Kind == wire.BrakeEmpty && e.Side != b.Side })
+	})
 }
 
 // brakes returns those whose condition is about this side. other is the side that would lose files because of it.

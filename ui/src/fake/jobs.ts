@@ -74,6 +74,8 @@ export interface FakeRun {
   /** How often somebody has chosen something. */
   choices: number
   needsYou: number
+  /** Nothing was copied, because the original has no file at all. */
+  isEmpty?: boolean
   parts: Transfer[]
   /** What a server was asked for, and nobody has got an answer. */
   unheard: Row[]
@@ -122,7 +124,7 @@ export function newRun(id: string, job: Job, by: RunBy, now: Date): FakeRun {
       reason: null,
       waits_since: null,
       unanswered: null,
-      look: { folders: 0, folders_known: 1, files_a: 0, files_b: 0, newest_a: null, newest_b: null, equal: 0, now: '', now_names: 0, now_since: null, left_out: found.leftOut },
+      look: { folders: 0, folders_known: 1, unread: 0, files_a: 0, files_b: 0, newest_a: null, newest_b: null, equal: 0, now: '', now_names: 0, now_since: null, left_out: found.leftOut },
       groups: [],
       brakes: [],
       bytes: { total: 0, done: 0 },
@@ -286,7 +288,7 @@ export class FakeJobs {
       last_run: last ? this.show(last) : null,
       last_complete: complete?.shown.ended_at ?? null,
       needs_you: needsYou,
-      needs: waits ? 'waits' : ended?.shown.result === 'stopped' ? 'stopped' : needsYou > 0 ? 'entries' : '',
+      needs: waits ? 'waits' : ended?.shown.result === 'stopped' ? 'stopped' : ended?.isEmpty ? 'empty' : needsYou > 0 ? 'entries' : '',
     }
   }
 
@@ -784,6 +786,7 @@ export class FakeJobs {
     }
     for (const [folder, side] of [[a, names.a], [b, names.b]] as const) for (const warning of folder.trouble.warnings ?? []) shown.notes.push(`“/”: its list in ${side} is not complete: ${warning}`)
     if ([a, b].some(({ trouble }) => trouble.warnings !== undefined)) found.unread.push('') // no row says it, and it needs somebody
+    run.shown.look.unread = found.unread.length
     run.stage = 'ready'
     shown.state = 'ready'
     this.counts(run, job)
@@ -938,10 +941,14 @@ export class FakeJobs {
       else if (row.choice === 'leave' && !['new', 'returns', 'moved'].includes(row.group)) memory?.set(row.path, { a: printOf(a), b: printOf(b), isLeft: true })
     }
     const waits = ({ shown: row, whole }: Row) => whole === '' && (row.state === 'failed' || (row.state !== 'done' && row.group !== '' && row.choices.length > 0 && !['leave', 'never', 'same'].includes(row.choice)))
-    if (result === undefined) run.needsYou = run.rows.filter(waits).length + run.found.unread.length
+    if (result === undefined) {
+      const { mode, look: read, groups: found } = shown
+      run.needsYou = run.rows.filter(waits).length + run.found.unread.length
+      run.isEmpty = mode === 'copy' && read.files_a === 0 && read.folders > 0 && run.found.unread.length === 0 && (read.files_b > 0 || found.some(({ files }) => files > 0))
+    }
     run.stage = 'ended'
     run.parts = []
-    Object.assign(shown, { state: 'ended', result: result ?? (run.needsYou > 0 ? 'needs_you' : 'done'), reason, waits_since: null, unanswered: null, ended_at: this.now().toISOString() })
+    Object.assign(shown, { state: 'ended', result: result ?? (run.needsYou > 0 || run.isEmpty ? 'needs_you' : 'done'), reason, waits_since: null, unanswered: null, ended_at: this.now().toISOString() })
   }
 
   private printAt(run: FakeRun, path: string): Print | null {

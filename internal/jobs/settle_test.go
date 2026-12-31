@@ -1348,7 +1348,7 @@ func TestSettleBrakes(t *testing.T) {
 			b := settleMany(t, settleMirror, 12, 12)
 			b.put("a:new")
 			return b
-		}, []string{"empty a 12/12", "many_deleted b 12/12"}},
+		}, []string{"empty a 12/12"}},
 		{"empty without a memory", func() *settleBegun {
 			b := settleNew(t, settleMirror)
 			b.put("b:x")
@@ -1636,7 +1636,7 @@ func TestSettleBrakeThatIsHeld(t *testing.T) {
 	// The side that was empty has everything again, and a new file. That one deletes nothing, so there is nothing to ask.
 	b = settleMany(t, settleMirror, 12, 12)
 	b.begins(wire.ByPerson)
-	settleWant(t, "an empty side", settleBrakes(b.settles()), []string{"empty a 12/12", "many_deleted b 12/12"})
+	settleWant(t, "an empty side", settleBrakes(b.settles()), []string{"empty a 12/12"})
 	for i := range 12 {
 		b.put(fmt.Sprintf("a:d%d/%d", i%10, i))
 	}

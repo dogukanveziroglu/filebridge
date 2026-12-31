@@ -520,19 +520,38 @@ const waitsForSomebody = `whole = 0 AND (state = 'failed' OR state <> 'done' AND
 // look and the work, because the rows go before the run does.
 func (s *Service) endRun(tx *sql.Tx, r run, result wire.RunResult, reason *wire.ErrorPayload) error {
 	var open int64
+	var isEmpty bool
 	if result == "" {
 		// Of a folder, why says that nobody could read it, or that its list certainly lacks something.
 		err := tx.QueryRow("SELECT (SELECT count(*) FROM entries WHERE run = ?1 AND "+waitsForSomebody+") + (SELECT count(*) FROM folders WHERE run = ?1 AND why <> '')", r.n).Scan(&open)
 		if err != nil {
 			return err
 		}
-		if result = wire.ResultDone; open > 0 {
+		if isEmpty, err = hasEmptyOriginal(tx, r); err != nil {
+			return err
+		}
+		if result = wire.ResultDone; open > 0 || isEmpty {
 			result = wire.ResultNeedsYou
 		}
 	}
-	_, err := tx.Exec("UPDATE runs SET stage = 'ended', starts = 0, paused = 0, waits_since = NULL, result = ?, reason = ?, ended_at = ?, numbers = json_set(numbers, '$.needs_you', ?) WHERE n = ?",
-		result, packNull(reason), s.Now().UnixMilli(), open, r.n)
+	_, err := tx.Exec("UPDATE runs SET stage = 'ended', starts = 0, paused = 0, waits_since = NULL, result = ?, reason = ?, ended_at = ?, numbers = json_set(numbers, '$.needs_you', ?, '$.empty', json(iif(?, 'true', 'false'))) WHERE n = ?",
+		result, packNull(reason), s.Now().UnixMilli(), open, isEmpty, r.n)
 	return err
+}
+
+// hasEmptyOriginal reports whether a run that only copies has found no file at all in the original, although the target has some. Nothing goes because of that,
+// so no brake asks, but a missing disk would look like a good backup, night after night. A folder that nobody could read is no proof.
+func hasEmptyOriginal(tx *sql.Tx, r run) (is bool, err error) {
+	look := r.numbers.Look
+	if r.jobAs.Mode != wire.ModeCopy || look.FilesA > 0 || look.Folders == 0 {
+		return false, nil
+	}
+	hasFiles := look.FilesB > 0 || slices.ContainsFunc(r.numbers.Groups, func(g wire.GroupCount) bool { return g.Files > 0 })
+	if !hasFiles {
+		return false, nil
+	}
+	isUnread, err := isThere(tx, "SELECT 1 FROM folders WHERE run = ? AND why <> ''", r.n)
+	return !isUnread, err
 }
 
 // turn is what a run needs for itself while it is at work: before its look and before its first step it waits for each other one that changes a folder

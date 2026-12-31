@@ -385,6 +385,9 @@ func inPlaces(run int64, places []string) (where string, args []any) {
 func (p *plan) countsGroups(tx *sql.Tx) (sides [2]compare.Numbers, err error) {
 	n := &p.run.numbers
 	n.Groups, n.Bytes, n.Steps.Total = nil, wire.ByteCounts{Done: n.Bytes.Done}, 0
+	if err := tx.QueryRow("SELECT count(*) FROM folders WHERE run = ? AND why <> ''", p.run.n).Scan(&n.Look.Unread); err != nil {
+		return sides, err
+	}
 	type part struct {
 		group                        compare.Group
 		to                           compare.Side

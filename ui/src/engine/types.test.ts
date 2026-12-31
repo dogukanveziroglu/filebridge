@@ -22,7 +22,7 @@ const narrower: Record<string, string> = {
   'Shown.active': "'left' | 'right'",
   'Preview.kind': "'picture' | 'text' | 'nothing'",
   'TrustDecision.decision': "'accept' | 'replace'",
-  'Job.needs': "'waits' | 'stopped' | 'not_seen' | 'late' | 'entries' | ''",
+  'Job.needs': "'waits' | 'stopped' | 'not_seen' | 'late' | 'empty' | 'entries' | ''",
   'SideFacts.sees': "'stamp' | 'time' | 'size'",
   'Run.result': "RunResult | ''",
   'GroupCount.group': 'RunGroup',

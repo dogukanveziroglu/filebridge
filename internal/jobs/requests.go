@@ -161,7 +161,7 @@ func (s *Service) viewJob(tx *sql.Tx, j job) (wire.Job, error) {
 	v := wire.Job{ID: j.id, NewJob: j.asNew(), Seen: j.seen, Paused: j.paused, CreatedAt: j.createdAt}
 	last, err := scanRun(tx.QueryRow("SELECT "+runColumns+" FROM runs WHERE job = ? ORDER BY n DESC LIMIT 1", j.n))
 	if errors.Is(err, sql.ErrNoRows) {
-		v.Needs = s.needs(v, "")
+		v.Needs = s.needs(v, "", false)
 		return v, nil
 	}
 	if err != nil {
@@ -180,11 +180,12 @@ func (s *Service) viewJob(tx *sql.Tx, j job) (wire.Job, error) {
 	v.LastComplete = unpackMoment(complete)
 	// A run that somebody has cancelled, and a plan that gave way to the next one, say nothing new about what is open.
 	var result wire.RunResult
-	err = tx.QueryRow("SELECT result, coalesce(numbers ->> '$.needs_you', 0) FROM runs WHERE job = ? AND stage = 'ended' AND result <> 'cancelled' ORDER BY n DESC LIMIT 1", j.n).Scan(&result, &v.NeedsYou)
+	var isEmpty bool
+	err = tx.QueryRow("SELECT result, coalesce(numbers ->> '$.needs_you', 0), coalesce(numbers ->> '$.empty', 0) FROM runs WHERE job = ? AND stage = 'ended' AND result <> 'cancelled' ORDER BY n DESC LIMIT 1", j.n).Scan(&result, &v.NeedsYou, &isEmpty)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return v, err
 	}
-	v.Needs = s.needs(v, result)
+	v.Needs = s.needs(v, result, isEmpty)
 	return v, nil
 }
 
@@ -194,6 +195,7 @@ const (
 	needsStopped = "stopped"
 	needsNotSeen = "not_seen"
 	needsLate    = "late"
+	needsEmpty   = "empty"
 	needsEntries = "entries"
 )
 
@@ -201,8 +203,9 @@ const (
 var asksSomebody = []wire.Code{wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeSetupRequired,
 	wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreUninitialised, wire.CodeStoreDamaged}
 
-// needs says why a job needs somebody, see section 7 of the design. result is that of the last run that nobody has cancelled.
-func (s *Service) needs(j wire.Job, result wire.RunResult) string {
+// needs says why a job needs somebody, see section 7 of the design. result is that of the last run that nobody has cancelled, and isEmpty
+// whether that has found an empty original.
+func (s *Service) needs(j wire.Job, result wire.RunResult, isEmpty bool) string {
 	const day = 24 * time.Hour
 	now := s.Now()
 	if r := j.LastRun; r != nil && r.State != wire.RunEnded && r.WaitsSince != nil {
@@ -224,7 +227,10 @@ func (s *Service) needs(j wire.Job, result wire.RunResult) string {
 			return needsLate
 		}
 	}
-	if j.NeedsYou > 0 {
+	switch {
+	case isEmpty:
+		return needsEmpty
+	case j.NeedsYou > 0:
 		return needsEntries
 	}
 	return ""

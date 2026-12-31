@@ -28,6 +28,7 @@ func TestBrakes(t *testing.T) {
 		{"empty: no file at all", numbers{}, numbers{Now: 5, Deleted: 5}, nil, "empty:a::5/0"},
 		{"empty: no file at all, and the other one loses nothing", numbers{}, numbers{Now: 5}, nil, ""},
 		{"empty: none of the 10 files that it had", numbers{Before: 10, Now: 3}, deleting, nil, "empty:a::1/10"},
+		{"empty: the other one would lose very many, and that is one question", numbers{}, numbers{Now: 100, Deleted: 100}, nil, "empty:a::100/0"},
 		{"empty: none of the 9 files that it had", numbers{Before: 9, Now: 3}, deleting, nil, ""},
 		{"empty: one of them is still there", numbers{Before: 10, Now: 3, Still: 1}, deleting, nil, ""},
 		{"empty: B in both directions", deleting, numbers{Before: 10}, nil, "empty:b::1/10"},

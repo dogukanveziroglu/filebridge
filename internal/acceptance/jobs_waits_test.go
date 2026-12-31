@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -338,4 +339,25 @@ func TestJobsEveryNight(t *testing.T) {
 	got := readFiles(t, filepath.Join(to.root, "backup"))
 	maps.DeleteFunc(got, func(at, _ string) bool { return isInTrash(at) || strings.HasSuffix(at, "/") })
 	compareTrees(t, "the server", got, want)
+}
+
+// A folder that nobody may read is not an empty one. Whoever hears that the original is empty looks for a disk that is missing.
+func TestJobsWithAClosedFolder(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads everything")
+	}
+	t.Parallel()
+	e := start(t)
+	original, target := t.TempDir(), t.TempDir()
+	put(t, original, map[string]string{"closed/a.txt": "one"})
+	put(t, target, map[string]string{"closed/a.txt": "one"})
+	closed := filepath.Join(original, "closed")
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+	out, errOut, code := e.run("", "compare", "--yes", original, target)
+	if code != 4 || strings.Contains(out+errOut, "is empty") || !strings.Contains(errOut, "1 file or folder needs you") {
+		t.Errorf("exit code %d:\n%s%s", code, out, errOut)
+	}
 }

@@ -392,7 +392,8 @@ export function brakesOf(rows: readonly Row[], found: Look, sides: Pick<Sides, '
   for (const old of held) {
     if (deleted + replaced > 0 && !all.some((each) => each.kind === old.kind && each.folder === old.folder)) all.push({ ...old, files: old.kind === 'many_deleted' || old.kind === 'empty' ? deleted : old.files, held: true })
   }
-  return all
+  // What goes because the original is empty is one question.
+  return all.some(({ kind }) => kind === 'empty') ? all.filter(({ kind }) => kind !== 'many_deleted') : all
 }
 
 function isFolderIn(root: FakeFolder, path: string): boolean {

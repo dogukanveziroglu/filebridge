@@ -406,19 +406,23 @@ export const groupsOf = (kind: BrakeKind): readonly RunGroup[] =>
 
 /**
  * Whether the original has no file at all while the target has some. Then nothing can be copied, and a page that only says "Done" makes people believe
- * that they have a backup: the two folders can be the wrong way round, or a disk is missing.
+ * that they have a backup: the two folders can be the wrong way round, or a disk is missing. A folder that nobody could read is no proof.
  */
 export function isEmptyOriginal({ look, groups }: Pick<Run, 'look' | 'groups'>): boolean {
-  return look.folders > 0 && look.folders >= look.folders_known && look.files_a === 0 && (look.files_b > 0 || linesOf({ groups }).some(({ files }) => files > 0))
+  return look.folders > 0 && look.folders >= look.folders_known && look.files_a === 0 && look.unread === 0 && (look.files_b > 0 || linesOf({ groups }).some(({ files }) => files > 0))
 }
 
+/** The same at the end of a run. A mirror can have emptied the target, because somebody has said so, and one that only copies can have made folders. */
+export const hasCopiedNothing = (run: Pick<Run, 'result' | 'steps' | 'look' | 'groups' | 'mode'>): boolean =>
+  (run.result === 'done' || run.result === 'needs_you') && isEmptyOriginal(run) && (run.steps.done === 0 || run.mode === 'copy')
+
 /** How a run has ended, as a title. Of an older run, nobody knows the number of what needs somebody. */
-export function endText(run: Pick<Run, 'result' | 'steps' | 'look' | 'groups'>, needsYou: number | null): string {
+export function endText(run: Pick<Run, 'result' | 'steps' | 'look' | 'groups' | 'mode'>, needsYou: number | null): string {
   if (run.result === 'cancelled') return run.steps.done > 0 ? 'Cancelled in the middle' : 'Cancelled'
   if (run.result === 'stopped') return 'Stopped'
+  if (hasCopiedNothing(run)) return 'Nothing was copied: the original is empty'
   if (run.result === 'needs_you') return needsYou ? needsText(needsYou) : 'Some files need you'
-  if (run.steps.done > 0) return 'Done'
-  return isEmptyOriginal(run) ? 'Nothing was copied: the original is empty' : 'Done: nothing had to be changed'
+  return run.steps.done > 0 ? 'Done' : 'Done: nothing had to be changed'
 }
 
 /** A folder with all that is in it counts as one, so this is no number of files. */
@@ -468,6 +472,8 @@ export function needsOf(job: Job, names: Names, label: string | null): string | 
       return 'Does not run by itself until you have looked at it once'
     case 'late':
       return complete === null ? 'It has never run to its end' : `The last complete run was ${daysText(complete)} ago`
+    case 'empty':
+      return 'The original is empty, so nothing was copied'
     case 'entries':
       return needsText(n)
     case '':
@@ -497,8 +503,8 @@ export function lastText({ last_run: run }: Pick<Job, 'last_run'>, names: Names)
   if (run.result === 'cancelled') return `Cancelled on ${day}`
   if (run.result === 'stopped') return `Stopped on ${day}`
   if (steps.failed > 0) return `${plural(steps.done, 'step')} done on ${day}, ${formatCount(steps.failed)} failed`
+  if (hasCopiedNothing(run)) return `Nothing was copied on ${day}`
   if (steps.done > 0) return `${doneText(run, names) ?? 'Something was changed'} on ${day}`
-  if (isEmptyOriginal(run)) return `Nothing was copied on ${day}: the original is empty`
   // What stays as it is can be different all the same: a file that nobody can compare, one that only the target has, or one that somebody has left once.
   const isSame = result === 'done' && groups.length === 0 && look.equal >= Math.max(look.files_a, look.files_b)
   return `${isSame ? 'Nothing was different' : 'Nothing was changed'} on ${day}`

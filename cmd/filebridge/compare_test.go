@@ -422,9 +422,11 @@ func TestExitCodesOfRuns(t *testing.T) {
 	full, noTarget := stopped, gone
 	full.Brakes = []wire.Brake{{Kind: wire.BrakeNoRoom, Side: "b", Files: 4096, Of: 1024}}
 	noTarget.Reason = &wire.ErrorPayload{Code: wire.CodePathNotFound, Message: `backup (NAS): "backup" does not exist`}
-	empty := ended(wire.ResultDone, 0, 0)
+	empty := ended(wire.ResultNeedsYou, 0, 0)
 	empty.Mode, empty.Look.FilesA, empty.Look.Equal, empty.Steps = wire.ModeCopy, 0, 0, wire.StepCounts{}
 	empty.Groups = []wire.GroupCount{{Group: "gone", Files: 42}}
+	closed := empty
+	closed.Look.Unread = 1
 	for name, test := range map[string]struct {
 		end   wire.Run
 		code  int
@@ -435,12 +437,14 @@ func TestExitCodesOfRuns(t *testing.T) {
 		"failed":    {ended(wire.ResultNeedsYou, 1254, 2), exitError, []string{"1,254 of 1,256 steps done, 2 failed", "failed: a.txt: it was changed\n", "trash restore e_9\n", "not everything was done: 2 steps have failed"}},
 		"cancelled": {ended(wire.ResultCancelled, 0, 0), exitError, []string{"the run was cancelled", "\nmissing in backup (NAS): b.txt: the old one is in the trash, and the new one was not copied. Put it back with: ", "trash restore e_8\n", "!c.txt"}},
 		"an accident": {stopped, exitError, []string{"\nSTOP: None of the 12,411 files of the last run is in Documents. If you go on, 13,603 files in backup (NAS) go to its trash. Is the disk there?\n",
-			"the plan looks like an accident, so nothing was done. Look at it, and decide, with: ", " run Pictures\n", "!runs start"}},
+			"the original has lost all of its files, so nothing was done. Look at it, and decide, with: ", " run Pictures\n", "!runs start"}},
 		"a full disk": {full, exitError, []string{"there is not enough room for the copies, so nothing was done. ", "!accident"}},
 		"gone":        {gone, exitError, []string{"r_1: stopped, 0 of 1,256 steps done: Documents is not there\n", "the run was stopped\n", "!mkdir"}},
 		"no target":   {noTarget, exitError, []string{"If this folder shall be new, make it first with: ", " mkdir c_nas:backup\n"}},
 		// Nothing is deleted there, so no brake speaks of it. A script would take that for a good backup, night after night.
-		"an empty original": {empty, exitSkipped, []string{"r_1: done\n", "filebridge: Documents is empty, so there was nothing to copy. Is its disk there?\n"}},
+		"an empty original": {empty, exitSkipped, []string{"r_1: done, but something needs you\n", "filebridge: Documents is empty, so there was nothing to copy. Is its disk there?\n"}},
+		// All of its files can be in there.
+		"a folder that nobody can read": {closed, exitSkipped, []string{"filebridge: nothing has failed, but 4 files or folders need you. See: ", "!is empty"}},
 	} {
 		c := newComparison(t, looking(), test.end)
 		c.all[0].NeedsYou, c.all[0].LastRun = 4, &test.end
@@ -474,9 +478,9 @@ func TestStop(t *testing.T) {
 			[]string{"\nSTOP: 1,204 files are 9 % of backup (NAS), and more than 1,000. They would go to the trash of backup (NAS). The first ones: c.jpg, photos/2019/, b.jpg, …\n",
 				"Leave these files alone for now, and do only the rest with: ", "runs start r_1 --hold many_deleted\n", "\n" + goOnText, "runs start r_1 --accept many_deleted\n"}},
 		"empty": {[]wire.Brake{{Kind: wire.BrakeEmpty, Side: "a", Files: 13603}},
-			[]string{"STOP: Documents is empty. If you go on, 13,603 files in backup (NAS) go to its trash. Is the disk there?\n", "--accept empty\n", "!--hold"}},
+			[]string{"STOP: Documents is empty. If you go on, 13,603 files in backup (NAS) go to its trash. Is the disk there? The first ones: c.jpg, photos/2019/, b.jpg, …\n", "--accept empty\n", "!--hold"}},
 		"held": {[]wire.Brake{{Kind: wire.BrakeEmpty, Side: "a", Files: 3, Of: 20, Held: true}},
-			[]string{"STOP: Documents was empty at an earlier run. If you go on, 3 files in backup (NAS) go to its trash. Nobody has accepted that since.\n", "--hold empty\n", "--accept empty\n"}},
+			[]string{"STOP: Documents was empty at an earlier run. If you go on, 3 files in backup (NAS) go to its trash. The first ones: c.jpg, photos/2019/, b.jpg, … Nobody has accepted that since.\n", "--hold empty\n", "--accept empty\n"}},
 		"held for a folder": {[]wire.Brake{{Kind: wire.BrakeEmptiedFolder, Side: "a", Folder: "music", Files: 11, Of: 11, Held: true}},
 			[]string{"STOP: At an earlier run, “music” in Documents had lost all of its 11 files. If you go on, what waits because of that goes to the trash of backup (NAS). Nobody has accepted that since.\n"}},
 		"held for old versions": {[]wire.Brake{{Kind: wire.BrakeWentBack, Side: "a", Files: 40, Of: 50, Held: true}},

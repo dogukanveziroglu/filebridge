@@ -195,6 +195,8 @@ type numbers struct {
 	RoomB  *int64            `json:"room_b,omitempty"`
 	// NeedsYou is wire.Job.NeedsYou, from the end of the run on.
 	NeedsYou int64 `json:"needs_you,omitempty"`
+	// Empty: the original had no file at all, and nothing would have gone because of it, so no brake has said so.
+	Empty bool `json:"empty,omitempty"`
 	// FactsA and FactsB are from the beginning of the look. No client sees them.
 	FactsA *queue.Facts `json:"facts_a,omitempty"`
 	FactsB *queue.Facts `json:"facts_b,omitempty"`
