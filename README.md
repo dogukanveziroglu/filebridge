@@ -651,12 +651,13 @@ Shift when you let go, it moves, after a question.
 
 ### Comparing two folders
 
-Open the original on one side and its copy on the other, and press *Compare…*. Say which one is the original, and
-whether the other one only gets what is new and changed, or becomes the same. filebridge reads both and changes
-nothing. Then it shows what would happen, in groups: new files, changed ones, those with another name, and those that
-only the copy has. Open a group to look at each file, and take the tick away from what shall stay as it is. The
-button says what it will do, such as "Copy 214 files to NAS and delete 12 there", or "End without changes" if nothing
-is left: filebridge only remembers at the end what shall stay. The same with commands:
+Open the original on one side and its copy on the other, and press *Compare…*. If you have selected one folder, that
+one is meant, and filebridge offers to compare it with the folder of the same name on the other side, or to make it
+there. Say which one is the original, and whether the other one only gets what is new and changed, or becomes the same.
+filebridge reads both and changes nothing. Then it shows what would happen, in groups: new files, changed ones, those
+with another name, and those that only the copy has. Open a group to look at each file, and take the tick away from what
+shall stay as it is. The button says what it will do, such as "Copy 214 files to NAS and delete 12 there", or "End
+without changes" if nothing is left: filebridge only remembers at the end what shall stay. The same with commands:
 
 ```
 ./filebridge compare ~/Pictures c_abcdefghijkl:backup/Pictures                 # only looks, and says what differs

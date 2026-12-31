@@ -15,7 +15,7 @@ import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { isWithin } from '../../lib/paths'
 import { visibleText } from '../../lib/text'
-import { CompareDialog, likelyOriginal } from '../jobs/CompareDialog'
+import { CompareDialog, type Compared, comparedIn } from '../jobs/CompareDialog'
 import { useClipboard } from './clipboard'
 import { type Drag, fromOutside, useOutside } from './drag'
 import styles from './Files.module.css'
@@ -135,12 +135,23 @@ export function FilesScreen() {
   const [dropped, setDropped] = useState<{ picked: Picked; target: Location; to: string; note: string | undefined; seen: readonly Entry[] } | null>(null)
   useMoved([dropped?.picked.from.connection, dropped?.target.connection], () => setDropped(null))
   /** The two folders that somebody wants to compare, as long as nobody has said what for. */
-  const [compared, setCompared] = useState<readonly [Location, Location] | null>(null)
-  useMoved(compared?.map(({ connection }) => connection) ?? [], () => setCompared(null))
-  const [here, there] = sides.map((side) => panes[side].place)
-  const notCompared = !here || !there ? 'Open a folder in both panes first' : samePlace(here, there) ? 'Both panes show the same folder. Open the other one beside it first' : undefined
+  const [compared, setCompared] = useState<Compared | null>(null)
+  useMoved(compared?.folders.map(({ connection }) => connection) ?? [], () => setCompared(null))
+  const shownIn = (side: Side) => {
+    const { place, chosen, view } = panes[side]
+    const [row, ...more] = chosen
+    const isFolder = row !== undefined && more.length === 0 && row.entry.kind === 'folder' && row.problem === null
+    return { place, picked: place && isFolder ? { connection: place.connection, path: row.entry.path } : null, hasOthers: row !== undefined && !isFolder, entries: view.folder?.entries ?? [] }
+  }
+  const comparable = comparedIn(shownIn('left'), shownIn('right'))
+  const isOneFolder = samePlace(left.place, right.place) && (shownIn('left').picked === null || shownIn('right').picked === null)
+  const notCompared = !comparable
+    ? 'Open a folder in both panes first'
+    : isOneFolder || samePlace(...comparable.folders)
+      ? 'Both panes show the same folder. Open the other one beside it first'
+      : undefined
 
-  const isEmpty = (side: Side) => panes[side].view.folder?.complete === true && panes[side].view.folder?.entries.length === 0
+  const isEmpty = (side: Side) => shownIn(side).picked === null && panes[side].view.folder?.complete === true && panes[side].view.folder?.entries.length === 0
 
   const pickedIn = (side: Side): Picked | null => {
     const { place, chosen, growing } = panes[side]
@@ -431,7 +442,7 @@ export function FilesScreen() {
         >
           {uploads.lines}
         </Lines>
-        <Button variant="quiet" icon="panes" className={styles['compare']} off={notCompared} onClick={() => here && there && setCompared([here, there])}>
+        <Button variant="quiet" icon="panes" className={styles['compare']} off={notCompared} onClick={() => setCompared(comparable)}>
           Compare…
         </Button>
         <span className={cx(styles['rule'], note !== undefined && styles['replaces'])}>
@@ -450,7 +461,7 @@ export function FilesScreen() {
       {tasks.question}
       {uploads.question}
       {look.window}
-      {compared && <CompareDialog folders={compared} first={likelyOriginal(compared, [isEmpty('left'), isEmpty('right')])} onClose={() => setCompared(null)} />}
+      {compared && <CompareDialog compared={compared} isEmpty={[isEmpty('left'), isEmpty('right')]} onClose={() => setCompared(null)} />}
       {dropped && (
         <MoveQuestion
           picked={dropped.picked}
