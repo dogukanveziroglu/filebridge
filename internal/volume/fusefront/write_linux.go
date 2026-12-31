@@ -307,6 +307,52 @@ func (i *inode) waitForCut(end int64) time.Duration {
 	return max(0, time.Until(i.cuts.until))
 }
 
+// settles is how long the kernel can need to go by an answer about a file on a computer with much to do. It does not say when it is done.
+// Tests change it.
+var settles = 2 * time.Millisecond
+
+// takesTurn waits until the kernel is done with the last answer about a file that grows, and reports whether it can have waited. That is only
+// for a file that programs can write to through another volume, while somebody has it open to read it. He can have the cache, from before or
+// with a call that always goes through it (splice), and see zeros while the kernel takes the new size for somebody else who looks at the
+// file, see cache. So the front answers one after the other then, which only makes the zeros unlikely. Whoever has got the last answer
+// himself is done with it, and waits only behind others.
+func (i *inode) takesTurn(ctx context.Context) bool {
+	if !i.tree.writing.view.IsShared() {
+		return false
+	}
+	i.tree.mu.Lock()
+	at := slices.IndexFunc(i.open, func(o *open) bool { return !o.how.Write })
+	var reader *open
+	if at >= 0 {
+		reader = i.open[at]
+	}
+	i.tree.mu.Unlock()
+	if reader == nil || !reader.file.Node().IsHere {
+		return false
+	}
+	i.tree.mu.Lock()
+	defer i.tree.mu.Unlock()
+	if i.settledFor != threadOf(ctx) || i.waiting > 0 {
+		i.waiting++
+		for wait := time.Until(i.settled); wait > 0; wait = time.Until(i.settled) {
+			i.tree.mu.Unlock()
+			time.Sleep(wait)
+			i.tree.mu.Lock()
+		}
+		i.waiting--
+	}
+	i.settled, i.settledFor = time.Now().Add(settles), threadOf(ctx)
+	return true
+}
+
+// threadOf is the thread of a program that asks.
+func threadOf(ctx context.Context) uint32 {
+	if caller, ok := fuse.FromContext(ctx); ok {
+		return caller.Pid
+	}
+	return 0
+}
+
 // isALog reports whether a program has the file open to append to it, or has had it a moment ago: many open it anew for each line. The caller
 // holds the lock of the tree.
 func (i *inode) isALog(now time.Time) bool {
@@ -442,7 +488,7 @@ func (i *inode) Create(ctx context.Context, name string, flags uint32, mode uint
 		return nil, nil, 0, w.forName(i, name, i.tree.answer(q, "create", err)) // after ESTALE the kernel looks again, and opens what is there by now
 	}
 	i.changes.Add(1)
-	child, number := i.entry(f.Node(), out)
+	child, number := i.entry(ctx, f.Node(), out)
 	o, is := child.newOpen(f, how, by)
 	return i.NewInode(ctx, child, number), o, is, 0
 }
@@ -462,7 +508,7 @@ func (i *inode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.E
 	if err != nil {
 		return nil, w.forName(i, name, i.tree.answer(q, "make a folder", err))
 	}
-	child, number := i.entry(n, out)
+	child, number := i.entry(ctx, n, out)
 	return i.NewInode(ctx, child, number), 0
 }
 
@@ -670,6 +716,13 @@ func (o *open) Read(ctx context.Context, p []byte, off int64) (fuse.ReadResult, 
 			}
 			from, is = f, now
 		}
+	}
+	if is.IsHere && !o.isDirect {
+		defer func() { // see takesTurn
+			o.inode.tree.mu.Lock()
+			defer o.inode.tree.mu.Unlock()
+			o.inode.settled, o.inode.settledFor = time.Now().Add(settles), threadOf(ctx)
+		}()
 	}
 	size := func() int64 { return min(is.Size, from.Node().Size) } // somebody can just be cutting it
 	return read(ctx, o.inode.tree, from, p, off, size, o.inode)

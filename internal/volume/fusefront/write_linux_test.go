@@ -324,6 +324,47 @@ func TestOpenOfAFileThatGrows(t *testing.T) {
 	}
 }
 
+// Somebody has had the file open before it began to grow, and the kernel has its end in the cache. While he reads, nobody else may make the
+// kernel take another size. So each answer has a moment for itself.
+func TestAnswersAboutAFileThatGrows(t *testing.T) {
+	defer func(was time.Duration) { settles = was }(settles)
+	settles = 20 * time.Millisecond
+	for name, test := range map[string]struct {
+		isShared, isOld bool
+		how             volume.Access
+		want            bool
+	}{
+		"there is another volume":              {isShared: true, want: true},
+		"there is none":                        {},
+		"nobody has written":                   {isShared: true, isOld: true},
+		"only somebody who writes has it open": {isShared: true, how: volume.Access{Write: true}},
+	} {
+		w := newWritable("x")
+		w.isShared = test.isShared
+		x := w.files["x"].node
+		f, err := w.OpenFor(t.Context(), x, volume.Access{Write: !test.isOld}, volume.Program{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := newTree(w, "v_test").inode(x)
+		i.open = []*open{{inode: i, how: test.how, file: f}}
+		begun, waited := time.Now(), make(chan bool)
+		for thread := range uint32(4) {
+			go func() {
+				waited <- i.takesTurn(fuse.NewContext(t.Context(), &fuse.Caller{Pid: thread + 1}))
+			}()
+		}
+		for range 4 {
+			if got := <-waited; got != test.want {
+				t.Errorf("%s: it has a moment for itself: %v", name, got)
+			}
+		}
+		if took := time.Since(begun); test.want && took < 3*settles {
+			t.Errorf("%s: four answers have gone out within %s", name, took)
+		}
+	}
+}
+
 // Somebody has just looked at a file, and then a program saves it through another volume. Whoever opens it now gets all of it, however it reads.
 func TestReadAfterAWriteElsewhere(t *testing.T) {
 	w := newWritable("log")

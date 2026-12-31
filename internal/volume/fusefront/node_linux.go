@@ -101,6 +101,9 @@ type inode struct {
 	kept        time.Time     // since when the kernel keeps the content that it has, and of which version it is; see cache
 	keptVersion string
 	appended    time.Time   // when somebody who has appended to it has let go of it for the last time; see isALog
+	settled     time.Time   // when the kernel is done with the last answer about its size; see takesTurn
+	settledFor  uint32      // the thread that has got it
+	waiting     int         // how many wait for that
 	isOther     bool        // the kernel can keep something else than the version of which it was told last; see hasOther
 	isGone      atomic.Bool // it has lost its name through this mount; see loses
 	open        []*open
@@ -237,7 +240,7 @@ func (i *inode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*f
 		i.tree.describe(*folder.node.Load(), &out.Attr)
 		return known, 0
 	}
-	child, number := i.entry(n, out)
+	child, number := i.entry(ctx, n, out)
 	i.tree.shown.Add(1)
 	if i.tree.writing != nil {
 		return i.NewInode(ctx, child, number), 0
@@ -260,12 +263,15 @@ func (i *inode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*f
 }
 
 // entry describes something for the kernel that has just got to know it.
-func (i *inode) entry(n volume.Node, out *fuse.EntryOut) (*inode, fs.StableAttr) {
+func (i *inode) entry(ctx context.Context, n volume.Node, out *fuse.EntryOut) (*inode, fs.StableAttr) {
 	var child *inode
 	number := i.tree.number(n)
 	if i.tree.writing != nil {
 		child = i.one(n)
 		child.failed.Store(nil) // somebody has just seen it, see is
+		if n.Kind == wire.File && child.takesTurn(ctx) {
+			n = i.tree.writing.view.Now(n)
+		}
 		n = child.show(n)
 	} else {
 		child = i.tree.inode(n)
@@ -308,6 +314,9 @@ func (i *inode) Getattr(ctx context.Context, _ fs.FileHandle, out *fuse.AttrOut)
 	}
 	n := *i.node.Load()
 	if i.tree.writing != nil {
+		if n.Kind == wire.File {
+			i.takesTurn(ctx)
+		}
 		if is := i.looks(); n.Kind == wire.File {
 			n = i.show(is)
 		} else {
