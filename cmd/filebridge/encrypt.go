@@ -21,6 +21,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	filenames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
+	"github.com/dogukanveziroglu/filebridge/internal/visible"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -485,7 +486,7 @@ func (a *app) showSheet(sheet string) error {
 		return err
 	}
 	sayLines(a.out, "", sheet)
-	if strings.ContainsFunc(sheet, func(r rune) bool { return r != '\n' && dangerous(r) }) {
+	if strings.ContainsFunc(sheet, func(r rune) bool { return r != '\n' && visible.IsHidden(0, r) }) {
 		say(a.errOut, "Some signs in it cannot be shown as they are. For a sheet with which rclone finds the folder, add: --sheet FILE\n")
 	}
 	return nil
