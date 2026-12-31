@@ -2233,3 +2233,20 @@
 - **Done:** the CI ran with everything that waits here (53032812738). What failed was corrected in the commit where it belongs: tests that still expected the old units or names, two that trusted the clock of a fast computer, one that did not know that the disk of a Mac ignores case, and a harmless race on the drive of Windows, which read a value that it did not use.
 - **Result:** saving in folders on a Mac and on drives of Windows passed whole in it, and so did all tests of the queue.
 - **Files:** `internal/volume/winfspfront/programs.go`, tests in `internal/{acceptance,engine,rcl/transfer,volume/winfspfront}`
+
+## 2027-01-01 00:23 — An icon in the menu bar and in the tray
+- **Done:** `filebridge tray`, a client of its own that shows whether something is on its way, is paused, needs somebody or does not run. Its menu opens, mounts and unmounts folders and leads to the screens. It comes with `engine start` and at the sign-in where there is a screen, and ends with the engine. Linux over the bus, Windows with `Shell_NotifyIcon`, macOS with `NSStatusItem`, without a toolkit, cgo or a new dependency. Nothing in the menu deletes, overwrites or gives anything up.
+- **Result:** on a real Windows Server 2025 and a real macOS 26.7 the icon was there, each click did what it says, and it came back after the Explorer was ended. With the panel of Xfce the picture, the tip and the menu are right. The start at the sign-in still passes on all three systems.
+- **Files:** `internal/tray/`, `internal/testdesktop/`, `internal/visible/`, `cmd/filebridge/tray.go`, `internal/autostart/`, `internal/client/client.go`, `docs/design/tray.md`, `scripts/test.sh` (part `icon`)
+- **Next / open issue:** a pause for everything (the design says what it takes); notifications; KDE and GNOME were not tried.
+
+## 2027-01-01 01:14 — The icon in the tray, read line by line
+- **Found:** the icon could say that all is well when it was not: after a *Quit* that failed, with connections that could not be read, with a folder that waits for a person, and on Windows when the Explorer was busy. With a job and a paused transfer, its tip was invalid text, and a panel on Linux got no picture. Icons stayed behind after short scripts and after a sign-out, and a hidden one could come back. `filebridge tray` said that the icon is there when its lock could not be taken.
+- **Done:** all of that is corrected. An icon that comes with an engine goes with it, also if it has never seen it (`--beside-engine`). Without a panel, it looks every five seconds whether its screen is still there. Once an hour it asks for everything, because a job that is late is no event. A click never uses force, also not for a folder that it has just made in vain. `FILEBRIDGE_TRAY=off` is written down for the sign-in on Linux and macOS.
+- **Result:** the new tests fail without the corrections; the one for a Windows older than 1703 has none. The desktop test passes on Windows and on a Mac, there also with a program for Intel, and the real starts at the sign-in pass on all three systems.
+- **Files:** `internal/tray`, `internal/client/client.go`, `internal/autostart`, `cmd/filebridge/{tray,mount}.go`, `docs/design/{tray,engine}.md`, `README.md`
+
+## 2027-01-01 02:20 — All features together, with the icon
+- **Found:** the CI with the icon in it (53047427923) found four things. Two were in the program: if somebody set the rights of a file on a Mac, gave up, set others and set the first ones again, the last step could be left out and said to be done; and an engine whose folders were taken away at just that moment made empty ones in their place. The others were in tests.
+- **Done:** a step makes older ones old also while their answer is on its way. An engine that runs makes only its runtime folder again.
+- **Files:** `internal/volume/nfsfront/{handler,write,pen}.go`, `internal/home/home.go`, `internal/engine/found.go`

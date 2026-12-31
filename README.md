@@ -38,6 +38,8 @@ What it can do now:
 - show a server or a service as a folder of this computer, or as a drive with a letter on Windows, so that every program can
   read what is there, and also save there if you want that,
 - start by itself when you sign in to the computer, with these folders,
+- show with an icon in the menu bar or in the tray whether something is still on its way or needs you, and open these
+  folders from its menu,
 - make a link with which others can open a file in S3, for up to 7 days,
 - list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
   of them to this computer,
@@ -296,6 +298,35 @@ mounted with `--at-start` are there again after each sign-in, as soon as the eng
 
 A proxy that is only set in your terminal is not known at the sign-in, and `at-sign-in on` tells you so. If you or another
 program change the file in which the start is written, filebridge leaves it alone from then on, and says where it is.
+
+### The icon in the menu bar or in the tray
+
+On a desktop, `engine start` also brings a small icon at the edge of the screen: in the menu bar of a Mac, and in the tray of
+Windows and Linux. It comes at the sign-in too, if the engine does, and goes when you stop the engine. Its picture, a bridge, says
+how things are, with a mark and not with a colour:
+
+- **no mark:** nothing is on its way,
+- **an arrow:** something is still copied, sent or compared, so do not turn the computer off yet,
+- **two bars:** you have paused what is left,
+- **an exclamation mark:** something needs you, such as a file that could not be sent or a server that wants you to sign in,
+- **crossed out:** filebridge does not run.
+
+A click opens the menu. It says the same in words, and each of these lines leads to its place on the screens. Then come the
+folders of your servers: a click opens one, *Mount* makes a folder of another server, in which programs can only read, and *Unmount*
+takes one away, but never while a program uses it. Nothing in this menu deletes or overwrites anything.
+
+- ***Quit*** ends the engine too, and says first what that means: which folders go, and that files which were not sent yet stay on
+  this computer until filebridge runs again. *Hide this icon* ends only the icon, and it stays away until you call it:
+
+  ```
+  ./filebridge tray
+  ```
+- **GNOME shows no such icons** by itself. It does with the extension "AppIndicator and KStatusNotifierItem Support", which Ubuntu
+  has already. Where there is no place for the icon, `filebridge tray` says so, and everything else works without it.
+- **Windows 11** puts each new icon behind the small arrow beside the clock. Drag it out from there if you want to see it all the time.
+- **Over SSH and on a computer without a screen**, no icon comes. If you never want one, set the variable `FILEBRIDGE_TRAY=off`,
+  on Linux and macOS also where you use `engine at-sign-in on`, and on Windows for your user.
+- **It pauses nothing.** Transfers and jobs can be paused one by one on the screens, but not yet everything at once.
 
 ### A server as a folder of this computer
 

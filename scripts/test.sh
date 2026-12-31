@@ -17,6 +17,8 @@ RACE=${RACE--race}
 LOGS=${LOGS:-$(mktemp -d)}
 mkdir -p "$LOGS" && LOGS=$(cd "$LOGS" && pwd) || exit 1
 
+export FILEBRIDGE_TRAY=off # no engine of a test brings an icon to the desktop of whoever runs it
+
 linux() { [ "$(uname)" = Linux ]; }
 windows() { [[ $(uname) == MINGW* || $(uname) == MSYS* ]]; } # in Git Bash
 
@@ -427,11 +429,25 @@ engine() {
 	need engine TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
 }
 
+# icon shows the icon on the desktop of this computer and clicks there, so on Windows and on a Mac it is only for the CI. On Linux the desktop is one of our
+# own on a bus of its own, and the folders of servers are in a world of their own.
+icon() {
+	local pictures=$LOGS/pictures alone=
+	linux || [ -n "${GITHUB_ACTIONS:-}" ] || { echo "the part icon clicks on the desktop of this computer, so it is only for the CI" >&2 && exit 2; }
+	mkdir -p "$pictures"
+	if windows; then pictures=$(cygpath -w "$pictures"); fi
+	if linux; then alone="unshare -Urm"; fi
+	if linux && [ -z "${GITHUB_ACTIONS:-}" ]; then alone="${wrapper:+$wrapper }$alone"; fi # there, nothing may be mounted below TEST_TMPDIR, see people
+	RACE='' FILEBRIDGE_TEST_DESKTOP=$pictures wrapper=$alone start icon packages -run '^TestIconOnTheDesktop$' ./internal/tray
+	need icon TestIconOnTheDesktop
+}
+
 # others is everything that is in no other part, so a new package cannot be forgotten. That
 # includes the licence list (internal/licences).
 others() {
 	local all unformatted
 	somewhere sign-in
+	somewhere icon
 	somewhere compare
 	if windows; then
 		somewhere drives
@@ -498,7 +514,7 @@ for part; do
 		;;
 	lens-alias | lens-crypt | lens-readable) lens "${part#lens-}" ;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
-	state | jobs | compare | engine | rcl-rest | others | mounts | people | drives | drives-saving | sign-in) "${part/-/_}" ;;
+	state | jobs | compare | engine | rcl-rest | others | mounts | people | drives | drives-saving | sign-in | icon) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done

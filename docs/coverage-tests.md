@@ -127,6 +127,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M62: internal/acceptance: `TestReplaceInBrowser`, `TestUpdateCopiesWhatWasChanged`, `TestReplaceAFolder`, `TestFileIsSavedDuringTheUpload`, `TestKilledWhileFilesAreReplaced`
 - M64: internal/queue: `TestVolumeDeletesOnlyWhatItsProgramHasSeen`
 - M66: ui/src/screens/transfers/words.test.ts: `a key that has changed is not taken for a new server`; internal/acceptance: `TestPasswordChangesDuringACopy`, `TestNoSpaceOnTheServer`, `TestVolumeOfAServerInTrouble`
+- M67: internal/tray: `TestMenu`, `TestEvents`, `TestPictures`, `TestCoreFollowsAnEngine`, `TestIconOnTheDesktop`; cmd/filebridge: `TestIconFollowsTheEngine`
 - M69: ui/src/screens/transfers/words.test.ts: `the progress is full only when no file is left`; cmd/filebridge: `TestProgress`, `TestListOfUnsentFiles`; internal/acceptance: `TestCopyInBrowser`
 - M70: ui/src/app/App.test.tsx: `the bar at the bottom sums up the transfers`; ui/src/screens/transfers/transfers.test.tsx: `pause, resume and cancel, which asks first`; internal/acceptance: `TestCopyInBrowser`, `TestVolumeInBrowser`
 - M71: cmd/filebridge: `TestListOfAllOperations`, `TestTransferOfAVolume`; ui/src/screens/transfers/transfers.test.tsx: `an opened transfer shows its files, reads more as needed, and filters them`; internal/acceptance: `TestClearTheListOfTransfers`
@@ -145,6 +146,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M103: internal/rcl/transfer: `TestVersionsOfNextcloud`
 - M105: internal/acceptance: `TestReplaceAFolder`, `TestReplaceInBrowser`, `TestLinksAreNotReplacedOnRealServers`, `TestEncryptedFolderOnRealServers`, `TestVersionsWithCommands`, `TestKilledWhileFilesAreReplaced`, `TestKilledWhileOldVersionsComeBack`; internal/rcl/transfer: `TestReplace`
 - M107: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`, `TestLinkThatIsRefused`, `TestLinkAndTheEndOfTheEngine`
+- M135: internal/tray: `TestIconOnTheDesktop`, `TestMenu`, `TestClicks`; cmd/filebridge: `TestIconFollowsTheEngine`, `TestIconIsHiddenAndQuits`, `TestNoPlaceForAnIcon`
 - M136: internal/autostart: `TestRealSignIn`, `TestRealSignInWithOddPaths`, `TestRealSignInOpensNoWindow`; cmd/filebridge: `TestEngineStart`, `TestAtSignInOverTheAPI`; ui/src/app/Settings.test.tsx: `the start at the sign-in is switched on and off, and says what else has to be known`
 - M139: cmd/filebridge: `TestServerFromStartToEnd`; internal/acceptance: `TestCriterion16SecretsStayInside`
 - M146: see L19
