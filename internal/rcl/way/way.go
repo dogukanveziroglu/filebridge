@@ -38,6 +38,19 @@ type Limits struct {
 	Greeting time.Duration
 	// Still is how long a connection may stay on which nothing moves in either direction.
 	Still time.Duration
+
+	// The rest is for servers that want an answer of a person, such as a one-time code. Nobody is asked again as long as it can be avoided.
+
+	// Person is how long somebody may take for an answer, and how long the server may take after it: it can wait for a yes on a phone.
+	Person time.Duration
+	// Unclaimed is how long a question stays open that has come while nobody was there.
+	Unclaimed time.Duration
+	// AskedAlive is how long such a server may say nothing before it is lost, and AfterSleep the same after the computer has slept.
+	AskedAlive, AfterSleep time.Duration
+	// AskedUnused is Unused for such a connection.
+	AskedUnused time.Duration
+	// Channel is how long somebody waits for a place in the connection if the server allows no more at the same time.
+	Channel time.Duration
 }
 
 // DefaultLimits are those of the engine.
@@ -50,6 +63,13 @@ var DefaultLimits = Limits{
 	Unused:   time.Minute,
 	Greeting: 10 * time.Second,
 	Still:    6 * time.Minute, // rclone gives a connection up after 5
+
+	Person:      3 * time.Minute, // OpenSSH gives up after 2
+	Unclaimed:   30 * time.Second,
+	AskedAlive:  90 * time.Second,
+	AfterSleep:  45 * time.Second,
+	AskedUnused: 12 * time.Hour,
+	Channel:     20 * time.Second,
 }
 
 // Server is an SSH server that leads to others.
@@ -70,6 +90,12 @@ type Server struct {
 	SignIn func(try func(changed map[string]string) error) error
 	// Changed looks for the reason of a connection that has ended before the sign-in. It returns nil if it finds none.
 	Changed func(ctx context.Context, err error) error
+	// Asks says that the server is known to want an answer of a person. Wants hears when that has changed, and can be nil.
+	Asks  bool
+	Wants func(asks bool)
+	// Alone hears of a sign-in that has worked with something from a person while nobody has waited for it here, such as a yes on a phone that has
+	// rung by itself. It can be nil too.
+	Alone func()
 }
 
 // Kind says at which point a way has failed.
@@ -81,6 +107,7 @@ const (
 	NoSignIn                // it has the right key, and the sign-in has failed
 	Forbidden               // it does not lead to the target
 	NoTarget                // it cannot reach the target
+	Asks                    // it wants an answer of a person, and nobody is there
 )
 
 // Error is a failure on a way.
@@ -92,9 +119,10 @@ type Error struct {
 	About string
 	// Refused says that the server has said no to the user, the password or the key.
 	Refused bool
-	// Asked is a question of the server that has got the password for an answer, and does not look like one for it.
-	Asked string
-	Err   error
+	// Asked is the last question of the server that was not about the password, and Answered says that somebody has answered one.
+	Asked    string
+	Answered bool
+	Err      error
 }
 
 func (e *Error) Error() string {
@@ -105,6 +133,8 @@ func (e *Error) Error() string {
 		return fmt.Sprintf("%s does not allow connections to %s: %v", e.Server.Address, e.Target, e.Err)
 	case NoTarget:
 		return fmt.Sprintf("%s cannot reach %s: %v", e.Server.Address, e.Target, e.Err)
+	case Asks:
+		return fmt.Sprintf("%s wants an answer of a person: %v", e.Server.Address, e.Err)
 	}
 	return fmt.Sprintf("cannot reach %s: %v", e.Server.Address, e.Err)
 }
@@ -114,6 +144,17 @@ func (e *Error) Unwrap() error { return e.Err }
 var (
 	errClosed = errors.New("the way is closed")
 	errKey    = errors.New("the server has shown another key")
+
+	errChanged = errors.New("the connection was changed or deleted meanwhile")
+	errSlept   = errors.New("the computer has slept meanwhile")
+	errLeft    = errors.New("the server has ended the sign-in before it had an answer")
+	errLate    = errors.New("nobody has answered in time")
+	errNo      = errors.New("nobody waits for it any more")
+
+	// ErrAsks is the reason of a sign-in that has ended because the server wants something that only a person has.
+	ErrAsks = errors.New("nobody is there who can answer")
+	// ErrOver says that a question has been answered already, or has ended.
+	ErrOver = errors.New("this question is over")
 )
 
 // Ways are all ways of the engine. Everybody who goes through the same connection shares one.
@@ -124,6 +165,8 @@ type Ways struct {
 	ctx    context.Context
 	stop   context.CancelFunc
 	work   sync.WaitGroup // added to under mu, or by what it counts already
+	steps  atomic.Int64   // see Question.Step
+	inside func() (*inside, error)
 
 	mu       sync.Mutex
 	closed   bool
@@ -138,6 +181,7 @@ type Ways struct {
 func New(limits Limits, hide, log func(string)) *Ways {
 	w := &Ways{limits: limits, hide: hide, log: log, byID: make(map[string]*Way), byName: make(map[string]*Way)}
 	w.ctx, w.stop = context.WithCancel(context.Background())
+	w.inside = sync.OnceValues(newInside)
 	return w
 }
 
@@ -158,6 +202,9 @@ type Way struct {
 	attempt  *attempt // to connect, or nil
 	refused  failure  // the last sign-in, if the server has refused it
 	failures map[string]failure
+	isAsking bool          // the server wants an answer of a person at each sign-in
+	asked    string        // its last question that was not about the password
+	turned   chan struct{} // closed, and replaced, when a question has come or gone
 }
 
 // client is a connection to a server that has signed us in.
@@ -168,6 +215,9 @@ type client struct {
 	// first has to get rid of what it still holds for this one.
 	lost context.Context
 	lose context.CancelFunc
+	// isAsked says that somebody has answered something for it, so the next one has a price.
+	isAsked  bool
+	channels channels
 }
 
 func (c *client) end() {
@@ -179,12 +229,16 @@ func (c *client) end() {
 type heardConn struct {
 	net.Conn
 	last atomic.Int64 // in nanoseconds
+	over func()       // called when nothing can come any more; more than once
 }
 
 func (c *heardConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	if n > 0 {
 		c.last.Store(time.Now().UnixNano())
+	}
+	if err != nil {
+		c.over()
 	}
 	return n, err
 }
@@ -193,6 +247,24 @@ type attempt struct {
 	done   chan struct{} // closed when the rest is set
 	client *client
 	err    error
+
+	ctx  context.Context
+	stop context.CancelCauseFunc
+	// wanted is closed when the server wants something of a person, and claimed when one is there.
+	wanted, claimed chan struct{}
+	// The rest is guarded by Way.mu.
+	persons   int       // how many wait for it who can answer
+	question  *Question // open at the moment, or nil
+	answers   chan []string
+	notes     string // what the server has said without a question
+	hasWanted bool   // wanted is closed
+	isClaimed bool   // claimed is closed
+}
+
+func newAttempt(ctx context.Context) *attempt {
+	a := &attempt{done: make(chan struct{}), wanted: make(chan struct{}), claimed: make(chan struct{})}
+	a.ctx, a.stop = context.WithCancelCause(ctx)
+	return a
 }
 
 type failure struct {
@@ -210,9 +282,10 @@ func (ws *Ways) Get(server Server) (*Way, error) {
 	w := ws.byID[server.ID]
 	// Whoever has read the options before a change must not get the way of those who come later, and the other way round.
 	if w == nil || w.Before != server.Before || w.Address != server.Address || !maps.Equal(w.Options, server.Options) {
-		ws.forget(server.ID)
+		ws.forget(server.ID, errChanged)
 		ws.made++
-		w = &Way{Server: server, ways: ws, name: fmt.Sprintf("way%d", ws.made), password: rand.Text() + rand.Text(), failures: make(map[string]failure)}
+		w = &Way{Server: server, ways: ws, name: fmt.Sprintf("way%d", ws.made), password: rand.Text() + rand.Text(), failures: make(map[string]failure),
+			isAsking: server.Asks, turned: make(chan struct{})}
 		w.ctx, w.stop = context.WithCancel(ws.ctx)
 		w.unused = time.AfterFunc(ws.limits.Unused, func() { ws.closeUnused(w) })
 		ws.hide(w.password)
@@ -243,10 +316,20 @@ func (w *Way) release() {
 	switch {
 	case w.users > 0 || w.ways.closed:
 	case w.ways.byID[w.ID] == w:
-		w.unused.Reset(w.ways.limits.Unused)
+		w.unused.Reset(w.unusedLimit())
 	default:
 		w.close()
 	}
+}
+
+// unusedLimit returns how long the way stays open without a user.
+func (w *Way) unusedLimit() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.client != nil && w.client.isAsked {
+		return w.ways.limits.AskedUnused
+	}
+	return w.ways.limits.Unused
 }
 
 func (ws *Ways) closeUnused(w *Way) {
@@ -269,7 +352,7 @@ func (ws *Ways) beginUnused(w *Way) {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
 	if w.users == 0 && !ws.closed && ws.byID[w.ID] == w {
-		w.unused.Reset(ws.limits.Unused)
+		w.unused.Reset(w.unusedLimit())
 	}
 }
 
@@ -296,7 +379,7 @@ func (ws *Ways) Forget(id string) {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
 	if !ws.closed {
-		ws.forget(id)
+		ws.forget(id, errChanged) // the answer to an open question would be for the server of before
 	}
 }
 
@@ -316,12 +399,76 @@ func (w *Way) forgive() {
 	w.refused = failure{}
 }
 
-func (ws *Ways) forget(id string) {
+// forget is Forget for a caller that holds mu. An open question ends with this cause.
+func (ws *Ways) forget(id string, cause error) {
 	w := ws.byID[id]
 	delete(ws.byID, id)
-	if w != nil && w.users == 0 {
+	if w == nil {
+		return
+	}
+	w.endQuestion(cause)
+	if w.users == 0 {
 		w.close()
 	}
+}
+
+// Awake is Forget for all connections after the computer has slept, because most of them are dead without saying so. One that somebody has
+// signed in to with a code stays, with those on the way there, and is lost if its server does not answer soon: the network needs a moment too.
+func (ws *Ways) Awake() {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	if ws.closed {
+		return
+	}
+	kept := map[*Way]bool{}
+	for _, w := range ws.byID {
+		c := w.signedIn()
+		if c == nil || !c.isAsked {
+			continue
+		}
+		for before := w; before != nil; before = before.Before {
+			kept[before] = true
+		}
+	}
+	for w := range kept {
+		if c := w.signedIn(); c != nil {
+			ws.work.Go(func() {
+				if !w.isAlive(c, ws.limits.AfterSleep) {
+					w.drop(c)
+				}
+			})
+		}
+	}
+	for id, w := range ws.byID {
+		if !kept[w] {
+			ws.forget(id, errSlept)
+		}
+	}
+}
+
+// hasAnswers reports whether somebody would have to answer once more if the connection to this server was lost: for this one, or for another
+// one that leads over it.
+func (ws *Ways) hasAnswers(w *Way) bool {
+	ws.mu.Lock()
+	defer ws.mu.Unlock()
+	for _, one := range ws.byName {
+		if c := one.signedIn(); c == nil || !c.isAsked {
+			continue
+		}
+		for ; one != nil; one = one.Before {
+			if one == w {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// signedIn returns the connection to the server, or nil if there is none.
+func (w *Way) signedIn() *client {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.client
 }
 
 // Close ends all ways and the SOCKS server, and waits until nothing uses them any more, but not longer than ctx.
@@ -378,8 +525,11 @@ func (w *Way) Check(ctx context.Context) error {
 	if err != nil || isNew {
 		return err
 	}
-	if w.isAlive(c) {
+	if w.isAlive(c, w.ways.limits.Alive) {
 		return nil
+	}
+	if w.ways.hasAnswers(w) { // it gets more time, see watch
+		return &Error{Server: w.Server, Kind: Unreachable, About: w.ID, Err: errSilent}
 	}
 	w.drop(c)
 	return w.Open(ctx)
@@ -397,21 +547,41 @@ func (w *Way) drop(c *client) {
 
 // open returns the connection to the server. Calls that arrive together share one sign-in, which does not depend on how long
 // each of them waits. isNew says that it was made for this call.
+//
+// If the server wants something that only a person has, nobody else waits for that. And once this is known, it needs somebody who is there to
+// connect at all: a server can ring a phone at every sign-in, or count each one that comes to no end.
 func (w *Way) open(ctx context.Context) (c *client, isNew bool, err error) {
+	isPerson := HasPerson(ctx)
 	w.mu.Lock()
 	if w.client != nil {
 		defer w.mu.Unlock()
 		return w.client, false, nil
 	}
-	if w.refused.err != nil && time.Since(w.refused.at) < w.ways.limits.Refused {
-		defer w.mu.Unlock()
-		return nil, false, w.refused.err
-	}
 	a := w.attempt
+	if !isPerson {
+		if a == nil && w.isAsking || a != nil && a.hasWanted {
+			defer w.mu.Unlock()
+			return nil, false, w.needsPerson()
+		}
+		if w.refused.err != nil && time.Since(w.refused.at) < w.ways.limits.Refused {
+			defer w.mu.Unlock()
+			return nil, false, w.refused.err
+		}
+	}
 	isFirst := a == nil
 	if isFirst {
-		a = &attempt{done: make(chan struct{})}
+		a = newAttempt(w.ctx)
 		w.attempt = a
+	}
+	wanted := a.wanted
+	if isPerson {
+		wanted = nil
+		a.persons++
+		defer w.leaves(a)
+		if !a.isClaimed {
+			a.isClaimed = true
+			close(a.claimed)
+		}
 	}
 	w.mu.Unlock()
 	if isFirst && !w.ways.goOn(func() { w.connect(a) }) {
@@ -420,6 +590,10 @@ func (w *Way) open(ctx context.Context) (c *client, isNew bool, err error) {
 	select {
 	case <-a.done:
 		return a.client, true, a.err
+	case <-wanted:
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return nil, false, w.needsPerson()
 	case <-w.ctx.Done():
 		return nil, false, errClosed
 	case <-ctx.Done():
@@ -444,11 +618,22 @@ func (w *Way) WaitsForAgent() error {
 
 func (w *Way) connect(a *attempt) {
 	defer w.ways.beginUnused(w)
+	defer a.stop(nil)
+	isAlone := false
+	defer func() { // without the lock
+		if isAlone && w.Alone != nil {
+			w.Alone()
+		}
+	}()
 	var refusal error
-	a.client, refusal, a.err = w.signIn(w.ctx)
+	a.client, refusal, a.err = w.signIn(a.ctx, a)
 	gone := make(chan struct{})
 	if a.err != nil {
-		w.ways.log(fmt.Sprintf("the way over %s (%s) does not open: %v", w.Address, w.ID, a.err))
+		reason := a.err
+		if a.hasWanted { // the server could repeat the answer of a person
+			reason = errors.New("the server wants an answer of a person, or has not taken it")
+		}
+		w.ways.log(fmt.Sprintf("the way over %s (%s) does not open: %v", w.Address, w.ID, reason))
 	} else {
 		w.ways.log(fmt.Sprintf("the way over %s (%s) is open", w.Address, w.ID))
 		unhook := context.AfterFunc(w.ctx, a.client.end)
@@ -458,19 +643,22 @@ func (w *Way) connect(a *attempt) {
 			unhook()
 			close(gone)
 			w.drop(a.client)
+			w.ways.beginUnused(w) // nothing is left for which it would stay longer
 		})
 		w.ways.work.Go(func() { w.watch(a.client, gone) })
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	defer w.turn()
 	w.attempt = nil
 	w.refused = failure{}
 	select {
 	case <-gone: // already
 	default:
 		w.client = a.client
+		isAlone = a.client != nil && a.hasWanted && a.persons == 0
 	}
-	if a.err != nil && refusal != nil {
+	if a.err != nil && refusal != nil && !a.hasWanted { // else it says nothing about the next one
 		if errors.As(a.err, new(*Error)) {
 			// It can know more, such as what is wrong with a certificate. And if the connection was lost before the last try, nobody
 			// knows whether that would have been refused too.
@@ -495,7 +683,11 @@ func (w *Way) watch(c *client, gone <-chan struct{}) {
 			return
 		case <-time.After(w.ways.limits.Alive):
 		}
-		if !w.isAlive(c) {
+		limit := w.ways.limits.Alive
+		if w.ways.hasAnswers(w) { // or somebody would have to come back for each short hiccup of the network
+			limit = w.ways.limits.AskedAlive
+		}
+		if !w.isAlive(c, limit) {
 			w.drop(c)
 			return
 		}
@@ -504,7 +696,7 @@ func (w *Way) watch(c *client, gone <-chan struct{}) {
 
 // isAlive asks the server for a sign of life. On a slow line, the question waits behind the data of a copy, so as long as anything
 // comes from the server, there is more time for the answer. If the result is false, the caller has to drop the connection.
-func (w *Way) isAlive(c *client) bool {
+func (w *Way) isAlive(c *client, limit time.Duration) bool {
 	answer := make(chan error, 1)
 	asked := time.Now()
 	go func() { // it ends with the connection
@@ -515,7 +707,7 @@ func (w *Way) isAlive(c *client) bool {
 		select {
 		case err := <-answer:
 			return err == nil
-		case <-time.After(w.ways.limits.Alive):
+		case <-time.After(limit):
 		}
 		if c.conn.last.Load() < asked.UnixNano() {
 			return false
@@ -525,7 +717,7 @@ func (w *Way) isAlive(c *client) bool {
 }
 
 // signIn connects to the server. refusal is what it has said to one of the tries, also if the last one has ended otherwise.
-func (w *Way) signIn(ctx context.Context) (c *client, refusal, err error) {
+func (w *Way) signIn(ctx context.Context, a *attempt) (c *client, refusal, err error) {
 	if w.Before != nil {
 		if err := w.Before.Open(ctx); err != nil {
 			return nil, nil, err
@@ -538,7 +730,7 @@ func (w *Way) signIn(ctx context.Context) (c *client, refusal, err error) {
 	err = w.SignIn(func(changed map[string]string) (err error) {
 		options := maps.Clone(w.Options)
 		maps.Copy(options, changed)
-		c, err = w.signInWith(ctx, options, key, algorithms)
+		c, err = w.signInWith(ctx, a, options, key, algorithms)
 		if e := (*Error)(nil); errors.As(err, &e) && e.Refused && e.About == w.ID {
 			refusal = err
 		}
@@ -548,10 +740,12 @@ func (w *Way) signIn(ctx context.Context) (c *client, refusal, err error) {
 }
 
 // signInWith is one try. It sends nothing before the server has shown the approved key.
-func (w *Way) signInWith(ctx context.Context, options map[string]string, key ssh.PublicKey, algorithms []string) (*client, error) {
+func (w *Way) signInWith(ctx context.Context, a *attempt, options map[string]string, key ssh.PublicKey, algorithms []string) (*client, error) {
 	t := newTrial(ctx, w.ways.limits, &w.asks)
 	defer t.close()
-	login, err := newLogin(t, options)
+	over, end := context.WithCancel(ctx)
+	defer end()
+	login, err := newLogin(t, options, w.conversation(t, a, over))
 	if err != nil {
 		return nil, &Error{Server: w.Server, Kind: NoSignIn, About: w.ID, Err: err}
 	}
@@ -569,7 +763,7 @@ func (w *Way) signInWith(ctx context.Context, options map[string]string, key ssh
 		}
 		return nil, &Error{Server: w.Server, Kind: Unreachable, About: w.ID, Err: err}
 	}
-	conn := &heardConn{Conn: dialled}
+	conn := &heardConn{Conn: dialled, over: end}
 	unhook := context.AfterFunc(t.ctx, func() { _ = conn.Close() })
 	defer unhook()
 	isRight := false
@@ -588,9 +782,12 @@ func (w *Way) signInWith(ctx context.Context, options map[string]string, key ssh
 	})
 	switch {
 	case err == nil:
+		if !login.isAsked {
+			w.asksNobody()
+		}
 		lost, lose := context.WithCancel(context.Background())
-		return &client{ssh.NewClient(c, channels, requests), conn, lost, lose}, nil
-	case ctx.Err() != nil:
+		return &client{Client: ssh.NewClient(c, channels, requests), conn: conn, lost: lost, lose: lose, isAsked: login.isAsked}, nil
+	case w.ctx.Err() != nil:
 		err = errClosed
 	case t.ctx.Err() != nil:
 		err = context.Cause(t.ctx)
@@ -602,7 +799,10 @@ func (w *Way) signInWith(ctx context.Context, options map[string]string, key ssh
 		}
 		return nil, &Error{Server: w.Server, Kind: Unreachable, About: w.ID, Err: err}
 	}
-	return nil, &Error{Server: w.Server, Kind: NoSignIn, About: w.ID, Refused: isRefusal(err), Asked: login.asked, Err: err}
+	if errors.Is(err, ErrAsks) {
+		return nil, &Error{Server: w.Server, Kind: Asks, About: w.ID, Asked: login.asked, Err: ErrAsks}
+	}
+	return nil, &Error{Server: w.Server, Kind: NoSignIn, About: w.ID, Refused: isRefusal(err), Asked: login.asked, Answered: login.hasAnswered, Err: err}
 }
 
 // lostConn is a connection over a server, with what is closed when that server is lost.

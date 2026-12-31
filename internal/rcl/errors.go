@@ -78,6 +78,8 @@ func mapError(err error, openings ...*opening) error {
 		return wire.Errorf(code, "the server refused the sign-in: %w", err)
 	case isFullBeforeTLS(err):
 		return wire.Errorf(code, "the server refused the connection with the code 421; perhaps it takes no more connections at the moment: %w", err)
+	case hasNoChannel(err):
+		return wire.Errorf(code, "the server has no room for one more at the moment: %w", err)
 	case isBusy(err):
 		if err.Error() == "" { // of Dropbox, if the answer has no body
 			err = reworded{err, "it does not say why"}
@@ -348,13 +350,20 @@ func isAboutServer(err error) bool {
 // failed sign-ins must not look like one of these: the queue would send the wrong password again and again.
 var fullTexts = regexp.MustCompile(`(?i)(maximum number of (allowed )?|too many )(clients|connections|hosts|sessions|users)`)
 
-// isFull reports whether an FTP server takes no more connections, from this computer or from anybody. Many servers for web pages allow
-// only a few. ProFTPD says so in its answer to the password, with the code for a wrong one. The other code is for every end of a
+// isFull reports whether a server is full: an FTP server takes no more connections, from this computer or from anybody. Many
+// servers for web pages allow only a few. ProFTPD says so in its answer to the password, with the code for a wrong one. The other code is for every end of a
 // connection that the server wants, and the same request can work with the next one.
 func isFull(err error) bool {
 	const notLoggedIn = 530
 	var said *textproto.Error
-	return errors.As(err, &said) && (said.Code == closing || said.Code == notLoggedIn && fullTexts.MatchString(said.Msg)) || isFullBeforeTLS(err)
+	return errors.As(err, &said) && (said.Code == closing || said.Code == notLoggedIn && fullTexts.MatchString(said.Msg)) || isFullBeforeTLS(err) || hasNoChannel(err)
+}
+
+// hasNoChannel reports whether an SSH server has no room for one more in a connection. Where everything goes over one sign-in, the way says so with
+// the same reason.
+func hasNoChannel(err error) bool {
+	var refused *ssh.OpenChannelError
+	return errors.As(err, &refused) && refused.Reason == ssh.ResourceShortage
 }
 
 // isFullBeforeTLS reports whether an FTP server has answered the beginning of TLS as one does that takes no more connections, for example

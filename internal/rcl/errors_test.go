@@ -179,6 +179,12 @@ func TestMapError(t *testing.T) {
 		t.Error("an error of somebody else has another text")
 	}
 
+	// An SSH server that is full by itself says nothing of a sign-in that others share.
+	full := fmt.Errorf("couldn't initialise SFTP: %w", &ssh.OpenChannelError{Reason: ssh.ResourceShortage, Message: "come back later"})
+	if got := wantCode(t, mapError(full), wire.CodeRemoteUnreachable); !strings.Contains(got.Message, "come back later") || strings.Contains(got.Message, "sign-in") {
+		t.Errorf("the message is %q", got.Message)
+	}
+
 	if err := mapError(nil); err != nil {
 		t.Errorf("mapError(nil) = %#v", err)
 	}

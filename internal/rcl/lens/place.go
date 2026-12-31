@@ -476,7 +476,7 @@ func (p Place) fitsOnDisks() bool { return len(utf16.Encode([]rune(lastOf(p.Path
 
 func isAboutConnection(code wire.Code) bool {
 	switch code {
-	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout:
+	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout:
 		return true
 	}
 	return false

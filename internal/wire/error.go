@@ -37,6 +37,7 @@ const (
 	CodeStoreSaveFailed    Code = "store_save_failed"
 	CodeInternal           Code = "internal"
 	CodeRemoteAuthFailed   Code = "remote_auth_failed"
+	CodeCodeRequired       Code = "code_required" // the server wants something at the sign-in that only a person has
 	CodeRemoteDenied       Code = "remote_denied"
 	CodeWrongPassword      Code = "wrong_password" // of an encrypted folder; no server has said it
 	CodeRemoteError        Code = "remote_error"
@@ -64,7 +65,7 @@ func (c Code) Status() int {
 		return http.StatusMisdirectedRequest
 	case CodeNotFound, CodePathNotFound:
 		return http.StatusNotFound
-	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
+	case CodeTrustRequired, CodeCodeRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
 		return http.StatusConflict
 	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeSecretsRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
 		CodeCannotWrite, CodeNotSupported, CodeWrongPassword:
@@ -115,8 +116,11 @@ type Details struct {
 	// way there, or what is below a connection that is built on another one. Connections are those that need this one, for in_use.
 	Connection  string   `json:"connection,omitempty"`
 	Connections []string `json:"connections,omitempty"`
-	// Asked is a question of the server that nobody can answer here, for remote_auth_failed. A new password does not help then.
+	// Asked is the last question of the server that is not about the password, for code_required, and for remote_auth_failed if somebody has
+	// answered it. It has the words of the server, and is missing if nobody has seen one since the engine was started.
 	Asked string `json:"asked,omitempty"`
+	// SignIn is the id of the connection to whose server a person has to sign in, for code_required.
+	SignIn string `json:"sign_in,omitempty"`
 	// Entry is the key of the one that an import cannot take over, and Line the number of the line that nobody can read.
 	Entry string `json:"entry,omitempty"`
 	Line  int    `json:"line,omitempty"`

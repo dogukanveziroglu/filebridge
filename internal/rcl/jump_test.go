@@ -812,16 +812,16 @@ func TestProxiesOnTheWay(t *testing.T) {
 	})
 }
 
-// Many companies ask for a code too. Nobody can enter one here, and the error says so.
+// Many companies ask for a code too. That is another error than a wrong password, and the server does not get the password as the code.
 func TestCodeOnTheWay(t *testing.T) {
-	for question, isCode := range map[string]bool{"Verification code: ": true, "me@gate's Password: ": false} {
+	for question, code := range map[string]wire.Code{"Verification code: ": wire.CodeCodeRequired, "me@gate's Password: ": wire.CodeRemoteAuthFailed} {
 		r, s := testRuntime(t, nil)
 		first := gate(t, s, "c_first", testssh.Config{Asks: question})
 		behind(t, s, "c_target", "c_first", first)
 		_ = s.SetOption("c_first", "pass", obscure.MustObscure("wrong"))
 		_, err := listNames(t, r, "c_target")
-		if e := wantCode(t, err, wire.CodeRemoteAuthFailed); strings.Contains(e.Message, `it has asked "Verification code:"`) != isCode {
-			t.Errorf("%s: %s", question, e.Message)
+		if e := wantCode(t, err, code); e.Details == nil || (e.Details.Asked == "Verification code:") != (code == wire.CodeCodeRequired) {
+			t.Errorf("%s: %s, %+v", question, e.Message, e.Details)
 		}
 		_ = r.Close(t.Context())
 	}

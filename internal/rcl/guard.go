@@ -49,6 +49,9 @@ func installGuard() {
 			name = ri.Name
 		}
 		original := ri.NewFs
+		if name == "sftp" {
+			original = newSFTP(original)
+		}
 		ri.NewFs = func(ctx context.Context, remote, root string, m configmap.Mapper) (fs.Fs, error) {
 			r := active.Load()
 			if r == nil {
@@ -86,6 +89,9 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	access.provider = provider
 	o.addAccess(access)
 	managed, err := r.check(ctx, o, provider, options, m)
+	if c, isSaved := r.saved(remote); err == nil && provider == "sftp" && isSaved && r.asksPerson(c) {
+		err = r.openInside(ctx, o, c, managed)
+	}
 	if err == nil {
 		err = access.fits()
 	}
@@ -206,6 +212,10 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		if err := hasAnswered(ctx, f); err != nil {
 			return nil, err
 		}
+	}
+	if asked := r.newlyAsked(err, []*opening{o}); asked != nil {
+		o.refuse(asked)
+		return nil, asked
 	}
 	if err != nil && err != fs.ErrorIsFile {
 		return nil, err
