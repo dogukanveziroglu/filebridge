@@ -89,7 +89,7 @@ func (r *exportRun) run(ctx context.Context, args []string) error {
 		return err
 	}
 	if r.file == "-" {
-		if _, err := io.WriteString(r.out, done.File); err != nil {
+		if _, err := r.out.Write(plainJSON([]byte(done.File))); err != nil {
 			return err
 		}
 		r.say(r.errOut, done)

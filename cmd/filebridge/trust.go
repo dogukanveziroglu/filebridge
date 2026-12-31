@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -209,7 +208,7 @@ connection asks again the next time, at all of its addresses. What is on its way
 				return err
 			}
 			if a.json {
-				return json.NewEncoder(a.out).Encode(found.Certificates)
+				return a.encode(found.Certificates)
 			}
 			if len(found.Certificates) == 0 {
 				say(a.errOut, "You have accepted no certificate for this connection.\n")

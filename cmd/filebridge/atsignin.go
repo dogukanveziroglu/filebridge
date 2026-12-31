@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"github.com/spf13/cobra"
@@ -68,7 +67,7 @@ you delete it, switch this off.`,
 // sayAtSignIn shows what happens at the next sign-in. replaced is the program that was started before, if it was another one.
 func (a *app) sayAtSignIn(ctx context.Context, s autostart.State, dirs home.Dirs, replaced string) error {
 	if a.json {
-		return json.NewEncoder(a.out).Encode(engine.AtSignIn(s))
+		return a.encode(engine.AtSignIn(s))
 	}
 	_, _, err := client.Find(ctx, dirs)
 	isRunning := !errors.Is(err, home.ErrNoEngine)
