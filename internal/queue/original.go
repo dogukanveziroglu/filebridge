@@ -1056,7 +1056,8 @@ func (s *Service) takesPlace(r *run) bool {
 
 // proof is what the last look at an original has found, after it has got into the trash.
 type proof struct {
-	isAbout bool // whether it is about an original at all
+	isAbout bool // whether it is about an original at all, or about something of a part that is not as in the plan
+	isOfRun bool // the second of these
 	seal    any  // for its entry: noSeal if it is not proven, NULL for a file or a link, and a hash for a folder
 	// size and mtime are those of what is in the trash, as far as somebody has seen all of it, see trashRow.
 	size  *int64
@@ -1080,6 +1081,12 @@ func (s *Service) lastLook(r *run, t transfer, it item, u upload) (p proof, hasE
 		p.seal, p.problem = noSeal, wire.Errorf(wire.CodeChanged,
 			"%q went to the trash, but its transfer was taken off the list before anybody could look at it there. Look at it, and at its copy, before you delete it for good", shown(u.Source))
 		return p, err == nil
+	}
+	if it.isLookedInto(u) {
+		return s.lookOfRun(r, t, it, u)
+	}
+	if t.isPart() && r.kind == settling && u.way == "" {
+		return s.lookAtLate(r, it, u)
 	}
 	if !it.isOriginal() {
 		return p, true
@@ -1255,7 +1262,7 @@ func (s *Service) writeProof(tx *sql.Tx, u upload, p proof, isAlong func(path st
 		}
 		changes = append(changes, sqlf("UPDATE items SET state = 'failed', verified = '', error = ?, attempts = attempts + 1, seen = ? WHERE n = ?", packReason(problem), packSeen(next), u.item))
 	}
-	if err := exec(tx, changes...); err != nil {
+	if err := exec(tx, changes...); err != nil || p.isOfRun {
 		return err
 	}
 	rows, err := inTrashOf(tx, u.Source)
@@ -1321,7 +1328,7 @@ func (s *sealer) String() string { return hex.EncodeToString(s.hash.Sum(nil)) }
 // reason. Every other one is about the last try. But if the problem of an original that is not proven went, an erase of
 // everything would take it, see isUnproven. And if that of something that canBeHidden went, the next erase would find nothing,
 // and take that for a proof. The items of the other transfer have its own reason.
-const lastingProblem = "iif(moved_to IS NOT NULL AND erased = 0 AND problem ->> '$.code' = 'changed' OR " + canBeHidden + ", problem, NULL)"
+const lastingProblem = "iif((moved_to IS NOT NULL OR seal = '') AND erased = 0 AND problem ->> '$.code' = 'changed' OR " + canBeHidden + ", problem, NULL)"
 
 // canBeHidden is true for an entry that the server has perhaps only hidden, see Erased.CanBeHidden, and otherwise NULL. An erase
 // writes that into the problem, see writeEnd: the code and the text can also be those of a server that hides nothing.
@@ -1349,9 +1356,9 @@ func newProblem(reason string) string {
 // it was copied, or that has changed since. Only somebody who chooses it by itself deletes it for good. Otherwise a script
 // that empties the trash every night would delete in the second night what it was refused in the first. As soon as a part of
 // it can be gone, it is like everything else: somebody has chosen it. If such an entry was taken off the list, the same is
-// so for everything around it, see keepAround.
+// so for everything around it, see keepAround. And a folder that a run has deleted is like that if something new was in it, see lookOfRun.
 func (e trashRow) isUnproven() bool {
-	isOpen := e.movedTo != nil && (e.seal.Valid && e.seal.String == noSeal || e.problem != nil && e.problem.Code == wire.CodeChanged)
+	isOpen := e.seal.Valid && e.seal.String == noSeal || e.movedTo != nil && e.problem != nil && e.problem.Code == wire.CodeChanged
 	return e.erased == 0 && (isOpen || e.forgotten != "")
 }
 

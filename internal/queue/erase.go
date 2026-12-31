@@ -95,7 +95,7 @@ func checkRead(tx *sql.Tx, rows []trashRow, read map[string]string) error {
 	}
 	// All that can have a mark, see toRead.
 	found, err := list(tx, scanTrash, "SELECT "+trashColumns+` FROM trash WHERE upload = 0
-		AND (news IS NOT NULL OR problem ->> '$.code' = 'changed' OR forgotten <> '' OR moved_to IS NOT NULL AND seal = ?) ORDER BY n`, noSeal)
+		AND (news IS NOT NULL OR problem ->> '$.code' = 'changed' OR forgotten <> '' OR seal = ?) ORDER BY n`, noSeal)
 	if err != nil {
 		return err
 	}

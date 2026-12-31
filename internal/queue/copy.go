@@ -35,6 +35,12 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 			return
 		}
 	}
+	if t.isPart() {
+		if err := s.outwait(ctx, it); err != nil {
+			s.conclude(r, it, queued, err, forget)
+			return
+		}
+	}
 	if it.overOld() {
 		if err := s.lookAtOld(ctx, r, t, &it, &u); err != nil {
 			s.leaveOld(ctx, r, t, it, u, err)
@@ -218,6 +224,11 @@ func (s *Service) refresh(ctx context.Context, r *run, t transfer, it *item, cau
 		found, err = s.files.Stat(ctx, it.source)
 		return err
 	}, it.source)
+	if t.isPart() && !unsettled(err) && !errors.As(err, new(held)) {
+		if gone := s.readsPlan(ctx, r, t, *it, found, err); gone != nil {
+			return gone
+		}
+	}
 	switch {
 	case wire.CodeOf(err) == wire.CodePathNotFound:
 		return err
@@ -240,6 +251,9 @@ func (s *Service) refresh(ctx context.Context, r *run, t transfer, it *item, cau
 	}
 	if err := s.needFolder(ctx, r, t, *it); err != nil {
 		return err
+	}
+	if missing && t.isPart() {
+		return errNoFolder(above(it.goal(t)))
 	}
 	if missing { // so it is the folder at the target
 		return wire.Errorf(wire.CodeRemoteError, "the folder at the target is gone: %s", message(cause))
@@ -279,7 +293,7 @@ func (s *Service) done(r *run, u upload, receipt Receipt) {
 			return err
 		}
 		news.IsNew = true
-		return exec(tx, named(u, receipt)...)
+		return cmp.Or(exec(tx, named(u, receipt)...), saveResult(tx, u, receipt))
 	})
 	if err == nil {
 		s.report(news)
@@ -376,7 +390,7 @@ func (s *Service) commit(r *run, t transfer, it item, u upload) {
 			// earlier copy, Commit takes that one for its own work.
 			gone := s.sameDisk(s.ctx, r, t)
 			if gone == nil || !noAnswer(gone) && wire.CodeOf(gone) != wire.CodePathNotFound {
-				s.done(r, u, *u.receipt)
+				s.done(r, u, s.shownNow(r, t, u, *u.receipt))
 				return
 			}
 			err = gone // the next try finds out what has happened on the right disk

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -87,6 +88,10 @@ type server struct {
 	hasModes bool
 	// hidesSizes says that it tells no size of a file that we have not sent, such as a document of an online service.
 	hidesSizes bool
+	// stampsFiles says that its lists have a stamp for each file, see compare.Print. keptTime is what only Detail says of each file, if it is set: a
+	// store can have the time of the original beside the one of its lists.
+	stampsFiles bool
+	keptTime    time.Time
 	// below is the disk below the mount point, while this one is mounted there.
 	below *server
 	renaming
@@ -181,6 +186,7 @@ func (v *server) entry(path string) (wire.Entry, bool) {
 	e := wire.Entry{Name: name, Path: path}
 	if d := v.files[path]; d != nil {
 		size, mtime := int64(len(d.text)), d.mtime
+		e.Stamp = v.stamp(d.text)
 		if e.Kind, e.Size, e.Mode = wire.File, &size, v.mode; !v.noTime[path] {
 			e.MTime = &mtime
 		}
@@ -198,6 +204,14 @@ func (v *server) entry(path string) (wire.Entry, bool) {
 	}
 	e.Kind, e.MTime = wire.Folder, v.timeOf(path)
 	return e, v.folders[path] || v.links[path] != "" || v.storing.way != "" && len(v.objects(path, wire.Folder)) > 0
+}
+
+// stamp is that of a file, if the server has any.
+func (v *server) stamp(text string) string {
+	if !v.stampsFiles {
+		return ""
+	}
+	return "stamp of " + text
 }
 
 // follow returns the path of a file or folder without the links on the way to it.
@@ -325,7 +339,7 @@ func (f *fakeFiles) IsLocal(at wire.Location) bool { return f.real(at).Connectio
 
 func (v *server) missing(path string) error {
 	if v.vague {
-		return wire.Errorf(wire.CodeRemoteError, "cannot tell whether %q exists", path)
+		return wire.Errorf(wire.CodeRemoteError, "%w", wire.Unseen(fmt.Sprintf("cannot tell whether %q exists", path)))
 	}
 	return missing(path)
 }
@@ -639,6 +653,7 @@ const partSize = 4
 
 func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress)) (Receipt, error) {
 	f.hasMode("upload", u)
+	shownAs := u.Target.Path
 	u.Source, u.Target = f.real(u.Source), f.real(u.Target)
 	call := fmt.Sprintf("upload %s:%s", u.Target.Connection, u.Target.Path)
 	if _, err := f.begin(ctx, "upload", u.Target); err != nil {
@@ -699,6 +714,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 	noFolder, holder := !to.folders[dir] && !to.names.VirtualFolders, to.holder(final)
 	isFile, mtime := to.files[holder] != nil, to.timeFor(final, *e.MTime)
 	receipt := Receipt{Verified: "readback", Committed: to.direct, Size: int64(len(text)), SHA256: f.hash(text), Plain: plain}
+	receipt.Shown = compare.Save(wire.Entry{Path: shownAs, Kind: wire.File, Size: &receipt.Size, MTime: &mtime, Stamp: to.stamp(text)})
 	if f.unverified {
 		receipt.Verified = ""
 	}

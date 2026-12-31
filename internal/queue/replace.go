@@ -135,7 +135,7 @@ func seenAs(e wire.Entry) seen {
 // entry is the opposite of seenAs.
 func (c seen) entry() *wire.Entry {
 	mtime, _ := unpackTime(sql.NullString{String: c.MTime, Valid: c.MTime != ""})
-	return &wire.Entry{Kind: c.Kind, Size: c.Size, MTime: mtime}
+	return &wire.Entry{Kind: c.Kind, Size: c.Size, MTime: mtime, Stamp: c.Stamp}
 }
 
 func errNoFile(u upload) error {
@@ -182,8 +182,12 @@ func (s *Service) lookAtOld(ctx context.Context, r *run, t transfer, it *item, u
 	var stays error
 	switch {
 	case t.isPart():
-		if now = it.seen; isFree || it.seen.compare(found) != nil {
+		if now = it.seen; isFree {
+			stays = errGone(u.Target)
+		} else if it.seen.compare(found) != nil {
 			stays = errTaken(u.Target)
+		} else {
+			stays = s.isInside(ctx, r, t, u.Target, false)
 		}
 	case isFree:
 	case found.Kind != wire.File:
@@ -389,6 +393,13 @@ func (s *Service) beginReplace(r *run, t transfer, it item, u upload) (row trash
 	if row.n != 0 || now.state == cancelled {
 		return row, now, nil
 	}
+	if t.isPart() { // to send a large file can have taken hours
+		if err := s.isInside(s.ctx, r, t, u.Target, false); wire.CodeOf(err) == wire.CodeChanged {
+			return row, now, lasting{err}
+		} else if err != nil {
+			return row, now, err
+		}
+	}
 	path, err := s.folderForOld(s.ctx, r, t, u)
 	if err != nil {
 		return row, now, err
@@ -480,10 +491,10 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			// A relative link leads nowhere from there, and then such a server says that nothing is there.
 			kept.Warning = fmt.Sprintf("%q was replaced, but its old version cannot be seen in the trash, at %q. Most servers do not show a symbolic link that leads nowhere; otherwise somebody has taken it away.",
 				shown(u.Target), shown(wire.Location{Connection: row.connection, Path: row.place}))
-			s.replaced(r, u, kept, settled)
+			s.replaced(r, t, u, kept, settled)
 			return
 		case err == nil:
-			s.replaced(r, u, kept, settled)
+			s.replaced(r, t, u, kept, settled)
 			return
 		case errors.Is(err, ErrExists) && kept.Old != nil: // it is in the trash, and somebody has made a new one
 			if old.Ask || times >= mostNames {
@@ -669,7 +680,8 @@ func (s *Service) askReplace(r *run, t transfer, u upload, old Old) (kept Kept, 
 }
 
 // replaced writes down that a file has the name of an older one, and where that is.
-func (s *Service) replaced(r *run, u upload, kept Kept, settled []statement) {
+func (s *Service) replaced(r *run, t transfer, u upload, kept Kept, settled []statement) {
+	receipt := s.shownNow(r, t, u, *u.receipt)
 	var news changes.News
 	everywhere := s.seenAt(file, u.Target)
 	err := s.write(r, func(tx *sql.Tx) (err error) {
@@ -681,7 +693,7 @@ func (s *Service) replaced(r *run, u upload, kept Kept, settled []statement) {
 		if news, err = byPeople(tx, false, everywhere); err != nil {
 			return err
 		}
-		return exec(tx, append(settled, named(u, *u.receipt)...)...)
+		return cmp.Or(exec(tx, append(settled, named(u, receipt)...)...), saveResult(tx, u, receipt))
 	})
 	if err == nil {
 		s.report(news)

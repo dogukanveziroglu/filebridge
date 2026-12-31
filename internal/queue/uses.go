@@ -16,6 +16,7 @@ func (s *Service) Uses(ctx context.Context, connection string) (uses wire.Uses, 
 	const goesOn = "(state IN ('active', 'paused') OR state = 'finished' AND volume = '' AND failed > 0)"
 	// The steps of a move can have other places than the user, see transfer.asked.
 	const isNamed = `(target_connection = ?1 OR EXISTS (SELECT 1 FROM json_each(connections) WHERE value = ?1)
+		OR other IS NOT NULL AND other ->> '$.connection' = ?1
 		OR asked IS NOT NULL AND (asked ->> '$.connection' = ?1 OR EXISTS (SELECT 1 FROM sources, json_each(list) WHERE transfer = transfers.n AND value ->> '$.connection' = ?1)))`
 	err = s.db.Read(ctx, func(tx *sql.Tx) error {
 		return tx.QueryRow(`SELECT

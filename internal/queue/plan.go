@@ -985,6 +985,9 @@ func (s *Service) makeFolder(ctx context.Context, r *run, t transfer, it item) e
 	err = s.ask(ctx, r, func() error {
 		return s.files.MakeFolder(ctx, it.goal(t))
 	}, it.goal(t))
+	if t.isPart() && wire.CodeOf(err) == wire.CodeNotAFolder {
+		return errTaken(it.goal(t))
+	}
 	if err != nil {
 		return err
 	}
@@ -1006,7 +1009,7 @@ func (s *Service) makeFolder(ctx context.Context, r *run, t transfer, it item) e
 	return s.write(r, func(tx *sql.Tx) error {
 		err := expectOne(tx.Exec("UPDATE items SET state = ?, error = ?, attempts = 0, not_before = 0, starts = 0 WHERE n = ? AND state = 'make'",
 			next, packReason(it.problem), it.n))
-		if err != nil || !rules.VirtualFolders {
+		if err != nil || !rules.VirtualFolders || t.isPart() { // a run makes a folder there only for something that comes into it with another part
 			return err
 		}
 		hasContent, err := has(tx, "SELECT 1 FROM items WHERE transfer = ? AND place = ?", t.n, it.contents())
