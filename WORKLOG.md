@@ -2079,3 +2079,37 @@
 - **Result:** the packages `compare`, `state`, `policy`, `rcl` and `rcl/transfer` pass, and so do `queue` and `jobs`, whose last changes were run again only with their own tests. The tests of jobs in `engine` and four acceptance tests of jobs pass.
 - **Files:** `internal/rcl/cases*.go`, `internal/rcl/transfer/facts.go`, `internal/queue/{part,plan,relocate}.go`, `internal/jobs/work.go`, `internal/state/schema.go`, `docs/design/sync.md`
 - **Next / open issue:** a WebDAV server that ignores case is not asked. A cancelled run still waits for a rename without an answer, also if the server never comes back. The check that two sides are not one folder does not know such disks yet.
+
+## 2026-12-31 05:50 — Comparing two folders, round one: five parts side by side
+- **The look and the memory:** `look`, `remember` and `forgetLeft`. A look goes on wherever the engine has ended. It reads no folder through a link that leads back or by another way to the other side, follows disks that mount on access, and writes no line for a place on another disk. One million files in 20,000 folders: 5 to 13 s for the first look, at most 103 MiB (fakes, no network).
+- **The parts in the queue:** `AddPart`, `TakePart`, `Reach` and the checks before and after something goes. A part goes exactly to the places of the plan. Whatever is not as planned fails once with `changed`, and nothing of a part goes on before `Use`. A random model found three faults on the way: a file saved while the run was looking went to the trash, a file in an object store was compared only by its size, and a deletion that the server did late said `done` although it had taken a newer version.
+- **The servers:** `Facts`, `Disks` and `Detail`. Lists have stamps and hashes without one request more, `Receipt.Shown` says what the next list will show, and long lists say how far they are. A redirect to a sign-in page counted as "gone" at first; a test found it.
+- **The service:** the loop that takes a run through its stages, all requests about jobs and runs, and the check of a new job. A run goes on after the engine has ended at any moment, waits for its turn beside a job that changes the same folder, and begins only with the plan that somebody has seen and with an answer to each brake.
+- **The plan:** groups, steps, renames, links, folders that go as a whole, numbers and brakes, reading two files, and cleaning up after old runs. A choice settles the same rows again in its transaction. A million rows: 50 s to settle, 2.2 s for one choice.
+- **Result:** the tests of each part pass, each with its own random model, and rules broken on purpose are noticed.
+- **Open:** online services have no `Detail`, so mirrors from there never delete. What only runs on macOS and Windows, Apache and the real FTP servers have to be shown by the CI.
+- **Files:** `internal/jobs/`, `internal/queue/part.go` and what it calls, `internal/rcl/{disks*,stamps,news,detail}.go`, `internal/rcl/transfer/{facts,disks,detail,upload}.go`
+
+## 2026-12-31 07:58 — Comparing two folders: the five parts together
+- **Done:** all parts are on one branch. `TestMeet` plays with everything that is real, and with a small stand-in for the work, which comes in round two: random edits at both sides, also during a run, lists that fail or hide names, a clock that is off, a crash before any transaction, pauses, and people who choose. The sides are folders of this computer, SFTP, WebDAV and an S3 server of the tests.
+- **Found and corrected,** each with a test:
+  - A brake that held deletions let the files go on that need the place of a held one, so each of them failed.
+  - "Leave it" for a file against a folder, in the mode `copy`, ended with an internal error. A group that was left out did not come back with its folder.
+  - Beside an object store, the plan did not say that the target has a folder of its own, and a folder with an empty one in it could never make room for a file.
+  - A copy whose folder had become a file was tried for 35 s and then failed with a wrong reason.
+  - A choice in a plan of a million rows took more than a minute, because SQLite went through all folders each time.
+  - What a list lacks was told to nobody. A run without a person stopped each night because of a brake that was only left from an earlier run.
+  - A file with a new name never reached a server that cannot rename it. On a server that does a rename as a copy, each run would have copied everything again.
+  - A volume below a folder counted as another disk.
+- **New in the answers:** how many names each pattern has left out, how many files of a system go along with a folder, and for how long a slow folder has been read.
+- **Result:** 900 worlds pass in the final state and 600 right before the last tidying, after about 9,000 on the way. No content was lost in any of them. All tests of `compare` (28), `jobs` (108), `queue` (976), `rcl` (416), `rcl/transfer` (967) and `engine` (240) pass. With the stand-in in the place of the work, questions 1 to 8 of the join pass too. `TestProgramDeletesAChangeInTurn`, `TestNothingReadableGetsIntoAnEncryptedFolder` and `TestSendInTheWay` in `internal/queue` fail now and then on a busy computer. They did so before round one as well.
+- **Open:** the work itself, the engine, the commands and the screens (round two). `TestMeet` has not run on macOS and Windows yet.
+- **Files:** `internal/jobs/{paths,rows,meet_*}.go`, `internal/queue/part.go`, `internal/compare/patterns.go`, `internal/wire/jobs.go`, `docs/design/sync.md`
+
+## 2026-12-31 09:31 — Comparing two folders, read by two hostile readers
+- **Found in the plan and corrected:** eleven faults. The worst: if somebody worked in the original while both folders were read, a second connection to it was not recognised any more, and a mirror could plan to delete its own original. "Keep them for now" did not hold a folder whose name is not UTF-8, and nobody could hold more than about 1,000 emptied folders. A held brake was forgotten after one night in which the folders could not be read. In the mode `copy`, files were renamed out of a folder behind a link.
+- **Found in the parts and the servers, and corrected:** seven faults. A part changed files behind a link that had come after the plan. After an outage, a long list or a large file that a run reads kept the server shut for everybody else. A store with empty pages, and a folder of this computer without an end, were read for ever. A link that leads nowhere was renamed and counted as the file.
+- **Also:** a choice among many files with one size and time took minutes, a renamed large folder was settled slowly, and to open a folder in a large plan took half a minute.
+- **Result:** no way to lose a content was found; where links came closest, the old files were in a trash in the wrong folder. The tests of jobs, queue, rcl, rcl/transfer and engine pass, and 250 worlds of `TestMeet`.
+- **Open:** whether the row of a folder that stays is shown depends on how often the plan was settled. Where a server does not say what is a link (WebDAV, some FTP), a new link on the way is an accepted risk.
+- **Files:** `internal/jobs/{look,requests,settle*}.go`, `internal/queue/{part,move,replace,service}.go`, `internal/rcl/{lost,news}.go`, `docs/design/sync.md`
