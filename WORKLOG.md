@@ -1699,3 +1699,9 @@
 - **Result:** The new tests for the corrections fail without them. All of `internal/rcl` (415), policy, imports and connection pass. The parts for a Mac and for Windows wait for the CI.
 - **Files:** `internal/rcl/guard.go`, `internal/engine/own.go`, `internal/policy/transport.go`, `internal/imports/files.go`, `internal/names/windows.go`, `cmd/filebridge/text.go`, `docs/design/engine.md`
 - **Next / open issue:** a saved connection to Google with `env_auth` and an address of its own is refused now, and the message says what helps.
+
+## 2027-01-01 02:25 — Two corrections for what is there already
+- **Found:** a wrong password went to an SMB server three times with each command, and Windows and many a NAS lock an account after ten. And if the disk of a server was away for a moment, just while a try looked whether its rename had happened, a copy that was complete was made a second time or said to have failed.
+- **Done:** each new connection over SMB is tried once by the library, and again by whoever has asked for the work, but not after a refusal. A complete copy is given up only after its disk was asked twice.
+- **Result:** counted in the log of Samba, one refusal for each list and not three. With idle connections that were broken, and with one or two new ones lost, all commands do the same as before.
+- **Files:** `internal/rcl/guard.go`, `internal/queue/copy.go`, `internal/acceptance/guardedservers_linux_test.go`, `docs/design/engine.md`

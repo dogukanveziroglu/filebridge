@@ -139,9 +139,10 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		// end the process. A job of its own for each backend turns it into an error.
 		err = runNestedJob(ctx, func(ctx context.Context) (err error) {
 			explicit, _ := seen.Get("explicit_tls")
-			if on, _ := strconv.ParseBool(explicit); on && provider == "ftp" {
-				// When rclone tries to connect once more, it encrypts from the first byte, which such a server does not understand.
-				// And nobody would learn why the first try has failed.
+			// When rclone tries to connect once more over FTP, it encrypts from the first byte, which such a server does not understand. And
+			// nobody would learn why the first try has failed. Over SMB, it would send a wrong password again, and Windows and many a NAS lock an
+			// account after ten of them. Whoever has asked for the work tries again, but not after a refusal.
+			if on, _ := strconv.ParseBool(explicit); on && provider == "ftp" || provider == "smb" {
 				var ci *fs.ConfigInfo
 				ctx, ci = fs.AddConfig(ctx)
 				ci.LowLevelRetries = 1
