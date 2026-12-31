@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -294,6 +296,27 @@ func TestRecoveryCommand(t *testing.T) {
 	}
 	f.recovery = nil
 	contains(t, "no encrypted one", f.run(t, "", "connections", "recovery", "Vault").errOut, "c_vault is no encrypted folder")
+}
+
+// On a stick, a file has the mode of the disk, whatever somebody has asked for.
+func TestSheetThatOthersCanRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a mode says nothing there")
+	}
+	for mode, isTold := range map[os.FileMode]bool{0o600: false, 0o640: true, 0o604: true} {
+		file, err := newSheet(filepath.Join(t.TempDir(), "sheet.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.Chmod(file.Name(), mode), file.save("sheet")); err != nil {
+			t.Fatal(err)
+		}
+		var said strings.Builder
+		if (&app{errOut: &said}).sayWhoReads(file); strings.Contains(said.String(), "NOTICE: ") != isTold {
+			t.Errorf("mode %o: %q", mode, said.String())
+		}
+	}
+	(&app{}).sayWhoReads(nil)
 }
 
 func TestAddOnOthers(t *testing.T) {

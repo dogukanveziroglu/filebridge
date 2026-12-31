@@ -13,6 +13,10 @@ func shut(dir string) error { return os.Chmod(dir, 0o700) }
 
 func isClosed(string) bool { return false }
 
+func isOpen(string) bool { return false }
+
+func keepsNoModes(string, error) bool { return false }
+
 func checkOwner(path string) error {
 	_, err := os.Stat(path)
 	return err

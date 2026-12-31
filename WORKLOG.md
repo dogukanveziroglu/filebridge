@@ -1687,3 +1687,9 @@
 - **Result:** All of `internal/rcl` and the tests for replacing, uploads and versions pass on Windows; each new test fails there without its correction. The note about plan9, js and wasip1 was wrong: rclone itself does not build there.
 - **Files:** `internal/rcl/access_windows.go`, `internal/rcl/newfile.go`, `internal/rcl/door.go`, `internal/queue/{away,volume_core}_test.go` | **PR:** #40
 - **Next / open issue:** When programs can save on a drive of Windows, somebody has to decide what a file that a program wants to be private gets there.
+
+## 2026-12-31 20:58 — The engine starts only where the disk keeps its folders closed
+- **Done:** after the engine has closed its folders for others, it looks whether they are closed. If the disk keeps no permissions, such as a share that is mounted with one mode for everything, FAT, or an external disk of a Mac that ignores who owns what, it does not start, and says which folder it is and what helps. A client believes no `engine.json` that others can read. A recovery sheet on such a disk is written, with a notice.
+- **Result:** tried with the built program on a disk that says yes to every mode and keeps none: the engine does not start and changes nothing, and after the folder was moved, its connections are there. The standard folders on a usual disk were never concerned.
+- **Files:** `internal/home`, `cmd/filebridge/encrypt.go`, `docs/design/engine.md`, `README.md`
+- **Next / open issue:** the test for a Mac (`TestDiskThatIgnoresOwnership`) runs only in the CI. A stick that only one user can reach is refused too.

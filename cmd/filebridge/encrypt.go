@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -373,6 +374,7 @@ func (a *app) addEncrypted(ctx context.Context, n wire.NewConnection, file *shee
 		say(a.errOut, "The folder was added, but its recovery sheet could not be written. Show it with: %s\n", again)
 		return err
 	}
+	a.sayWhoReads(file)
 	if a.json {
 		_, err := fmt.Fprintf(a.out, "%s\n", data)
 		return err
@@ -457,6 +459,7 @@ you can read.`,
 					return err
 				}
 				a.done("The recovery sheet is in " + file.Name() + ". Whoever has it can read the files.")
+				a.sayWhoReads(file)
 			case a.json:
 				_, err = fmt.Fprintf(a.out, "%s\n", data)
 			case r.Sheet == "":
@@ -531,6 +534,16 @@ func (f *sheetFile) save(sheet string) error {
 	}
 	f.isSaved = true
 	return f.Close()
+}
+
+// sayWhoReads warns about a sheet that others can read. A stick is a good place for one, and keeps no permissions.
+func (a *app) sayWhoReads(file *sheetFile) {
+	if file == nil || runtime.GOOS == "windows" { // where a mode says nothing
+		return
+	}
+	if info, err := os.Stat(file.Name()); err == nil && info.Mode().Perm()&0o044 != 0 {
+		say(a.errOut, "NOTICE: The disk with the recovery sheet keeps no permissions, so other users of this computer can read it as long as that disk is connected.\n")
+	}
 }
 
 // giveUp deletes a file into which nothing was saved.
