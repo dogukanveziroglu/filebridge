@@ -38,6 +38,7 @@ import (
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/config/obscure"
+	"github.com/rclone/rclone/fs/object"
 	"golang.org/x/net/webdav"
 )
 
@@ -1448,5 +1449,55 @@ func TestErrorsWithoutAQuestion(t *testing.T) {
 	e = wantCode(t, r.aboutCertificate(t.Context(), refused(""), []*opening{gone, o}), wire.CodeRemoteUnreachable)
 	if e.Details != nil || !strings.Contains(e.Message, "could not get there once more") {
 		t.Errorf("%v %+v", e, e.Details)
+	}
+}
+
+// A server that is reached with TLS can send us on to an address without it, by a mistake or because somebody has taken it over. Whoever listens
+// on the way would hear the password and the files then, so nothing goes there.
+func TestNobodyIsSentOutOfTLS(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	shown := testtls.Certificate(t, nil, nil)
+	for _, typ := range []string{"webdav", "http", "s3"} {
+		t.Run(typ, func(t *testing.T) {
+			var mu sync.Mutex
+			var heard []string
+			open := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				heard = append(heard, r.Method+" "+r.URL.String())
+			}))
+			t.Cleanup(open.Close)
+			sendsOn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, open.URL+r.URL.String(), http.StatusTemporaryRedirect)
+			}))
+			t.Cleanup(sendsOn.Close)
+			server := testtls.NewFront(t, shown, hostOf(sendsOn))
+			address := "https://" + server.Address()
+			options := map[string]map[string]string{"webdav": davOptions(address), "http": {"url": address}, "s3": s3Options(address)}[typ]
+			id := tlsKind{typ: typ, root: map[string]string{"s3": s3test.Bucket}[typ]}.connect(s, "c_"+typ, options)
+			sayYes(t, r, wantQuestion(t, list(r, id), shown))
+			wantCode(t, list(r, id), wire.CodeRemoteError)
+			err := r.Use(t.Context(), []string{id}, func(ctx context.Context, b []*Backend) error {
+				f := b[0].Fs
+				if _, err := f.NewObject(ctx, "a.txt"); err == nil {
+					t.Error("there is a file")
+				}
+				if _, err := f.Put(ctx, strings.NewReader("hello"), object.NewStaticObjectInfo("new.txt", time.Now(), 5, true, nil, f)); err == nil {
+					t.Error("a file was sent")
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(heard) > 0 {
+				t.Errorf("without encryption, somebody has heard %q", heard)
+			}
+			if server.Received() == "" {
+				t.Error("the server of the connection was not asked")
+			}
+		})
 	}
 }
