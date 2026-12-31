@@ -2126,3 +2126,9 @@
 - **Result:** All tests of `internal/jobs`, `internal/state`, `internal/api`, `internal/policy` and the commands pass, and those of the engine and the screens about jobs. The built program compares folders between all kinds of servers, and goes on with the runs of the version before. Not tried: a real store that cannot replace, and a real Samba 4.17 to 4.19.
 - **Files:** `internal/jobs`, `internal/state/schema.go`, `internal/wire/jobs.go`, `cmd/filebridge/{compare,runs}.go`, `ui/src/screens/jobs/{RunsDialog.tsx,words.ts}`, `docs/design/sync.md`, `README.md`
 - **Next / open issue:** A cancelled run whose server never comes back has no end yet (`docs/design/sync.md`, "What is open").
+
+## 2026-12-31 10:12 — Comparing two folders, round two: the engine and the commands
+- **Done:** the engine says which folders no job can have and what no run reads, in whatever way the path is written, keeps the connection of a job from being deleted or led elsewhere, and shows the parts of a run without letting anybody touch them. New commands `compare`, `run`, `jobs` and `runs`, and `trash --run`.
+- **Two dangerous faults corrected:** a mirror would have emptied an encrypted folder in its target file by file, and a target that is itself a link into the original was not refused.
+- **Result:** engine 261, `cmd/filebridge` 357, jobs 116, api 72 and connection 116 tests pass. Question 9 passes with a stand-in for the work.
+- **Files:** `internal/engine/jobs.go`, `internal/connection/`, `internal/api/routes.go`, `internal/jobs/{check,settle_ask,sides}.go`, `cmd/filebridge/{compare,jobs,runs}.go`

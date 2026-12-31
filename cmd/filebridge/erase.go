@@ -313,7 +313,8 @@ func canMatch(which wire.TrashFilter, t wire.Transfer) bool {
 	switch {
 	case which.Transfer != nil:
 		return *which.Transfer == t.ID
-	case t.InTrash == 0, which.Replaced != nil && *which.Replaced, which.Before != nil && !t.CreatedAt.Before(*which.Before):
+	case t.InTrash == 0, which.Run != nil, // a run moves nothing to another connection
+		which.Replaced != nil && *which.Replaced, which.Before != nil && !t.CreatedAt.Before(*which.Before):
 		return false
 	}
 	return which.Connection == nil || slices.ContainsFunc(t.Sources, func(at wire.Location) bool { return at.Connection == *which.Connection })
@@ -330,6 +331,11 @@ func of(connection *string) string {
 	return " of " + *connection
 }
 
+// putBy returns the id of the transfer or the run that has put something there, or "" if that can be any.
+func putBy(which wire.TrashFilter) string {
+	return cmp.Or(*cmp.Or(which.Transfer, new("")), *cmp.Or(which.Run, new("")))
+}
+
 // scopeOf completes "This deletes 3 things", for everything that matches.
 func scopeOf(which wire.TrashFilter, age string) string {
 	scope := cmp.Or(of(which.Connection), " of all connections") + " for good"
@@ -341,10 +347,10 @@ func scopeOf(which wire.TrashFilter, age string) string {
 		when = "was " + whatMatches(which.Replaced)
 	}
 	switch {
-	case which.Transfer != nil && when != "":
-		scope += ", only what " + *which.Transfer + " has put there and " + when
-	case which.Transfer != nil:
-		scope += ", only what " + *which.Transfer + " has put there"
+	case putBy(which) != "" && when != "":
+		scope += ", only what " + putBy(which) + " has put there and " + when
+	case putBy(which) != "":
+		scope += ", only what " + putBy(which) + " has put there"
 	case when != "":
 		scope += ", only what " + when
 	}
@@ -353,13 +359,13 @@ func scopeOf(which wire.TrashFilter, age string) string {
 
 func nothingInTrash(which wire.TrashFilter, age string) string {
 	nothing := "Nothing" + of(which.Connection)
-	if which.Transfer != nil {
-		nothing += " that " + *which.Transfer + " has put there"
+	if by := putBy(which); by != "" {
+		nothing += " that " + by + " has put there"
 	}
 	switch {
 	case which.Replaced != nil && age != "":
 		return nothing + " in the trash was " + whatMatches(which.Replaced) + " more than " + age + " ago."
-	case which.Replaced != nil && which.Transfer != nil:
+	case which.Replaced != nil && putBy(which) != "":
 		return nothing + " and that was " + whatMatches(which.Replaced) + " is in the trash."
 	case which.Replaced != nil:
 		return nothing + " that was " + whatMatches(which.Replaced) + " is in the trash."

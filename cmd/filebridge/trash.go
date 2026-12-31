@@ -89,16 +89,23 @@ func (a *app) connectionIn(ctx context.Context, args []string) (*string, error) 
 // into the trash. The function that it returns reads them and the connection.
 func (a *app) filterFlags(c *cobra.Command) func(ctx context.Context, args []string) (wire.TrashFilter, error) {
 	var deleted, replaced bool
-	var transfer string
+	var transfer, run string
 	c.Flags().BoolVar(&deleted, "deleted", false, "only what somebody has deleted, or moved to another connection")
 	c.Flags().BoolVar(&replaced, "replaced", false, "only the old versions of files that a copy has replaced")
 	c.Flags().StringVar(&transfer, "transfer", "", "only what the transfer with this `ID` has put there")
+	c.Flags().StringVar(&run, "run", "", "only what the run with this `ID` has put there, see \"filebridge compare\"")
 	return func(ctx context.Context, args []string) (which wire.TrashFilter, err error) {
 		if c.Flags().Changed("transfer") {
 			if transfer == "" { // a variable that a script has not set
 				return which, usageError{errors.New("the ID of the transfer is empty")}
 			}
 			which.Transfer = &transfer
+		}
+		if c.Flags().Changed("run") {
+			if run == "" {
+				return which, usageError{errors.New("the ID of the run is empty")}
+			}
+			which.Run = &run
 		}
 		switch {
 		case deleted && replaced:
@@ -171,6 +178,9 @@ func trashPath(which wire.TrashFilter, cursor string) string {
 	}
 	if which.Transfer != nil {
 		query.Set("transfer", *which.Transfer)
+	}
+	if which.Run != nil {
+		query.Set("run", *which.Run)
 	}
 	if cursor != "" {
 		query.Set("cursor", cursor)

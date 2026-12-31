@@ -24,7 +24,7 @@ type progress struct {
 	w     io.Writer
 	width int // of the terminal; 0 if there is none
 	line  string
-	state wire.TransferState
+	state string
 	next  time.Time // for the next line without a terminal
 }
 
@@ -42,16 +42,21 @@ func (a *app) newProgress() *progress {
 }
 
 func (p *progress) show(t wire.Transfer, now time.Time) {
-	line := escape(describeTransfer(t))
+	p.write(describeTransfer(t), string(t.State), now)
+}
+
+// write is show for something else that has states.
+func (p *progress) write(text, state string, now time.Time) {
+	line := escape(text)
 	if line == p.line {
 		return
 	}
 	if p.width == 0 {
-		if t.State == p.state && now.Before(p.next) {
+		if state == p.state && now.Before(p.next) {
 			return
 		}
 		fmt.Fprintln(p.w, line)
-		p.line, p.state, p.next = line, t.State, now.Add(plainInterval)
+		p.line, p.state, p.next = line, state, now.Add(plainInterval)
 		return
 	}
 	// A line that wraps could not be written over.
