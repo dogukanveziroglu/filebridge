@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -96,6 +97,10 @@ func TestVolumeUnmountedFromInside(t *testing.T) {
 		return string(out)
 	}
 	got := inside(`"$1" unmount NAS; echo "code $?"`)
+	// Other tests kill their engines beside this one, and as long as a folder of those does not answer, macOS says nothing about the programs that use it.
+	for end := time.Now().Add(time.Minute); isMac && strings.Contains(got, "nobody can say what") && time.Now().Before(end); {
+		got = inside(`"$1" unmount NAS; echo "code $?"`)
+	}
 	wantTexts(t, "a shell that stays", got, "sh (", ") uses this folder. Close it", "A terminal counts too", "code 1")
 	if strings.Contains(got, "filebridge (") || e.get(v).State != wire.VolumeOn {
 		t.Errorf("a shell that stays: %s, and the folder is %s", got, e.get(v).State)

@@ -156,7 +156,7 @@ func TestLimitWithTheWholeProgram(t *testing.T) {
 // Programs in a folder of a server go on while copies need all of the line: what they open comes, what they save goes, and nothing is an error.
 func TestProgramsBesideALimit(t *testing.T) {
 	t.Parallel()
-	e, _ := startToSave(t)
+	e, _ := startAtHome(t)
 	server := testssh.Start(t, testssh.Config{})
 	small := noise(30_000)
 	server.WriteFile("/small", small)

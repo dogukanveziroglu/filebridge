@@ -13,7 +13,7 @@ func TestVolumeOnAnFTPServer(t *testing.T) {
 	for _, name := range []string{"vsftpd", "ProFTPD"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e, _ := startToSave(t)
+			e, _ := startAtHome(t)
 			p, disk := realServers[name].start(e), t.TempDir()
 			for _, root := range []string{p.root, disk} {
 				put(t, root, map[string]string{"there.txt": "old\n", "docs/one.txt": "1\n", "old/two.txt": "2\n"})

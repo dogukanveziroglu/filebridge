@@ -4,6 +4,7 @@ package acceptance
 
 import (
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -15,10 +16,11 @@ import (
 // say the same as in a folder on a disk.
 var programsWithTimes = map[string]string{
 	"touch": `for time in '2001-02-03 04:05:06.7' '2002-03-04 05:06:07 UTC'; do touch -d "$time" old; stat -c '%s %y' old; rest; stat -c '%s %y' old; done; cat old`,
-	"cp":    `cat "$S/letter" >a; rest; cp -p --attributes-only "$S/letter" a; stat -c %y a; rest; cp -pu "$S/letter" a; stat -c %y a; cat a`,
+	"cp": here(`cat "$S/letter" >a; rest; cp -p --attributes-only "$S/letter" a; stat -c %y a; rest; cp -pu "$S/letter" a; stat -c %y a; cat a`,
+		`cat "$S/letter" >a; rest; cp -p "$S/letter" a; stat -c %y a; rest; cp -pn "$S/letter" a; stat -c %y a; cat a`),
 	"rsync": `rsync -rt "$S/tree/" t; rest; echo again; rsync -rti "$S/tree/" t | grep -v '^\.d'; cat "$S/letter" >t/letter; rest; rsync -tci "$S/letter" t/letter
-		rest; echo "and once more"; rsync -ti "$S/letter" t/letter; find t -type f -exec stat -c '%n %y' {} + | sort`,
-	"tar": `tar -C "$S" -cf - tree letter | { head -c 2000; rest; cat; } | tar --no-same-owner -xf -; find tree letter -type f -exec stat -c '%n %Y' {} + | sort
+		rest; echo "and once more"; rsync -ti "$S/letter" t/letter; for f in $(find t -type f | sort); do stat -c '%n %y' $f; done`,
+	"tar": `tar -C "$S" -cf - tree letter | { dd bs=1 count=2000 2>/dev/null; rest; cat; } | tar --no-same-owner -xf -; for f in $(find tree letter -type f | sort); do stat -c '%n %Y' $f; done
 		rest; touch letter; tar -C "$S" -cf - letter | tar --no-same-owner --keep-newer-files -xf - 2>/dev/null; cat letter`,
 	"make": `printf 'out: in\n\tcp in out\n' >Makefile; echo 1 >in; make -s; rest; touch -d '2001-02-03' in; make -q && echo is new; touch in; make -q || echo is old
 		rest; make -s; make -q && echo is new again; rest; touch -d '2001-02-03' out; make -q || echo is old; make -s; make -q && echo is new at last`,
@@ -32,14 +34,14 @@ time.sleep(float(os.environ["REST"]))
 os.utime("a", ns=(5, 1234567890123456789)); print(os.stat("a").st_mtime_ns)
 with open("a") as f, open("old", "r+") as g:
     print(f.read(2), g.read(2))
-    another("touch -d 2001-02-03 a old")
+    another("touch -d 2001-02-03T00:00:00 a old")
     os.utime(g.fileno(), (7, 1000000000)); print(os.fstat(g.fileno()).st_mtime, os.stat("old").st_mtime)
     f.seek(0); g.seek(0); print(f.read(), g.read()); g.seek(0); g.write("new")
 text = open("a").read()
-another("touch -d 2002-03-04 a")
+another("touch -d 2002-03-04T00:00:00 a")
 open("a", "w").write(text + " and more"); print(open("a").read(), open("old").read())
 time.sleep(float(os.environ["REST"]))
-another("touch -d 2003-04-05 a; mv a b"); print(os.stat("b").st_mtime, open("b").read())
+another("touch -d 2003-04-05T00:00:00 a; mv a b"); print(os.stat("b").st_mtime, open("b").read())
 open("b", "a").write("!"); print(open("b").read())
 '`,
 }
@@ -69,7 +71,7 @@ func TestVolumeWithTimes(t *testing.T) {
 			from := t.TempDir()
 			put(t, from, map[string]string{"letter": "Dear Ada\n", "tree/one": "1\n", "tree/two/three": strings.Repeat("3\n", 5000)})
 			sh(t, wire.Volume{Place: from}, `touch -d '2004-05-06 07:08:09.123456789' "$M/letter" "$M/tree/one"`)
-			e, _ := startToSave(t)
+			e, _ := startAtHome(t)
 			connection, root := start(t, e)
 			disk := t.TempDir()
 			for _, folder := range []string{root, disk} {
@@ -88,7 +90,11 @@ func TestVolumeWithTimes(t *testing.T) {
 							t.Skip(err)
 						}
 						script := `exec 2>&1; S="$1"; cd "$M/` + name + `"; rest() { sleep "$REST"; }; ` + script
-						if got, want := sh(t, v, "export REST=3; "+script, from), sh(t, onDisk, "export REST=0; "+script, from); got != want {
+						got, want := sh(t, v, "export REST=3; "+script, from), sh(t, onDisk, "export REST="+here("0", "1.1")+"; "+script, from)
+						if isMac { // a Mac that stands still for a moment gets the time from the last list, and there only the second is right, see attrOfOld in the front
+							got, want = belowASecond.ReplaceAllString(got, "$1"), belowASecond.ReplaceAllString(want, "$1")
+						}
+						if got != want {
 							t.Errorf("%s\nsays: %s\nand on a disk: %s", script, got, want)
 						}
 					})
@@ -102,10 +108,13 @@ func TestVolumeWithTimes(t *testing.T) {
 	}
 }
 
+// belowASecond is what a time since 1970 has after its seconds, as python prints it.
+var belowASecond = regexp.MustCompile(`\b(\d{10})(\d{9}|\.\d+)\b`)
+
 // Another WebDAV server cannot do it. A program hears that at once, and nothing else is wrong.
 func TestVolumeWithTimesThatNoServerSets(t *testing.T) {
 	t.Parallel()
-	e, _ := startToSave(t)
+	e, _ := startAtHome(t)
 	root := t.TempDir()
 	put(t, root, map[string]string{"a": "a\n"})
 	v := e.mounted(e.add("webdav", "", map[string]string{"url": startDavServer(t, root).URL, "user": "me", "pass": "dav-pass-1"}), "--name", "NAS", "--write")

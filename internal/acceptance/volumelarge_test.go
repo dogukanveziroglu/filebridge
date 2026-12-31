@@ -17,7 +17,7 @@ import (
 // find what a disk would have, and the server gets that in the end.
 func TestVolumeWithALargeFile(t *testing.T) {
 	t.Parallel()
-	e, _ := startToSave(t)
+	e, _ := startAtHome(t)
 	dir, disk := t.TempDir(), t.TempDir()
 	v := e.mounted(e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir})), "--name", "NAS", "--write")
 	run := func(script string) {

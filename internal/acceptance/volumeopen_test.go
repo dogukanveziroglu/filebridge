@@ -18,6 +18,9 @@ import (
 // size and the content of what it has open, and nothing that was saved is lost, mixed with half a file, or open to others.
 func TestVolumeWithFilesThatStayOpen(t *testing.T) {
 	t.Parallel()
+	if isMac {
+		t.Skip("macOS tells the engine nothing of an open file, and the scripts are about what Linux tells it. See TestSave… in internal/volume/nfsfront")
+	}
 	const begin = `
 import json, mmap, os, signal, subprocess, sys, time, urllib.request
 p, there = [os.environ[root] + "/" + sys.argv[1] for root in ("M", "SERVER")]
@@ -166,7 +169,7 @@ os.mkdir(p); f = os.open(p, r); os.rmdir(p); os.umask(0o077); os.mkdir(p)
 says(lambda: os.fchmod(f, 0o755)); print(oct(os.stat(there).st_mode)); os.rmdir(p)`,
 			"None\n0o40700\n", "", 0},
 	}
-	e, _ := startToSave(t)
+	e, _ := startAtHome(t)
 	dir := t.TempDir()
 	for _, test := range tests {
 		if path := filepath.Join(dir, test.name); test.text != "" {
