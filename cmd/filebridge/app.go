@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -51,7 +52,8 @@ type app struct {
 	settingUp bool // the command makes a connection or signs in again, so nobody has to be told how to do that
 	// connections are all of them as they were when a name or an address was looked up, or nil. See saved.
 	connections []wire.Connection
-	about       string // the id of the connection that an error is about, or "" if it can be one of several
+	about       string    // the id of the connection that an error is about, or "" if it can be one of several
+	signedInAt  time.Time // when the user has last answered a server, see answerServer
 }
 
 // usageError is a mistake on the command line.

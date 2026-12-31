@@ -428,13 +428,13 @@ func (f *follower) follow(ctx context.Context, id string) error {
 		if t.State == wire.TransferWaiting && t.Reason != nil && !t.Reason.Retryable {
 			f.about = onlyServer(t)
 			reason := &wire.Error{Code: t.Reason.Code, Message: t.Reason.Message, Details: t.Reason.Details}
-			c := challenge(reason)
-			if c == nil {
-				return reason
-			}
-			// The queue needs a moment to notice that a challenge was answered.
-			if c.ID != f.asked {
+			// The queue needs a moment to notice that a challenge was answered, or that somebody has signed in.
+			switch c := challenge(reason); {
+			case c != nil && c.ID == f.asked, wantsPerson(reason) != "" && time.Since(f.signedInAt) < 5*time.Second:
+			case c != nil:
 				f.asked = c.ID
+				return reason
+			default:
 				return reason
 			}
 		}

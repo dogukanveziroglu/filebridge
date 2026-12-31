@@ -63,6 +63,7 @@ const (
 type fakeEngine struct {
 	*fakeDrafts
 	api.Imports // which only some tests need
+	api.SignIns // which only real engines have
 	home        string
 	stopped     func()
 	asked       func() // called by Engine, if set

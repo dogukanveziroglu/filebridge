@@ -61,10 +61,7 @@ func (c *realCore) sleep(isAsleep bool) {
 		return
 	}
 	if c.files.own.store.State() == store.Ready {
-		all, _ := c.files.own.store.Connections()
-		for _, one := range all {
-			c.runtime.Invalidate(one.ID)
-		}
+		c.runtime.Awake()
 	}
 	c.volumes.Sleep(false)
 	c.queue.Awake()

@@ -55,11 +55,17 @@ func challenge(err error) *wire.Challenge {
 	return nil
 }
 
-// withTrust runs do. When it fails because the key or the certificate of the server is not trusted and
-// somebody sits at the terminal, it asks and runs do again.
+// withTrust runs do. When it fails because the key or the certificate of the server is not trusted, or because the server wants something from
+// a person at the sign-in, and somebody sits at the terminal, it asks and runs do again.
 func (a *app) withTrust(ctx context.Context, do func() error) error {
 	for {
 		err := do()
+		if id := wantsPerson(err); id != "" && !a.json && a.atTerminal() {
+			if err := a.answerServer(ctx, id); err != nil {
+				return err
+			}
+			continue
+		}
 		c := challenge(err)
 		if c == nil || a.json || !term.IsTerminal(int(a.in.Fd())) {
 			return err
@@ -253,6 +259,8 @@ func (a *app) explain(ctx context.Context, err error) {
 	switch code := wire.CodeOf(err); {
 	case code == wire.CodeRemoteAuthFailed:
 		a.sayHowToSignIn(ctx, err)
+	case code == wire.CodeCodeRequired && wantsPerson(err) != "":
+		a.sayHowToAnswer(wantsPerson(err))
 	case id != "" && (code == wire.CodeRemoteUnreachable || code == wire.CodeRemoteTimeout):
 		say(a.errOut, "To test \"%s\" alone, use: %s\n", a.labelOf(ctx, id), a.command("connections", "check", id))
 	case code == wire.CodeWrongPassword && fieldOf(err) != password && fieldOf(err) != "options": // these are about one that was just typed

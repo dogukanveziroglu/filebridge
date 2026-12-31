@@ -547,6 +547,8 @@ func (s *Service) view(c store.Connection) wire.Connection {
 
 		Certificates: []wire.Certificate{},
 	}
+	delete(options, store.AsksOption) // which is no option for people
+	v.AsksPerson = c.Options[store.AsksOption] != ""
 	for _, accepted := range c.Certificates {
 		v.Certificates = append(v.Certificates, certificate.DescribeStored(accepted.Content, accepted.Address, accepted.AcceptedAt))
 	}

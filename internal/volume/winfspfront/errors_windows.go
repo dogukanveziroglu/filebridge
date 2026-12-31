@@ -32,7 +32,7 @@ func statusOf(err error) windows.NTStatus {
 		return windows.STATUS_OBJECT_NAME_NOT_FOUND
 	case wire.CodeNotAFolder:
 		return windows.STATUS_NOT_A_DIRECTORY
-	case wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired,
+	case wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired, wire.CodeCodeRequired,
 		wire.CodeStoreUninitialised, wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed:
 		return windows.STATUS_ACCESS_DENIED
 	case wire.CodeRemoteUnreachable:

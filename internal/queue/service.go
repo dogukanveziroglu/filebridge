@@ -63,11 +63,11 @@ type Service struct {
 	turned, changes bell
 	// rechecks counts how often the user has done something that can open a gate. rechecked has its
 	// value when that was last done for a gate, renewed when the sign-in of a connection was last changed or something of it was last
-	// mounted, and trusted when a server key was last approved.
+	// mounted, and settled when the last question with a code was answered, such as the one about a server key.
 	rechecks  uint64
 	rechecked map[string]uint64
 	renewed   map[string]uint64
-	trusted   uint64
+	settled   map[wire.Code]uint64
 	volumes   forVolumes
 }
 
@@ -117,7 +117,7 @@ func open(db *state.DB, files Files, places Places, logger *slog.Logger, room in
 		db: db, files: files, places: places, log: logger, ctx: ctx, stop: stop,
 		wake: make(chan struct{}, 1),
 		runs: map[*run]bool{}, gates: map[string]*gate{}, names: map[string]Names{}, memory: map[int64]*memory{},
-		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, renewed: map[string]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
+		stale: map[int64]int{}, answered: map[string]bool{}, rechecked: map[string]uint64{}, renewed: map[string]uint64{}, settled: map[wire.Code]uint64{}, toRemove: map[string]int64{}, handled: map[string]map[int]int{},
 		room: room, tooLarge: map[int64]need{},
 		heard: map[string]time.Time{}, visited: map[string]time.Time{}, kept: map[wire.Location]int{}, turned: newBell(), changes: newBell(), volumes: newForVolumes(),
 	}

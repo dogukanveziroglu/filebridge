@@ -160,7 +160,7 @@ func waits(code wire.Code) bool {
 // change nothing, and at worst lock an account after too many wrong passwords.
 func blocks(code wire.Code) bool {
 	switch code {
-	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreSaveFailed:
+	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreSaveFailed:
 		return true
 	}
 	return noStore(code)
@@ -491,9 +491,7 @@ func (s *Service) shuts(r *run, connection string, err error, began uint64) bool
 	}
 	r.stopped = g
 	last := s.rechecked[connection]
-	if code == wire.CodeTrustRequired {
-		last = max(last, s.trusted)
-	}
+	last = max(last, s.settled[code])
 	// Whoever checks the connection goes past the gate. If the server refuses the sign-in once more, the next one has to know that it has
 	// been asked just now. And it can be another server on the way than before.
 	isOnceMore := g.reason != nil && g.reason.Code == code && code == wire.CodeRemoteAuthFailed && last <= began
@@ -695,12 +693,18 @@ func (s *Service) StoreOpened() {
 // has given one. Nobody knows for which of them: a connection can lead through several servers. A
 // connection that waits for another reason stays closed, because to try it could be one wrong
 // password too many.
-func (s *Service) Recheck() {
+func (s *Service) Recheck() { s.recheckAll(wire.CodeTrustRequired) }
+
+// SignedIn is Recheck for those that wait for a person at the sign-in to a server, because one has just signed in to one of them. The others
+// ask no server and wait again.
+func (s *Service) SignedIn() { s.recheckAll(wire.CodeCodeRequired) }
+
+func (s *Service) recheckAll(code wire.Code) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var waiting []string
 	for c, g := range s.gates {
-		if g.reason != nil && g.reason.Code == wire.CodeTrustRequired {
+		if g.reason != nil && g.reason.Code == code {
 			waiting = append(waiting, c)
 			// The question has its answer. A new transfer would look as if it waited for one, and the command would tell the user to
 			// give it once more. If there is another question, the next step finds it.
@@ -708,7 +712,7 @@ func (s *Service) Recheck() {
 		}
 	}
 	s.recheck(waiting...)
-	s.trusted = s.rechecks // a step may be about to ask the question that was just answered
+	s.settled[code] = s.rechecks // a step may be about to ask the question that was just answered
 	kept := s.keptConnections()
 	for _, c := range waiting {
 		// What goes on from before has not signed in with the new key, see worksSince and Heard.

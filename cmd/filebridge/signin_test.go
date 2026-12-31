@@ -22,7 +22,9 @@ import (
 func runDraft(t *testing.T, steps []wire.Draft, input string, args ...string) (*fakeEngine, result) {
 	t.Helper()
 	f := startFake(t)
-	f.steps = steps
+	if f.steps = steps; slices.Contains(args, "sign-in") {
+		f.typ = "onedrive" // at an SSH server, that is another command
+	}
 	return f, f.run(t, input, args...)
 }
 
@@ -487,7 +489,7 @@ func TestEngineIsGoneDuringADraft(t *testing.T) {
 		{"connections sign-in c_1", "The engine has stopped, so nothing was changed"},
 	} {
 		f := startFake(t)
-		f.steps = []wire.Draft{signInStep(), done}
+		f.typ, f.steps = "onedrive", []wire.Draft{signInStep(), done}
 		j := f.background(t, noInput(t), strings.Fields(test.args)...)
 		j.find(t, "(on standard input)")
 		f.server.Close()

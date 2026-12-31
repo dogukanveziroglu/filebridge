@@ -56,6 +56,7 @@ type Backend interface {
 
 	Drafts
 	Imports
+	SignIns
 }
 
 // Drafts are connections whose providers ask questions before they can be saved. Each call returns the draft as it is
@@ -190,7 +191,8 @@ func New(cfg Config) http.Handler {
 }
 
 func (s *server) allRoutes() []route {
-	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.walkRoutes(), s.dropRoutes(), s.contentRoutes(), s.atSignInRoutes(), s.speedRoutes())
+	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.signInRoutes(), s.walkRoutes(), s.dropRoutes(), s.contentRoutes(),
+		s.atSignInRoutes(), s.speedRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.
