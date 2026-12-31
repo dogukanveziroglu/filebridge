@@ -97,7 +97,7 @@ func TestMapError(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			wrapped := fmt.Errorf("List: %w", tt.err)
 			got := mapError(wrapped)
-			message := wrapped.Error()
+			message := plainly(wrapped).Error() // see TestErrorsInPlainWords
 			if tt.want == wire.CodeRemoteAuthFailed {
 				message = "the server refused the sign-in: " + message
 			}
@@ -159,7 +159,6 @@ func TestMapError(t *testing.T) {
 
 	// Without an answer that somebody can read, the reason is somewhere inside.
 	for err, want := range map[error]string{
-		&smithyhttp.RequestSendError{Err: &url.Error{Op: "Put", URL: "http://x/bucket/key", Err: refused}}:           "the service does not answer: " + refused.Error(),
 		&smithyhttp.RequestSendError{Err: &url.Error{Op: "Put", URL: "http://x/bucket/key", Err: io.EOF}}:            "the service does not answer: it has closed the connection before the end of its answer",
 		&smithy.DeserializationError{Err: errors.New("no number")}:                                                   "nobody can read the answer of the service: no number",
 		&smithyhttp.ResponseError{Response: &smithyhttp.Response{Response: &http.Response{}}, Err: context.Canceled}: "context canceled",
@@ -169,6 +168,11 @@ func TestMapError(t *testing.T) {
 		if got := wantCode(t, mapError(raw), errorCode(raw)); got.Message != "cannot read it: "+want {
 			t.Errorf("the message is %q, want %q", got.Message, want)
 		}
+	}
+	// Where there was not even a connection, it does not matter what was tried.
+	unsent := &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: &smithyhttp.RequestSendError{Err: &url.Error{Op: "Put", URL: "http://x/bucket/key", Err: refused}}}
+	if got := wantCode(t, mapError(fmt.Errorf("cannot read it: %w", unsent)), wire.CodeRemoteUnreachable); got.Message != plainDial(refused) {
+		t.Errorf("the message is %q", got.Message)
 	}
 	// Somebody has put a text of his own around it.
 	inside := Said(fmt.Errorf("operation error S3: GetObject: %w", &smithyError{403, "AccessDenied", "Access Denied."}))
@@ -330,6 +334,59 @@ func (e *smithyError) ErrorMessage() string { return e.message }
 func (e *smithyError) HTTPStatusCode() int  { return e.status }
 
 // sshLoginError returns what the SSH library says about a wrong password.
+// People who enter a server for the first time meet these, and most of them do not know what a syscall or a method of SSH is.
+func TestErrorsInPlainWords(t *testing.T) {
+	_, refused := net.Dial("tcp", closedPort(t))
+	at := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 7), Port: 22}
+	dial := func(why error) error {
+		return fmt.Errorf("NewFs: couldn't connect SSH: %w", &net.OpError{Op: "dial", Net: "tcp", Addr: at, Err: why})
+	}
+	keyOf := func(why error) error { return fmt.Errorf("cannot read the key of the server nas.example:80: %w", why) }
+	login := func(tried string) error {
+		return fmt.Errorf("NewFs: couldn't connect SSH: ssh: handshake failed: %w", errors.New("ssh: unable to authenticate, attempted methods [none "+tried+"], no supported methods remain"))
+	}
+	for _, test := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"closed port", refused, "127.0.0.1 refuses connections at port "},
+		{"no way", dial(os.NewSyscallError("connect", syscall.ENETUNREACH)), "no way leads to 192.0.2.7 from here; check the address"},
+		{"server of this network that is off", dial(os.NewSyscallError("connect", syscall.EHOSTUNREACH)), "192.0.2.7 cannot be reached; check the address, whether the server is on, and"},
+		{"the same on a Mac", dial(os.NewSyscallError("connect", syscall.EHOSTDOWN)), "192.0.2.7 cannot be reached; check the address, whether the server is on, and"},
+		{"silent", dial(os.ErrDeadlineExceeded), "192.0.2.7 does not answer at port 22; check the address and the port"},
+		{"name that is not there", dial(&net.DNSError{Err: "no such host", Name: "nas.exmaple", IsNotFound: true}), `no server with the name "nas.exmaple" was found; check how it is written, and whether this computer is connected to the network`},
+		{"no network", dial(&net.DNSError{Err: "read udp: connection refused", Name: "nas.example"}), `nobody could be asked where the server "nas.example" is`},
+		{"port of a server that waits", keyOf(fmt.Errorf("ssh: handshake failed: %w", &net.OpError{Op: "read", Net: "tcp", Addr: at, Err: os.ErrDeadlineExceeded})),
+			"something takes the connection there, but it does not answer as an SSH server does; check the port"},
+		{"port of a web server", keyOf(fmt.Errorf("ssh: handshake failed: %w", io.EOF)), "the connection was closed before an SSH server has answered; check the port"},
+		{"port of SSH for SMB", errors.New("connection error: invalid transport format"), "what answers there is no server for SMB; check the port"},
+		{"wrong password", sshLoginError(t), "the server refused the sign-in: it does not take this password for this user name"},
+		{"wrong password, asked for", login("keyboard-interactive"), "the server refused the sign-in: it does not take this password for this user name"},
+		{"wrong key", login("publickey"), "the server refused the sign-in: it takes no key that it was offered for this user name"},
+		{"wrong key and password", login("publickey password"), "the server refused the sign-in: it takes neither this key nor this password"},
+		{"wrong password at SMB", fmt.Errorf("couldn't connect SMB: %w", errors.New("response error: The attempted logon is invalid. This is either due to a bad username or authentication information.")),
+			"the server refused the sign-in: it does not take this password for this user name"},
+		{"no list of the shares", &os.PathError{Op: "open", Path: "srvsvc", Err: os.ErrPermission}, "the server does not say which shares it has; enter the name of one as the folder"},
+	} {
+		var got *wire.Error
+		if !errors.As(mapError(test.err), &got) || !strings.HasPrefix(got.Message, test.want) || !errors.Is(got, test.err) {
+			t.Errorf("%s: %v", test.name, got)
+		}
+	}
+	// What says more than that keeps its text, and so does a file with the name of the pipe that has the shares of an SMB server.
+	for _, err := range []error{
+		errors.New("ssh: unable to authenticate, attempted methods [none], no supported methods remain"),
+		&os.PathError{Op: "open", Path: "media/srvsvc", Err: os.ErrPermission},
+		&net.OpError{Op: "read", Net: "tcp", Addr: at, Err: os.NewSyscallError("read", syscall.ECONNRESET)},
+		fmt.Errorf("couldn't connect SSH: %w", fmt.Errorf("ssh: handshake failed: %w", io.EOF)), // of a connection that has worked before
+	} {
+		if got := mapError(err); !strings.HasSuffix(got.Error(), err.Error()) {
+			t.Errorf("%v became %v", err, got)
+		}
+	}
+}
+
 func sshLoginError(t *testing.T) error {
 	t.Helper()
 	server := testssh.Start(t, testssh.Config{})

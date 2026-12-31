@@ -63,7 +63,7 @@ func mapError(err error, openings ...*opening) error {
 	code := errorCode(err)
 	var aws awsError
 	isAWS := errors.As(err, &aws)
-	err = Said(err)
+	err = plainly(Said(err))
 	if isAboutServer(err) {
 		err = wire.AboutServer{Err: err}
 	}
