@@ -634,6 +634,8 @@ export interface TransferItem {
   state: ItemState
   size: number | null
   bytes: number
+  /** Where a copy that was broken off goes on: so many of `bytes` the target has already. Null for a file that is sent from its start. */
+  resumed_at: number | null
   verified: string
   error: ErrorPayload | null
   /** How many times it has failed. */

@@ -139,6 +139,7 @@ func (s *Service) outcome(it item, back string, err error) statement {
 		next, reason = skipped, s.payload(err)
 	case errors.As(err, new(savedAgain)): // the copy was good, so all attempts are left for real errors
 		reason = s.payload(err)
+	case cannotGoOn(err): // see giveUp for the reason
 	default:
 		reason = s.payload(err)
 		attempts++
@@ -553,10 +554,17 @@ func countsOnlyNames(v wire.Transfer, t transfer) bool {
 // database keeps all of them together.
 func takeNotes(v *wire.Transfer, t transfer) {
 	v.Notes = []string{}
+	v.Warnings = slices.DeleteFunc(slices.Clone(v.Warnings), func(text string) bool {
+		isNote := newBegins.MatchString(text) // the copy is as good as any other
+		if isNote {
+			v.Notes = append(v.Notes, text)
+		}
+		return isNote
+	})
 	if v.OnConflict != wire.KeepBoth {
 		return
 	}
-	v.Warnings = slices.DeleteFunc(slices.Clone(v.Warnings), func(text string) bool {
+	v.Warnings = slices.DeleteFunc(v.Warnings, func(text string) bool {
 		if !newNames.MatchString(text) {
 			return false
 		}

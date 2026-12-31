@@ -105,6 +105,8 @@ type memory struct {
 	steps  map[string]time.Duration
 	behind map[int64]wire.Location
 	again  map[int64]int
+	// anew is how often the copy of an item has begun anew although it had come some way, see keepHalf.
+	anew map[int64]int
 	// noLinks is when a part has last seen that a folder is no link, see isInside.
 	noLinks map[wire.Location]time.Time
 }
@@ -117,7 +119,8 @@ func Open(db *state.DB, files Files, places Places, logger *slog.Logger) (*Servi
 
 // open is Open with another room, for the tests.
 func open(db *state.DB, files Files, places Places, logger *slog.Logger, room int64) (*Service, error) {
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, end := context.WithCancelCause(context.Background())
+	stop := func() { end(ErrStops) }
 	s := &Service{
 		db: db, files: files, places: places, log: logger, ctx: ctx, stop: stop,
 		wake: make(chan struct{}, 1),
@@ -517,6 +520,10 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 			if err != nil {
 				return err
 			}
+			waiting, err := halves(tx, t.n)
+			if err != nil {
+				return err
+			}
 			for _, p := range copying[t.id] {
 				isDone, err := has(tx, "SELECT 1 FROM items WHERE n = ? AND state = 'done'", p.item)
 				if err != nil {
@@ -525,6 +532,10 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 				if !isDone {
 					t.bytes.Done += p.bytes
 				}
+				delete(waiting, p.item)
+			}
+			for _, bytes := range waiting {
+				t.bytes.Done += bytes
 			}
 			v := s.view(t, !unread)
 			if t.state != finished { // the last step can have ended since
@@ -623,6 +634,9 @@ func (u upload) pending(isOriginal bool) string {
 	if u.receipt != nil {
 		return fmt.Sprintf("The copy of %q is complete, but does not have its name at the target yet. It gets it as soon as that is possible.", shown(u.from()))
 	}
+	if u.Half != nil && u.Half.Parts != "" {
+		return fmt.Sprintf("The parts of an unfinished copy of %q may still be in the bucket, where no list of files shows them. They are deleted as soon as that is possible.", shown(u.from()))
+	}
 	return fmt.Sprintf("An unfinished copy of %q may still be at the target, with %q in its name. It is deleted as soon as that is possible.", shown(u.from()), u.Item)
 }
 
@@ -712,6 +726,7 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 	var t transfer
 	var rows []item
 	trashed := map[int64]string{} // by the number of the item
+	var waiting map[int64]int64   // see halves
 	var chosen []wire.Location    // if the steps of a move have other places than the user
 	before := map[int64]int{}     // how many items of the transfer come before one, for that
 	err := s.db.Read(ctx, func(tx *sql.Tx) error {
@@ -733,6 +748,9 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 			args = append(args, stored)
 		}
 		rows, err = list(tx, scanItem, query+" ORDER BY n LIMIT ?", append(args, pageSize+1)...)
+		if err == nil {
+			waiting, err = halves(tx, t.n)
+		}
 		if err == nil && t.asked != nil {
 			if chosen, err = t.sources(tx); err == nil { // each of them has one item, in the same order
 				_, err = list(tx, func(row scanner) (n int64, err error) {
@@ -765,6 +783,9 @@ func (s *Service) page(ctx context.Context, id, which string, state wire.ItemSta
 	defer s.mu.Unlock()
 	for _, it := range rows {
 		v := s.viewItem(t, it)
+		if at := waiting[it.n]; at > 0 && v.ResumedAt == nil && (it.state == queued || it.state == copying && v.Bytes == 0) {
+			v.Bytes, v.ResumedAt = at, &at
+		}
 		if i := before[it.n]; i < len(chosen) {
 			_, name := split(it.targetPath)
 			v.Source, v.Target = chosen[i], &wire.Location{Connection: t.asked.Connection, Path: join(t.asked.Path, name)}
@@ -821,6 +842,9 @@ func (s *Service) viewItem(t transfer, it item) wire.TransferItem {
 		for r := range s.runs {
 			if r.item == it.n && r.state != "" {
 				v.State, v.Bytes = r.state, r.bytes
+				if r.from > 0 {
+					v.ResumedAt = new(r.from)
+				}
 			}
 		}
 	}

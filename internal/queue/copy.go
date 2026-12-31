@@ -24,20 +24,20 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 	if err != nil {
 		return
 	}
-	forget := sqlf("DELETE FROM uploads WHERE n = ?", u.n)
+	forget := u.unsent()
 	if err := s.staysReadable(t, u.Target, file, time.Time{}); err != nil {
-		s.conclude(r, it, queued, err, forget)
+		s.conclude(r, it, queued, err, forget...)
 		return
 	}
 	if t.mount.String != "" { // elsewhere the look afterwards has to be enough
 		if err := s.sameDisk(ctx, r, t); err != nil {
-			s.conclude(r, it, queued, err, forget)
+			s.conclude(r, it, queued, err, forget...)
 			return
 		}
 	}
 	if t.isPart() {
 		if err := s.outwait(ctx, it); err != nil {
-			s.conclude(r, it, queued, err, forget)
+			s.conclude(r, it, queued, err, forget...)
 			return
 		}
 	}
@@ -49,9 +49,17 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 	}
 	var receipt Receipt
 	size, began := it.size, time.Now()
-	left := []statement{forget} // as long as a gate is closed, nobody could look for a rest that was never there
+	left := forget // as long as a gate is closed, nobody could look for a rest that was never there
+	if u.Half == nil {
+		u.Half = &Half{} // somebody keeps it
+	}
 	err = s.ask(ctx, r, func() (err error) {
-		receipt, err = s.files.Upload(ctx, u.Upload, func(p Progress) { s.progress(r, size, p) })
+		receipt, err = s.files.Upload(ctx, u.Upload, func(p Progress) {
+			s.progress(r, size, p)
+			if p.Half != nil {
+				s.keepHalf(r, u, *p.Half)
+			}
+		})
 		if !errors.As(err, new(*Refused)) {
 			left = nil
 		}
@@ -60,13 +68,15 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 		}
 		return err
 	}, u.Source, u.Target)
-	if err == nil || errors.Is(err, ErrExists) {
+	if err == nil || errors.Is(err, ErrExists) || cannotGoOn(err) {
 		// The disk may have gone before the first byte was written. A pause does not matter any
 		// more, because the copy is complete. It gets its receipt only on the right disk.
 		if gone := s.sameDisk(s.ctx, r, t); gone != nil {
+			isUntouched := err != nil && u.Half.rest() // the half is on the right disk, and nothing was written on this one
 			err = gone
-			if wire.CodeOf(gone) == wire.CodePathNotFound {
-				_ = s.files.Discard(s.ctx, u.Upload) // now, because later the right disk can be back
+			if wire.CodeOf(gone) == wire.CodePathNotFound && !isUntouched {
+				_ = s.files.Discard(s.ctx, u.Upload)                                     // now, because later the right disk can be back
+				_ = s.write(r, func(tx *sql.Tx) error { return exec(tx, u.takeHalf()) }) // what it says is on this one
 				s.leaveFolder(r, t, it, u, nil)
 			}
 		}
@@ -77,11 +87,35 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 	if err == nil {
 		err = s.outlast(r, t, it, u, began)
 	}
+	var now *Half
+	if err != nil {
+		left, hasGrown, readErr := s.leftBehind(r, u)
+		if readErr != nil { // nobody knows, so its row stays
+			s.conclude(r, it, queued, readErr)
+			return
+		}
+		if now = left; hasGrown {
+			it.attempts = min(it.attempts, s.beginsAnew(u, 0))
+		}
+	}
 	switch {
+	case cannotGoOn(err) && now.saysMore(u.Half): // the next try can go on
+		s.conclude(r, it, queued, errInterrupted)
+	case cannotGoOn(err), now.rest() && errors.Is(err, ErrExists): // what is there goes first, and then the item begins again
+		if u.Half.Size > 0 {
+			s.beginsAnew(u, 1)
+		}
+		again, _ := errors.AsType[BeginsAnew](err)
+		_ = s.write(r, func(tx *sql.Tx) error { return giveUp(tx, u, cmp.Or(again.Why, "something else has its name now")) })
+		s.conclude(r, it, queued, cmp.Or(again, BeginsAnew{"something else has its name now"}), u.takeHalf())
+		s.leaveFolder(r, t, it, u, nil)
 	case errors.Is(err, ErrExists):
 		s.renameItem(ctx, r, t, it, u)
 		s.leaveFolder(r, t, it, u, nil)
 	case err != nil:
+		if now.rest() {
+			left = nil
+		}
 		err = s.refresh(ctx, r, t, &it, whyNotReplaced(u, err))
 		s.conclude(r, it, queued, err, left...)
 		s.leaveFolder(r, t, it, u, err)
@@ -90,7 +124,7 @@ func (s *Service) copyFile(ctx context.Context, r *run) {
 	default:
 		err = s.write(r, func(tx *sql.Tx) error {
 			return exec(tx,
-				sqlf("UPDATE uploads SET receipt = ? WHERE n = ?", packJSON(receipt), u.n),
+				sqlf("UPDATE uploads SET receipt = ?, goes_on = 2 WHERE n = ?", packJSON(receipt), u.n),
 				sqlf("UPDATE items SET state = 'committing' WHERE n = ?", it.n))
 		})
 		if err != nil {
@@ -125,6 +159,18 @@ func (s *Service) beginUpload(ctx context.Context, r *run) (t transfer, it item,
 		if t, err = transferByNumber(tx, it.transfer); err != nil {
 			return err
 		}
+		half, isOther, err := s.halfOf(tx, t, it)
+		if err != nil {
+			return err
+		}
+		if isOther {
+			first, u = *half, *half
+			return nil
+		}
+		if half != nil {
+			u, it.state = *half, copying
+			return exec(tx, sqlf("UPDATE items SET state = 'copying', error = ? WHERE n = ?", packReason(it.lastError()), it.n))
+		}
 		u = upload{transfer: t.n, item: it.n, Upload: Upload{
 			Item: strings.ToLower(rand.Text()), Source: it.source,
 			Target: it.goal(t),
@@ -132,7 +178,7 @@ func (s *Service) beginUpload(ctx context.Context, r *run) (t transfer, it item,
 		}}
 		name := key(it.targetPath, rules.IgnoreCase)
 		if first, err = s.onItsWayTo(tx, u.Target, rules.IgnoreCase, 0); err != nil || first.n != 0 {
-			return err
+			return cmp.Or(err, s.makeWay(tx, first))
 		}
 		it.state = copying
 		err = tx.QueryRow(`INSERT INTO uploads (id, transfer, item, source_connection, source_path, size, mtime, target_connection, target_path, target_key)
@@ -173,6 +219,10 @@ func (s *Service) progress(r *run, size *int64, p Progress) {
 	defer s.mu.Unlock()
 	if !s.runs[r] || r.state != wire.ItemCopying && r.state != wire.ItemVerifying {
 		return
+	}
+	if p.From > r.from { // nobody has sent it now, so it is no speed
+		r.bytes = max(r.bytes, min(r.bytes+p.From-r.from, p.Bytes))
+		r.from, r.read = p.From, max(r.read, r.bytes)
 	}
 	bytes, alive := p.Bytes, r.connections
 	for _, c := range r.connections[:slices.Index(r.connections, r.servers[0])+1] { // on the way to the source
@@ -316,8 +366,13 @@ func (s *Service) settle(ctx context.Context, r *run) {
 	var u upload
 	var it item
 	var t transfer
+	isBack := false
 	err := s.write(r, func(tx *sql.Tx) (err error) {
-		u, err = scanUpload(tx.QueryRow("UPDATE uploads SET starts = starts + 1 WHERE n = ? AND not_before = ? RETURNING "+uploadColumns, r.upload, r.notBefore))
+		if isBack, err = putBack(tx, r.upload, r.notBefore); err != nil || isBack {
+			return err
+		}
+		// From here on, nobody goes on with it. If its item was put back into the queue since the scheduler has looked, somebody does.
+		u, err = scanUpload(tx.QueryRow("UPDATE uploads SET starts = starts + 1, goes_on = 2 WHERE n = ? AND not_before = ? AND NOT "+goesOnLater+" RETURNING "+uploadColumns, r.upload, r.notBefore))
 		if errors.Is(err, sql.ErrNoRows) {
 			return errStale
 		}
@@ -333,7 +388,7 @@ func (s *Service) settle(ctx context.Context, r *run) {
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil || isBack {
 		return
 	}
 	switch {
@@ -495,7 +550,7 @@ func (s *Service) abandon(r *run, u upload, state string, err error, more ...sta
 
 // takeBack takes the receipt of an upload away, so that settle deletes what is left of it.
 func takeBack(u upload) statement {
-	return sqlf("UPDATE uploads SET receipt = NULL, tries = 0, not_before = 0, starts = 0 WHERE n = ?", u.n)
+	return sqlf("UPDATE uploads SET receipt = NULL, goes_on = 2, tries = 0, not_before = 0, starts = 0 WHERE n = ?", u.n)
 }
 
 // discard deletes what an upload has left at the target.
@@ -533,6 +588,10 @@ func (s *Service) discarded(r *run, u upload, err error) {
 		if err != nil {
 			warning := fmt.Sprintf("An unfinished copy of %q could not be deleted and may still be at the target. It is called %q or has %q in its name: %s",
 				shown(u.from()), shown(u.Target), u.Item, s.payload(err).Message)
+			if u.Half != nil && u.Half.Parts != "" {
+				warning = fmt.Sprintf("The parts of an unfinished copy of %q could not be deleted and may still be in the bucket. No list of files shows them, and they can cost money; a rule of the bucket for unfinished uploads deletes them: %s",
+					shown(u.from()), s.payload(err).Message)
+			}
 			if u.item == 0 {
 				warning = fmt.Sprintf("The small file %q, by which the transfer knew its target folder, could not be deleted and may still be there: %s", shown(u.Target), s.payload(err).Message)
 			}

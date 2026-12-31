@@ -1111,6 +1111,7 @@ function newItem(index: number, source: Location, target: Location | null, more:
     state: 'queued',
     size: null,
     bytes: 0,
+    resumed_at: null,
     verified: '',
     error: null,
     attempts: 0,

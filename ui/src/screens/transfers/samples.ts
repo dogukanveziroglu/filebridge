@@ -53,6 +53,7 @@ export function anItem(change: Partial<TransferItem> = {}): TransferItem {
     state: 'done',
     size: 2_000_000,
     bytes: 2_000_000,
+    resumed_at: null,
     verified: 'hash:sha256',
     error: null,
     attempts: 1,
