@@ -19,8 +19,9 @@ import (
 
 // opened is a file or a folder that a program has open.
 type opened struct {
-	node    volume.Node
+	node    volume.Node   // the lock of mounted guards that of a file without a reader
 	path    string        // as the folders have it, such as \docs\a.txt
+	key     string        // the folded path of a file, for mounted.files
 	reader  volume.Reader // of a file whose content somebody may want
 	names   *names        // of a folder, as they were at the open
 	program uint32
@@ -118,7 +119,7 @@ func getSecurityByName(fs uintptr, path *uint16, attributes *uint32, descriptor 
 	if attributes != nil {
 		*attributes = attributesOf(n)
 	}
-	return answers(m.security(n, descriptor, size))
+	return answers(m.security(n, m.library.wantsAll(), descriptor, size))
 }
 
 // notFound tells a missing file from one in a missing folder, because programs that make folders ask for that.
@@ -129,13 +130,16 @@ func notFound(err error, isBelow bool) windows.NTStatus {
 	return windows.STATUS_OBJECT_PATH_NOT_FOUND
 }
 
-func (m *mounted) security(n volume.Node, descriptor *byte, size *uintptr) windows.NTStatus {
+func (m *mounted) security(n volume.Node, onlyToRead bool, descriptor *byte, size *uintptr) windows.NTStatus {
 	if size == nil {
 		return windows.STATUS_SUCCESS
 	}
-	is := m.fileSecurity
+	is, toRead := m.fileSecurity, m.readFile
 	if n.Kind == wire.Folder {
-		is = m.folderSecurity
+		is, toRead = m.folderSecurity, m.readFolder
+	}
+	if onlyToRead {
+		is = toRead
 	}
 	room := *size
 	*size = uintptr(len(is))
@@ -159,7 +163,7 @@ func open(fs uintptr, path *uint16, _ uint32, access uint32, file *uintptr, info
 	}
 	// The driver refuses only what makes a file. A program that writes into its memory of a file would hear nothing later.
 	const changes = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows.DELETE
-	if m.library.desired(access)&changes != 0 {
+	if access&changes != 0 {
 		return answers(windows.STATUS_MEDIA_WRITE_PROTECTED)
 	}
 	at := windows.UTF16PtrToString(path)
@@ -174,9 +178,15 @@ func open(fs uintptr, path *uint16, _ uint32, access uint32, file *uintptr, info
 		}
 		return answers(notFound(err, isBelow))
 	}
-	*file = m.keep(o)
 	info.fileInfo = m.infoOf(o.node)
 	info.says(o.path)
+	*file = m.keep(o)
+	if o.reader != nil && !m.makesRoom(o) {
+		m.drop(*file)
+		o.reader.Close()
+		m.front.log.Debug("a program has to wait for another one that has an older version of the file open", "volume", m.volume, "path", at)
+		return answers(windows.STATUS_SHARING_VIOLATION)
+	}
 	return 0
 }
 
@@ -209,6 +219,40 @@ func (m *mounted) opens(at string, access, pid uint32) (o *opened, isBelow bool,
 		}
 		m.tree.forgets(folderOf(n.Path))
 	}
+}
+
+// makesRoom is for an open that wants to read, and returns whether it can. For Windows, all that have one path open have one file, and it gives them the
+// same memory if they map it. As long as somebody has an older version there, a program that maps the new one would find the old content, and no error.
+//
+// So Windows is asked to give back what no program uses any more. It keeps that long after the program has closed the file. If somebody still has the old
+// version then, the new one cannot be opened, as if that program had locked it: nobody can see from here whether it is in his memory.
+func (m *mounted) makesRoom(o *opened) bool {
+	isHeld := func() (byOther, isWeak bool) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		for _, other := range m.files[o.key] {
+			if other == o || other.reader == nil {
+				continue
+			}
+			byOther = byOther || other.node.File != o.node.File
+			isWeak = isWeak || o.node.IsWeak // then nobody can say whether they are the same
+		}
+		return byOther, isWeak
+	}
+	byOther, isWeak := isHeld()
+	if !byOther && !isWeak {
+		return true
+	}
+	m.telling.Lock()
+	m.library.hasChanged(m.fs, o.path)
+	m.telling.Unlock()
+	for end := time.Now().Add(leavesFor); byOther; byOther, _ = isHeld() {
+		if time.Now().After(end) || m.ctx.Err() != nil {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return true
 }
 
 func cleanup(uintptr, uintptr, *uint16, uint32) uintptr { return 0 } // it is for deletions
@@ -254,11 +298,11 @@ func getFileInfo(fs, file uintptr, info *fileInfo) uintptr {
 	if m == nil {
 		return answers(gone)
 	}
-	o := m.get(file)
-	if o == nil {
+	n, isThere := m.node(file)
+	if !isThere {
 		return answers(windows.STATUS_INVALID_DEVICE_REQUEST)
 	}
-	*info = m.infoOf(o.node)
+	*info = m.infoOf(n)
 	return 0
 }
 
@@ -267,11 +311,11 @@ func getSecurity(fs, file uintptr, descriptor *byte, size *uintptr) uintptr {
 	if m == nil {
 		return answers(gone)
 	}
-	o := m.get(file)
-	if o == nil {
+	n, isThere := m.node(file)
+	if !isThere {
 		return answers(windows.STATUS_INVALID_DEVICE_REQUEST)
 	}
-	return answers(m.security(o.node, descriptor, size))
+	return answers(m.security(n, false, descriptor, size))
 }
 
 // readDirectory gives out the names from the open. So a list never changes in the middle, and never ends early because the server has gone.
@@ -344,9 +388,28 @@ func (m *mounted) infoOf(n volume.Node) fileInfo {
 func (m *mounted) keep(o *opened) uintptr {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if o.node.Kind == wire.File {
+		o.key = folded(o.path)
+		for _, other := range m.files[o.key] { // whoever only asks for the size and the time gets those of the new version
+			if other.reader == nil {
+				other.node = o.node
+			}
+		}
+		m.files[o.key] = append(m.files[o.key], o)
+	}
 	m.last++
 	m.open[m.last] = o
 	return m.last
+}
+
+// node is what is open, as far as anybody asks for more than its content.
+func (m *mounted) node(file uintptr) (n volume.Node, isThere bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o := m.open[file]; o != nil {
+		return o.node, true
+	}
+	return volume.Node{}, false
 }
 
 func (m *mounted) get(file uintptr) *opened {
@@ -360,6 +423,13 @@ func (m *mounted) drop(file uintptr) *opened {
 	defer m.mu.Unlock()
 	o := m.open[file]
 	delete(m.open, file)
+	if o != nil && o.key != "" {
+		if left := slices.DeleteFunc(m.files[o.key], func(other *opened) bool { return other == o }); len(left) > 0 {
+			m.files[o.key] = left
+		} else {
+			delete(m.files, o.key)
+		}
+	}
 	return o
 }
 

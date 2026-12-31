@@ -42,7 +42,7 @@ func TestNamesThatDifferInCase(t *testing.T) {
 
 // A name that Windows cannot have is left out, and then the folder has no list: a program that mirrors it would take the file for deleted.
 func TestNamesThatWindowsCannotHave(t *testing.T) {
-	for _, name := range []string{`a\b`, "a:b", "a?", "a\nb", strings.Repeat("x", 256), strings.Repeat("😀", 128)} {
+	for _, name := range []string{`a\b`, "a:b", "a?", "a\nb"} {
 		if n := namesOf(named("a", name), nil, time.Now()); len(n.all) != 1 || n.err == nil {
 			t.Errorf("%.20q: got %q, %v", name, shown(n), n.err)
 		}
@@ -51,6 +51,35 @@ func TestNamesThatWindowsCannotHave(t *testing.T) {
 		if n := namesOf(named("a", name), nil, time.Now()); len(n.all) != 2 || n.err != nil {
 			t.Errorf("%.20q: got %q, %v", name, shown(n), n.err)
 		}
+	}
+}
+
+// One that is too long gets a shorter form, which leads to the same file. Its number is never that of another one.
+func TestNamesThatAreTooLong(t *testing.T) {
+	x := func(n int) string { return strings.Repeat("x", n) }
+	for _, test := range []struct{ names, want []string }{
+		{[]string{x(256)}, []string{x(251) + " (2)"}},
+		{[]string{x(300) + ".txt", x(300) + "y.txt"}, []string{x(247) + " (2).txt", x(247) + " (3).txt"}},
+		{[]string{x(247) + " (2).txt", x(300) + ".txt"}, []string{x(247) + " (2).txt", x(247) + " (3).txt"}},
+		{[]string{x(200) + "." + x(100)}, []string{x(200) + "." + x(50) + " (2)"}},
+		{[]string{strings.Repeat("😀", 128)}, []string{strings.Repeat("😀", 125) + " (2)"}},
+		{[]string{x(251) + ".txt", "X" + x(250) + ".txt"}, []string{"X" + x(250) + ".txt", x(247) + " (2).txt"}}, // without room for the number
+	} {
+		n := namesOf(named(test.names...), nil, time.Now())
+		var got []string
+		for _, item := range n.all {
+			got = append(got, item.Name)
+			if lettersOf(item.Name) > longest {
+				t.Errorf("%q has %d letters", item.Name, lettersOf(item.Name))
+			}
+		}
+		if slices.Sort(got); !slices.Equal(got, slices.Sorted(slices.Values(test.want))) || n.err != nil {
+			t.Errorf("%.30q: got %q, %v", test.names, got, n.err)
+		}
+	}
+	others := Again([]wire.Entry{{Name: "a.txt"}, {Name: "A.TXT"}, {Name: "b:c"}}, func(name string) string { return strings.ReplaceAll(name, ":", "：") })
+	if len(others) != 1 || others["a.txt"] != "a (2).txt" {
+		t.Errorf("with other names: %q", others)
 	}
 }
 
@@ -104,5 +133,24 @@ func TestLookWhileTheServerIsAway(t *testing.T) {
 	s.goes(false)
 	if n, _, _, err = tr.look(t.Context(), `\new\b`); err != nil {
 		t.Errorf("when the server is back: %v", err)
+	}
+}
+
+func TestShareOf(t *testing.T) {
+	long := strings.Repeat("a", 59)
+	for name, want := range map[string]string{"NAS": "NAS", "my work": "my work", `a:b\c`: "a-b-c", "NAS.": "NAS", "NAS . .": "NAS", ". .": "-", "": "-", ".a": ".a", long + " and more": long, long + "üü": long + "ü"} {
+		if got := shareOf(name); got != want {
+			t.Errorf("%q is %q on the network, want %q", name, got, want)
+		}
+	}
+}
+
+// Two volumes whose names are the same for Windows keep their places on the network, whichever of them is there first.
+func TestSharesOf(t *testing.T) {
+	for name, want := range map[string][]string{"NAS": {"NAS", "NAS 0000002a"}, "a:b": {"a-b 0000002a"}, "a-b": {"a-b", "a-b 0000002a"}, "NAS.": {"NAS 0000002a"},
+		strings.Repeat("a", 61): {strings.Repeat("a", 60) + " 0000002a"}} {
+		if got := sharesOf(name, 42); !slices.Equal(got, want) {
+			t.Errorf("%q can be %q, want %q", name, got, want)
+		}
 	}
 }
