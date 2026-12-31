@@ -46,7 +46,7 @@ Ctrl+C ends the comparison as long as it reads, and pauses the work. "filebridge
 with that. If the engine is stopped or crashes, a run goes on when it is started again.
 
 The exit code is 0 if nothing is left to do. It is 4 if nothing has failed, but there are differences
-that nobody has decided, or files that need somebody. It is 1 if something has failed, or if the run was
+that nobody has decided, files that need somebody, or no file at all in the original. It is 1 if something has failed, or if the run was
 stopped, paused or cancelled.
 
 With --json, the output at the end is that of "filebridge runs show RUN --json", without the entries.`
@@ -71,7 +71,7 @@ func (a *app) compareCommand() *cobra.Command {
 	var does ways
 	c := &cobra.Command{
 		Use:   "compare ORIGINAL TARGET",
-		Short: "Compare two folders, and make the second one like the first",
+		Short: "Compare two folders, and bring what is new and changed to the second one",
 		Long: `Compare two folders, and bring what is new and changed in ORIGINAL to TARGET. Nothing is deleted
 there without --delete-extra. A place is written as for "filebridge cp": ID:PATH, NAME:PATH, an address,
 or a path on this computer.
@@ -216,7 +216,7 @@ func (a *app) compare(ctx context.Context, j wire.Job, how comparing) error {
 			return a.startRun(ctx, j, r, wire.StartRun{Seen: r.Seen})
 		}
 	}
-	a.sayHowToGoOn(r, will)
+	a.sayHowToGoOn(r, will, s)
 	return endedError{"nothing was changed", exitSkipped}
 }
 
@@ -490,8 +490,8 @@ func (a *app) printPlan(ctx context.Context, r wire.Run, s sides) error {
 	case len(r.Groups) > 0:
 	case r.Result == wire.ResultNeedsYou: // the list of a folder lacks something, and no row can say what. A note does, below
 		say(a.out, "There is no difference in what could be read, but not everything could.\n")
-	case r.Look.Equal < max(r.Look.FilesA, r.Look.FilesB): // nobody shows again what somebody has once left
-		say(a.out, "There is no new difference. What you have left as it is before is not shown again.\n")
+	case r.Look.Equal < max(r.Look.FilesA, r.Look.FilesB): // nobody shows again what somebody has once left. Files that are only seconds old are not counted either
+		say(a.out, "There is no new difference. If you have left something as it is before, that is not shown again.\n")
 	default:
 		say(a.out, "There is no difference.\n")
 	}
@@ -578,6 +578,9 @@ func groupText(g wire.GroupCount, s sides) string {
 		what, does, isCopied = n("file was", "files were")+" changed in "+it, "replace "+them+" with "+word("that", "those")+" of "+other, true
 	case "gone":
 		what, does = filesAndFolders(g)+" "+word("was", "were")+" deleted in "+other, "delete "+them+" in "+it
+		if g.Folders > 0 { // nobody has read these, so one of them can just have another name in the original
+			what = filesAndFolders(g) + " " + word("is", "are") + " gone from " + other
+		}
 	case "only_there":
 		what, does = filesAndFolders(g)+" that "+word("is", "are")+" only in "+it, "delete "+them+" there"
 	case "conflict":
@@ -770,8 +773,8 @@ func brakeText(b wire.Brake, s sides) string {
 	return fmt.Sprintf("this plan needs an answer to “%s”", b.Kind) // of a newer engine
 }
 
-// sayHowToGoOn names the commands for a plan that waits.
-func (a *app) sayHowToGoOn(r wire.Run, will tally) {
+// sayHowToGoOn names the commands for a plan that waits. The one that does all of it says what that is: people take the last line.
+func (a *app) sayHowToGoOn(r wire.Run, will tally, s sides) {
 	var kinds []string
 	canHold := len(r.Brakes) > 0
 	for _, b := range r.Brakes {
@@ -791,9 +794,12 @@ func (a *app) sayHowToGoOn(r wire.Run, will tally) {
 		say(a.out, "\n")
 	}
 	if canHold {
-		say(a.out, "Do only the rest with: %s\n", start("--hold"))
+		say(a.out, "Leave these files alone for now, and do only the rest with: %s\n", start("--hold"))
 	}
-	if len(kinds) > 0 || will.steps() > 0 {
+	switch {
+	case will.steps() > 0:
+		say(a.out, "%s with: %s\n", will.text(s), start("--accept"))
+	case len(kinds) > 0:
 		say(a.out, "Go on with: %s\n", start("--accept"))
 	}
 	for _, g := range r.Groups {
@@ -806,22 +812,24 @@ func (a *app) sayHowToGoOn(r wire.Run, will tally) {
 
 // tally counts what a plan does, as the question before it says it.
 type tally struct {
-	copied           map[string]int64 // by the side that gets them
+	copied, replaced map[string]int64 // by the side that gets them
 	renamed, deleted map[string]int64
 	kinds            map[string]int64 // a file takes the place of a folder, or the other way round
 	all              int64            // steps, also for folders
 }
 
 func tallyOf(r wire.Run) tally {
-	t := tally{map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{}, r.Steps.Total}
+	t := tally{map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{}, r.Steps.Total}
 	for _, g := range r.Groups {
 		n := g.Files - g.Undone
 		if g.To == "" || n <= 0 {
 			continue
 		}
 		switch g.Group {
-		case "new", "changed", "returns", "older", "other_changed", "unclear":
+		case "new", "returns":
 			t.copied[g.To] += n
+		case "changed", "older", "other_changed", "unclear":
+			t.replaced[g.To] += n
 		case "kind":
 			t.kinds[g.To] += n
 		case "moved":
@@ -850,7 +858,7 @@ func (t tally) text(s sides) string {
 		for _, one := range []struct {
 			does string
 			n    int64
-		}{{"rename", t.renamed[side]}, {"delete", t.deleted[side]}} {
+		}{{"replace", t.replaced[side]}, {"rename", t.renamed[side]}, {"delete", t.deleted[side]}} {
 			if one.n == 0 {
 				continue
 			}
@@ -888,6 +896,9 @@ func (a *app) reportRun(ctx context.Context, j wire.Job, r wire.Run, wasShown bo
 func (a *app) printReport(ctx context.Context, j wire.Job, r wire.Run, wasShown bool) error {
 	s := a.sidesOf(ctx, j)
 	if !wasShown && (r.Look.Folders > 0 || len(r.Groups) > 0) {
+		if r.Steps.Done+r.Steps.Failed > 0 {
+			say(a.out, "This was the plan:\n")
+		}
 		if err := a.printPlan(ctx, r, s); err != nil {
 			return err
 		}
@@ -944,13 +955,18 @@ func (a *app) sayWhatIsMissing(ctx context.Context, to io.Writer, j wire.Job, r 
 func (a *app) endOf(ctx context.Context, j wire.Job, r wire.Run) error {
 	switch {
 	case r.Result == wire.ResultStopped && r.Reason == nil && len(r.Brakes) > 0:
-		return endedError{"the plan looks like an accident, so nothing was done. Look at it, and decide, with: " + a.againWith(j), exitError}
+		return endedError{whyStopped(r.Brakes) + ", so nothing was done. Look at it, and decide, with: " + a.againWith(j), exitError}
+	case r.Result == wire.ResultStopped && r.Reason != nil && r.Reason.Code == wire.CodePathNotFound && j.LastComplete == nil && strings.HasPrefix(r.Reason.Message, a.sidesOf(ctx, j).b+": "):
+		// After the first run, its disk is missing, and a new folder would be the wrong answer.
+		return endedError{"the run was stopped. If this folder shall be new, make it first with: " + a.command("mkdir", quote(printPlace(j.B))), exitError}
 	case r.Result == wire.ResultStopped:
 		return endedError{"the run was stopped", exitError}
 	case r.Result == wire.ResultCancelled:
 		return endedError{"the run was cancelled", exitError}
 	case r.Steps.Failed > 0:
 		return endedError{"not everything was done: " + countLarge(r.Steps.Failed, "step has", "steps have") + " failed", exitError}
+	case r.Result != wire.ResultNeedsYou && isEmptyOriginal(r):
+		return endedError{a.sidesOf(ctx, j).a + " is empty, so there was nothing to copy. Is its disk there?", exitSkipped}
 	case r.Result != wire.ResultNeedsYou:
 		return nil
 	}
@@ -958,9 +974,28 @@ func (a *app) endOf(ctx context.Context, j wire.Job, r wire.Run) error {
 	what := "something needs"
 	var now wire.Job
 	if _, err := a.call(ctx, http.MethodGet, jobPath(j.ID, ""), nil, &now); err == nil && now.NeedsYou > 0 && now.LastRun != nil && now.LastRun.ID == r.ID {
-		what = countLarge(now.NeedsYou, "file needs", "files need")
+		what = needing(now.NeedsYou)
 	}
 	return endedError{"nothing has failed, but " + what + " you. See: " + a.command("runs", "show", r.ID), exitSkipped}
+}
+
+// needing counts what needs somebody. A folder with all that is in it is one of them, so this is no number of files.
+func needing(n int64) string {
+	return countLarge(n, "file or folder needs", "files or folders need")
+}
+
+// whyStopped says what holds up a whole run. A disk that is full is no accident in the plan.
+func whyStopped(brakes []wire.Brake) string {
+	if slices.ContainsFunc(brakes, func(b wire.Brake) bool { return b.Kind != wire.BrakeNoRoom }) {
+		return "the plan looks like an accident"
+	}
+	return "there is not enough room for the copies"
+}
+
+// isEmptyOriginal reports whether a run that has done all it could has found no file at all in the original, while the target has some. Where nothing is
+// deleted no brake says that, and a script would take a backup of a missing disk for a good one, night after night.
+func isEmptyOriginal(r wire.Run) bool {
+	return r.Look.FilesA == 0 && (r.Look.FilesB > 0 || slices.ContainsFunc(r.Groups, func(g wire.GroupCount) bool { return g.Files > 0 })) && r.Steps.Done == 0
 }
 
 // againWith is the command that compares the two folders of a job once more and asks.

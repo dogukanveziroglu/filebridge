@@ -426,11 +426,19 @@ func lastRun(j wire.Job) string {
 	case r == nil:
 		return "never"
 	case r.State == wire.RunEnded && r.EndedAt != nil:
-		return string(cmp.Or(r.Result, "ended")) + ", " + r.EndedAt.Local().Format(timeFormat)
+		return resultText(r.Result) + ", " + r.EndedAt.Local().Format(timeFormat)
 	case r.State == wire.RunReady:
 		return "waits for an answer"
 	}
 	return string(r.State)
+}
+
+// resultText is the end of a run in a table.
+func resultText(result wire.RunResult) string {
+	if result == wire.ResultNeedsYou {
+		return "needs you"
+	}
+	return cmp.Or(string(result), "ended")
 }
 
 // whatItNeeds says why a job needs somebody, or "". The texts are those of the design.
@@ -442,6 +450,9 @@ func whatItNeeds(j wire.Job, now time.Time) string {
 	}
 	switch j.Needs {
 	case "":
+		if r != nil && r.State == wire.RunReady {
+			return "an answer to its plan: runs show " + r.ID
+		}
 		return ""
 	case "waits":
 		text := "waits"
@@ -451,7 +462,7 @@ func whatItNeeds(j wire.Job, now time.Time) string {
 		return strings.TrimSuffix(text+": "+reason, ": ")
 	case "stopped":
 		if reason == "" && r != nil && len(r.Brakes) > 0 {
-			reason = "its plan looks like an accident"
+			reason = whyStopped(r.Brakes)
 		}
 		return strings.TrimSuffix("stopped: "+reason, ": ")
 	case "not_seen":
@@ -462,7 +473,7 @@ func whatItNeeds(j wire.Job, now time.Time) string {
 		}
 		return fmt.Sprintf("the last complete run was %s ago", count(int64(now.Sub(*j.LastComplete)/(24*time.Hour)), "day", "days"))
 	case "entries":
-		return countLarge(j.NeedsYou, "file needs you", "files need you")
+		return needing(j.NeedsYou) + " you"
 	}
 	return j.Needs // of a newer engine
 }

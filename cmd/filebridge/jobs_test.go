@@ -116,7 +116,7 @@ func TestListOfJobs(t *testing.T) {
 	c.all = []wire.Job{old, few, none}
 	r := c.run(t, "", "jobs")
 	contains(t, "the list", r.out, "NAME", "ORIGINAL", `A\x0aB\u202e  `+onScreen("/srv/Documents")+"  c_nas:backup  by hand   looking", "waits since today ", ": the password of NAS was refused\\x07\n",
-		"Few ", "needs_you, 2026-12-31 10:01:00  4 files need you\n", "j_2 ", "never", "!\x07", "!\u202e")
+		"Few ", "needs you, 2026-12-31 10:01:00  4 files or folders need you\n", "j_2 ", "never", "!\x07", "!\u202e")
 	if lines := strings.Count(r.out, "\n"); r.code != exitOK || lines != 4 {
 		t.Errorf("%d lines in %+v", lines, r)
 	}
@@ -172,7 +172,13 @@ Last run:   done, 2026-12-31 10:01:00
 	if r.code != exitError {
 		t.Errorf("got %+v", r)
 	}
-	contains(t, "in use", r.errOut, "The run: "+c.home+" runs show r_7\n", "End it with: "+c.home+" runs cancel r_7\n")
+	contains(t, "in use", r.errOut, "The run: "+c.home+" runs show r_7\n", "End it with: "+c.home+" runs cancel r_7\n", "!resume")
+	// After the time limit of a script the run is paused, and each night after that would only say that it is in the way.
+	paused := ended("", 3, 0)
+	paused.State = wire.RunPaused
+	c = newComparison(t, paused)
+	c.fail = map[string]error{"compare": &wire.Error{Code: wire.CodeInUse, Message: "“Pictures” was paused in the middle of its work.", Details: &wire.Details{Run: "r_1"}}}
+	contains(t, "paused", c.run(t, "", "run", "Pictures", "--yes").errOut, "Go on with it: "+c.home+" runs resume r_1\n", "End it with: "+c.home+" runs cancel r_1\n")
 }
 
 // Who removes a connection of a job hears what has to go first.

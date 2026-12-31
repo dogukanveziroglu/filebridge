@@ -924,12 +924,12 @@ func TestJobsWithCommands(t *testing.T) {
 	}
 	before := inventory(t, server.root)
 	run(4, []string{"compare", from, to, "--delete-extra"}, "39 new files: copy them to photos (sftp)", "1 changed file: replace it in photos (sftp)",
-		"1 file that is only in photos (sftp): delete it there", "Go on with: filebridge runs start r_", "nothing was changed")
+		"1 file that is only in photos (sftp): delete it there", " with: filebridge runs start r_", "nothing was changed")
 	compareTrees(t, "after a look", inventory(t, server.root), before)
 
 	// A script begins only what nobody has to decide.
 	run(0, []string{"jobs", "add", "Backup", from, to, "--delete-extra"}, "The job “Backup” is there.")
-	run(4, []string{"run", "Backup", "--yes"}, "1 changed file: it stays", "1 file that is only in photos (sftp): it stays", "2 files need you")
+	run(4, []string{"run", "Backup", "--yes"}, "1 changed file: it stays", "1 file that is only in photos (sftp): it stays", "2 files or folders need you")
 	if got := target(); len(got) != 41 || got["old.jpg"] != "only here" || got["0/IMG 00.jpg"] != "another picture" {
 		t.Errorf("after --yes the target has %d files: %q", len(got), got)
 	}

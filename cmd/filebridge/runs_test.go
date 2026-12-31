@@ -47,7 +47,7 @@ func TestShowARun(t *testing.T) {
 		"GROUP STATE PATH DOCUMENTS BACKUP (NAS) WHAT HAPPENS",
 		"new open docs/ a folder - copy", "new open docs/a.txt 2026-03-03 12:00:00, 2.05 kB - copy", "changed open docs/b.txt 2026-03-03 12:00:00, 1 B 2026-03-03 12:00:00, 2 B replace",
 		"moved open "+map[bool]string{false: `evil\x1b]0;x\x07\u202e`, true: `evil␛]0;x␇\u202e`}[onWindows]+` 2026-03-03 12:00:00, 1 B 2026-03-03 12:00:00, 1 B rename, it was old\x1b[2J`, "only_there open photos/ - a folder delete, with 1,204 files in it",
-		"only_there open z/x.txt - 2026-03-03 12:00:00, 1 B nothing, as you have said", "gone open z/y.txt - 2026-03-03 12:00:00, 1 B it can be the last copy of “new.txt”", `left open z/link 2026-03-03 12:00:00, 1 B - it is a link\x07`, "Go on with: "+c.home+" runs start r_1")
+		"only_there open z/x.txt - 2026-03-03 12:00:00, 1 B nothing, as you have said", "gone open z/y.txt - 2026-03-03 12:00:00, 1 B it can be the last copy of “new.txt”", `left open z/link 2026-03-03 12:00:00, 1 B - it is a link\x07`, goOnText+c.home+" runs start r_1")
 	if r.code != exitOK {
 		t.Errorf("the exit code is %d", r.code)
 	}
@@ -114,7 +114,7 @@ func TestChoose(t *testing.T) {
 			}
 			continue
 		}
-		if r.code != exitOK || !slices.Equal(calls, []string{"choose r_1 " + want}) || r.out != planText+"Go on with: "+c.home+" runs start r_1\n" {
+		if r.code != exitOK || !slices.Equal(calls, []string{"choose r_1 " + want}) || r.out != planText+goOnText+c.home+" runs start r_1\n" {
 			t.Errorf("%s: the engine has got %q, want %s; %+v", args, calls, want, r)
 		}
 	}
@@ -147,7 +147,7 @@ func TestChoose(t *testing.T) {
 	quiet := newComparison(t, planned())
 	quiet.after = []wire.Run{idle}
 	contains(t, "nothing is left to do", quiet.run(t, "", "runs", "choose", "r_1", "--group", "gone", "--leave").out, "3 files were deleted in Documents: they stay\n", "Folders without files are only in backup (NAS): they stay\n",
-		"Nothing would be changed. Keep what you have said with: "+quiet.home+" runs start r_1\n", "!Go on with")
+		"Nothing would be changed. Keep what you have said with: "+quiet.home+" runs start r_1\n", "!Copy ")
 
 	// To read the files takes time, and the plan is another one afterwards.
 	c := newComparison(t, planned())
@@ -250,8 +250,8 @@ func TestTextsOfGroups(t *testing.T) {
 		"Folders without files are only in NAS: delete them there":                                                                      {Group: "only_there", To: "b"},
 		"3 files: brand_new": {Group: "brand_new", Files: 3},
 		// Nobody has looked into a folder that stays anyway, so it is no file.
-		"400 folders that are only in NAS: they stay":               {Group: "only_there", Files: 400, Folders: 400},
-		"2 files and 1 folder were deleted in Documents: they stay": {Group: "gone", Files: 3, Folders: 1},
+		"400 folders that are only in NAS: they stay":             {Group: "only_there", Files: 400, Folders: 400},
+		"2 files and 1 folder are gone from Documents: they stay": {Group: "gone", Files: 3, Folders: 1},
 		// Somebody has said what happens with what nobody can tell.
 		"7 files have the same size at both sides, and nobody can tell whether they are the same: replace them in NAS, 9 B": {Group: "unclear", To: "b", Files: 7, Bytes: 9},
 	} {
@@ -265,14 +265,14 @@ func TestTextsOfGroups(t *testing.T) {
 func TestQuestionBeforeTheWork(t *testing.T) {
 	s := sides{"Documents", "NAS", wire.Job{}}
 	for want, groups := range map[string][]wire.GroupCount{
-		"Copy 52 files to NAS and delete 1,204 there":                      planned().Groups,
-		"Copy 1 file to NAS":                                               {{Group: "returns", To: "b", Files: 1}, {Group: "only_there", Files: 9}},
-		"Copy 9 files to NAS, rename 2 there and delete 1 there":           {{Group: "older", To: "b", Files: 9}, {Group: "moved", To: "b", Files: 2}, {Group: "gone", To: "b", Files: 1}},
-		"Delete 3 files in NAS":                                            {{Group: "gone", To: "b", Files: 5, Undone: 2}},
-		"Rename 1 file in NAS":                                             {{Group: "moved", To: "b", Files: 1}},
+		"Copy 12 files to NAS, replace 40 there and delete 1,204 there": planned().Groups,
+		"Copy 1 file to NAS": {{Group: "returns", To: "b", Files: 1}, {Group: "only_there", Files: 9}},
+		"Replace 9 files in NAS, rename 2 there and delete 1 there": {{Group: "older", To: "b", Files: 9}, {Group: "moved", To: "b", Files: 2}, {Group: "gone", To: "b", Files: 1}},
+		"Delete 3 files in NAS": {{Group: "gone", To: "b", Files: 5, Undone: 2}},
+		"Rename 1 file in NAS":  {{Group: "moved", To: "b", Files: 1}},
 		"Copy 1 file to NAS, copy 2 files to Documents and delete 3 there": {{Group: "new", To: "b", Files: 1}, {Group: "new", To: "a", Files: 2}, {Group: "gone", To: "a", Files: 3}},
-		"Copy 7 files to NAS":                                              {{Group: "unclear", To: "b", Files: 7}, {Group: "unclear", Files: 2}},
-		"Replace 1 thing in NAS by a file or folder of the same name":      {{Group: "kind", To: "b", Files: 1}},
+		"Replace 7 files in NAS": {{Group: "unclear", To: "b", Files: 7}, {Group: "unclear", Files: 2}},
+		"Replace 1 thing in NAS by a file or folder of the same name":                                         {{Group: "kind", To: "b", Files: 1}},
 		"Copy 3 files to NAS, replace 2 things there by a file or folder of the same name and delete 1 there": {{Group: "new", To: "b", Files: 3}, {Group: "kind", To: "b", Files: 2}, {Group: "gone", To: "b", Files: 1}},
 		"Do 4 steps in NAS": nil,
 	} {
