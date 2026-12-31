@@ -30,7 +30,7 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | Role | Linux | macOS | Windows |
 |---|---|---|---|
 | config: `connections.sealed` and its copy `.bak`, `engine.lock` | `$XDG_CONFIG_HOME/filebridge` | `~/Library/Application Support/filebridge` | `%LOCALAPPDATA%\filebridge` |
-| state: `state.db`, `state.lock`, writes not uploaded yet, `tmp` for files that are needed only for a moment | `$XDG_STATE_HOME/filebridge` | same folder | same folder |
+| state: `state.db`, `state.lock`, writes not uploaded yet, `shown.json` with the two folders that the screens have shown last, `starts.json`, `engine.log` where the system keeps no log, `tmp` for files that are needed only for a moment | `$XDG_STATE_HOME/filebridge` | same folder | same folder |
 | cache: anything that can be rebuilt | `$XDG_CACHE_HOME/filebridge` | `~/Library/Caches/filebridge` | `%LOCALAPPDATA%\filebridge\cache` |
 | runtime: `engine.json`, `runtime.lock`, `mounts.json` while something is mounted | `$XDG_RUNTIME_DIR/filebridge` | config folder + `/run` | config folder + `\run` |
 
@@ -1095,7 +1095,8 @@ Accepted risks:
 - Whoever may use the API can find out through an import whether a path of this computer has a private key, a public one or none. They could read the file itself (see above).
 - What folders of this computer that show a server add to this list is in [volumes.md](volumes.md), section 8. The largest one: every program of the user can read the files of the server, also a backup that goes through the home folder.
 - Whoever has the address of a link has the file, and at S3 nobody can take one back before its end. So the address is only in the answer to the one who has made it: not in `state.db`, the log or an error. What else can go wrong with links is in [services.md](services.md), section 8.
-- Logs and `state.db` contain host and file names. On macOS, other local users can reach a mounted volume through NFS until phase 2 finds a better way.
+- Logs, `state.db` and `shown.json` contain host and file names, also the readable ones of an encrypted folder. The folder of a volume is only for its user, also on a Mac ([volumes.md](volumes.md), "Another user of the same Mac").
+- The password of a proxy goes to the proxy without encryption, because neither SOCKS nor a usual proxy for HTTP has one. What is sent through it is encrypted as always.
 
 The engine sends no telemetry and no crash reports, and never updates itself.
 

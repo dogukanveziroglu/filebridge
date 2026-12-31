@@ -1407,7 +1407,7 @@ only you can use it (on a Mac: *Get Info* in Finder, and *Ignore ownership on th
 folder to another one and name its new place with `--home`.
 
 The list of transfers and of the trash is a file of its own, `state.db`, on Linux in
-`~/.local/state/filebridge`. It is not encrypted: it names files and servers, and says when you have
+`~/.local/state/filebridge`. It is not encrypted: it names files and servers, also those in encrypted folders, and says when you have
 used each connection for the last time, but holds no passwords. Without it, filebridge cannot put
 anything back, but the things are still in their folders.
 
