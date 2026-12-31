@@ -57,6 +57,7 @@ func (c *realCore) newSleeper(logger *slog.Logger) *sleeper {
 // sleep stops everything that waits for a server, or lets it go on. After the sleep, most connections are dead without saying so.
 func (c *realCore) sleep(isAsleep bool) {
 	if isAsleep {
+		c.jobs.Sleep()
 		c.volumes.Sleep(true)
 		return
 	}
@@ -66,6 +67,7 @@ func (c *realCore) sleep(isAsleep bool) {
 	c.volumes.Sleep(false)
 	c.queue.Awake()
 	c.walks.Awake()
+	c.jobs.Awake()
 }
 
 func (s *sleeper) look() {

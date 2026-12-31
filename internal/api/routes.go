@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/speed"
@@ -51,7 +52,7 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/ui/tickets", status: http.StatusCreated, handle: s.newTicket},
 		{pattern: "GET /v1/ui/tickets/{id}", status: ok, handle: s.ticket},
 		{pattern: "POST " + sessionPath, status: http.StatusCreated, handle: s.newSession, body: true},
-		{pattern: "GET /v1/transfers", status: ok, handle: s.transfers},
+		{pattern: "GET /v1/transfers", status: ok, handle: s.transfers, query: []string{"run"}},
 		{pattern: "POST /v1/transfers", status: http.StatusCreated, handle: s.createTransfer, body: true},
 		{pattern: "POST /v1/transfers/clear", status: ok, handle: s.clearTransfers},
 		{pattern: "GET /v1/transfers/{id}", status: ok, handle: s.oneTransfer(s.Transfers.Get)},
@@ -62,7 +63,7 @@ func (s *server) routes() []route {
 		{pattern: "POST /v1/transfers/{id}/cancel", status: ok, handle: s.oneTransfer(s.Transfers.Cancel)},
 		{pattern: "POST /v1/transfers/{id}/retry", status: ok, handle: s.oneTransfer(s.Transfers.Retry)},
 		{pattern: "POST /v1/transfers/{id}/restore", status: http.StatusCreated, handle: s.oneTransfer(s.Transfers.Restore)},
-		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "before", "replaced", "transfer", "cursor"}},
+		{pattern: "GET /v1/trash", status: ok, handle: s.trash, query: []string{"connection", "before", "replaced", "transfer", "run", "cursor"}},
 		{pattern: "POST /v1/trash/restore", status: http.StatusCreated, handle: s.restoreTrash, body: true},
 		{pattern: "POST /v1/trash/erase", status: http.StatusCreated, handle: s.eraseTrash, body: true},
 		{pattern: "POST /v1/trash/forget", status: ok, handle: s.forgetTrash, body: true},
@@ -260,13 +261,37 @@ func (s *server) distrust(r *http.Request) (any, error) {
 }
 
 func (s *server) transfers(r *http.Request) (any, error) {
+	if q := r.URL.Query(); q.Has("run") {
+		return s.parts(r.Context(), q.Get("run"))
+	}
 	all, err := s.Transfers.List(r.Context())
+	views := make([]wire.Transfer, 0, len(all))
+	for _, t := range all {
+		if !isPart(t) {
+			views = append(views, s.transfer(t))
+		}
+	}
+	return views, err
+}
+
+// parts are the transfers of a run that it has not taken back yet. An unknown run is an error: an empty list would say that its work is done.
+func (s *server) parts(ctx context.Context, run string) (any, error) {
+	if run == "" {
+		return nil, wire.Errorf(wire.CodeBadRequest, "the id of the run is empty; leave it out for the transfers that somebody has made").WithField("run")
+	}
+	if _, err := s.Jobs.Run(ctx, run); err != nil {
+		return nil, err
+	}
+	all, err := s.Transfers.Parts(ctx, run)
 	views := make([]wire.Transfer, len(all))
 	for i, t := range all {
 		views[i] = s.transfer(t)
 	}
 	return views, err
 }
+
+// isPart reports whether a transfer is a part of a run. The run says how far it is, and a list of transfers would be full of them.
+func isPart(t wire.Transfer) bool { return strings.HasPrefix(t.Origin, wire.RunOrigin) }
 
 func (s *server) createTransfer(r *http.Request) (any, error) {
 	var n wire.NewTransfer
@@ -344,6 +369,9 @@ func (s *server) trash(r *http.Request) (any, error) {
 	if q.Has("transfer") {
 		which.Transfer = new(q.Get("transfer"))
 	}
+	if q.Has("run") {
+		which.Run = new(q.Get("run"))
+	}
 	if err := checkFilter(which); err != nil {
 		return nil, err
 	}
@@ -362,11 +390,14 @@ func (s *server) entries(all []wire.TrashEntry) []wire.TrashEntry {
 	return entries
 }
 
-// checkFilter refuses empty ids. The one of a transfer can be unknown, because its things stay in the trash when it is
+// checkFilter refuses empty ids. The one of a transfer or a run can be unknown, because its things stay in the trash when it is
 // removed from the list.
 func checkFilter(which wire.TrashFilter) error {
 	if which.Transfer != nil && *which.Transfer == "" {
 		return wire.Errorf(wire.CodeBadRequest, "the id of the transfer is empty; leave it out for what all transfers have put into the trash").WithField("transfer")
+	}
+	if which.Run != nil && *which.Run == "" {
+		return wire.Errorf(wire.CodeBadRequest, "the id of the run is empty; leave it out for what all runs have put into the trash").WithField("run")
 	}
 	return checkID(which.Connection)
 }

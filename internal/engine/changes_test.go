@@ -17,6 +17,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/drops"
+	"github.com/dogukanveziroglu/filebridge/internal/jobs"
 	"github.com/dogukanveziroglu/filebridge/internal/links"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
@@ -75,7 +76,7 @@ func newWritten(t *testing.T) *written {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.core.drops = &drops.Service{}
+	w.core.drops, w.core.jobs = &drops.Service{}, &jobs.Service{Config: jobs.Config{DB: w.db}}
 	return w
 }
 

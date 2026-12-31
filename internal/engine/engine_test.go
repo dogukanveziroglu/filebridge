@@ -69,6 +69,14 @@ func (f *fakeCore) Contacts() api.Contacts { return newContacts() }
 func (f *fakeCore) LastShown() api.Shown   { return &lastShown{} }
 func (f *fakeCore) Contents() api.Contents { return nil }
 
+type anyJobs = api.Jobs // the field of an api.Jobs would hide its method of that name
+
+type fakeJobs struct{ anyJobs }
+
+func (fakeJobs) Subscribe(func(wire.Job), func(string), func(wire.Run)) {}
+
+func (f *fakeCore) Jobs() api.Jobs { return fakeJobs{} }
+
 func (f *fakeCore) VolumeSupport() wire.VolumeSupport { return wire.VolumeSupport{} }
 
 func (f *fakeCore) StoreOpened() {
@@ -87,6 +95,8 @@ func (f *fakeCore) Close() error {
 type fakeTransfers struct{ api.Transfers }
 
 func (fakeTransfers) Subscribe(func(wire.Transfer), func(string)) {}
+
+func (fakeTransfers) List(context.Context) ([]wire.Transfer, error) { return nil, nil }
 
 func tempDirs(t *testing.T) home.Dirs {
 	t.Helper()

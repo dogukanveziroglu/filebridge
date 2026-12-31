@@ -3,6 +3,7 @@
 package connection
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -104,6 +105,9 @@ type Service struct {
 	LastContact func(id string) wire.Contact
 	// Alone, if set, calls save while no transfer and no volume can begin to use a connection, with the ids of the volumes that show it.
 	Alone func(id string, save func(volumes []string) error) error
+	// Compared, if set, returns the ids of the jobs that have a side in a connection, also of comparisons that nobody has saved, and that of a
+	// run that has not ended, or "". It is asked before a connection leads somewhere else: the memory of a job is about the files that were there.
+	Compared func(ctx context.Context, id string) (jobs []string, run string, err error)
 	// Names writes paths as rclone does. Without it, they stay as they are.
 	Names Names
 	// HasDrives says that the built-in connection begins with a list of drives, as on Windows, and not with one root folder.
@@ -361,6 +365,28 @@ func saysWho(typ, name string) bool {
 		return typ == "shade" // the same
 	}
 	return false
+}
+
+// User returns the names with which somebody signs in with a connection, as clients may see them, or "" if none of its options says that. Another one can
+// have other files at the same paths.
+func (s *Service) User(c store.Connection) string {
+	classes, defaults := s.classes(c.Type), s.defaults(c.Type)
+	var all []string
+	for _, name := range slices.Sorted(maps.Keys(classes)) {
+		class, value := classes[name], cmp.Or(c.Options[name], defaults[name])
+		switch {
+		case class == policy.URL:
+			value = policy.UserIn(value)
+		case saysWho(c.Type, name) && policy.WrittenBack(c.Type, name) == policy.ByUser: // the others come with the first sign-in
+			value = maskValue(class, name, value).Value
+		default:
+			continue
+		}
+		if value != "" {
+			all = append(all, value)
+		}
+	}
+	return strings.Join(all, ", ")
 }
 
 // Delete removes a connection. The built-in one cannot be deleted, and neither can one through which others

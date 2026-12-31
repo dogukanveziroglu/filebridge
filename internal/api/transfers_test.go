@@ -53,6 +53,10 @@ func (q *fakeQueue) List(context.Context) ([]wire.Transfer, error) {
 func (q *fakeQueue) Get(_ context.Context, id string) (wire.Transfer, error) {
 	return q.note("get", id)
 }
+func (q *fakeQueue) Parts(_ context.Context, run string) ([]wire.Transfer, error) {
+	t, err := q.note("parts", run)
+	return []wire.Transfer{t}, err
+}
 func (q *fakeQueue) Items(_ context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error) {
 	_, err := q.note("items", id, state, cursor)
 	return q.items, err
