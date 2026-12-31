@@ -269,6 +269,8 @@ func TestSlowReader(t *testing.T) {
 	if code := run(ctx, []string{"--home", f.home, "find", "c_1:"}, noInput(t), out, out); code != exitOK || out.String() != "c_1:a\nc_1:b\n" {
 		t.Errorf("code %d, %s", code, out)
 	}
+	f.walks.mu.Lock() // the last question can still be on its way
+	defer f.walks.mu.Unlock()
 	if !slices.Contains(f.walks.cursors, "1") {
 		t.Errorf("asked for %q", f.walks.cursors)
 	}

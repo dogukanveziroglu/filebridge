@@ -158,7 +158,8 @@ type Server struct {
 	keys     int // how often SetHostKeys was called
 	newKeys  int // the logins since then, on connections with these keys
 	wrong    int
-	password string // the right one
+	offered  map[string]int // how many times each password has come
+	password string         // the right one
 	// refusedKeys also counts certificates.
 	refusedKeys int
 	closed      bool
@@ -373,6 +374,14 @@ func (s *Server) WrongPasswords() int {
 	return s.wrong
 }
 
+// Offered returns how many times this password has come, right or wrong. Whatever began before a new password ends with the old one, so
+// WrongPasswords can count that too.
+func (s *Server) Offered(password string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.offered[password]
+}
+
 // Mkdir makes a folder in memory. Its parent must exist.
 func (s *Server) Mkdir(path string) {
 	s.t.Helper()
@@ -511,6 +520,12 @@ func (s *Server) sshConfig() *ssh.ServerConfig {
 			if s.cfg.OnLogin != nil {
 				s.cfg.OnLogin()
 			}
+			s.mu.Lock()
+			if s.offered == nil {
+				s.offered = map[string]int{}
+			}
+			s.offered[string(password)]++
+			s.mu.Unlock()
 			if meta.User() == User && string(password) == right {
 				return nil, nil
 			}

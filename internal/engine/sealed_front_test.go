@@ -259,16 +259,17 @@ func TestCheckOfWhatIsBuiltOnOneServer(t *testing.T) {
 	}
 	try := func(server *testssh.Server, typed string, checked ...string) {
 		t.Helper()
-		before, right := server.WrongPasswords(), "another-password-4711"
+		const wrong, right = "wrong-password-4711", "another-password-4711"
+		before := server.Offered(wrong)
 		server.SetPassword(right)
-		types(typed, "wrong-password-4711")
+		types(typed, wrong)
 		began := time.Now()
 		for _, id := range checked {
 			if _, err := n.Check(t.Context(), id); wire.CodeOf(err) != wire.CodeRemoteAuthFailed {
 				t.Errorf("a check of %s: %v", id, err)
 			}
 		}
-		wantSentOnce(t, server, before, began)
+		wantSentOnce(t, server.Offered(wrong)-before, began)
 		types(typed, right)
 		for _, id := range checked {
 			if _, err := n.Check(t.Context(), id); err != nil {
@@ -385,7 +386,7 @@ func TestCheckOfAVaultBehindTwoServers(t *testing.T) {
 							t.Errorf("%s: got %+v with %+v, which has to name %s", name, e, e.Details, want)
 						}
 					}
-					wantSentOnce(t, servers[wrongAt], 0, began)
+					wantSentOnce(t, servers[wrongAt].WrongPasswords(), began)
 
 					if _, err := n.Update(t.Context(), ids[wrongAt], newSecret(n, ids[wrongAt], map[string]string{"pass": "another-password-4711"})); err != nil {
 						t.Fatal(err)

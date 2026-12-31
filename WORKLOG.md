@@ -1562,3 +1562,17 @@
 - **Found** in the CI, twice in a night: over FTP, a server that goes looks like the end of the file. A copy that was just being read back seemed to be shorter than its original, so it was thrown away as damaged, the file was sent once more from the beginning, and one of its attempts was gone.
 - **Done:** if less was read than the file has, the error of the close counts, and that is a lost connection. The copy stays, and is looked at again when the server is there.
 - **Files:** `internal/rcl/transfer/verify.go`, `internal/rcl/transfer/ftp_upload_test.go`
+
+## 2026-12-31 06:59 — Two saves in a row on a slow computer
+- **Found** in the CI, in two jobs at the same step: a program saves a file twice within seconds by renaming a new one over it, and the second time is "Device or resource busy". Between the two renames with which the queue gives the first version its name, the server has nothing there. `topped` looked once more, found the file again and said that it had changed, and the core remembered that for two seconds, longer than all retries take. If somebody at another computer saved in that way, a save, a deletion and a rename had the same error. The random tests did not have `topped` in front of their servers, so they could not find it.
+- **Done:** if something is there again, the question is asked anew, and that answer counts. What somebody else has saved and the program has not seen is still refused, or a conflict. The tests of the queue have the same files in front as the program now (`volume.Sure`).
+- **Also:** `TestEncryptedFolderOnRealServers/vsftpd` saw `fb-empty.partial`, with which the engine tries an FTP server before it takes an empty folder away. A transfer can count as finished a moment before that is over. Nothing stays, so the test knows the name now.
+- **Result:** the built program over a slow line had the error in 14 of 120 runs before, and in none of 200 since. Without the correction, 4 of 600 random scenarios find it. With it, 1,500 of the volume model, 1,500 of two programs at once, 600 in encrypted folders, 300 through several connections and 600 of the core pass, and so do the packages volume (390) and queue (934).
+- **Open:** scenario 710408 of `TestVolumeModelCombined`, which failed before too: somebody else's file is moved away and back by two programs, and a third one whose own version is a conflict may not rename it. The rule in `pairs.go` says so, and the model does not know it. Nothing is lost.
+- **Files:** `internal/volume/topped.go`, `internal/volume/topped_test.go`, `internal/queue/volume_{slow,core,model,places}_test.go`, `internal/acceptance/vault_test.go`, `docs/design/volumes.md`
+
+## 2026-12-31 14:58 — A wrong password that seemed to go out twice
+- **Found:** `TestCheckOfWhatIsBuiltOnOneServer` failed in 19 of 240 runs beside some load, with a wrong password that was sent twice. The second one was the old password: a mounted folder had asked before the password changed, and what is on its way ends with the password with which it began. So the program is right.
+- **Done:** the server of the tests counts how many times each password comes, and the test looks only for the one that was typed. `TestSlowReader` reads what the engine has been asked with the lock of the other side.
+- **Result:** 0 of 240 runs fail beside the same load, and 30 of `TestSlowReader` pass with the race detector.
+- **Files:** `internal/testssh/testssh.go`, `internal/engine/{sealed,volumes}_front_test.go`, `cmd/filebridge/walk_test.go`
