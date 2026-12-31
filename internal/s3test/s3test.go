@@ -83,13 +83,15 @@ type Switches struct {
 	// Requests that the server does not know, or not in this form.
 	RefusesPartSource bool // a condition for the original of a part that is copied: 501
 	RefusesNewInParts bool // the condition that nothing has the name, at the end of an object in parts: 501
-	RefusesDeleted    bool // a condition for a DeleteObject: 501
-	RefusesMany       bool // DeleteObjects: 501
-	MostDeleted       int  // DeleteObjects with more keys: 400; 0 means 1,000
-	WantsMD5          bool // DeleteObjects without Content-MD5: 400
-	IsFull            bool // everything that writes something new: 507
-	MostParts         int  // parts with a higher number: 400; 0 means 10,000
-	SmallestPart      int  // the end of an object with a smaller part that is not the last one: 400, as everywhere from 5 MiB on
+	// RefusesListOfParts: the key may not ask which parts an upload has: 403.
+	RefusesListOfParts bool
+	RefusesDeleted     bool // a condition for a DeleteObject: 501
+	RefusesMany        bool // DeleteObjects: 501
+	MostDeleted        int  // DeleteObjects with more keys: 400; 0 means 1,000
+	WantsMD5           bool // DeleteObjects without Content-MD5: 400
+	IsFull             bool // everything that writes something new: 507
+	MostParts          int  // parts with a higher number: 400; 0 means 10,000
+	SmallestPart       int  // the end of an object with a smaller part that is not the last one: 400, as everywhere from 5 MiB on
 	// What is wrong with its lists.
 	NoNextPage  bool // a page that is not the last one does not say how to go on
 	OnlyFirst   bool // the second form is answered like the first one
@@ -292,6 +294,13 @@ func (s *Server) Unfinished() []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// EndUploads ends all copies in parts, as a rule of the bucket does after some days.
+func (s *Server) EndUploads() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.uploads)
 }
 
 // The rest is called with the lock held.

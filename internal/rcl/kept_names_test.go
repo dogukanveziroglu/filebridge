@@ -33,7 +33,7 @@ func atLockedName(t *testing.T, r *Runtime, s *fakeStore, options map[string]str
 		t.Fatal(err)
 	}
 	if err := r.use(t.Context(), id, func(ctx context.Context, f fs.Fs) error {
-		kept := httpClient(f.(*s3.Fs), "srv").Transport.(listWatcher).next.(*keptNames)
+		kept := httpClient(f.(*s3.Fs), "srv").Transport.(listWatcher).next.(*keptParts).next.(*keptNames)
 		address := ""
 		kept.next = roundTrip(func(req *http.Request) (*http.Response, error) {
 			address = req.URL.Host + req.URL.EscapedPath()
@@ -262,7 +262,7 @@ func TestLastLookNoticesAnUploadThatBeginsLater(t *testing.T) {
 		return say(req, http.StatusOK, listOf("url", false)), nil
 	}
 	atLockedName(t, r, s, map[string]string{"endpoint": "https://store.example"}, "bucket", "a", server, func(_ context.Context, f fs.Fs) {
-		kept = httpClient(f.(*s3.Fs), "srv").Transport.(listWatcher).next.(*keptNames)
+		kept = httpClient(f.(*s3.Fs), "srv").Transport.(listWatcher).next.(*keptParts).next.(*keptNames)
 		kept.count(address, -1)
 		synctest.Test(t, func(t *testing.T) { // with a clock that goes on only when everybody waits
 			go func() {
@@ -293,7 +293,7 @@ func TestLastLookThatIsNotKnown(t *testing.T) {
 	}
 	atLockedName(t, r, s, map[string]string{"endpoint": "https://store.example"}, "bucket", "a", server, func(ctx context.Context, f fs.Fs) {
 		transport := httpClient(f.(*s3.Fs), "srv").Transport
-		transport.(listWatcher).next.(*keptNames).locks.Store(false) // or it would begin with the list
+		transport.(listWatcher).next.(*keptParts).next.(*keptNames).locks.Store(false) // or it would begin with the list
 		look := LastLook(ctx)
 		if _, err := f.NewObject(look, "a"); err == nil || errors.Is(err, fs.ErrorObjectNotFound) || httpStatus(err) != 0 || Unanswered(look) == nil {
 			t.Errorf("got %v", err) // with that status, the file would be sent again without the condition
@@ -461,7 +461,7 @@ func TestLastLookEndsWithItsCall(t *testing.T) {
 				return nil, req.Context().Err()
 			}
 			atLockedName(t, r, s, map[string]string{"endpoint": "https://store.example"}, "bucket", "a", server, func(ctx context.Context, f fs.Fs) {
-				httpClient(f.(*s3.Fs), "srv").Transport.(listWatcher).next.(*keptNames).locks.Store(false)
+				httpClient(f.(*s3.Fs), "srv").Transport.(listWatcher).next.(*keptParts).next.(*keptNames).locks.Store(false)
 				ctx, cancel := context.WithCancel(ctx)
 				defer cancel()
 				if !isFree {
