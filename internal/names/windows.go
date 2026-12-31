@@ -69,11 +69,21 @@ func PathsIn(text string) string {
 
 // Usual returns a full path of Windows without the \\?\ in front, with which the system takes long paths, and leaves all others alone.
 func Usual(path string) string {
+	was := path
+	path = withOneMark(path)
 	if rest, found := cutPrefixFold(path, `\\?\UNC\`); found {
 		return `\\` + rest
 	}
 	if rest, found := strings.CutPrefix(path, `\\?\`); found && len(rest) > 1 && rest[1] == ':' { // and not that of a disk without a letter
 		return rest
+	}
+	return was
+}
+
+// withOneMark writes the other mark of Windows for such a path as the usual one: \??\ means the same as \\?\, and works in the same places.
+func withOneMark(path string) string {
+	if rest, found := strings.CutPrefix(path, `\??\`); found {
+		return `\\?\` + rest
 	}
 	return path
 }
@@ -88,7 +98,7 @@ func cutPrefixFold(text, prefix string) (rest string, found bool) {
 // IsNetworkPath reports whether a full path of Windows leads to a shared folder or to a device, and not to a drive. It can have slashes
 // of both kinds.
 func IsNetworkPath(path string) bool {
-	return strings.HasPrefix(Usual(strings.ReplaceAll(path, "/", `\`)), `\\`)
+	return strings.HasPrefix(Usual(withOneMark(strings.ReplaceAll(path, "/", `\`))), `\\`)
 }
 
 // IsDevice reports whether Windows takes a name for a device, also with an ending and in every folder: what somebody writes to NUL.txt

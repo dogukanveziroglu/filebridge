@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -119,7 +120,7 @@ func newWorld(t *testing.T) *world {
 		Runtime: w.runtime, Catalog: catalog.Catalog{}, Redactor: redactor,
 	})
 	w.computer = computer{
-		home: home, user: "me", name: "here", systemSSH: filepath.Join(home, "etc"),
+		home: home, user: "me", name: "here", system: runtime.GOOS, systemSSH: filepath.Join(home, "etc"),
 		getenv: func(name string) string { return w.env[name] },
 		pause:  func(context.Context) error { return nil },
 	}

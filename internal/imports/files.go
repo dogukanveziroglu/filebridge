@@ -15,6 +15,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/sshconfig"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -38,6 +39,7 @@ var (
 // computer is what the service knows about the computer and the user. Tests make their own.
 type computer struct {
 	home, user, name string
+	system           string // as in runtime.GOOS
 	getenv           func(string) string
 	systemSSH        string                  // the folder with the settings for all users, or ""
 	mayOpen          func(path string) error // see Config; nil allows everything
@@ -46,7 +48,7 @@ type computer struct {
 }
 
 func thisComputer() computer {
-	c := computer{getenv: os.Getenv, systemSSH: "/etc/ssh", pause: pause}
+	c := computer{getenv: os.Getenv, system: runtime.GOOS, systemSSH: "/etc/ssh", pause: pause}
 	if runtime.GOOS == "windows" {
 		c.systemSSH = "" // this would be a folder that every user of the computer can make
 	}
@@ -229,7 +231,7 @@ func inTime(path string, ask func()) bool {
 // elsewhere reports whether a path leads to another computer. Windows signs in there as soon as
 // somebody looks at it, and the path can come from a stranger. And the engine must not look into its own volumes, see Config.
 func (c computer) elsewhere(path string) bool {
-	return c.mayOpen != nil && c.mayOpen(path) != nil || runtime.GOOS == "windows" && strings.HasPrefix(filepath.ToSlash(path), "//")
+	return c.mayOpen != nil && c.mayOpen(path) != nil || c.system == "windows" && names.IsNetworkPath(path)
 }
 
 // isFile reports whether a usual file is there. On a disk that does not answer, there can be one, and whoever reads it hears why
