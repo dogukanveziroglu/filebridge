@@ -179,3 +179,33 @@ func systemSays(t *testing.T, shown *tls.Certificate) {
 		}
 	}
 }
+
+// Some programs set SSL_CERT_FILE for themselves, and a terminal can hand it on to filebridge. On Linux that is one way to say who is trusted. On
+// Windows and on a Mac people do that in the settings of the system, and an authority that they have added there must not be forgotten for it.
+func TestOnlyTheSystemSaysWhoIsTrusted(t *testing.T) {
+	t.Parallel()
+	authority := testtls.NewAuthority("An authority of a variable")
+	file := filepath.Join(t.TempDir(), "authorities")
+	if err := os.WriteFile(file, authority.PEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := start(t, "SSL_CERT_FILE="+file)
+	files := httptest.NewServer(&webdav.Handler{FileSystem: webdav.Dir(t.TempDir()), LockSystem: webdav.NewMemLS()})
+	t.Cleanup(files.Close)
+	server := testtls.NewFront(t, testtls.Certificate(t, authority, nil), strings.TrimPrefix(files.URL, "http://"))
+	var c wire.Connection
+	options := map[string]string{"url": "https://" + server.Address(), "vendor": "other", "user": "me", "pass": "certificate-pass-3"}
+	if err := e.do(http.MethodPost, "/v1/connections", wire.NewConnection{Label: "NAS", Type: "webdav", Options: options}, &c); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.list(c.ID, "")
+	if runtime.GOOS == "linux" {
+		if err != nil {
+			t.Error(err)
+		}
+		return
+	}
+	if about, ok := errors.AsType[*wire.Error](err); !ok || about.Code != wire.CodeTrustRequired {
+		t.Errorf("the variable decides: %v", err)
+	}
+}

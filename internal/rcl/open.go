@@ -95,6 +95,7 @@ type opening struct {
 	providers   []string   // of these backends
 	servers     []sshServer
 	tls         []tlsServer // for which the user can accept a certificate
+	downloads   string      // where S3 gets its files, if its options have an address for that
 	opened      []fs.Fs     // in the order they were ready, so wrappers come after their base
 	accesses    []*access
 	gaps        []string // why a listing can miss entries without an error
@@ -623,6 +624,20 @@ func (o *opening) addTLSServers(servers []tlsServer) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.tls = append(o.tls, servers...)
+}
+
+func (o *opening) addDownloads(address string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if at, _ := httpsAddress(address); at != "" { // a union can have several, and one is enough for a better text
+		o.downloads = at
+	}
+}
+
+func (o *opening) downloadsFrom() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.downloads
 }
 
 func (o *opening) tlsServers() []tlsServer {

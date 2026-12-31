@@ -535,7 +535,6 @@ func WithPath(e wire.Entry, path string) wire.Entry { return lens.WithPath(e, pa
 // refers to it or is reached through it, open a new backend. Call it after a delete or an edit.
 func (r *Runtime) Invalidate(id string) {
 	r.ends.forget(id)
-	r.certificates.forget(id)
 	r.ways.Forget(id)
 	r.lenses.Forget(id)
 	r.looks.forget(id)

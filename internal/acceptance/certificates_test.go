@@ -40,7 +40,7 @@ func (e *engine) yes(err error, shown *tls.Certificate) {
 		e.t.Fatalf("the question is about %+v", c)
 	}
 	decision := wire.DecisionAccept
-	if c.OldFingerprint != "" {
+	if c.NeedsReplace() {
 		decision = wire.DecisionReplace
 	}
 	if err := e.trust(c, decision); err != nil {
@@ -323,11 +323,15 @@ func TestNoCertificateOverAProxyOfTheSystem(t *testing.T) {
 	e := start(t, "HTTPS_PROXY="+proxy.URL)
 	e.secrets = append(e.secrets, realCertificatePassword)
 	options["url"] = "https://nas.example"
-	_, err := e.list(e.add("webdav", "", options), "")
-	refused := wantCode(t, err, wire.CodeRemoteUnreachable)
-	wantTexts(t, "the error", refused.Message, "nas.example:443", "goes over the proxy "+strings.TrimPrefix(proxy.URL, "http://"), "NO_PROXY")
-	if got := f.Received(); got != "" || refused.Details != nil {
-		t.Errorf("the server has got %q, and the details are %+v", got, refused.Details)
+	for id, what := range map[string]string{
+		e.add("webdav", "", options): "WebDAV", e.add("http", "docs", map[string]string{"url": "https://nas.example"}): "a web page, whose root is no file because of it",
+	} {
+		_, err := e.list(id, "")
+		refused := wantCode(t, err, wire.CodeRemoteUnreachable)
+		wantTexts(t, what, refused.Message, "nas.example:443", "goes over the proxy "+strings.TrimPrefix(proxy.URL, "http://"), "NO_PROXY")
+		if got := f.Received(); got != "" || refused.Details != nil {
+			t.Errorf("%s: the server has got %q, and the details are %+v", what, got, refused.Details)
+		}
 	}
 }
 
@@ -339,4 +343,110 @@ func pipe(one, other net.Conn) {
 	}
 	go join(one, other)
 	go join(other, one)
+}
+
+// authorityOfTests makes one, and the variables with which a program trusts it. The second one is for Windows and macOS, which decide that by
+// themselves otherwise, see TestCertificatesThatTheSystemChecks and TestOnlyTheSystemSaysWhoIsTrusted.
+func authorityOfTests(t *testing.T) (everybody *testtls.Authority, variables []string) {
+	everybody = testtls.NewAuthority("An authority that everybody knows")
+	file := filepath.Join(t.TempDir(), "authorities")
+	write(t, file, everybody.PEM())
+	return everybody, []string{"SSL_CERT_FILE=" + file, "GODEBUG=x509sslcertoverrideplatform=1"}
+}
+
+// Programs that read a mounted folder wait in the same way.
+func TestVolumeOfAServerThatWasTrusted(t *testing.T) {
+	t.Parallel()
+	everybody, trusts := authorityOfTests(t)
+	e, _ := startAtHome(t, trusts...)
+	e.secrets = append(e.secrets, realCertificatePassword)
+	root, bad := t.TempDir(), testtls.Certificate(t, nil, nil)
+	put(t, root, map[string]string{"a.txt": "one", "b.txt": "two"})
+	f, options := davBehindTLS(t, root, testtls.Certificate(t, everybody, nil))
+	v := e.mounted(e.add("webdav", "", options))
+	if got := sh(t, v, `cat "$M/a.txt"`); got != "one" {
+		t.Fatalf("before: %s", got)
+	}
+	f.Show(bad)
+	f.Received()
+	if got := sh(t, v, `cat "$M/b.txt"`); got == "two" {
+		t.Error("the volume has read over a connection with the other certificate")
+	}
+	c := e.until(v, wire.VolumeWaiting).Reason.Details.Challenge
+	if !c.NeedsReplace() || c.OldFingerprint != "" || c.Certificate.Question.Title != "This computer does not trust "+f.Address()+" any more" {
+		t.Errorf("%+v", c.Certificate.Question)
+	}
+	if got := f.Received(); got != "" {
+		t.Errorf("whoever answers there has got %q", got)
+	}
+}
+
+// The computer trusts a server, as one with a certificate of Let's Encrypt, and then something else answers there. That is not the question
+// about a NAS at home: it says what has happened, and only "replace" is a yes. The engine knows it also after a restart, for a copy of the
+// connection, and for a transfer that waits. A connection that has never reached the server gets the usual question, although a transfer with it
+// was made, which counts as its last use.
+func TestServerWasTrustedBefore(t *testing.T) {
+	t.Parallel()
+	everybody, trusts := authorityOfTests(t)
+	e := start(t, trusts...)
+	e.secrets = append(e.secrets, realCertificatePassword)
+	root, good, bad := t.TempDir(), testtls.Certificate(t, everybody, nil), testtls.Certificate(t, nil, nil)
+	put(t, root, map[string]string{"a.txt": "one", "b.txt": "two"})
+	f, options := davBehindTLS(t, root, good)
+	id := e.add("webdav", "", options)
+	if _, err := e.list(id, ""); err != nil {
+		t.Fatal(err)
+	}
+	var copied wire.ConnectionCopy
+	if err := e.do(http.MethodPost, "/v1/connections/"+id+"/copies", wire.NewCopy{Label: "a copy"}, &copied); err != nil {
+		t.Fatal(err)
+	}
+	f.Show(bad)
+	f.Received()
+	never := e.add("webdav", "", options)
+	source := onThisComputer(e, t.TempDir())
+	put(t, source.root, map[string]string{"new.txt": "new"})
+	strict := func(what string, c *wire.Challenge) *wire.Challenge {
+		t.Helper()
+		if !c.NeedsReplace() || c.OldFingerprint != "" || c.Certificate.Question.Title != "This computer does not trust "+f.Address()+" any more" || c.Fingerprint != testtls.Fingerprint(bad) {
+			t.Errorf("%s: %+v %+v", what, c, c.Certificate.Question)
+		}
+		return c
+	}
+	waiting := e.copy("", wire.Location{Connection: id}, source.at("new.txt"))
+	strict("a transfer", e.await(waiting, "asking about the certificate", asksAboutCertificate).Reason.Details.Challenge)
+	first := e.copy("", wire.Location{Connection: never, Path: ""}, source.at("new.txt"))
+	if c := e.await(first, "asking about the certificate", asksAboutCertificate).Reason.Details.Challenge; c.NeedsReplace() {
+		t.Errorf("a connection that has never reached the server: %+v", c.Certificate.Question)
+	}
+	var used wire.Connection
+	if err := e.do(http.MethodGet, "/v1/connections/"+never, nil, &used); err != nil || used.UsedAt == nil {
+		t.Errorf("the transfer does not count as a use (%v), so this says nothing", err)
+	}
+	if code := e.stop(syscall.SIGTERM); code != 0 {
+		t.Fatalf("the engine ended with code %d", code)
+	}
+	e.launch()
+	_, err := e.list(copied.Connection.ID, "")
+	strict("a copy of the connection", wantChallenge(t, err))
+	_, err = e.list(id, "")
+	c := strict("the next engine", wantChallenge(t, err))
+	_, errOut, code := e.run("", "ls", id+":")
+	if code == 0 {
+		t.Error("ls works")
+	}
+	wantTexts(t, "ls", errOut, "This computer does not trust "+f.Address()+" any more", "Say no first, and try it in another network", "trust "+c.ID+" --replace")
+	if _, _, code := e.run("", "trust", c.ID); code == 0 {
+		t.Error("a yes without the word counts")
+	}
+	if got := f.Received(); got != "" {
+		t.Fatalf("whoever answers there has got %q", got)
+	}
+	if err := e.trust(c, wire.DecisionReplace); err != nil {
+		t.Fatal(err)
+	}
+	e.complete(waiting)
+	if got := readFile(t, filepath.Join(root, "new.txt")); got != "new" {
+		t.Errorf("the server has %q", got)
+	}
 }

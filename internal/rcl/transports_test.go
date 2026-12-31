@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,6 +243,46 @@ func TestTransportWithAnAcceptedCertificate(t *testing.T) {
 		if _, err := client.Get("https://" + silent.Addr().String()); !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// countedConn counts the connections that are open.
+type countedConn struct {
+	net.Conn
+	open *atomic.Int32
+	once *sync.Once
+}
+
+func (c countedConn) Close() error {
+	c.once.Do(func() { c.open.Add(-1) })
+	return c.Conn.Close()
+}
+
+// The library does not close a connection after it has refused a certificate. Each try would leave one behind.
+func TestRefusedConnectionIsClosed(t *testing.T) {
+	testRuntime(t, nil)
+	server := testtls.NewFront(t, testtls.Certificate(t, nil, nil), startPage(t))
+	accepts := accepts{certificates: []store.Certificate{{Address: server.Address(), Content: []byte("another one")}}}
+	var open atomic.Int32
+	client := http.Client{Transport: fshttp.NewTransportCustom(t.Context(), func(h *http.Transport) {
+		dial := h.DialContext
+		h.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+			c, err := dial(ctx, network, address)
+			if err != nil {
+				return nil, err
+			}
+			open.Add(1)
+			return countedConn{c, &open, &sync.Once{}}, nil
+		}
+		accepts.put(h)
+	})}
+	for range 3 {
+		if _, err := client.Get("https://" + server.Address() + "/"); !errors.As(err, new(*tls.CertificateVerificationError)) {
+			t.Fatal(err)
+		}
+	}
+	if n := open.Load(); n != 0 {
+		t.Errorf("%d connections are still open", n)
 	}
 }
 

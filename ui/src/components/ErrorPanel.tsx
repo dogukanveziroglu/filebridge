@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { type EngineError, errorTitle } from '../engine/errors'
 import { useConnections } from '../engine/hooks'
+import { isAnother } from '../engine/jump'
 import { Icon } from '../icons/Icon'
 import { sentence, visibleText } from '../lib/text'
 import { Button } from './Button'
@@ -22,7 +23,7 @@ export function ErrorPanel({
 }) {
   const [asking, setAsking] = useState(false)
   const challenge = error.code === 'trust_required' ? error.details?.challenge : undefined
-  const isNew = challenge !== undefined && challenge.old_fingerprint === undefined
+  const isNew = challenge !== undefined && !isAnother(challenge)
   return (
     <>
       <div role="alert" className={styles['panel']} data-tone={isNew ? 'warn' : 'danger'}>

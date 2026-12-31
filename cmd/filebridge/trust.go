@@ -66,7 +66,7 @@ func (a *app) withTrust(ctx context.Context, do func() error) error {
 		}
 		a.describe(ctx, err)
 		decision, word := wire.DecisionAccept, "yes"
-		if c.OldFingerprint != "" {
+		if c.NeedsReplace() {
 			decision, word = wire.DecisionReplace, "replace"
 		}
 		thing := "key"
@@ -161,6 +161,9 @@ func (a *app) describeCertificate(c *wire.Challenge, sayWhich func()) {
 // printCertificate prints what people can compare.
 func (a *app) printCertificate(out io.Writer, c wire.Certificate) {
 	names := strings.Join(c.Names, ", ")
+	if c.MoreNames > 0 {
+		names += fmt.Sprintf(" and %d more", c.MoreNames)
+	}
 	by := "“" + c.SignedBy + "”"
 	if c.SelfSigned {
 		by += " (the server itself)"
@@ -181,22 +184,22 @@ func (a *app) certificatesCommand() *cobra.Command {
 
 A server shows a certificate to say who it is. If this computer does not trust it, filebridge asks you once,
 and remembers your yes for this certificate, this connection and this address only. With --forget, the
-connection asks again the next time. What is on its way goes on until it is done.`,
+connection asks again the next time, at all of its addresses. What is on its way goes on until it is done.`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id, err := a.idOf(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
+			var found wire.Connection
+			if _, err := a.call(cmd.Context(), http.MethodGet, connectionPath(id, ""), nil, &found); err != nil {
+				return err
+			}
 			if forget {
 				_, err := a.call(cmd.Context(), http.MethodDelete, connectionPath(id, "/certificates"), nil, nil)
 				if err == nil {
-					a.done("Forgotten. The next use of the connection asks again.")
+					a.done(forgotten(found.Certificates))
 				}
-				return err
-			}
-			var found wire.Connection
-			if _, err := a.call(cmd.Context(), http.MethodGet, connectionPath(id, ""), nil, &found); err != nil {
 				return err
 			}
 			if a.json {
@@ -214,6 +217,19 @@ connection asks again the next time. What is on its way goes on until it is done
 	}
 	c.Flags().BoolVar(&forget, "forget", false, "take your yes back")
 	return c
+}
+
+// forgotten says which certificates were taken back, all of them at once.
+func forgotten(all []wire.Certificate) string {
+	if len(all) < 2 {
+		return "Forgotten. The next use of the connection asks again."
+	}
+	addresses := make([]string, len(all))
+	for i, c := range all {
+		addresses[i] = c.Address
+	}
+	last := len(addresses) - 1
+	return fmt.Sprintf("Forgotten, for all %d addresses: %s and %s. The next use of the connection asks again.", len(all), strings.Join(addresses[:last], ", "), addresses[last])
 }
 
 // onTheWay returns the id of the connection that an error is about, if it is not the one that the user has asked for.
@@ -250,7 +266,7 @@ func (a *app) explain(ctx context.Context, err error) {
 	}
 	a.describe(ctx, err)
 	args := []string{"trust", c.ID}
-	if c.OldFingerprint != "" {
+	if c.NeedsReplace() {
 		args = append(args, "--replace")
 	}
 	if c.Certificate != nil {

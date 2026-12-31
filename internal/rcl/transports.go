@@ -3,6 +3,7 @@ package rcl
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -65,6 +66,73 @@ func accept(config *tls.Config, host string, accepted store.Certificate) {
 		}
 		return &tls.CertificateVerificationError{UnverifiedCertificates: state.PeerCertificates, Err: err}
 	})
+}
+
+// seenAt keeps the certificates that this computer has trusted while a backend was opened. It is for FTP and Swift, whose answers nobody sees.
+type seenAt struct {
+	mu    sync.Mutex
+	shown []*x509.Certificate
+}
+
+// watch adds that to the check of the TLS library, which stays as it is: this is called after it, and only if it has found nothing.
+func (s *seenAt) watch(config *tls.Config) {
+	config.VerifyConnection = func(state tls.ConnectionState) error {
+		if len(state.VerifiedChains) > 0 {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			s.shown = append(s.shown[:min(len(s.shown), 3)], state.PeerCertificates[0]) // a pool makes many connections
+		}
+		return nil
+	}
+}
+
+// at returns the one of a server, or nil. After the opening of a backend, that server has also proved that it has the key.
+func (s *seenAt) at(server tlsServer) *x509.Certificate {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, shown := range s.shown {
+		if shown.VerifyHostname(server.host) == nil {
+			return shown
+		}
+	}
+	return nil
+}
+
+// seesTrust notes which servers of a connection this computer trusts, from their answers.
+type seesTrust struct {
+	next    http.RoundTripper
+	servers []tlsServer
+	trusts  func(server tlsServer, shown *x509.Certificate)
+}
+
+func (t seesTrust) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if err != nil || resp.TLS == nil || len(resp.TLS.VerifiedChains) == 0 { // there is none if only our own check has taken it
+		return resp, err
+	}
+	at, _ := httpsPlace(req.URL)
+	for _, server := range t.servers {
+		if server.address == at {
+			t.trusts(server, resp.TLS.PeerCertificates[0])
+		}
+	}
+	return resp, nil
+}
+
+// watchTrust lets an open backend note that.
+func (c *certificates) watchTrust(f fs.Fs, servers []tlsServer) {
+	var client *http.Client
+	switch f := f.(type) {
+	case *webdav.Fs:
+		client = httpClient(f, "srv", "c")
+	case *httpbackend.Fs:
+		client = httpClient(f, "httpClient")
+	case *s3.Fs:
+		client = httpClient(f, "srv")
+	}
+	if client != nil && len(servers) > 0 { // watchLists says if rclone hides it
+		client.Transport = seesTrust{client.Transport, servers, c.trusts}
+	}
 }
 
 // put changes a transport that nobody has used yet.
@@ -238,12 +306,12 @@ func (a accepts) putInto(f fs.Fs) error {
 	return nil
 }
 
-// refusesForGood keeps the S3 library from trying a certificate that was refused again and again.
+// refusesForGood keeps the S3 library from trying a certificate that was refused, or that nobody can read, again and again.
 type refusesForGood struct{ http.RoundTripper }
 
 func (t refusesForGood) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.RoundTripper.RoundTrip(req)
-	if errors.As(err, new(*tls.CertificateVerificationError)) {
+	if errors.As(err, new(*tls.CertificateVerificationError)) || isUnreadable(err) {
 		err = final{err}
 	}
 	return resp, err

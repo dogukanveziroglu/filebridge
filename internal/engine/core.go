@@ -45,6 +45,7 @@ type realCore struct {
 	drops    *drops.Service
 	sleeper  *sleeper
 	uses     *uses
+	trusted  *trusted
 	// using makes sure that no connection is deleted or led somewhere else while a new transfer or a volume begins to use it.
 	using sync.RWMutex
 	// left is what the last engine has left behind, see volume.CleanUp.
@@ -85,6 +86,10 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	if c.uses, err = openUses(context.Background(), c.db); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	if c.trusted, err = openTrusted(context.Background(), c.db); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
+	c.runtime.Remember(c.trusted)
 	files := transfer.New(c.runtime)
 	c.versions = files
 	onDisks := withDrives(files, c.runtime)
@@ -263,7 +268,11 @@ func (c *realCore) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.Co
 	if err := checkFolders(n.ConnectionChange); err != nil {
 		return wire.ConnectionCopy{}, err
 	}
-	return c.Service.Copy(ctx, id, n)
+	made, err := c.Service.Copy(ctx, id, n)
+	if err == nil {
+		c.trusted.copy(made.Connection.ID, id)
+	}
+	return made, err
 }
 
 func checkFolders(change wire.ConnectionChange) error {
@@ -523,6 +532,9 @@ func (c *realCore) Close() error {
 	errs = append(errs, limited(c.runtime.Close))
 	if c.uses != nil {
 		c.uses.close()
+	}
+	if c.trusted != nil {
+		c.trusted.close()
 	}
 	if c.db != nil {
 		errs = append(errs, c.db.Close())

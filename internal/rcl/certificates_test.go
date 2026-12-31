@@ -7,10 +7,12 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/certificate"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -38,10 +41,8 @@ import (
 	"golang.org/x/net/webdav"
 )
 
-// The first authority is among those that this computer trusts, as far as Go lets a program say that: elsewhere it asks the system.
+// The first authority is the one that this computer trusts: Go takes its file in place of what the system has, on Windows and on a Mac too.
 var known, unknown *testtls.Authority
-
-const canTrust = runtime.GOOS == "linux"
 
 func TestMain(m *testing.M) { os.Exit(withAuthorities(m)) }
 
@@ -176,8 +177,9 @@ type ftpWithTLS struct {
 	shown, onFTP *tls.Certificate // onFTP is for the lists, if it is not nil
 	conns        []net.Conn
 	seen         int
-	lists        int  // that have gone on with an older session
-	isOld        bool // it ends a connection that offers TLS 1.3, as some servers with a fault do
+	lists        int    // that have gone on with an older session
+	refusal      string // what it says in place of a list
+	isOld        bool   // it ends a connection that offers TLS 1.3, as some servers with a fault do
 	got          bytes.Buffer
 }
 
@@ -288,8 +290,13 @@ func (s *ftpWithTLS) serve(c net.Conn) {
 				return
 			}
 			s.mu.Lock()
-			other := s.onFTP
+			other, refusal := s.onFTP, s.refusal
 			s.mu.Unlock()
+			if refusal != "" {
+				_ = list.Close()
+				say("%s", refusal)
+				continue
+			}
 			say("150 here it comes")
 			secure := tls.Server(list, config)
 			if other != nil { // somebody else, who knows nothing of the session
@@ -345,7 +352,7 @@ func wantQuestion(t *testing.T, err error, shown *tls.Certificate) *wire.Challen
 
 func sayYes(t *testing.T, r *Runtime, c *wire.Challenge) {
 	t.Helper()
-	if err := r.Answer(context.Background(), c.ID, c.OldFingerprint != ""); err != nil {
+	if err := r.Answer(context.Background(), c.ID, c.NeedsReplace()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -374,9 +381,6 @@ func TestNothingIsSentBeforeTheYes(t *testing.T) {
 	}
 	atEachKind(t, r, s, func(t *testing.T, kind tlsKind) {
 		for name, fault := range faults {
-			if fault.by == known && !canTrust {
-				continue
-			}
 			t.Run(name, func(t *testing.T) {
 				shown := testtls.Certificate(t, fault.by, fault.change)
 				server, options := kind.start(t, shown)
@@ -558,9 +562,6 @@ func TestServerGetsAnotherCertificate(t *testing.T) {
 		if got := server.Received(); got != "" {
 			t.Errorf("with the first certificate once more, the server has got %q", got)
 		}
-		if !canTrust {
-			return
-		}
 		server.Show(testtls.Certificate(t, known, nil))
 		if err := list(r, id); err != nil {
 			t.Errorf("a certificate that this computer trusts: %v", err)
@@ -611,10 +612,14 @@ func TestYesBelowOtherConnections(t *testing.T) {
 			server, options := kind.start(t, shown)
 			base, other := kind.connect(s, "c_base", options), kind.connect(s, "c_other", kind.marked(options))
 			parts := map[string][]string{"combine": {"part"}}
+			isLeftOut := func(typ string) bool {
+				// The first one is not there, see TestCompressNeedsRealFolders. The other one leaves a file open, which Windows does not delete at the end.
+				return typ == "compress" && kind.typ == "swift" || typ == "cache" && runtime.GOOS == "windows"
+			}
 			for typ, options := range wrappers(base + ":") {
 				s.add("w_"+typ, typ, options)
-				if typ == "compress" && kind.typ == "swift" {
-					continue // not there, see TestCompressNeedsRealFolders
+				if isLeftOut(typ) {
+					continue
 				}
 				err := openAndList(r, "w_"+typ, parts[typ]...)
 				if err == nil {
@@ -631,7 +636,7 @@ func TestYesBelowOtherConnections(t *testing.T) {
 			}
 			sayYes(t, r, wantQuestion(t, list(r, base), shown))
 			for typ := range wrappers("") {
-				if typ == "compress" && kind.typ == "swift" {
+				if isLeftOut(typ) {
 					continue
 				}
 				if err := openAndList(r, "w_"+typ, parts[typ]...); err != nil {
@@ -894,6 +899,31 @@ func TestDownloadAddressOfAnObjectStore(t *testing.T) {
 	}
 }
 
+// The address for downloads is in the options too, so the error must not say that a server has sent us on.
+func TestDownloadAddressWithItsOwnCertificate(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	address := startStore(t)
+	front, files := testtls.NewFront(t, testtls.Certificate(t, known, nil), address), testtls.NewFront(t, testtls.Certificate(t, nil, nil), address)
+	options := s3Options("https://" + front.Address())
+	options["download_url"] = "https://" + files.Address() + "/" + s3test.Bucket + "/"
+	id := tlsKind{typ: "s3", root: s3test.Bucket}.connect(s, "c_1", options)
+	err := r.Use(t.Context(), []string{id}, func(ctx context.Context, b []*Backend) error {
+		file, err := b[0].Fs.NewObject(ctx, "docs/a.txt")
+		if err != nil {
+			return err
+		}
+		_, err = file.Open(ctx)
+		return err
+	})
+	e := wantCode(t, err, wire.CodeRemoteUnreachable)
+	if !strings.Contains(e.Message, "certificate of "+files.Address()+", from which this connection downloads its files") || strings.Contains(e.Message, "sent filebridge on") || e.Details != nil {
+		t.Errorf("%v %+v", e, e.Details)
+	}
+	if got := files.Received(); got != "" {
+		t.Errorf("it has got %q", got)
+	}
+}
+
 // Behind a proxy, the same address can be another server, so a yes counts only for the way that it was given for. And the certificate of the
 // proxy itself never becomes a question about the server.
 func TestCertificateBehindAProxyOfFTP(t *testing.T) {
@@ -986,6 +1016,208 @@ func TestDigestAtAServerWithItsOwnCertificate(t *testing.T) {
 	}
 }
 
+// remembered is what the engine remembers, see TrustedServers.
+type remembered struct {
+	mu   sync.Mutex
+	keys map[place]string
+}
+
+func (m *remembered) KeyAt(connection, address string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.keys[place{connection, address}]
+}
+
+func (m *remembered) Trusts(connection, address, key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	at := place{connection, address}
+	before := m.keys[at]
+	m.keys[at] = key
+	return before == ""
+}
+
+func remember(r *Runtime) *remembered {
+	m := &remembered{keys: map[place]string{}}
+	r.Remember(m)
+	return m
+}
+
+// If this computer has trusted a server until now, and something else answers there, that is not the usual question about a server at home. Only
+// "replace" is a yes, also after a first yes was taken back. Whoever has never reached the server gets the usual one.
+func TestServerThatThisComputerHasTrusted(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	m := remember(r)
+	atEachKind(t, r, s, func(t *testing.T, kind tlsKind) {
+		good, bad := testtls.Certificate(t, known, nil), testtls.Certificate(t, unknown, nil)
+		server, options := kind.start(t, bad)
+		id, never := kind.connect(s, "c_1", options), kind.connect(s, "c_never", kind.marked(options))
+		usual := func(id string) *wire.Challenge {
+			t.Helper()
+			c := wantQuestion(t, list(r, id), bad)
+			if c.NeedsReplace() || !strings.Contains(c.Certificate.Question.Title, "Is this your server") {
+				t.Errorf("%s: %+v", id, c.Certificate.Question)
+			}
+			return c
+		}
+		first := usual(id)
+		if len(m.keys) != 0 {
+			t.Errorf("a certificate that nobody trusts was noted: %v", m.keys)
+		}
+		server.Show(good)
+		if err := list(r, id); err != nil {
+			t.Fatal(err)
+		}
+		server.Show(bad)
+		server.Received()
+		again := func() *wire.Challenge {
+			t.Helper()
+			c := wantQuestion(t, list(r, id), bad)
+			if c.OldFingerprint != "" || c.Certificate.Question.Word != "replace" || !strings.Contains(c.Certificate.Question.Title, "does not trust "+server.Address()+" any more") {
+				t.Errorf("%+v", c.Certificate.Question)
+			}
+			return c
+		}
+		c := again()
+		if c.ID == first.ID {
+			t.Error("the usual question of before lives on")
+		}
+		wantCode(t, r.Answer(t.Context(), first.ID, false), wire.CodeNotFound)
+		if e := wantCode(t, r.Answer(t.Context(), c.ID, false), wire.CodeTrustRequired); !strings.Contains(e.Message, "does not trust "+server.Address()+" any more") {
+			t.Error(e)
+		}
+		mild := usual(never)
+		if got := server.Received(); strings.ReplaceAll(got, "QUIT\n", "") != "" {
+			t.Errorf("the server has got %q", got)
+		}
+		sayYes(t, r, c)
+		if err := list(r, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.TakeBack(id); err != nil {
+			t.Fatal(err)
+		}
+		again()
+		// A certificate that only the user has accepted is none that this computer trusts.
+		sayYes(t, r, mild)
+		if err := list(r, never); err != nil || m.KeyAt(never, server.Address()) != "" {
+			t.Errorf("%v, noted: %v", err, m.keys)
+		}
+		// The same connection at an address where nobody has trusted anything.
+		elsewhere, others := kind.start(t, bad)
+		if err := r.Edit(id, nil, withOptions(others)); err != nil {
+			t.Fatal(err)
+		}
+		if usual(id).Address != elsewhere.Address() {
+			t.Error("the question is about the address of before")
+		}
+		clear(m.keys)
+	})
+}
+
+// What is built on a connection is not asked for by itself, and still it is the connection below that was trusted.
+func TestTrustedBelowOtherConnections(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	m := remember(r)
+	bad := testtls.Certificate(t, unknown, nil)
+	server := testtls.NewFront(t, testtls.Certificate(t, known, nil), startDAV(t))
+	base := tlsKind{typ: "webdav"}.connect(s, "c_base", davOptions("https://"+server.Address()))
+	s.add("w_crypt", "crypt", wrappers(base + ":")["crypt"])
+	if err := openAndList(r, "w_crypt"); err != nil || m.KeyAt(base, server.Address()) == "" {
+		t.Fatalf("%v, %v", err, m.keys)
+	}
+	server.Show(bad)
+	e := wantCode(t, openAndList(r, "w_crypt"), wire.CodeTrustRequired)
+	if e.Details.Connection != base || !e.Details.Challenge.NeedsReplace() {
+		t.Errorf("%+v %+v", e.Details, e.Details.Challenge)
+	}
+}
+
+// A certificate that this computer has trusted until its last day, with the same key: it is the server that the user knows, so a button is
+// enough. With anything else wrong, or with another key, it is not.
+func TestTrustedCertificateHasRunOut(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	m := remember(r)
+	until := time.Now().Add(3 * time.Second)
+	short := testtls.Certificate(t, known, func(c *x509.Certificate) { c.NotAfter = until })
+	for _, kind := range []tlsKind{tlsKinds[0], tlsKinds[len(tlsKinds)-1]} {
+		server, options := kind.start(t, short)
+		id := kind.connect(s, "c_"+kind.typ, options)
+		if err := list(r, id); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			server.Cut()
+			server.Received()
+			c := wantQuestion(t, list(r, id), short)
+			if c.NeedsReplace() || c.Certificate.Question.Title != "The certificate of "+server.Address()+" has run out" || len(c.Certificate.Why) != 1 {
+				t.Errorf("%+v %q", c.Certificate.Question, c.Certificate.Why)
+			}
+			if got := server.Received(); got != "" {
+				t.Errorf("the server has got %q", got)
+			}
+			sayYes(t, r, c)
+			if err := list(r, id); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	time.Sleep(time.Until(until.Truncate(time.Second).Add(time.Second))) // a certificate knows only whole seconds
+	hour := time.Hour
+	old := func(c *x509.Certificate) { c.NotBefore, c.NotAfter = time.Now().Add(-3*hour), time.Now().Add(-hour) }
+	for name, test := range map[string]struct {
+		by      *testtls.Authority
+		change  func(*x509.Certificate)
+		sameKey bool
+	}{
+		"another key": {known, old, false}, "nobody knows who has signed it": {unknown, old, true},
+		"for another name": {known, func(c *x509.Certificate) { old(c); c.IPAddresses = nil }, true}, "still valid": {unknown, nil, true},
+	} {
+		leaf, err := x509.ParseCertificate(testtls.Certificate(t, test.by, test.change).Certificate[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := certificate.Before{Key: "another one"}
+		if test.sameKey {
+			before.Key = certificate.KeyOf(leaf)
+		}
+		if q := certificate.Ask([]*x509.Certificate{leaf}, "127.0.0.1:443", "127.0.0.1", before).Question; q.Word == "" {
+			t.Errorf("%s: %+v", name, q)
+		}
+	}
+	if len(m.keys) != 2 {
+		t.Errorf("noted: %v", m.keys)
+	}
+}
+
+// Nobody can be asked about a certificate that cannot be read. The error says what helps, comes at once, and what waits goes on when the server
+// has another one. A web page with a root is no file because of it.
+func TestCertificateThatNobodyCanRead(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	atEachKind(t, r, s, func(t *testing.T, kind tlsKind) {
+		// A number that begins with more than half a byte would have a zero before it, and stay positive.
+		good := testtls.Certificate(t, nil, func(c *x509.Certificate) { c.SerialNumber = big.NewInt(0x1122334455667788) })
+		content := bytes.Clone(good.Certificate[0])
+		at := bytes.Index(content, good.Leaf.SerialNumber.Bytes())
+		content[at] |= 0x80 // a negative serial number, as some old devices make it
+		server, options := kind.start(t, &tls.Certificate{Certificate: [][]byte{content}, PrivateKey: good.PrivateKey, Leaf: &x509.Certificate{}})
+		id := kind.connect(s, "c_1", options)
+		begin := time.Now()
+		e := wantCode(t, list(r, id), wire.CodeRemoteUnreachable)
+		if e.Details != nil || !strings.HasPrefix(e.Message, server.Address()+" shows a certificate that is made in a wrong way") || !strings.Contains(e.Message, "negative serial number") {
+			t.Errorf("%v %+v", e, e.Details)
+		}
+		if took := time.Since(begin); took > 2*time.Second {
+			t.Errorf("after %s", took)
+		}
+		if got := server.Received(); got != "" {
+			t.Errorf("the server has got %q", got)
+		}
+		server.Show(good)
+		wantQuestion(t, list(r, id), good)
+	})
+}
+
 // Two servers in one step, as in a copy from one to the other. FTP does not say whose certificate was refused, and one of them takes no more
 // connections. The question must never show the certificate of the other one for it: after a yes, the password for the first would go to whoever has
 // the second.
@@ -1020,9 +1252,6 @@ func TestQuestionIsAboutTheRightServer(t *testing.T) {
 
 // A server can write about the certificate of another one that it needs itself. That is no news about its own.
 func TestCertificateInAnAnswer(t *testing.T) {
-	if !canTrust {
-		t.Skip("nothing here can make this computer trust a certificate")
-	}
 	r, s := testRuntime(t, nil)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -1036,6 +1265,79 @@ func TestCertificateInAnAnswer(t *testing.T) {
 	}
 }
 
+// The same over FTP and SFTP, where an answer has no type of HTTP. Such a server can keep its files at a service, and says what that has said.
+func TestCertificateInAnAnswerOfFTPAndSFTP(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	const said = "the store behind it: tls: failed to verify certificate: x509: x"
+	server, options := startFTP(t, testtls.Certificate(t, known, nil), true)
+	server.refusal = "451 " + said
+	err := wantCode(t, list(r, tlsKind{typ: "ftp"}.connect(s, "c_1", options)), wire.CodeRemoteError)
+	if !strings.Contains(err.Message, "the store behind it") || strings.Contains(err.Message, "this computer does not trust") {
+		t.Error(err)
+	}
+	answer := binary.BigEndian.AppendUint32(nil, 7)
+	answer = binary.BigEndian.AppendUint32(answer, 4) // SSH_FX_FAILURE
+	answer = append(binary.BigEndian.AppendUint32(answer, uint32(len(said))), said...)
+	status := readSFTPStatus(7, append(answer, 0, 0, 0, 0))
+	if !strings.Contains(status.Error(), said) {
+		t.Fatal(status)
+	}
+	if err := r.aboutCertificate(t.Context(), fmt.Errorf("list failed: %w", status), []*opening{{id: "c_2"}}); err != nil {
+		t.Error(err)
+	}
+}
+
+// rclone takes the root of a web page for a file if nobody answers, and a transfer from there would fail for good. It has to wait, as for every
+// server that is away, and if it was the certificate, there is a question also if the server takes no more connections after that.
+func TestRootOfAWebPageThatDoesNotAnswer(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	shown := testtls.Certificate(t, nil, nil)
+	for answers, code := range map[int]wire.Code{0: wire.CodeRemoteUnreachable, 1: wire.CodeRemoteUnreachable, 2: wire.CodeTrustRequired} {
+		listener := listen(t)
+		go func() {
+			defer func() { _ = listener.Close() }()
+			for range answers {
+				c, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				_ = tls.Server(c, &tls.Config{Certificates: []tls.Certificate{*shown}}).Handshake()
+				_ = c.Close()
+			}
+		}()
+		options := map[string]string{"url": "https://" + listener.Addr().String()}
+		if answers == 0 {
+			_ = listener.Close()
+		}
+		e := wantCode(t, list(r, tlsKind{typ: "http", root: "docs"}.connect(s, fmt.Sprintf("c_%d", answers), options)), code)
+		if code == wire.CodeTrustRequired && e.Details.Challenge.Fingerprint != testtls.Fingerprint(shown) {
+			t.Errorf("after %d answers: %+v", answers, e.Details.Challenge)
+		}
+	}
+	// One that answers says what its root is, also if it is a file.
+	id := tlsKind{typ: "http", root: "a.txt"}.connect(s, "c_file", map[string]string{"url": "https://" + testtls.NewFront(t, testtls.Certificate(t, known, nil), startPage(t)).Address()})
+	wantCode(t, list(r, id), wire.CodeNotAFolder)
+}
+
+// The certificate of a proxy says nothing about the server behind it, and the error must not either.
+func TestCertificateOfAProxyOfTheSystem(t *testing.T) {
+	r, _ := testRuntime(t, nil)
+	proxy := testtls.NewFront(t, testtls.Certificate(t, unknown, nil), startPage(t))
+	client := http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "https", Host: proxy.Address()})}}
+	_, err := client.Get("https://nas.example/x")
+	through := &opening{id: "c_1"}
+	through.addTLSServers([]tlsServer{{connection: "c_1", address: "nas.example:443", host: "nas.example", proxyOfThisSystem: proxy.Address()}})
+	for name, of := range map[string]*opening{"a server at home": through, "a service": {id: "c_2"}} {
+		e := wantCode(t, r.aboutCertificate(t.Context(), err, []*opening{of}), wire.CodeRemoteUnreachable)
+		if !strings.Contains(e.Message, "the certificate of the proxy that HTTPS_PROXY names, over which the way to nas.example:443 goes") || strings.Contains(e.Message, "It is for another address") {
+			t.Errorf("%s: %s", name, e.Message)
+		}
+	}
+	if got := proxy.Received(); got != "" {
+		t.Errorf("the proxy has got %q", got)
+	}
+}
+
 // A yes counts once and only for a while, and for the certificate that was in the question, also if the server shows another one by then.
 func TestAnswerComesTooLate(t *testing.T) {
 	r, s := testRuntime(t, func(l *limits) { l.challenge = 2 * time.Second })
@@ -1046,6 +1348,9 @@ func TestAnswerComesTooLate(t *testing.T) {
 	server.Show(second)
 	sayYes(t, r, c)
 	wantCode(t, r.Answer(t.Context(), c.ID, false), wire.CodeNotFound)
+	gone := tlsKind{typ: "webdav"}.connect(s, "c_gone", davOptions("https://"+server.Address()))
+	wantQuestion(t, list(r, gone), second)
+	_ = s.Delete(gone)
 	c = wantQuestion(t, list(r, id), second)
 	if c.OldFingerprint != testtls.Fingerprint(first) {
 		t.Errorf("the yes was for %q", c.OldFingerprint)
@@ -1054,6 +1359,9 @@ func TestAnswerComesTooLate(t *testing.T) {
 	wantCode(t, r.Answer(t.Context(), c.ID, true), wire.CodeNotFound)
 	if again := wantQuestion(t, list(r, id), second); again.ID == c.ID {
 		t.Error("the question of before lives on")
+	}
+	if n := len(r.certificates.open); n != 1 { // or they would pile up, also those of connections that are deleted
+		t.Errorf("%d questions are kept", n)
 	}
 	if got := server.Received(); got != "" {
 		t.Errorf("the server has got %q", got)
@@ -1064,9 +1372,6 @@ func TestAnswerComesTooLate(t *testing.T) {
 func TestErrorsWithoutAQuestion(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	trusted := known
-	if !canTrust {
-		t.Skip("nothing here can make this computer trust a certificate")
-	}
 	server := testtls.NewFront(t, testtls.Certificate(t, trusted, nil), startDAV(t))
 	id := s.add("c_1", "s3", s3Options("https://"+server.Address()))
 	shown, err := x509.ParseCertificate(testtls.Certificate(t, unknown, nil).Certificate[0])
@@ -1114,6 +1419,15 @@ func TestErrorsWithoutAQuestion(t *testing.T) {
 			}
 		})
 	}
+	// In a copy from a service to a server at home, the service can be the one. Nobody has sent filebridge on then.
+	e := wantCode(t, r.aboutCertificate(t.Context(), refused("api.example"), []*opening{{id: s.add("c_service", "qingstor", nil)}, o}), wire.CodeRemoteUnreachable)
+	if strings.Contains(e.Message, "sent filebridge on") || !strings.Contains(e.Message, "does not trust the certificate of api.example:443") {
+		t.Error(e)
+	}
+	e = wantCode(t, r.aboutCertificate(t.Context(), refused("elsewhere.example"), []*opening{{id: wire.LocalID}, o}), wire.CodeRemoteUnreachable)
+	if !strings.Contains(e.Message, "sent filebridge on to another one, elsewhere.example:443") {
+		t.Error(e)
+	}
 	for _, other := range []error{nil, io.EOF, errors.New("x509: decryption password incorrect"), wire.Errorf(wire.CodeTrustRequired, "tls: failed to verify certificate: x")} {
 		if err := r.aboutCertificate(t.Context(), other, []*opening{o}); err != nil {
 			t.Errorf("%v: %v", other, err)
@@ -1131,7 +1445,7 @@ func TestErrorsWithoutAQuestion(t *testing.T) {
 		}
 	}
 	// With another one in the same step, nobody can say whose it was.
-	e := wantCode(t, r.aboutCertificate(t.Context(), refused(""), []*opening{gone, o}), wire.CodeRemoteUnreachable)
+	e = wantCode(t, r.aboutCertificate(t.Context(), refused(""), []*opening{gone, o}), wire.CodeRemoteUnreachable)
 	if e.Details != nil || !strings.Contains(e.Message, "could not get there once more") {
 		t.Errorf("%v %+v", e, e.Details)
 	}

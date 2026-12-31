@@ -66,6 +66,7 @@ type disk struct {
 	files        *ownFiles
 	passed       passed
 	uses         *uses
+	trusted      *trusted
 }
 
 // at is a place in the connection that is always there.
@@ -150,11 +151,15 @@ func newDisk(t *testing.T) *disk {
 	if err == nil {
 		d.uses, err = openUses(t.Context(), db)
 	}
+	if err == nil {
+		d.trusted, err = openTrusted(t.Context(), db)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		d.uses.close()
+		d.trusted.close()
 		_ = db.Close()
 	})
 	d.files = newOwnFiles(d.passed, d.connections, d.runtime, func() []string { return d.places })

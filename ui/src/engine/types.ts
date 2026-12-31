@@ -330,6 +330,8 @@ export interface Certificate {
   address: string
   fingerprint: string
   names: string[]
+  /** How many more there are. */
+  more_names?: number
   signed_by: string
   self_signed: boolean
   valid_from: string
@@ -345,6 +347,8 @@ export interface CertificateQuestion {
   text: string[]
   advice: string[]
   yes: string
+  /** What somebody has to type for a yes. Without it, a button is enough. */
+  word?: string
 }
 
 export interface Hop {

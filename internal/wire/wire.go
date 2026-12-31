@@ -325,10 +325,11 @@ type Challenge struct {
 
 // Certificate is what a server with TLS shows to say who it is.
 type Certificate struct {
-	Address     string    `json:"address"`     // host:port of the server
-	Fingerprint string    `json:"fingerprint"` // SHA-256, as other programs show it
-	Names       []string  `json:"names"`       // the first of the addresses for which it is
-	SignedBy    string    `json:"signed_by"`
+	Address     string    `json:"address"`              // host:port of the server
+	Fingerprint string    `json:"fingerprint"`          // SHA-256, as other programs show it
+	Names       []string  `json:"names"`                // the first of the addresses for which it is
+	MoreNames   int       `json:"more_names,omitempty"` // how many more there are
+	SignedBy    string    `json:"signed_by"`            // as the certificate says, and anybody can write any name there
 	SelfSigned  bool      `json:"self_signed"`
 	ValidFrom   time.Time `json:"valid_from"`
 	ValidUntil  time.Time `json:"valid_until"`
@@ -345,6 +346,14 @@ type CertificateQuestion struct {
 	Text   []string `json:"text"`   // what has happened, before Certificate.Why and what else is in the certificate
 	Advice []string `json:"advice"` // how to compare, and what a yes means
 	Yes    string   `json:"yes"`
+	// Word is what somebody has to type for a yes, because the server was trusted before and somebody else can answer now. Then only
+	// DecisionReplace is a yes. Without it, a button is enough.
+	Word string `json:"word,omitempty"`
+}
+
+// NeedsReplace reports whether only DecisionReplace answers the question: the server has shown another key or another certificate before.
+func (c Challenge) NeedsReplace() bool {
+	return c.OldFingerprint != "" || c.Certificate != nil && c.Certificate.Question != nil && c.Certificate.Question.Word != ""
 }
 
 // Hop is a server on the way to another one.

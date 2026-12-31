@@ -73,7 +73,7 @@ type engine struct {
 	done    chan struct{} // closed when the process has ended
 }
 
-func start(t *testing.T) *engine {
+func start(t *testing.T, env ...string) *engine {
 	t.Helper()
 	e := &engine{t: t, home: t.TempDir(), log: filepath.Join(t.TempDir(), "log")}
 	folder := t.TempDir()
@@ -81,7 +81,7 @@ func start(t *testing.T) *engine {
 	if e.dirs, err = home.Resolve(folder); err != nil {
 		t.Fatal(err)
 	}
-	e.env = append(os.Environ(), "FILEBRIDGE_HOME="+folder, "USERPROFILE="+e.home, "HOME="+e.home)
+	e.env = append(append(os.Environ(), "FILEBRIDGE_HOME="+folder, "USERPROFILE="+e.home, "HOME="+e.home), env...)
 	e.must("init", "--key-file", filepath.Join(t.TempDir(), "key"))
 	e.launch()
 	return e
