@@ -275,6 +275,9 @@ type Listing struct {
 	// Lost says why something that could be shown is missing, or "". Then a program that mirrors the folder would delete too much. A
 	// list that nobody can prove, or in which only links that lead nowhere are missing, has none. Only the engine itself needs that.
 	Lost string `json:"-"`
+	// Unseen is true if Lost is about something that no entry names, such as a file whose name no path can have. Whoever deletes the folder
+	// deletes that too. It is false if only links that lead nowhere are missing. Only the engine itself needs that.
+	Unseen bool `json:"-"`
 	// Dead are the names of links that lead nowhere and of special files, which Entries leaves out. It is only set if
 	// nothing else can be missing. Only the engine itself needs that.
 	Dead []string `json:"-"`

@@ -190,7 +190,7 @@ func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Create
 		c.Options, err = s.runtime.Prepare(ctx, c)
 	}
 	if err == nil {
-		err = s.add(&c, false)
+		err = s.add(&c, false, "")
 	}
 	if err != nil {
 		return wire.Created{}, err
@@ -199,8 +199,9 @@ func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Create
 }
 
 // add saves a new connection and notes the time in it. Preparing it can have taken minutes, so its way has to be there still, and what was
-// deleted there meanwhile was not encrypted, see lens.Table.Past. isNew is for an encrypted folder that has to be empty.
-func (s *Service) add(c *store.Connection, isNew bool) error {
+// deleted there meanwhile was not encrypted, see lens.Table.Past. isNew is for an encrypted folder that has to be empty. lookedAt is the
+// checksum of where the folder was in which a password was tried, or "": what is on the way there can lead to another server by now.
+func (s *Service) add(c *store.Connection, isNew bool, lookedAt string) error {
 	if isNew { // see saveOn
 		if err := s.isFree(c.BuildsOn[0]); err != nil {
 			return err
@@ -214,6 +215,9 @@ func (s *Service) add(c *store.Connection, isNew bool) error {
 		}
 		if err := s.checkBases(*c); err != nil {
 			return err
+		}
+		if lookedAt != "" && lookedAt != s.where(store.Connection{Type: c.Type, BuildsOn: c.BuildsOn}) {
+			return wire.Errorf(wire.CodeChanged, "The connection of “%s” leads to another server or user now. Look at the folder again.", s.nameOf(c.BuildsOn[0])).WithField("builds_on")
 		}
 		if isNew {
 			if err := s.isFree(c.BuildsOn[0]); err != nil {

@@ -143,7 +143,7 @@ func (f *fakeEngine) List() ([]wire.Connection, error) {
 func (f *fakeEngine) Get(id string) (wire.Connection, error) {
 	for _, c := range f.listed {
 		if c.ID == id {
-			return c, nil
+			return c, f.lost
 		}
 	}
 	return wire.Connection{ID: id, Label: "NAS", Type: cmp.Or(f.typ, "sftp"), Options: f.options, Counts: f.counts}, f.lost

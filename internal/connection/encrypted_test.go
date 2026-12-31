@@ -68,7 +68,9 @@ func TestNewEncryptedFolder(t *testing.T) {
 	if made.Recovery == nil || !regexp.MustCompile(`^([A-Z2-7]{5}-){4}[A-Z2-7]{5}$`).MatchString(made.Recovery.Password) || made.Recovery.Sheet != "the sheet of Vault" {
 		t.Fatalf("got %+v", made.Recovery)
 	}
-	if want := []wire.NewLook{{Connection: "c_other", Path: "backup/vault"}}; !reflect.DeepEqual(f.tried, want) {
+	want := []wire.NewLook{{Connection: "c_other", Path: "backup/vault"}, // and once more with the password, when nobody can write past it any more
+		{Connection: "c_other", Path: "backup/vault", Password: made.Recovery.Password, Options: map[string]string{"suffix": ".x"}}}
+	if !reflect.DeepEqual(f.tried, want) {
 		t.Errorf("looked for %+v, want %+v", f.tried, want)
 	}
 	saved, err := f.Connection(made.ID)
@@ -345,6 +347,28 @@ func TestTransferTakesTheFolder(t *testing.T) {
 		t.Error("it was saved, and has a file that is not encrypted")
 	}
 
+	// Another one begins after that, and has ended too when the connection is saved. So the password does not stay: it can open nothing there.
+	for state, isSettled := range map[wire.LookState]bool{wire.LookEmpty: true, wire.LookFits: true, wire.LookPlain: false, wire.LookWrong: false, wire.LookUnknown: false} {
+		s, f = newService()
+		addServers(t, f)
+		f.look = func(wire.NewLook) (wire.Look, error) {
+			if slices.Contains(f.calls, "add") {
+				return wire.Look{State: state}, nil
+			}
+			return wire.Look{State: wire.LookEmpty}, nil
+		}
+		made, err := s.Create(t.Context(), vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := f.Connection(made.ID); err != nil || saved.Settled != isSettled {
+			t.Errorf("%s: settled is %v, %v", state, saved.Settled, err)
+		}
+		if sheet := made.Recovery.Sheet; strings.Contains(sheet, "not tried yet") == isSettled || made.Recovery.Password == "" { // which people print and keep
+			t.Errorf("%s: with %q as the password, the sheet says %q", state, made.Recovery.Password, sheet)
+		}
+	}
+
 	s, f = newService()
 	addServers(t, f)
 	f.queueErr, f.look = wire.Errorf(wire.CodeInternal, "the database cannot be read"), answers(wire.LookEmpty)
@@ -535,6 +559,32 @@ func TestPasswordForAnotherPlace(t *testing.T) {
 	_, err = s.Update(t.Context(), "c_vault", wire.ConnectionChange{Options: map[string]string{"password": "two"}, Root: new("a"), Where: whereIs(s, "c_vault")})
 	if e := wantCode(t, err, wire.CodeOptionInvalid); e.Details.Field != "root" {
 		t.Errorf("got %+v", e.Details)
+	}
+}
+
+// What is below leads to another server while the password is being tried. What opens something there says nothing about the files here.
+func TestAnotherServerDuringTheLook(t *testing.T) {
+	moves := func(s *Service, f *fake, isSame bool) {
+		f.look = func(wire.NewLook) (wire.Look, error) {
+			_, err := s.Update(t.Context(), "c_other", wire.ConnectionChange{Options: map[string]string{"host": "elsewhere.example"}, SameFiles: isSame})
+			return wire.Look{State: wire.LookFits}, err
+		}
+	}
+	s, f := newService()
+	addVault(t, f, map[string]string{"password": hidden + "one"}, false)
+	moves(s, f, true)
+	_, err := s.Update(t.Context(), "c_vault", wire.ConnectionChange{Options: map[string]string{"password": "two"}, Where: whereIs(s, "c_vault")})
+	wantCode(t, err, wire.CodeChanged)
+	if now, _ := f.Connection("c_vault"); now.Settled || now.Options["password"] != hidden+"one" {
+		t.Errorf("saved %+v", now)
+	}
+
+	s, f = newService() // nothing is built on it yet, so nobody asks whether the same files are there
+	addServers(t, f)
+	moves(s, f, false)
+	_, err = s.Create(t.Context(), wire.NewConnection{Label: "new", Type: encrypted, Options: map[string]string{"password": "two"}, BuildsOn: on("c_other:vault")})
+	if wantCode(t, err, wire.CodeChanged); slices.Contains(f.calls, "add") {
+		t.Error("it was saved with a password that was tried on another server")
 	}
 }
 

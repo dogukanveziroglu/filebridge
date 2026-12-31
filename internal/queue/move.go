@@ -1255,7 +1255,7 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 	var from []string // the transfers from whose trash something has gone
 	var news, seenElsewhere changes.News
 	isBusy := false
-	taken, everywhere := s.seenAt(it.kind, u.Source), s.seenAt(it.kind, u.Source, u.Target)
+	taken, brought, everywhere := s.seenAt(it.kind, u.Source), s.seenAt(it.kind, u.Target), s.seenAt(it.kind, u.Source, u.Target)
 	err = s.write(r, func(tx *sql.Tx) (err error) {
 		changed, tried := u.places(), ""
 		if u.step == toTrash {
@@ -1313,6 +1313,9 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string) {
 		}
 		for i := 0; i < len(taken) && err == nil; i++ { // or a file that waits beside it would take its folder for that of another disk
 			err = changes.TookAway(tx, taken[i])
+		}
+		for i := 0; i < len(brought) && err == nil; i++ {
+			err = changes.CameBack(tx, brought[i])
 		}
 		return err
 	})

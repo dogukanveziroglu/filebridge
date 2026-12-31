@@ -900,6 +900,42 @@ func TestEraseStopsOnWebDAV(t *testing.T) {
 	}
 }
 
+// A gateway answers like that although the server behind it has deleted the file. Then only a look says what has become of it: it is gone, and the
+// call goes on.
+func TestEraseThatIsDoneInSpiteOfAnErrorOnWebDAV(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{429, 500, 502, 503, 504} {
+		everyDAV(t, func(t *testing.T, s *davServer) {
+			s.write(davTrash+"/a", "A")
+			s.write(davTrash+"/b", "B")
+			s.hook = func(w http.ResponseWriter, r *http.Request, do http.HandlerFunc) bool {
+				if r.Method == "DELETE" {
+					do(nowhereToWrite{}, r)
+					w.WriteHeader(status)
+				}
+				return r.Method == "DELETE"
+			}
+			s.erase(t.Context(), New(runtime), false, s.things("a", "b")...).wantGone(t, "a", "b")
+			// Without a look, nothing is said about the one that was asked for, and the other one was not touched.
+			s.write(davTrash+"/a", "A")
+			s.write(davTrash+"/b", "B")
+			things, hook := s.things("a", "b"), s.hook
+			s.hook = func(w http.ResponseWriter, r *http.Request, do http.HandlerFunc) bool {
+				hasDone := hook(w, r, do)
+				if hasDone {
+					s.isClosed.Store(true)
+				}
+				return hasDone
+			}
+			got := s.erase(t.Context(), New(runtime), false, things...)
+			s.isClosed.Store(false)
+			if said := slices.Collect(maps.Keys(got.partly)); !queue.WasInterrupted(t.Context(), got.err) || !slices.Equal(said, []string{"b"}) || got.partly["b"] {
+				t.Errorf("%d: %+v", status, got) // see takeUntouched
+			}
+		})
+	}
+}
+
 // The text of a server can repeat the login or be a whole page, and the queue writes these errors to its
 // database.
 func TestEraseHidesSecretsOnWebDAV(t *testing.T) {

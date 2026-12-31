@@ -160,6 +160,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if fault == Lost || fault == Late {
 		panic(http.ErrAbortHandler) // closes the connection
 	}
+	if fault == DoneBusy {
+		refuse(w, http.StatusServiceUnavailable, "SlowDown")
+		return
+	}
 	// Without the lock: a client can rest in the middle of a file, and the others would wait for it.
 	maps.Copy(w.Header(), out.Header())
 	w.WriteHeader(out.Code)

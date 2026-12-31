@@ -180,7 +180,8 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	}
 
 	var problem error
-	if n := stats.GetErrors() - recorded; n > 0 {
+	errs := stats.GetErrors() - recorded
+	if n := errs; n > 0 {
 		// Some backends, such as local, only record what they could not read.
 		problem = mapError(stats.GetLastError())
 		listing.Complete, listing.allNames = false, false
@@ -209,8 +210,14 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 			return contents{}, err
 		}
 		listing.Entries = append(listing.Entries, hidden...)
+		for _, e := range hidden {
+			if e.Kind == wire.Link && isOn(disk, "FollowSymlinks") { // then each of them is one of the errors
+				errs--
+			}
+		}
 	}
 	listing.Entries, listing.twins = withoutTwins(f, listing.Entries)
+	listing.Unseen = errs > 0 || unusable+len(listing.twins) > 0
 	listing.allNames = listing.allNames && unusable == 0
 	if n := len(listing.twins); n > 0 {
 		leftOut(n, true, fmt.Sprintf("their paths, such as %q, lead to only one of several entries with this name", listing.twins[n-1]))

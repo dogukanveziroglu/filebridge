@@ -149,6 +149,7 @@ type Fault int
 const (
 	None     Fault = iota
 	Busy           // it gets 503, and nothing has happened
+	DoneBusy       // it gets 503, and it is done all the same, as behind a gateway that has given up
 	Lost           // it is done, and the connection ends without an answer; Go itself can send a GET again then
 	Denied         // it gets 403, and nothing has happened
 	Broken         // it gets 500, and nothing has happened

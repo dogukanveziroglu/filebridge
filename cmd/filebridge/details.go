@@ -223,7 +223,8 @@ func rootOf(c wire.Connection) string {
 	return strings.Join(places, ", ")
 }
 
-// belowTheirs puts each connection that is built on others below the first of those, and returns how many are above it in this way.
+// belowTheirs puts each connection that is built on others below the first of those, and returns how many are above it in this way. In a damaged
+// store, one can lead back to itself. The list has it all the same.
 func belowTheirs(all []wire.Connection) (ordered []wire.Connection, depth map[string]int) {
 	isThere, on := map[string]bool{}, map[string][]wire.Connection{}
 	for _, c := range all {
@@ -231,6 +232,9 @@ func belowTheirs(all []wire.Connection) (ordered []wire.Connection, depth map[st
 	}
 	var add func(c wire.Connection, above int)
 	add = func(c wire.Connection, above int) {
+		if _, isKnown := depth[c.ID]; isKnown {
+			return
+		}
 		ordered, depth[c.ID] = append(ordered, c), above
 		for _, next := range on[c.ID] {
 			add(next, above+1)
@@ -245,7 +249,7 @@ func belowTheirs(all []wire.Connection) (ordered []wire.Connection, depth map[st
 		}
 	}
 	depth = map[string]int{}
-	for _, c := range others {
+	for _, c := range append(others, all...) {
 		add(c, 0)
 	}
 	return ordered, depth

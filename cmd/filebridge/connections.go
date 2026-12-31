@@ -124,8 +124,11 @@ have it. Without a terminal or with --json, add --yes.`,
 // askAboutPassword asks whether somebody has the password of an encrypted folder that is removed. For all others there is nothing to ask.
 func (a *app) askAboutPassword(ctx context.Context, id string, yes bool) error {
 	var c wire.Connection
-	if _, err := a.call(ctx, http.MethodGet, connectionPath(id, ""), nil, &c); err != nil || c.Type != encrypted {
-		return nil // the engine says what is wrong when it has to remove it
+	if _, err := a.call(ctx, http.MethodGet, connectionPath(id, ""), nil, &c); err != nil && !yes { // so nobody knows whether it has one
+		return err
+	}
+	if c.Type != encrypted {
+		return nil
 	}
 	if err := a.canAsk("connections rm", "takes the password of an encrypted folder away", yes); err != nil || yes {
 		return err

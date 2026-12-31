@@ -973,6 +973,37 @@ func TestReadingWithAWrongPassword(t *testing.T) {
 	}
 }
 
+// Some lists show less clearly that nothing opens: disguised names do not look encrypted, with a wrong password one name in 254 opens to noise, and
+// names of folders can be readable for everybody.
+func TestListsThatHideAWrongPassword(t *testing.T) {
+	for name, test := range map[string]struct {
+		settings []string
+		paths    func(n int) string
+		files    int
+	}{
+		"disguised names":  {[]string{"filename_encryption", "obfuscate"}, func(n int) string { return fmt.Sprintf("letter %d.txt", n) }, 5},
+		"many names":       {nil, func(n int) string { return fmt.Sprintf("letter %d.txt", n) }, 1500},
+		"readable folders": {[]string{"directory_name_encryption", "false"}, func(n int) string { return [...]string{"letter.txt", "docs/letter.txt"}[n] }, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newOnServer(t, nil)
+			v := newVault(t, "/vault", "right", test.settings...)
+			for n := range test.files {
+				o.seal(t, v, test.paths(n), "hello")
+			}
+			o.WriteFile("/vault/1. of somebody else.doc", "plain")
+			for password, want := range map[string]wire.Code{"wrong": wire.CodeWrongPassword, "right": ""} {
+				l, err := o.r.List(t.Context(), o.s.addVault("c_"+password, password, inVault, test.settings...), "")
+				if want != "" {
+					wantCode(t, err, want)
+				} else if err != nil || !slices.ContainsFunc(l.Entries, func(e wire.Entry) bool { return e.Kind == wire.Foreign }) {
+					t.Errorf("with the right one: %d entries, %v", len(l.Entries), err)
+				}
+			}
+		})
+	}
+}
+
 // An encrypted folder in another one: the password of the outer one comes first, because without it nobody can say anything about the inner one.
 func TestVaultInAVault(t *testing.T) {
 	o := newOnServer(t, nil)

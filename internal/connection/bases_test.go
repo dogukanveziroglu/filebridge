@@ -325,7 +325,7 @@ func TestRecovery(t *testing.T) {
 	if err := f.Store.Add(store.Connection{ID: "c_vault", Label: "Vault", Type: "crypt", Options: map[string]string{"password": hidden + "one"}, BuildsOn: on("c_other:a")}); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.Recovery("c_vault"); err != nil || got.Password != "one" || got.Sheet != "the sheet of Vault" {
+	if got, err := s.Recovery("c_vault"); err != nil || got.Password != "one" || got.Sheet != "the sheet of Vault, not tried yet" {
 		t.Errorf("got %+v, %v", got, err)
 	}
 	f.noSheet = true // and perhaps nobody else has the password

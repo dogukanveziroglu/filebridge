@@ -339,7 +339,8 @@ func TestVolumesSendBesideWhatWasTakenAway(t *testing.T) {
 	for name, of := range onePlace {
 		for _, isLate := range []bool{false, true} {
 			in := len(of.tops) - 1 // and the program is in the first one
-			for who, isSent := range map[string]bool{"people delete it": true, "people move it": true, "a program deletes it": true, "a program moves it": true, "somebody else deletes it": false} {
+			for who, isSent := range map[string]bool{"people delete it": true, "people move it": true, "a program deletes it": true, "a program moves it": true, "somebody else deletes it": false,
+				"somebody else deletes it after people have put it back": false} {
 				if isLate && !isSent {
 					continue // then it is another folder, or was one before
 				}
@@ -372,9 +373,14 @@ func TestVolumesSendBesideWhatWasTakenAway(t *testing.T) {
 						}
 						var err error
 						v, two := p.views[in], volume.Program{PID: 8, Start: time.Now()}
+						atServer := p.keyOf("d/beside").Path
 						switch is := p.placeIn(v, "d/beside"); who {
 						case "people delete it":
 							p.finish(p.remove(is).ID)
+						case "somebody else deletes it after people have put it back":
+							p.finish(p.remove(is).ID)
+							p.restoreAll()
+							p.files.set(func() { delete(p.files.servers[there].files, atServer) })
 						case "people move it":
 							p.finish(p.move(p.placeIn(v, "more"), is).ID)
 						case "a program deletes it":
@@ -382,8 +388,7 @@ func TestVolumesSendBesideWhatWasTakenAway(t *testing.T) {
 						case "a program moves it":
 							err = v.Rename(t.Context(), folder(v, "d"), "beside", folder(v, "more"), "beside", false, two)
 						default:
-							stored := p.keyOf("d/beside").Path
-							p.files.set(func() { delete(p.files.servers[there].files, stored) })
+							p.files.set(func() { delete(p.files.servers[there].files, atServer) })
 						}
 						if err != nil {
 							t.Fatal(err)
@@ -459,10 +464,11 @@ func TestVolumesSendBesideWhatIsBack(t *testing.T) {
 }
 
 // People take the only file of a folder away while a program has it open, or a program does it through another connection. What the first one saves is sent
-// all the same. But if somebody at another computer has taken it away, also later, another disk can be in its place, and the file waits.
+// all the same. But if somebody at another computer has taken it away, also later or after people have put it back, another disk can be in its place, and
+// the file waits.
 func TestVolumesSendWhatWasTakenAway(t *testing.T) {
 	for _, name := range []string{"itself", "plain", "hidden names"} {
-		for i, who := range []string{"people delete it", "people move it", "a program moves it", "somebody else deletes it"} {
+		for i, who := range []string{"people delete it", "people move it", "a program moves it", "somebody else deletes it", "people put it back", "people move it back", "people copy another one there"} {
 			in := len(onePlace[name].tops) - 1 // and the program is in the first one
 			if in == 0 && who == "a program moves it" {
 				continue // then the file goes along
@@ -480,9 +486,23 @@ func TestVolumesSendWhatWasTakenAway(t *testing.T) {
 					one := volume.Program{PID: 7, Start: time.Now()}
 					f := p.opens(0, "d/a", volume.Access{Write: true}, one)
 					v := p.views[in]
+					waits := i > 2
 					switch is := p.placeIn(v, "d/a"); who {
 					case "people delete it":
 						p.finish(p.remove(is).ID)
+					case "people put it back":
+						p.finish(p.remove(is).ID)
+						p.restoreAll()
+						goesAtTheServer()
+					case "people move it back":
+						p.finish(p.move(p.placeIn(v, "more"), is).ID)
+						p.finish(p.move(p.placeIn(v, "d"), p.placeIn(v, "more/a")).ID)
+						goesAtTheServer()
+					case "people copy another one there":
+						p.puts("other/a", "another")
+						p.finish(p.remove(is).ID)
+						p.finish(p.create("", p.placeIn(v, "d"), p.placeIn(v, "other/a")).ID)
+						goesAtTheServer()
 					case "people move it":
 						p.finish(p.move(p.placeIn(v, "more"), is).ID)
 					case "a program moves it":
@@ -509,7 +529,7 @@ func TestVolumesSendWhatWasTakenAway(t *testing.T) {
 						time.Sleep(10 * time.Minute)
 						return p.now("d/")["a"]
 					}
-					if who == "somebody else deletes it" {
+					if waits {
 						if got := saves("new"); got != "" {
 							t.Errorf("the server has %q", got)
 						}

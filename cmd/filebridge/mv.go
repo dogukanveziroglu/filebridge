@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dogukanveziroglu/filebridge/internal/address"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -399,7 +400,7 @@ func (a *app) sayWhereOriginalsAre(ctx context.Context, t wire.Transfer, found o
 	}
 	see := a.command("trash", "--transfer", t.ID)
 	a.sayPlaces(found.folders, see)
-	if t.Target != nil && len(found.folders) > 0 && a.isEncrypted(ctx, *t.Target) && !a.isEncrypted(ctx, found.folders[0]) {
+	if t.Target != nil && len(found.folders) > 0 && a.isEncrypted(ctx, *t.Target, 0) && !a.isEncrypted(ctx, found.folders[0], 0) {
 		say(a.out, "The originals are not encrypted, and can still be read in the trash.\n")
 	}
 	if o := t.Originals; o.Unclear > 0 {
@@ -485,9 +486,10 @@ func canErase(typ string, hasFolder bool) erasing {
 	return never
 }
 
-// isEncrypted reports whether a place is in an encrypted folder. Only a text needs it, so no answer of the engine is a no.
-func (a *app) isEncrypted(ctx context.Context, at wire.Location) bool {
-	if at.Connection == wire.LocalID {
+// isEncrypted reports whether a place is in an encrypted folder. Only a text needs it, so no answer of the engine is a no, and so is a connection
+// that leads back to itself in a damaged store. depth is how many connections are above this one.
+func (a *app) isEncrypted(ctx context.Context, at wire.Location, depth int) bool {
+	if at.Connection == wire.LocalID || depth > lens.Most {
 		return false
 	}
 	c := a.connectionOf(ctx, at.Connection)
@@ -500,7 +502,7 @@ func (a *app) isEncrypted(ctx context.Context, at wire.Location) bool {
 		default:
 			return false
 		}
-		return a.isEncrypted(ctx, wire.Location{Connection: r.Connection, Path: strings.Trim(r.Path+"/"+rest, "/")})
+		return a.isEncrypted(ctx, wire.Location{Connection: r.Connection, Path: strings.Trim(r.Path+"/"+rest, "/")}, depth+1)
 	})
 }
 

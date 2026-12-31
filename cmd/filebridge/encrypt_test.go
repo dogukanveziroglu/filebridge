@@ -334,6 +334,12 @@ func startWithLenses(t *testing.T) *fakeEngine {
 	return f
 }
 
+// inACircle are connections that a damaged store can have.
+var inACircle = []wire.Connection{
+	{ID: "c_one", Label: "one", Type: "alias", BuildsOn: []wire.Reference{{Connection: "c_two"}}}, {ID: "c_two", Label: "two", Type: "alias", BuildsOn: []wire.Reference{{Connection: "c_one"}}},
+	{ID: "c_self", Label: "self", Type: "alias", BuildsOn: []wire.Reference{{Connection: "c_self", Path: "a"}}}, {ID: "c_on", Label: "on it", Type: "alias", BuildsOn: []wire.Reference{{Connection: "c_two", Path: "b"}}},
+}
+
 func TestListOfConnectionsOnOthers(t *testing.T) {
 	f := startWithLenses(t)
 	want := "ID           TYPE     ROOT                            LABEL\n" +
@@ -347,6 +353,13 @@ func TestListOfConnectionsOnOthers(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", r.out, want)
 	}
 	contains(t, "another order", f.run(t, "", "connections", "list", "--sort", "type").out, "\nc_vault")
+	f.listed = append(f.listed, inACircle...)
+	r := f.run(t, "", "connections")
+	for _, c := range f.listed {
+		if strings.Count(r.out, "  "+c.Label+"\n") != 1 {
+			t.Errorf("with a circle, %q is not there once: %s", c.Label, r.out)
+		}
+	}
 }
 
 // Removing takes the only key away that filebridge has.
@@ -355,6 +368,11 @@ func TestRemoveAnEncryptedFolder(t *testing.T) {
 	if r := f.run(t, "", "connections", "rm", "Vault"); r.code != exitUsage || f.deleted != "" {
 		t.Errorf("%+v, deleted %q", r, f.deleted)
 	}
+	f.lost = wire.Errorf(wire.CodeInternal, "nobody knows what it is")
+	if r := f.run(t, "", "connections", "rm", "Vault"); r.code != exitError || f.deleted != "" {
+		t.Errorf("without an answer: %+v, deleted %q", r, f.deleted)
+	}
+	f.lost = nil
 	if r := f.run(t, "", "connections", "rm", "Vault", "--yes"); r.code != exitOK || f.deleted != "c_vault" {
 		t.Errorf("%+v, deleted %q", r, f.deleted)
 	}
@@ -419,8 +437,10 @@ func TestMoveIntoAnEncryptedFolder(t *testing.T) {
 		"beside it":          {"c_nas", "c_all:zoo", false},
 		"from one":           {"c_vault", "c_nas", false},
 		"out of another one": {"c_vault", "c_all:secret", false},
+		"in a circle":        {"c_nas", "c_on", false},
 	} {
 		f := startWithLenses(t)
+		f.listed = append(f.listed, inACircle...)
 		moved := between(wire.TransferFinished, 120, 3)
 		id, path, _ := strings.Cut(test.to, ":")
 		moved.Target = &wire.Location{Connection: id, Path: path}

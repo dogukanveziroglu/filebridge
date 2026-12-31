@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -877,6 +878,72 @@ func TestPasswordOfAnEncryptedFolderStays(t *testing.T) {
 			t.Errorf("the letter is %q", got)
 		}
 	})
+}
+
+// A gateway says 503 although the service behind it has done what it was asked for. That code says as little as a lost answer. So nobody may hear
+// that something is in the trash as it was when it is not, and in the end nothing is there, unless somebody has cancelled meanwhile.
+func TestEraseThatIsDoneInSpiteOfA503(t *testing.T) {
+	t.Parallel()
+	for name, set := range map[string]func(*s3test.Switches){"without versions": nil, "with versions": func(s *s3test.Switches) { s.Versions = s3test.Enabled }} {
+		for _, isCancelled := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, cancelled: %v", name, isCancelled), func(t *testing.T) {
+				t.Parallel()
+				b := inBucket(start(t), set)
+				if err := b.newFolder("Vault"); err != nil {
+					t.Fatal(err)
+				}
+				v, key := *b.place, (*testvault.Key)(nil)
+				v.connection, key = b.makeVault(wire.Reference{Connection: b.connection, Path: "Vault"}, nil)
+				source, bytes := b.here(), map[string]string{} // of each file, as the bucket has them
+				put(t, source.root, map[string]string{"docs/a.txt": "a", "docs/more/b.txt": "b", "letter.txt": "Dear reader"})
+				v.complete(v.copy("", v.at(""), source.at("docs"), source.at("letter.txt")))
+				for at, stored := range b.objects() {
+					opened := map[string]string{}
+					if at = strings.TrimPrefix(at, "Vault/"); at != "" && !strings.HasSuffix(at, "/") {
+						openObject(t, key, opened, at, stored)
+					}
+					for path := range opened {
+						if !strings.HasSuffix(path, "/") {
+							bytes[path] = stored
+						}
+					}
+				}
+				all := func(what, id string) {
+					t.Helper()
+					if tr := v.finished(id); tr.Files.Done != 2 || tr.Files.Total != 2 || len(bytes) != 3 {
+						t.Errorf("%s: %s, failed %+v", what, summary(tr), v.items(id, wire.ItemFailed))
+					}
+				}
+				all("deleted", v.remove(v.sources("docs", "letter.txt")...))
+				var asked atomic.Int32
+				b.server.Fail(func(r s3test.Request) s3test.Fault {
+					if strings.HasPrefix(r.Operation, "DeleteObject") && asked.Add(1) <= 3 {
+						return s3test.DoneBusy
+					}
+					return s3test.None
+				})
+				id := v.erase(v.trash()...)
+				if !isCancelled {
+					all("deleted for good", id)
+				} else {
+					for asked.Load() == 0 {
+						time.Sleep(time.Millisecond)
+					}
+					v.transfer(http.MethodPost, id, "/cancel")
+				}
+				left := (&bucket{place: &v}).settled()
+				if failed := v.items(id, wire.ItemFailed); len(failed) > 0 || !isCancelled && len(left) > 0 {
+					t.Errorf("in the trash are %+v, failed %+v", left, failed)
+				}
+				for path, stored := range bytes {
+					i := slices.IndexFunc(left, func(e wire.TrashEntry) bool { return path == e.Path || strings.HasPrefix(path, e.Path+"/") })
+					if n := b.contents()[stored]; i < 0 && n > 0 || i >= 0 && !left[i].Incomplete && n != 1 {
+						t.Errorf("%s: the bucket has it %d times, and the trash says %+v", path, n, left)
+					}
+				}
+			})
+		}
+	}
 }
 
 // Another program had no space left and has cut a file in the middle of a block. Nobody can read it any more, or say how large its content was.

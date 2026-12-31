@@ -225,6 +225,7 @@ var errLeadsElsewhere = wire.Errorf(wire.CodeChanged, "This connection leads to 
 type ready struct {
 	plan
 	from   store.Connection
+	where  string            // as it was then, because a connection below can lead elsewhere by the time that this one is saved
 	values map[string]string // of the options, as they are saved; an empty value takes one away
 	// keys are there if the server has proven that it is the same one: its key at the new address, and then those of the servers behind it.
 	keys []store.TrustedKey
@@ -239,14 +240,14 @@ func (s *Service) check(ctx context.Context, c store.Connection, change wire.Con
 		r, err = s.checkPassword(ctx, c, change)
 		return r, c.Options, err
 	}
-	r.from = c
+	r.from, r.where = c, s.where(c)
 	if r.plan, err = s.planOf(c, change); err != nil || !r.isNew() {
 		return r, c.Options, err
 	}
 	switch {
 	case r.secret && change.Where == "":
 		return r, nil, errNoWhere
-	case r.secret && change.Where != s.where(c):
+	case r.secret && change.Where != r.where:
 		return r, nil, errLeadsElsewhere
 	}
 	if whole = maps.Clone(c.Options); len(r.set) > 0 { // or the options stay as they are, whatever is wrong with them
@@ -353,7 +354,7 @@ func (s *Service) prepare(ctx context.Context, r *ready, whole map[string]string
 // stillFits looks once more before a change is saved, because everything can have taken minutes. The caller holds saving, and now is the
 // connection as it is saved.
 func (s *Service) stillFits(now store.Connection, r ready) error {
-	if (r.secret || len(r.moves) > 0) && s.where(now) != s.where(r.from) {
+	if (r.secret || len(r.moves) > 0) && s.where(now) != r.where {
 		return errLeadsElsewhere
 	}
 	// Somebody can have saved a password meanwhile.

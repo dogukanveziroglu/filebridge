@@ -328,7 +328,9 @@ func Touched(tx *sql.Tx, at wire.Location, isBack bool) (touched []int64, err er
 			return nil, err
 		}
 		for _, c := range all {
-			c.Base = c.Base.InDoubt()
+			if c.Base = c.Base.InDoubt(); c.Base != nil && names.Key(c.At.Path, ignoreCase) == names.Key(at.Path, ignoreCase) {
+				c.Base.WasTaken = false // something is there again, or TookAway comes after this
+			}
 			if err := save(tx, c); err != nil {
 				return nil, err
 			}
@@ -355,29 +357,39 @@ const WasTaken = "/"
 
 // TookAway is for such a name. That it is not there any more says nothing about the folder. But if it is there again, that is the right one. The same is so
 // for the base of a change, if a program has the file open.
-func TookAway(tx *sql.Tx, at wire.Location) error {
+func TookAway(tx *sql.Tx, at wire.Location) error { return marks(tx, at, true) }
+
+// CameBack is for a name to which one of our steps has brought something. Its folder is the right one, so from now on it counts again if that is not there
+// any more: a disk can be missing.
+func CameBack(tx *sql.Tx, at wire.Location) error { return marks(tx, at, false) }
+
+func marks(tx *sql.Tx, at wire.Location, wasTaken bool) error {
 	for _, ignoreCase := range []bool{false, true} { // each by its own rule
 		all, err := find(tx, placed+" AND ignore_case = ? AND connection = ? AND path_key = ? AND base IS NOT NULL", ignoreCase, at.Connection, names.Key(at.Path, ignoreCase))
 		if err != nil {
 			return err
 		}
 		for _, c := range all {
-			c.Base.WasTaken = true
+			c.Base.WasTaken = wasTaken
 			if err := save(tx, c); err != nil {
 				return err
 			}
 		}
 	}
 	folder, name := split(at.Path)
-	all, err := find(tx, "connection = ? AND instr(neighbours, ?) > 0", at.Connection, packJSON(name)) // thousands can wait, and few of them know the name
+	is := WasTaken + name
+	if wasTaken {
+		name, is = is, name
+	}
+	all, err := find(tx, "connection = ? AND instr(neighbours, ?) > 0", at.Connection, packJSON(is)) // thousands can wait, and few of them know the name
 	if err != nil {
 		return err
 	}
 	for _, c := range all {
-		if own, _ := split(c.At.Path); own != folder || !slices.Contains(c.Neighbours, name) {
+		if own, _ := split(c.At.Path); own != folder || !slices.Contains(c.Neighbours, is) {
 			continue
 		}
-		c.Neighbours[slices.Index(c.Neighbours, name)] = WasTaken + name
+		c.Neighbours[slices.Index(c.Neighbours, is)] = name
 		if err := save(tx, c); err != nil {
 			return err
 		}

@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	own "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -361,7 +360,7 @@ func (r *Runtime) fits(ctx context.Context, at wire.Location) error {
 // because of that, and never an empty folder.
 func (r *Runtime) ListOf(ctx context.Context, p lens.Place, l wire.Listing) (wire.Listing, error) {
 	shown := p.List(l)
-	if p.IsSealed() && isStrange(shown) {
+	if p.IsSealed() && isStrange(p, shown) {
 		if err := r.fits(ctx, p.Asked); err != nil {
 			return wire.Listing{}, err
 		}
@@ -369,14 +368,14 @@ func (r *Runtime) ListOf(ctx context.Context, p lens.Place, l wire.Listing) (wir
 	return shown, nil
 }
 
-// isStrange reports whether names in a list look encrypted, and none opens.
-func isStrange(l wire.Listing) bool {
+// isStrange reports whether names in a list look encrypted and do not open, and none that does says that the password is right.
+func isStrange(p lens.Place, l wire.Listing) bool {
 	looks := false
 	for _, e := range l.Entries {
-		if e.Kind != wire.Foreign && !own.IsTrash(e.Name) {
+		if e.Kind != wire.Foreign && p.Proves(e) {
 			return false
 		}
-		looks = looks || e.Kind == wire.Foreign && lens.LooksWritten(e.Name)
+		looks = looks || e.Kind == wire.Foreign && p.LooksWritten(e.Name)
 	}
 	return looks
 }

@@ -3,6 +3,7 @@ package lens
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"github.com/rclone/rclone/backend/crypt"
 )
 
 // Place is where something is.
@@ -175,6 +178,24 @@ func (p Place) Opens(above, name string, kind wire.EntryKind) (plain string, ok 
 	return plain, is == isOpen
 }
 
+// Proves reports whether something that has opened in the place says that a password is right, see Key.Proves, or that nobody can tell that
+// by the names there. A folder whose name everybody can read says nothing.
+func (p Place) Proves(e wire.Entry) bool {
+	return slices.ContainsFunc(p.keys, func(k *Key) bool {
+		return k.KeepsNames() && !names.IsTrash(e.Name) || k.Proves(e.Name) && (e.Kind != wire.Folder || k.hidesFolders)
+	})
+}
+
+// LooksWritten is LooksWritten for the names in the place, which can also be disguised.
+func (p Place) LooksWritten(name string) bool {
+	return LooksWritten(name) || disguised.MatchString(name) && slices.ContainsFunc(p.keys, func(k *Key) bool {
+		return k.cipher.NameEncryptionMode() == crypt.NameEncryptionObfuscated
+	})
+}
+
+// disguised is how rclone begins the names that it only obfuscates: with a number that depends on the name, or with a sign for one that is no text.
+var disguised = regexp.MustCompile(`^(\d{1,3}|!)\.`)
+
 // FolderOf returns how a folder is written that the user sees with the name of a file. name is the one of the file at the server. It is empty
 // if that is the same one, or if the name does not open: then the user sees it as it is, and that of the folder too.
 func (p Place) FolderOf(name string) string {
@@ -228,7 +249,7 @@ func (p Place) List(l wire.Listing) wire.Listing {
 		if l.Lost == "" {
 			l.Lost = text
 		}
-		l.Complete, l.Dead, l.Warnings = false, nil, append(l.Warnings, text)
+		l.Complete, l.Dead, l.Unseen, l.Warnings = false, nil, true, append(l.Warnings, text)
 	}
 	return l
 }

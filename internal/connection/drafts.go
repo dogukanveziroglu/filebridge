@@ -428,7 +428,7 @@ func (s *Service) save(d *draft) error {
 		}
 	} else {
 		c.ID, c.Options = newID(), options
-		err = s.add(&c, false)
+		err = s.add(&c, false, "")
 	}
 
 	s.drafts.mu.Lock()
