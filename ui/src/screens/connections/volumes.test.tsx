@@ -725,16 +725,28 @@ test('without fuse3 the dialog says how to get it, and goes on when it is there'
   await screen.findByRole('textbox', { name: 'Name' })
 })
 
-test('where programs can only read so far, as on a Mac, the screens say so before anybody tries it', async () => {
-  const why = 'On a Mac, programs can only read in such a folder so far, and not save there'
-  Object.assign(fake.info.volumes, { only_read: why, closes_files: true, makes_folders: true })
+test('where programs can only read, the screens say so before anybody tries it', async () => {
+  const why = 'On this computer, programs can only read in such a folder, and not save there'
+  Object.assign(fake.info.volumes, { only_read: why })
   await mounted('Backup server', { name: 'NAS' })
-  fake.volumes.users.set('NAS', [{ pid: 4711, name: 'LibreOffice' }])
   await show()
   const there = await line('/home/user/filebridge/NAS')
   const change = within(there).getByRole<HTMLInputElement>('switch', { name: 'Programs can save, rename and delete there' })
   expect(change.disabled).toBe(true)
   expect(there.textContent).toContain(`${why}.`)
+
+  const box = await use('Backup server')
+  const save = within(box).getByRole<HTMLInputElement>('checkbox', { name: 'Programs can save, rename and delete there' })
+  expect(save.disabled).toBe(true)
+  expect(box.textContent).toContain(`${why}.`)
+})
+
+test('on a Mac, programs can save, an unmount ends what they have open, and filebridge makes the folder', async () => {
+  Object.assign(fake.info.volumes, { closes_files: true, makes_folders: true })
+  await mounted('Backup server', { name: 'NAS' })
+  fake.volumes.users.set('NAS', [{ pid: 4711, name: 'LibreOffice' }])
+  await show()
+  const there = await line('/home/user/filebridge/NAS')
   await user.click(button('Unmount', there))
   const question = await dialog()
   await within(question).findByText('LibreOffice uses this folder. Close it and try again.')
@@ -743,8 +755,9 @@ test('where programs can only read so far, as on a Mac, the screens say so befor
 
   const box = await use('Backup server')
   const save = within(box).getByRole<HTMLInputElement>('checkbox', { name: 'Programs can save, rename and delete there' })
-  expect(save.disabled).toBe(true)
-  expect(box.textContent).toContain(`${why}.`)
+  expect(save.disabled).toBe(false)
+  await user.click(save)
+  expect(box.textContent).toContain('What they save is sent a moment after they have closed the')
   expect(box.textContent).toContain('A folder that is not there yet. On a Mac, filebridge makes it itself, so that')
   expect(box.textContent).not.toContain('An empty folder')
 })
