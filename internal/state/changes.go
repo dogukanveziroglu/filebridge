@@ -114,3 +114,17 @@ END;
 -- what was written later does not go along. Otherwise 0.
 ALTER TABLE uploads ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
 `
+
+// speedTable is for the limits of the speed, see docs/design/engine.md, "A limit for the speed".
+const speedTable = `
+-- What the user has set for everything together. There is one row at most.
+CREATE TABLE speed (
+	n                 INTEGER PRIMARY KEY CHECK (n = 1),
+	limits            TEXT NOT NULL, -- JSON, see wire.SpeedLimits
+	-- When somebody has turned the limits off, and when that ends. 0: they are on; it has no end.
+	off_since         INTEGER NOT NULL DEFAULT 0,
+	off_until         INTEGER NOT NULL DEFAULT 0
+) STRICT;
+-- The limit of one transfer for each way, in bytes per second. 0 is none.
+ALTER TABLE transfers ADD COLUMN speed_limit INTEGER NOT NULL DEFAULT 0;
+`
