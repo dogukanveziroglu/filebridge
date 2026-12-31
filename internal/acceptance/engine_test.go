@@ -131,6 +131,8 @@ type engine struct {
 	done    chan struct{} // closed when the process has ended
 	log     string        // the path of the log
 	secrets []string
+	// accepts says yes to the certificate that a real server shows, see startBehind.
+	accepts bool
 }
 
 // start runs an engine until the test ends. Servers that are started after it are closed

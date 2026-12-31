@@ -172,11 +172,12 @@ tests_of() { # FOLDER NUMBER OF
 programs() { # NUMBER OF
 	start "programs-$1-of-$2" tests_of internal/acceptance "$1" "$2"
 	[ "$1" != "$2" ] || start commands packages ./cmd/filebridge
+	need programs TestCertificatesThatTheSystemChecks # and on Windows in the part drives
 	if linux; then
 		need programs TestServerBehindABastion TestBastionThatLeadsSomewhereElse TestServerBehindTwoOthers \
 			TestServerOnTheWayWithATransferOfItsOwn TestKilledServerOnTheWay TestFrozenServerOnTheWay TestKilledServerOnTheWayDuringARename \
 			TestLinksAreNotReplacedOnRealServers TestLinksAreDeletedAsLinksOnRealServers \
-			TestRoundTripOnGuardedServers TestUploadsBreakOffOnGuardedServers TestGuardsOfRealServers \
+			TestRoundTripOnGuardedServers TestUploadsBreakOffOnGuardedServers TestGuardsOfRealServers TestOwnCertificatesOfRealServers TestOwnCertificateOfMinIO \
 			TestServersWithFewConnections TestListAfterARestartOfTheServer \
 			TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
 			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted TestDiskInTheTrashStays TestDiskThatWasInTheTrash \
@@ -257,7 +258,7 @@ TestDeadEngine TestKilledWhileItMounts TestEngineThatAsksApart TestEngineStartsP
 TestNobodyCanSayWhatIsMounted TestUnmountWhileProgramsUseTheFolder TestFolderBelowTheMount TestSomebodyElseUnmounts
 TestWeakFileWhileAnotherProgramReadsIt TestGitStartsNothing TestFolderWhileTheServerIsAway
 TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine TestVolumeOfAnEngineKilledWhileItMounts
-TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror
+TestVolumeWithANewPassword TestVolumeAsksAboutACertificate TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror
 TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside
 TestWhichCallComesWhen TestWritingIsAsOnADisk TestTwoVolumesAppend TestReadAfterAWrite TestReadAfterAWriteElsewhere
 TestMappedFilesAreWritten
@@ -342,7 +343,7 @@ drives() {
 	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then need drives TestDriveAfterTheInstallation; fi
 	need drives TestDrive TestDriveOfAServerInTrouble TestDriveOfAKilledEngine TestDriveOfAnEngineKilledWhileItMounts \
 		TestDrivesOfOtherConnections TestDriveWithAWrongPassword TestDriveWithManyNames TestDriveWithOddNames \
-		TestDriveIsNeverAskedByItsEngine TestDriveLettersThatWindowsKeeps TestDriveKeepsItsLetter
+		TestDriveIsNeverAskedByItsEngine TestDriveLettersThatWindowsKeeps TestDriveKeepsItsLetter TestCertificatesThatTheSystemChecks
 	need drives TestServiceLetters TestServiceFromAnotherSystem TestDrivesEnter TestCoreModel
 	need drives TestReadThroughADrive TestNobodyCanChangeAnything TestNoFolderLooksEmptyWhileTheServerIsAway TestNoFolderLooksEmptyAfterAKill \
 		TestKilledAtAnyMoment TestEngineThatStandsStill TestEngineNeverWaitsForItself TestAnotherUser TestEngineOfAnotherUser TestLetterThatWasLeftBehind \
@@ -351,7 +352,7 @@ drives() {
 
 drives_in_order() {
 	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then packages -run 'TestDriveAfterTheInstallation$' ./internal/acceptance || return 1; fi
-	FILEBRIDGE_TEST_WINFSP='' FILEBRIDGE_TEST_DRIVES=1 FRONT_TEST_NEEDS_WINFSP=1 packages -run '^TestDrive' -skip TestDriveAfterTheInstallation ./internal/acceptance
+	FILEBRIDGE_TEST_WINFSP='' FILEBRIDGE_TEST_DRIVES=1 FRONT_TEST_NEEDS_WINFSP=1 packages -run '^(TestDrive.*|TestCertificatesThatTheSystemChecks)$' -skip TestDriveAfterTheInstallation ./internal/acceptance
 	local ended=$?
 	packages -skip '^TestWrite' ./internal/volume || ended=1 # nobody can save there yet
 	FRONT_TEST_NEEDS_WINFSP=1 packages ./internal/volume/winfspfront || ended=1
