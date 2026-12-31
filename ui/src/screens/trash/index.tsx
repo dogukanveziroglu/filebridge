@@ -169,8 +169,8 @@ export function TrashScreen() {
   /** What stays if a whole list goes. The page behind the question can have another one by now, or only the first part of it. */
   const staysOf = ({ connection: of, tab: which }: Question & { about: 'all' }) => {
     const items = of === connection && which === tab ? view.items : null
-    // Nothing is replaced in an object store, so it has no old versions.
-    const canHaveCopies = which === 'deleted' && (connections?.some(({ id, counts }) => counts && (of === null || id === of)) ?? true)
+    // In an object store, only a run of a job replaces something, and that can be behind the first page.
+    const canHaveCopies = connections?.some(({ id, counts }) => counts && (of === null || id === of)) ?? true
     return whatCanStay(items ?? [], (items === null || view.more) && canHaveCopies)
   }
   const all = 'All connections'

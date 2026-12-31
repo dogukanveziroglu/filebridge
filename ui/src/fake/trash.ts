@@ -58,6 +58,8 @@ export class FakeTrash {
   /** By their ids, the oldest first. */
   private readonly entries = new Map<string, Kept>()
   private readonly server: Server
+  /** The runs that have put something here, by its id. */
+  private readonly runs = new Map<string, string>()
   private count = 0
   /** FakeTransfers knows which transfer that has not ended brings an entry back or deletes it, or is in the way of that. */
   users: { takes: (entry: Kept) => User | undefined; blocks: (entry: Kept) => User | undefined } = {
@@ -110,11 +112,12 @@ export class FakeTrash {
   }
 
   /** The newest first. */
-  private matching({ connection, before, replaced, transfer }: TrashFilter): Kept[] {
+  private matching({ connection, before, replaced, transfer, run }: TrashFilter): Kept[] {
     const matches = (entry: Kept) =>
       !entry.arriving &&
       (connection === undefined || entry.connection === connection) &&
       (transfer === undefined || entry.transfer === transfer) &&
+      (run === undefined || this.runs.get(entry.id) === run) &&
       (replaced === undefined || entry.replaced === replaced) &&
       (before === undefined || Date.parse(entry.deleted_at) < Date.parse(before))
     return [...this.entries.values()].filter(matches).toReversed()
@@ -275,11 +278,13 @@ export class FakeTrash {
    * Puts something into the trash that was nowhere else before, as if it had been deleted at that time, or
    * replaced by a copy. Returns its id.
    */
-  put(connection: string, path: string, node: FakeNode, at: string, replaced = false): string {
+  put(connection: string, path: string, node: FakeNode, at: string, replaced = false, run?: string): string {
     const { tree } = this.server.connection(connection)
     const place = this.placeFor({ connection, path }, at, 'aaaaaaaaaaaa')
     if (wayOf(this.server.connection(connection), 'delete') !== 'versions') makeFolder(tree, parentOf(place)).children.set(nameOf(place), node)
-    return this.add({ connection, path }, place, node, at, '', replaced)
+    const id = this.add({ connection, path }, place, node, at, '', replaced)
+    if (run !== undefined) this.runs.set(id, run)
+    return id
   }
 
   /** Puts the file into the trash whose name a copy is about to use. */

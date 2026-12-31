@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, use, useEffect, useSyncExternalStore } from 'react'
 import type { EngineStore, Loaded, State } from './store'
-import type { Change, Connection, Speed, Transfer, Volume } from './types'
+import type { Change, Connection, Job, Speed, Transfer, Volume } from './types'
 
 const EngineContext = createContext<EngineStore | null>(null)
 
@@ -58,4 +58,9 @@ export function useVolumes(): Loaded<Volume[]> {
 /** What programs have saved in these folders and what is not at the servers yet. */
 export function useChanges(): Loaded<Change[]> {
   return useEngineState((state) => state.changes)
+}
+
+/** The jobs that compare two folders, each with its newest run. */
+export function useJobs(): Loaded<Job[]> {
+  return useEngineState((state) => state.jobs)
 }

@@ -2132,3 +2132,9 @@
 - **Two dangerous faults corrected:** a mirror would have emptied an encrypted folder in its target file by file, and a target that is itself a link into the original was not refused.
 - **Result:** engine 261, `cmd/filebridge` 357, jobs 116, api 72 and connection 116 tests pass. Question 9 passes with a stand-in for the work.
 - **Files:** `internal/engine/jobs.go`, `internal/connection/`, `internal/api/routes.go`, `internal/jobs/{check,settle_ask,sides}.go`, `cmd/filebridge/{compare,jobs,runs}.go`
+
+## 2026-12-31 10:28 — Comparing two folders: the screens and their fake engine
+- **Done:** "Compare…" in Files, the page Jobs with the look, the plan, its questions and groups, the work and the report, the dialog of a job, and what a connection says that still has jobs. The fake engine compares two folders by the rules of the real one. The store no longer forgets a call for new lists that comes right after the last answer.
+- **Result:** 2,063 tests of the screens and the types and linter pass; all 137 browser tests passed before the last small corrections, and those of jobs again after them. Also driven with the program itself: deletions, putting back, a pause, an end in the middle, and a server that refuses the password.
+- **Files:** `ui/src/screens/jobs/`, `ui/src/fake/{jobs,compare,patterns}.ts`, `ui/src/engine/`, `ui/e2e/fake.jobs.spec.ts`
+- **Next / open issue:** no route lists what somebody has left as it is; the totals of a run count what a brake holds.

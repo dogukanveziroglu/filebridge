@@ -1,9 +1,12 @@
 import { useRef, useState } from 'react'
 import { ProgressBar } from '../components/Progress'
-import { useChanges, useEngineState, useTransfers } from '../engine/hooks'
+import { useChanges, useConnections, useEngineState, useJobs, useTransfers } from '../engine/hooks'
+import { isAtWork, sideNames, waitsForUser } from '../engine/jobs'
 import { Icon } from '../icons/Icon'
 import { useKeptFocus } from '../lib/focus'
 import { formatCount, formatPercent, formatSpeed, plural } from '../lib/format'
+import { visibleText } from '../lib/text'
+import { progressText } from '../screens/jobs/words'
 import { isUnsent, needsYou } from '../screens/unsent/words'
 import { type Activity, summarise } from './activity'
 import { linkTo } from './router'
@@ -20,6 +23,7 @@ export function StatusBar({ warnings }: { warnings: EngineWarnings }) {
   return (
     <footer ref={bar} className={styles['bar']}>
       <TransferIndicator />
+      <JobsIndicator />
       <UnsentIndicator />
       {warnings.all.length > 0 && (
         <button type="button" className={styles['item']} onClick={() => setOpen(true)}>
@@ -80,6 +84,26 @@ function TransferIndicator() {
           </span>
         </span>
       )}
+    </a>
+  )
+}
+
+/** The runs of jobs that are at work. What they copy and delete is in no other list. */
+function JobsIndicator() {
+  const { data } = useJobs()
+  const { data: connections } = useConnections()
+  const busy = (data ?? []).filter(({ last_run: run }) => run !== null && isAtWork(run))
+  const [job] = busy
+  const run = job?.last_run
+  if (!job || !run) return null
+  const names = sideNames(job, connections)
+  const name = job.name === '' ? `${names.a} and ${names.b}` : visibleText(job.name)
+  const doing = run.state === 'paused' ? 'paused' : waitsForUser(run) ? 'needs you' : run.reason ? 'waiting' : run.state === 'looking' ? 'comparing' : progressText(run)
+  const text = busy.length === 1 ? `${name}: ${doing}` : `${busy.length} comparisons at work`
+  return (
+    <a {...linkTo('jobs', busy.length === 1 ? { id: job.id } : {})} className={styles['item']}>
+      <Icon name="panes" />
+      <span className={styles['text']}>{text}</span>
     </a>
   )
 }

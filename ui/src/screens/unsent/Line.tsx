@@ -6,7 +6,8 @@ import { Button } from '../../components/Button'
 import { Name } from '../../components/Name'
 import { toastError } from '../../components/Toast'
 import { toEngineError } from '../../engine/errors'
-import { useEngine } from '../../engine/hooks'
+import { useEngine, useEngineState } from '../../engine/hooks'
+import { isAtWork } from '../../engine/jobs'
 import type { Change, Connection } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatBytes, formatTime } from '../../lib/format'
@@ -48,6 +49,11 @@ export const Line = memo(function Line({
   const isStuck = state === 'failed' || canBePart(change)
   const canChoose = (isStuck || isDeleted || hasNoFolder(change)) && connections.some((each) => each.id === connection)
   const blocking = state === 'queued' || state === 'settling' ? reason?.details?.transfer : undefined
+  // A part of a run of a job is in no list of transfers, so that would say that it is gone.
+  const isInRun = useEngineState(
+    ({ transfers, jobs }) =>
+      blocking !== undefined && (transfers.data?.every((each) => each.id !== blocking) ?? false) && (jobs.data?.some(({ last_run: run }) => run !== null && isAtWork(run)) ?? false),
+  )
 
   const about = (question: Question): Asked => ({ id, name: visibleText(name), question, isDeleted })
   const ask = (question: Question) => onAsk(about(question))
@@ -98,7 +104,7 @@ export const Line = memo(function Line({
         )}
         {blocking !== undefined && (
           <p>
-            <a {...linkTo('transfers', { id: blocking })}>Show the transfer</a>
+            <a {...(isInRun ? linkTo('jobs', {}) : linkTo('transfers', { id: blocking }))}>{isInRun ? 'Show the jobs' : 'Show the transfer'}</a>
           </p>
         )}
       </div>

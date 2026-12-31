@@ -1,7 +1,7 @@
 import type { Fetch } from '../engine/client'
 import { givesNoFiles } from '../engine/errors'
 import { dependentsOf, isAnother, isOnlyAWay, wayTo } from '../engine/jump'
-import { isBuilt } from '../engine/lens'
+import { encryptedAround, isBuilt } from '../engine/lens'
 import { askingTypes, canSignInAgain, refusesClient, usesBrowser } from '../engine/signin'
 import type {
   AllTrash,
@@ -68,6 +68,7 @@ import { FakeDrops } from './drops'
 import { Failure, payload } from './fail'
 import { exportOf } from './exports'
 import { FakeImports } from './imports'
+import { FakeJobs } from './jobs'
 import { forms, providers } from './providers'
 import { FakeLenses } from './lenses'
 import { FakeLinks } from './links'
@@ -100,7 +101,10 @@ const queries: Record<string, readonly string[]> = {
   'DELETE /changes/*': ['version'],
   'GET /walks/*': ['cursor'],
   'PUT /drops/*/content': ['n', 'path', 'from', 'size', 'mtime'],
-  'GET /trash': ['connection', 'before', 'replaced', 'transfer', 'cursor'],
+  'GET /trash': ['connection', 'before', 'replaced', 'transfer', 'run', 'cursor'],
+  'GET /transfers': ['run'],
+  'GET /runs': ['job', 'cursor'],
+  'GET /runs/*/entries': ['group', 'to', 'folder', 'state', 'cursor'],
 }
 
 interface Request {
@@ -200,6 +204,13 @@ export class FakeEngine {
     create: (request, origin) => this.transfer(request, origin),
     transfers: () => this.transfers.list(),
   })
+  readonly jobs = new FakeJobs({
+    connections: this.connections,
+    reach: (connection) => this.reach(connection),
+    emit: (event, data) => this.emit(event, data),
+    trash: this.trash,
+    exposes: (place) => encryptedAround(place, this.connections) !== undefined,
+  })
   readonly walks = new FakeWalks({ connection: (id) => this.connection(id), reach: (connection) => this.reach(connection) })
   readonly versions = new FakeVersions(this.disk, this.trash)
   readonly contents = new FakeContents(this.disk, this.versions)
@@ -244,6 +255,7 @@ export class FakeEngine {
       this.transfers.step(0.5)
       this.volumes.tell()
       this.changes.step()
+      this.jobs.step(0.5)
     }, 500)
     return () => clearInterval(clock)
   }
@@ -433,7 +445,7 @@ export class FakeEngine {
         this.imports.remove(id)
         return { status: 204 }
       case 'GET /transfers':
-        return { status: 200, body: this.transfers.list() }
+        return { status: 200, body: query.has('run') ? this.jobs.partsOf(query.get('run') ?? '') : this.transfers.list() }
       case 'POST /transfers':
         return {
           status: 201,
@@ -529,7 +541,10 @@ export class FakeEngine {
         this.changes.giveUp(id, Number(version))
         return { status: 204 }
       }
-      default:
+      default: {
+        const answer = this.jobs.answer(route, id, path[2] ?? '', query, (...known) => fields(body, ...known))
+        if (answer) return answer
+      }
     }
     throw new Failure('bad_request', 'no such route')
   }
@@ -704,17 +719,20 @@ export class FakeEngine {
 
   /** What names places in a connection, or nothing. */
   private dependsOn(id: string): Details | undefined {
+    const { jobs, comparisons, runs: [run] } = this.jobs.uses(id)
+    const using = [...jobs, ...comparisons]
     const uses = {
       transfers: this.transfers.using(id).length + this.drops.for(id),
       unfinished: 0,
       in_trash: this.trash.countIn(id),
       unsent: this.changes.list().filter(({ connection, state }) => connection === id && state !== 'kept').length,
       links: this.links.list(id, null).length,
+      ...(using.length > 0 && { jobs: using.length }),
     }
     // Also those that are off: their files and those that wait for them are there.
     const volumes = this.volumes.list().filter((each) => each.connection === id).map((each) => each.id)
     const behind = dependentsOf(id, this.connections).map((each) => each.id)
-    return Object.values(uses).some((n) => n > 0) || volumes.length + behind.length > 0 ? { uses, volumes, connections: behind } : undefined
+    return Object.values(uses).some((n) => n > 0) || volumes.length + behind.length > 0 ? { uses, volumes, connections: behind, ...(using.length > 0 && { jobs: using }), ...(run && { run }) } : undefined
   }
 
   /** A second connection like one that is there. At Box and Jottacloud, only one can hold the sign-in. */
@@ -794,6 +812,9 @@ export class FakeEngine {
     }
     const volumes = this.volumes.using(id)
     if (volumes.length > 0) throw new Failure('in_use', 'this connection is used as a folder; unmount that first', { volumes })
+    const { jobs, runs: [run] } = this.jobs.uses(id)
+    if (jobs.length > 0) throw new Failure('in_use', `${jobs.length === 1 ? 'a job compares' : `${jobs.length} jobs compare`} a folder of this connection; remove ${jobs.length === 1 ? 'it' : 'them'} first`, { jobs })
+    if (run) throw new Failure('in_use', 'a comparison with a folder of this connection has not ended yet; cancel it first', { run })
     this.changes.mustBeNone(this.connection(id).label, ({ connection }) => connection === id)
     const transfers = this.drops.for(id)
     if (transfers > 0) {
@@ -865,7 +886,7 @@ export class FakeEngine {
   }
 
   /** What chooses entries of the trash. A script with an empty variable must not mean all connections. */
-  private filter({ connection, before, replaced, transfer }: TrashFilter): TrashFilter {
+  private filter({ connection, before, replaced, transfer, run }: TrashFilter): TrashFilter {
     if (connection === '') throw new Failure('bad_request', 'connection must not be empty', { field: 'connection' })
     // It can be off the list of transfers by now.
     if (transfer === '') throw new Failure('bad_request', 'transfer must not be empty', { field: 'transfer' })
@@ -881,6 +902,7 @@ export class FakeEngine {
       ...(before !== undefined && { before }),
       ...(replaced !== undefined && { replaced }),
       ...(transfer !== undefined && { transfer }),
+      ...(run !== undefined && { run }),
     }
   }
 

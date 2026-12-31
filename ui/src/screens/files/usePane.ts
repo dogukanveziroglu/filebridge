@@ -4,8 +4,9 @@ import type { Sort } from '../../components/VirtualList'
 import { type Folder, type FolderView, hasGone, useFolder } from '../../engine/folder'
 import { useConnections, useEngineState, useTransfers } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
+import { workedText } from '../../engine/jobs'
 import { canChange, isBuilt } from '../../engine/lens'
-import type { Connection, Location, Transfer } from '../../engine/types'
+import type { Connection, Job, Location, Transfer } from '../../engine/types'
 import { cancelledInStore, copiesFiles, isLeaving, unsettledOf } from '../transfers/words'
 import { useFolderSizes } from './folderSizes'
 import { useMoved } from './moved'
@@ -352,21 +353,22 @@ function useLeaving(place: Location | null, folder: Folder | null, isOld: boolea
   return isOld ? now : leaving
 }
 
-/** Reads the folder again when a transfer has ended that changes it, and when the engine is back. */
+/** Reads the folder again when a transfer or a run of a job has ended that changes it, and when the engine is back. */
 function useReloads(here: string | null, place: Location | null, isInStore: boolean, { error, reload }: FolderView & { reload: () => void }, connections: readonly Connection[] | null) {
   const ended = useEngineState((state) => endedIn(place, isInStore, state.transfers.data, connections))
   const open = useEngineState((state) => openIn(place, isInStore, state.transfers.data, connections))
-  const seen = useRef({ here, isInStore, ended, open })
+  const worked = useEngineState((state) => workedIn(place, state.jobs.data, connections))
+  const seen = useRef({ here, isInStore, ended, open, worked })
   useEffect(() => {
     const before = seen.current
-    seen.current = { here, isInStore, ended, open }
+    seen.current = { here, isInStore, ended, open, worked }
     // What kind of connection it is can be known only after a moment.
     if (before.here !== here || before.isInStore !== isInStore || before.ended === null) return
     // One that is not in the list any more has ended too, only that nobody here has seen it.
     const still = new Set(open.split(','))
     const isGone = before.open.split(',').some((id) => id !== '' && !still.has(id))
-    if (before.ended !== ended || isGone) reload()
-  }, [here, isInStore, ended, open, reload])
+    if (before.ended !== ended || isGone || (before.worked !== null && worked !== '' && before.worked !== worked)) reload()
+  }, [here, isInStore, ended, open, worked, reload])
 
   const online = useEngineState((state) => state.link.state === 'online')
   const readAgain = useEffectEvent(() => {
@@ -474,6 +476,13 @@ function endedIn(place: Location | null, isInStore: boolean, transfers: readonly
       return `${id} ${finished_at} ${files.done} ${(originals?.done ?? 0) + (originals?.failed ?? 0)} ${cancelledInStore(transfer)}`
     })
     .join()
+}
+
+/** The runs of jobs that have changed something there, and have ended or were paused after that. No list has the transfers that they are made of. */
+function workedIn(place: Location | null, jobs: readonly Job[] | null, connections: readonly Connection[] | null): string | null {
+  if (!place || !jobs) return null
+  const all = connections?.some(isBuilt) ? connections : []
+  return workedText(jobs.filter(({ b }) => canChange(b, place, all)))
 }
 
 /** The ids of those that have not ended. */
