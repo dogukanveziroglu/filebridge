@@ -44,6 +44,12 @@ func ImportOption(class Class, provider, name, value string) Import {
 	return Keep
 }
 
+// AsksAboutCertificate reports whether the user can accept a certificate that this computer does not trust, for one connection of a provider. A
+// test in internal/rcl compares this with what the engine does.
+func AsksAboutCertificate(provider string) bool {
+	return slices.Contains([]string{"ftp", "http", "s3", "swift", "webdav"}, provider)
+}
+
 // RunsOnServer reports whether an option is a command for the server. It runs there with everything
 // that the account may do, so a file from a stranger could do anything on the user's own server.
 func RunsOnServer(provider, name string) bool {

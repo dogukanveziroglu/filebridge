@@ -266,7 +266,7 @@ func (k *hostKeys) answer(id string, replace bool) (address string, err error) {
 		}
 		return address, nil
 	}
-	return "", wire.Errorf(wire.CodeNotFound, "this question about a server key is unknown, answered or expired")
+	return "", wire.Errorf(wire.CodeNotFound, "this question about a server is unknown, answered or expired")
 }
 
 // settle ends the question about a server if the store has a key for it meanwhile. If the server has shown

@@ -222,6 +222,8 @@ type Connection struct {
 	// UsedAt is when somebody has opened a folder of the connection, made a transfer with it or mounted it for the last time, or null.
 	// It can be a minute old, and it gets lost with the list of transfers.
 	UsedAt *time.Time `json:"used_at"`
+	// Certificates are those of its server that this computer does not trust and the user has accepted, for this connection alone.
+	Certificates []Certificate `json:"certificates"`
 }
 
 // OptionValue is a stored option. For a secret only Set is filled in. For an
@@ -305,7 +307,7 @@ type Check struct {
 	Encryption LookState `json:"encryption"`
 }
 
-// Challenge asks the user to approve an SSH server key.
+// Challenge asks the user to approve an SSH server key, or a certificate that this computer does not trust.
 type Challenge struct {
 	ID             string    `json:"id"`
 	Address        string    `json:"address"`
@@ -316,6 +318,33 @@ type Challenge struct {
 	// Via are the servers on the way to this one, from the outside in. The user has approved their keys, and the engine has
 	// signed in to them.
 	Via []Hop `json:"via,omitempty"`
+	// Certificate is there if the question is about one. Then KeyType is "", the fingerprints are those of certificates, and the words are
+	// the ones of its Question.
+	Certificate *Certificate `json:"certificate,omitempty"`
+}
+
+// Certificate is what a server with TLS shows to say who it is.
+type Certificate struct {
+	Address     string    `json:"address"`     // host:port of the server
+	Fingerprint string    `json:"fingerprint"` // SHA-256, as other programs show it
+	Names       []string  `json:"names"`       // the first of the addresses for which it is
+	SignedBy    string    `json:"signed_by"`
+	SelfSigned  bool      `json:"self_signed"`
+	ValidFrom   time.Time `json:"valid_from"`
+	ValidUntil  time.Time `json:"valid_until"`
+	// AcceptedAt is when the user has accepted it, for one of Connection.Certificates.
+	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
+	// Why has sentences that say why this computer does not trust it, and Question the words in which every client asks about it.
+	Why      []string             `json:"why,omitempty"`
+	Question *CertificateQuestion `json:"question,omitempty"`
+}
+
+// CertificateQuestion is for people who do not know what a certificate is.
+type CertificateQuestion struct {
+	Title  string   `json:"title"`
+	Text   []string `json:"text"`   // what has happened, before Certificate.Why and what else is in the certificate
+	Advice []string `json:"advice"` // how to compare, and what a yes means
+	Yes    string   `json:"yes"`
 }
 
 // Hop is a server on the way to another one.

@@ -51,6 +51,8 @@ type Backend interface {
 	// NewFile is NewFolder for an empty file.
 	NewFile(ctx context.Context, id string, n wire.NewFile) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
+	// Distrust forgets the certificates that the user has accepted for a connection. The next use of it asks again.
+	Distrust(id string) error
 
 	Drafts
 	Imports

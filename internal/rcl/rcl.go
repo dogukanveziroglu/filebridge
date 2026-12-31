@@ -80,7 +80,9 @@ type Runtime struct {
 	lenses   *lens.Table
 	looks    looks
 	keys     *hostKeys
-	ways     *way.Ways // to servers behind others
+	// certificates has the questions about certificates.
+	certificates *certificates
+	ways         *way.Ways // to servers behind others
 	// openings finds the opening a nested backend belongs to: *fs.ConfigInfo to *opening.
 	openings sync.Map
 	// refusedCertificates says of a certificate whether its server has refused it and taken the key alone, see usedCertificate.
@@ -178,6 +180,7 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 	}
 	r.config.written = r.lenses.Written
 	r.keys = newHostKeys(r.running, cfg.Store, limits)
+	r.certificates = newCertificates(cfg.Store, limits)
 	r.ways = way.New(limits.ways, func(secret string) { r.redactor.Add(secret) }, func(text string) { fs.Debugf(nil, "%s", text) })
 	if !active.CompareAndSwap(nil, r) {
 		return nil, errors.New("rclone is already running in this process")
@@ -532,6 +535,7 @@ func WithPath(e wire.Entry, path string) wire.Entry { return lens.WithPath(e, pa
 // refers to it or is reached through it, open a new backend. Call it after a delete or an edit.
 func (r *Runtime) Invalidate(id string) {
 	r.ends.forget(id)
+	r.certificates.forget(id)
 	r.ways.Forget(id)
 	r.lenses.Forget(id)
 	r.looks.forget(id)
@@ -541,7 +545,12 @@ func (r *Runtime) Invalidate(id string) {
 // Edit saves a change by the user, such as a new password, a new sign-in or a new address, with the keys that the user trusts then, see
 // store.Store. Backends that are open already cannot write over it, and the next use opens a new one.
 func (r *Runtime) Edit(id string, keys []store.TrustedKey, change func(*store.Connection) error) error {
-	if err := r.config.edit(id, keys, change); err != nil {
+	err := r.config.edit(id, keys, func(c *store.Connection) error {
+		err := change(c)
+		withoutOld(c)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	for _, key := range keys {
@@ -551,9 +560,15 @@ func (r *Runtime) Edit(id string, keys []store.TrustedKey, change func(*store.Co
 	return nil
 }
 
-// Answer decides an open SSH key challenge. Accepting a changed key without replace
+// Answer decides an open question about the key or the certificate of a server. Accepting a changed one without replace
 // returns trust_required with the same challenge.
 func (r *Runtime) Answer(_ context.Context, challengeID string, replace bool) error {
+	if connection, isOurs, err := r.certificates.answer(challengeID, replace); isOurs {
+		if err == nil {
+			r.Invalidate(connection)
+		}
+		return err
+	}
 	address, err := r.keys.answer(challengeID, replace)
 	if err != nil {
 		return err

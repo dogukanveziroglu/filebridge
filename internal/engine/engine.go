@@ -362,6 +362,7 @@ type core interface {
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
 	NewFile(ctx context.Context, id string, n wire.NewFile) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
+	Distrust(id string) error
 	api.Drafts
 	api.Imports
 	Transfers() api.Transfers

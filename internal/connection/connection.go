@@ -18,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/dogukanveziroglu/filebridge/internal/certificate"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
@@ -48,6 +49,8 @@ type Runtime interface {
 	// KeysAdded ends open questions about servers whose keys were saved in another way.
 	KeysAdded(addresses []string)
 	Answer(ctx context.Context, challengeID string, replace bool) error
+	// TakeBack forgets the certificates that the user has accepted for a connection. not_found: there are none.
+	TakeBack(id string) error
 	// Lenses says where the things of connections are that are built on others. It asks no server.
 	Lenses() *lens.Table
 	// TryPassword looks whether a password opens what is in a folder. It changes nothing there.
@@ -469,6 +472,14 @@ func (s *Service) Trust(ctx context.Context, challengeID, decision string) error
 	}
 }
 
+// Distrust forgets the certificates that the user has accepted for a connection. What is on its way ends as it began.
+func (s *Service) Distrust(id string) error {
+	if isLocal(id) {
+		return wire.Errorf(wire.CodeNotFound, "nobody has accepted a certificate for this computer")
+	}
+	return s.runtime.TakeBack(id)
+}
+
 func isLocal(id string) bool { return id == wire.LocalID }
 
 // local is the built-in connection to the user's own disk. It is not in the store. Its root is
@@ -493,6 +504,8 @@ func (s *Service) local() wire.Connection {
 		BuildsOn: []wire.Reference{},
 		UsedBy:   []string{},
 		Servers:  []string{wire.LocalID},
+
+		Certificates: []wire.Certificate{},
 	}
 }
 
@@ -531,6 +544,11 @@ func (s *Service) view(c store.Connection) wire.Connection {
 		BuildsOn:   append([]wire.Reference{}, c.BuildsOn...),
 		UsedBy:     []string{}, // see withUsers
 		Servers:    []string{},
+
+		Certificates: []wire.Certificate{},
+	}
+	for _, accepted := range c.Certificates {
+		v.Certificates = append(v.Certificates, certificate.DescribeStored(accepted.Content, accepted.Address, accepted.AcceptedAt))
 	}
 	for _, server := range s.serversOf(c, "", 0) {
 		v.Servers = append(v.Servers, server.ID)

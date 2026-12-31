@@ -105,6 +105,7 @@ have it. Without a terminal or with --json, add --yes.`,
 		a.connectionsCopyCommand(),
 		a.connectionsSignInCommand(),
 		a.connectionsRecoveryCommand(),
+		a.certificatesCommand(),
 		&cobra.Command{
 			Use:   "check ID",
 			Short: "Contact the server and read the first folder",

@@ -17,13 +17,14 @@ const (
 	formatName = "filebridge-store"
 	// In withJumps, a connection can lead through another one. An engine that does not know that would connect directly, so it must not
 	// open such a file. In withDetails, a connection can have Details, which such an engine would lose. In withLenses, one can be built on
-	// others, and an older engine would write to the right server at a wrong place. A file has the lowest version that says everything, so
-	// one without any of that stays open to an older engine.
-	withoutJumps = 1
-	withJumps    = 2
-	withDetails  = 3
-	withLenses   = 4
-	newest       = withLenses
+	// others, and an older engine would write to the right server at a wrong place. In withCertificates, one can have Certificates, which an
+	// older engine would lose. A file has the lowest version that says everything, so one without any of that stays open to an older engine.
+	withoutJumps     = 1
+	withJumps        = 2
+	withDetails      = 3
+	withLenses       = 4
+	withCertificates = 5
+	newest           = withCertificates
 )
 
 // header is line 1 of the file. Everybody can read it, and nobody can change it without the

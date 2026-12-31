@@ -191,6 +191,12 @@ func (a *app) listConnections(ctx context.Context, group, order string) error {
 		{"GROUPS", slices.ContainsFunc(all, func(c wire.Connection) bool { return len(c.Groups) > 0 }), func(c wire.Connection) string {
 			return cmp.Or(strings.Join(c.Groups, ", "), "-")
 		}},
+		{"CERTIFICATE", slices.ContainsFunc(all, func(c wire.Connection) bool { return len(c.Certificates) > 0 }), func(c wire.Connection) string {
+			if len(c.Certificates) == 0 {
+				return "-"
+			}
+			return "accepted by you"
+		}},
 		{"LABEL", true, func(c wire.Connection) string { return c.Label }}, // the last one, because it can be long
 	}
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)

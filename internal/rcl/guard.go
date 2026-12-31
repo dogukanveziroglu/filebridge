@@ -133,6 +133,10 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 			}
 		}()
 	}
+	id, _, _ := strings.Cut(remote, "{") // see opening.saw
+	servers := tlsServers(provider, id, seen)
+	o.addTLSServers(servers)
+	accepts := r.certificates.acceptedAt(servers)
 	var f fs.Fs
 	open := func(managed configmap.Simple) (err error) {
 		// Union and combine open their members in new goroutines, where a fatal error would
@@ -148,16 +152,19 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 				ci.LowLevelRetries = 1
 			}
 			m := managedMapper{m, managed, access}
-			if slices.Contains(sharesTransport, provider) {
-				err = withOwnTransport(ctx, func(ctx context.Context) error {
+			switch {
+			case slices.Contains(sharesTransport, provider):
+				err = withOwnTransport(ctx, accepts.put, func(ctx context.Context) error {
 					f, err = original(ctx, remote, root, m)
 					return err
 				})
-			} else {
+			case len(accepts.certificates) > 0 || provider == "s3" && len(servers) > 0:
+				f, err = accepts.openWith(ctx, provider, root, func(root string) (fs.Fs, error) { return original(ctx, remote, root, m) })
+			default:
 				f, err = original(ctx, remote, root, m)
 			}
 			if provider == "webdav" {
-				err = digestAtTheRoot(ctx, err, root, m)
+				err = digestAtTheRoot(ctx, err, root, m, accepts.put)
 			}
 			if err == nil || err == fs.ErrorIsFile {
 				if watchErr := watchLists(provider, f); watchErr != nil {
@@ -181,6 +188,13 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		// rclone makes the same error of 401 and 403. These are the first requests with a token that can be old. A password has been
 		// taken before them, so there it has to be the library or the folder that is forbidden.
 		return nil, signInEnded(err, "", withPassword, []*opening{o})
+	}
+	if err == fs.ErrorIsFile && len(accepts.certificates) == 0 && provider == "http" {
+		// This one takes the root for a file if it gets no answer about it, also if that is because of the certificate.
+		if asked := r.untrusted(ctx, servers); asked != nil {
+			o.refuse(asked)
+			return nil, asked
+		}
 	}
 	if err != nil && err != fs.ErrorIsFile {
 		return nil, err

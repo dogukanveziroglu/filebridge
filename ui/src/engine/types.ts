@@ -187,6 +187,7 @@ export interface Connection {
   servers: string[]
   /** When somebody has used it for the last time. It can be a minute old. */
   used_at: string | null
+  certificates: Certificate[]
 }
 
 /** What somebody has typed, pasted or dropped. A password can be in it. */
@@ -321,6 +322,29 @@ export interface Challenge {
   old_fingerprint?: string
   expires_at: string
   via?: Hop[]
+  certificate?: Certificate
+}
+
+/** What a server with TLS shows to say who it is. */
+export interface Certificate {
+  address: string
+  fingerprint: string
+  names: string[]
+  signed_by: string
+  self_signed: boolean
+  valid_from: string
+  valid_until: string
+  accepted_at?: string
+  why?: string[]
+  question?: CertificateQuestion
+}
+
+/** The words in which every client asks about a certificate. */
+export interface CertificateQuestion {
+  title: string
+  text: string[]
+  advice: string[]
+  yes: string
 }
 
 export interface Hop {

@@ -209,10 +209,12 @@ func (m *Memory) version() int {
 	version := withoutJumps
 	for _, c := range m.connections {
 		switch {
+		case len(c.Certificates) > 0:
+			return withCertificates
 		case len(c.BuildsOn) > 0 || c.Settled:
-			return withLenses
+			version = withLenses
 		case !c.Details.isEmpty():
-			version = withDetails
+			version = max(version, withDetails)
 		case c.Jump() != "":
 			version = max(version, withJumps)
 		}
@@ -229,6 +231,9 @@ func copyConnection(c Connection) Connection {
 	c.Options, c.Details = options, copyDetails(c.Details)
 	if c.BuildsOn = slices.Clone(c.BuildsOn); len(c.BuildsOn) == 0 {
 		c.BuildsOn = nil // as in copyDetails
+	}
+	if c.Certificates = slices.Clone(c.Certificates); len(c.Certificates) == 0 {
+		c.Certificates = nil
 	}
 	return c
 }

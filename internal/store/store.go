@@ -37,6 +37,17 @@ type Connection struct {
 	// Settled says that something was written or opened with the password of an encrypted folder, or that the engine has made it. Then the
 	// options never change again, see Store.Settle.
 	Settled bool `json:"settled,omitzero"`
+	// Certificates are those that this computer does not trust and the user has accepted, for this connection alone and each at one address.
+	Certificates []Certificate `json:"certificates,omitzero"`
+}
+
+// Certificate is what a server with TLS has shown, and the user has accepted.
+type Certificate struct {
+	// Address is host:port as in TrustedKey.
+	Address string `json:"address"`
+	// Content is the certificate itself, in the form in which the server sends it.
+	Content    []byte    `json:"content"`
+	AcceptedAt time.Time `json:"accepted_at"`
 }
 
 // Jump returns the id of the connection through which the server of this one is reached, or "".

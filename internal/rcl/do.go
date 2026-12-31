@@ -153,6 +153,9 @@ func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) 
 			}
 		}
 	}
+	if asked := r.aboutCertificate(ctx, err, openings); asked != nil {
+		return r.Clean(asked)
+	}
 	if over := r.beginAnew(ctx, err, openings); over != nil {
 		return r.Clean(over)
 	}
