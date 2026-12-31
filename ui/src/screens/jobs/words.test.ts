@@ -200,7 +200,7 @@ test('a job says that nothing was different only if all files are the same', () 
   expect(last({ result: 'needs_you' })).toBe('Nothing was changed on 3 March 2026')
   expect(last({ steps: { total: 3, done: 2, failed: 1 } })).toBe('2 steps done on 3 March 2026, 1 failed')
   expect(last({ groups: [count('new', 12), count('changed', 1)], steps: { total: 14, done: 14, failed: 0 } })).toBe('12 files copied to NAS and 1 replaced there on 3 March 2026')
-  expect(last({ groups: [count('gone', 2, 0, '')] }, { folders: 1, folders_known: 1, files_a: 0 })).toBe('Nothing was copied on 3 March 2026: the original is empty')
+  expect(last({ groups: [count('gone', 2, 0, '')] }, { folders: 1, folders_known: 1, files_a: 0 })).toBe('Nothing was copied on 3 March 2026')
 })
 
 test('a report says only what was done', () => {
@@ -226,6 +226,8 @@ test('a run that has done nothing says why, so that nobody takes it for a backup
   // Nobody has read the folders that only the target has.
   expect(endText(ended({}, [count('only_there', 8, 0, '', 0, 8)]), 0)).toBe('Nothing was copied: the original is empty')
   expect(endText(ended({}), 0)).toBe('Done: nothing had to be changed')
+  // All of its files can be in a folder that nobody may read.
+  expect(endText({ ...ended({ files_b: 2, unread: 1 }), result: 'needs_you' }, 1)).toBe('1 file or folder needs you')
   expect(nothingText(ended({ files_a: 3, files_b: 3, equal: 3 }), names, false)).toBe('3 files are the same.')
   expect(nothingText(ended({ files_a: 3, files_b: 5, equal: 3 }), names, false)).toMatch(/^3 files are the same\. There is no new difference\. If you have left something as it is before, that is not shown again: /)
   expect(nothingText(ended({ files_a: 3, files_b: 3 }), names, false)).toMatch(/^There is no new difference\./)

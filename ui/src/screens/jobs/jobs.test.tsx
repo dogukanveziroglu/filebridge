@@ -225,16 +225,31 @@ test('an empty original asks a second time, and nothing begins without an answer
   expect(begin.getAttribute('data-tip')).toBe('Answer the question above first')
   expect(screen.getAllByRole('button', { name: 'Compare again' }).length).toBeGreaterThan(1)
   expect(screen.getByRole('link', { name: 'Look at the folder' }).getAttribute('href')).toContain('Documents')
-  // It is about the whole run, so nobody can put it off. Two brakes have a question each.
-  const questions = screen.getAllByRole('group', { name: 'What shall happen?' })
-  const [first] = questions
-  expect(within(first as HTMLElement).queryByRole('radio', { name: 'Keep them for now' })).toBeNull()
-  for (const each of questions) await user.click(within(each).getByRole('radio', { name: named('Delete these 30 files in NAS') }))
+  // It is about the whole run, so nobody can put it off. That these are very many files is no other question.
+  const question = screen.getByRole('group', { name: 'What shall happen?' })
+  expect(within(question).queryByRole('radio', { name: 'Keep them for now' })).toBeNull()
+  await user.click(within(question).getByRole('radio', { name: named('Delete these 30 files in NAS') }))
   await waitFor(async () => expect((await button('Delete 30 files in NAS')).getAttribute('aria-disabled')).toBeNull())
   await user.click(await button('Delete 30 files in NAS'))
   for (let n = 0; n < 5; n++) await work()
   await screen.findByRole('heading', { name: 'Done' })
   expect(both.b.children.size).toBe(1) // the trash
+})
+
+test('a comparison that only copies says that the original is empty, on its page and in the list', async () => {
+  const both = sides({ 'a.txt': file(10, 1) }, { 'a.txt': file(10, 1) })
+  const job = fake.jobs.add(asked({ mode: 'copy' }))
+  runs(job)
+  both.a.children.clear()
+  fake.jobs.finish(fake.jobs.compare(job.id).id)
+  store.refresh()
+  act(() => navigate('jobs', { id: job.id }))
+  show()
+  await screen.findByRole('heading', { name: 'Nothing was copied: the original is empty' })
+  expect(screen.getByText(named('There is no file in Documents, so NAS got nothing. If there should be some, look whether the disk of Documents is there.'))).toBeTruthy()
+  expect(screen.queryByText(/shows once more what needs you/)).toBeNull()
+  act(() => navigate('jobs', {}))
+  expect(await screen.findByText('The original is empty, so nothing was copied')).toBeTruthy()
 })
 
 test('what looks like too much can wait, and then only the rest is done', async () => {

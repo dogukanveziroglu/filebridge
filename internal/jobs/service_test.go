@@ -257,6 +257,37 @@ func TestServiceStages(t *testing.T) {
 		}
 		p.end()
 	})
+	for name, test := range map[string]struct {
+		mode           wire.Mode
+		filesA, filesB int64
+		unread         bool
+		want           string
+	}{
+		"an empty original, and nothing is deleted": {wire.ModeCopy, 0, 3, false, needsEmpty},
+		"it was not read to its end":                {wire.ModeCopy, 0, 3, true, needsEntries},
+		"both are empty":                            {wire.ModeCopy, 0, 0, false, ""},
+		"it has a file":                             {wire.ModeCopy, 1, 3, false, ""},
+		"a mirror, where a brake asks":              {wire.ModeMirror, 0, 3, false, ""}, // and somebody has said that they stay
+	} {
+		serviceTest(t, name, func(t *testing.T, p *servicePlay) {
+			write(t, p.DB, func(tx *sql.Tx) error {
+				if test.unread {
+					if _, err := insertFolder(tx, folder{run: p.run.n, state: folderUnread, why: "closed"}); err != nil {
+						return err
+					}
+				}
+				_, err := tx.Exec("UPDATE runs SET job_as = ?, numbers = ? WHERE n = ?", pack(asked{Mode: test.mode}), pack(numbers{Look: wire.LookProgress{Folders: 1, FilesA: test.filesA, FilesB: test.filesB}}), p.run.n)
+				return err
+			})
+			p.begin()
+			synctest.Wait()
+			j, err := p.Job(t.Context(), p.job.id)
+			if err != nil || j.Needs != test.want || (j.LastRun.Result == wire.ResultNeedsYou) != (test.want != "") || j.LastComplete == nil {
+				t.Errorf("the job is %+v with %+v, %v", j, j.LastRun, err)
+			}
+			p.end()
+		})
+	}
 	serviceTest(t, "nothing to do, but a folder could not be read", func(t *testing.T, p *servicePlay) {
 		write(t, p.DB, func(tx *sql.Tx) error {
 			_, err := insertFolder(tx, folder{run: p.run.n, state: folderUnread, why: "closed"})

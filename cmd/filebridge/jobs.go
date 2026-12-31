@@ -472,6 +472,8 @@ func whatItNeeds(j wire.Job, now time.Time) string {
 			return "no run has ever come to its end"
 		}
 		return fmt.Sprintf("the last complete run was %s ago", count(int64(now.Sub(*j.LastComplete)/(24*time.Hour)), "day", "days"))
+	case "empty":
+		return "the original is empty, so nothing was copied"
 	case "entries":
 		return needing(j.NeedsYou) + " you"
 	}

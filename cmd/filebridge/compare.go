@@ -737,8 +737,11 @@ func isForAll(b wire.Brake) bool {
 func (a *app) printBrakes(ctx context.Context, r wire.Run, s sides) error {
 	for _, b := range r.Brakes {
 		text := brakeText(b, s)
-		if b.Kind == wire.BrakeManyDeleted {
-			names, err := a.firstDeleted(ctx, r, b.Side, s)
+		if loser := b.Side; b.Kind == wire.BrakeManyDeleted || b.Kind == wire.BrakeEmpty {
+			if b.Kind == wire.BrakeEmpty {
+				loser = map[string]string{"a": "b", "b": "a"}[b.Side]
+			}
+			names, err := a.firstDeleted(ctx, r, loser, s)
 			if err != nil {
 				return err
 			}
@@ -1039,7 +1042,7 @@ func (a *app) endOf(ctx context.Context, j wire.Job, r wire.Run) error {
 		return endedError{"the run was cancelled", exitError}
 	case r.Steps.Failed > 0:
 		return endedError{"not everything was done: " + countLarge(r.Steps.Failed, "step has", "steps have") + " failed", exitError}
-	case r.Result != wire.ResultNeedsYou && isEmptyOriginal(r):
+	case isEmptyOriginal(r):
 		return endedError{a.sidesOf(ctx, j).a + " is empty, so there was nothing to copy. Is its disk there?", exitSkipped}
 	case r.Result != wire.ResultNeedsYou:
 		return nil
@@ -1060,16 +1063,22 @@ func needing(n int64) string {
 
 // whyStopped says what holds up a whole run. A disk that is full is no accident in the plan.
 func whyStopped(brakes []wire.Brake) string {
+	if i := slices.IndexFunc(brakes, func(b wire.Brake) bool { return b.Kind == wire.BrakeEmpty && !b.Held }); i >= 0 {
+		if brakes[i].Of > 0 { // it can have new ones
+			return "the original has lost all of its files"
+		}
+		return "the original is empty"
+	}
 	if slices.ContainsFunc(brakes, func(b wire.Brake) bool { return b.Kind != wire.BrakeNoRoom }) {
 		return "the plan looks like an accident"
 	}
 	return "there is not enough room for the copies"
 }
 
-// isEmptyOriginal reports whether a run that has done all it could has found no file at all in the original, while the target has some. Where nothing is
-// deleted no brake says that, and a script would take a backup of a missing disk for a good one, night after night.
+// isEmptyOriginal reports whether a run that has come to its end has copied nothing because there is no file at all in the original, while the target has some.
+// Where nothing is deleted, no brake says that. A folder that nobody could read is no proof: the files can be in there.
 func isEmptyOriginal(r wire.Run) bool {
-	return r.Look.FilesA == 0 && (r.Look.FilesB > 0 || slices.ContainsFunc(r.Groups, func(g wire.GroupCount) bool { return g.Files > 0 })) && r.Steps.Done == 0
+	return r.Look.FilesA == 0 && r.Look.Unread == 0 && (r.Look.FilesB > 0 || slices.ContainsFunc(r.Groups, func(g wire.GroupCount) bool { return g.Files > 0 })) && (r.Steps.Done == 0 || r.Mode == wire.ModeCopy)
 }
 
 // againWith is the command that compares the two folders of a job once more and asks.
