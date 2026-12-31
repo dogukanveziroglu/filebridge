@@ -765,6 +765,7 @@ func volumeReplacesNothing(t *testing.T, way string, bench func(t *testing.T) (b
 							t.Fatal(err)
 						}
 						b.finish(b.restoreOne(b.placeIn(v, "e/a").Path).ID)
+						time.Sleep(time.Second) // the folder hears of it a moment after it was written down
 					default:
 						b.finish(b.remove(in("e/a")).ID)
 						moves("d/a", "e")
