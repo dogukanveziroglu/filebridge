@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/compare"
@@ -21,7 +22,6 @@ import (
 
 	"github.com/rclone/rclone/backend/crypt"
 	"github.com/rclone/rclone/backend/local"
-	"github.com/rclone/rclone/backend/s3"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
@@ -56,12 +56,22 @@ func partsOfPartial(u queue.Upload) (folder, dot, name string) {
 func (t *Files) Upload(ctx context.Context, u queue.Upload, progress func(queue.Progress)) (queue.Receipt, error) {
 	var receipt queue.Receipt
 	ids := []string{u.Source.Connection, u.Target.Connection}
+	var hasBegun atomic.Bool
+	ended := make(chan struct{})
 	err := t.runtime.Use(ctx, ids, func(ctx context.Context, b []*rcl.Backend) error {
+		hasBegun.Store(true)
+		defer close(ended)
 		return t.alone(ctx, b[1], u, func(u queue.Upload, i *item) (err error) {
 			receipt, err = upload(ctx, b[0], b[1], u, i, progress)
 			return err
 		})
 	})
+	if u.Half != nil && errors.Is(context.Cause(ctx), queue.ErrStops) && hasBegun.Load() {
+		select { // the call goes on without us, and nobody can write down what it says when the engine has ended
+		case <-ended:
+		case <-time.After(lastWord):
+		}
+	}
 	if open := (*rcl.OpenError)(nil); errors.As(err, &open) {
 		return queue.Receipt{}, &queue.ConnectionError{Connection: open.Connection, Err: open.Err}
 	} else if err != nil {
@@ -70,6 +80,9 @@ func (t *Files) Upload(ctx context.Context, u queue.Upload, progress func(queue.
 	t.hasAnswered(ids...)
 	return receipt, nil
 }
+
+// lastWord is how long an upload that was stopped waits until it knows what it has left. A server that has frozen never says it.
+const lastWord = 2 * time.Second
 
 // Commit implements queue.Files.
 func (t *Files) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
@@ -161,9 +174,14 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 			return receipt, err
 		}
 	}
-	o, before, err := from.Find(onSource, u.Source.Path)
+	first := time.Now()
+	o, before, err := from.Find(ctx, u.Source.Path)
 	if err != nil {
 		return receipt, err
+	}
+	version := before // with the ETag of a store
+	if from.Any(isS3) {
+		before.Stamp = ""
 	}
 	if !isSame(from.Fs, before, u.Seen) {
 		return receipt, errChanged
@@ -175,6 +193,13 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 	src.asks, src.comes = from.Any(isSMB), from.IsAway()
 	if err := src.turned(u.Turn, u.Target.Path); err != nil {
 		return receipt, err
+	}
+	if src.half, err = resume(ctx, from, to, u, src, version, sourceStamp(ctx, from, o, version.Stamp), first, say); err != nil {
+		i.unused = false // what is there is from an earlier call
+		return receipt, err
+	} else if src.half.at() > 0 {
+		i.unused = false
+		src.sums = others(serverHash(to), serverHash(from))
 	}
 
 	var uploaded fs.Object
@@ -199,12 +224,20 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		if replaces {
 			old = u.Target.Path
 		}
+		if err := src.half.begins(ctx, say); err != nil {
+			return receipt, err
+		}
 		uploaded, err = put(ctx, to, src, name, old, forOthers&^u.Mode.Most(), direct, i, say)
+		if !errors.As(err, new(queue.BeginsAnew)) {
+			src.half.ends(src, say)
+		}
 		if direct && errors.Is(err, queue.ErrExists) {
 			uploaded, err = arrived(ctx, to, name, src)
 			found = err == nil
 		}
-		if errors.Is(err, rcl.ErrTooOpen) {
+		if errors.Is(err, rcl.ErrTooOpen) && src.half.at() > 0 { // a new one is closed from its first byte on
+			return receipt, queue.BeginsAnew{Why: whyNoWay}
+		} else if errors.Is(err, rcl.ErrTooOpen) {
 			return receipt, errOpenMeanwhile(to, u)
 		} else if err != nil {
 			return receipt, err
@@ -215,6 +248,9 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 			// Under its final name, a bad copy is visible to everybody, so it does not wait for
 			// Discard. After any other error, the target may not even answer.
 			if errors.Is(err, errDiffers) || errors.Is(err, errChanged) {
+				if src.half != nil {
+					say(queue.Progress{State: wire.ItemVerifying, Half: &queue.Half{}}) // nobody shall go on with it
+				}
 				// Nobody else would upload the same broken data.
 				i.sure, i.suspect = i.sure || errors.Is(err, errDiffers), direct
 				if discardErr := discard(ctx, to, u, i, nil); discardErr != nil {
@@ -261,8 +297,17 @@ func upload(ctx context.Context, from, to *rcl.Backend, u queue.Upload, i *item,
 		}
 		return receipt, err
 	}
+	if from.Any(isS3) {
+		after.Stamp = ""
+	}
 	if stampAfter, _, _ := stamp(ctx, from, o); stampAfter != stampBefore || !isSame(from.Fs, before, after) {
 		return receipt, errChanged
+	}
+	if err := src.half.proveSource(ctx, from, o, copied); err != nil {
+		return receipt, err
+	}
+	if err := endUnused(ctx, to, u.Target.Path, src.half.left()); err != nil {
+		return receipt, err
 	}
 	i.forget()
 	i.isKnown = true
@@ -385,10 +430,14 @@ func beginOf(ctx context.Context, o fs.Object, most int64) ([]byte, error) {
 func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, shuts iofs.FileMode, direct bool, i *item, say func(queue.Progress)) (fs.Object, error) {
 	src.again() // nothing is sent with a random number that something else has
 	isStore := direct && to.Fs.Features().BucketBased && !to.ShowsUploads()
-	isS3 := to.Any(func(f fs.Fs) bool { _, ok := f.(*s3.Fs); return ok }) // which is looked at once more before an upload in parts gets its name
-	ctx, sending := to.Sending(ctx, isStore && !isS3)
-	stop := follow(ctx, src.Size(), sending.Sent, say)
+	isStoreS3 := to.Any(isS3) // which is looked at once more before an upload in parts gets its name
+	ctx, sending := to.Sending(ctx, isStore && !isStoreS3)
+	stop := follow(ctx, src.Size(), src.half.there, sending.Sent, say)
 	defer stop()
+	if half := src.half; half != nil && half.parts != nil {
+		ctx = rcl.WithParts(ctx, half.parts)
+		defer half.parts.Done()
+	}
 	ctx, ci := fs.AddConfig(ctx)
 	ci.Inplace = true // no temporary name of rclone's own
 	// rclone deletes the target if its own checks fail, and if a time cannot be set. Without
@@ -415,23 +464,29 @@ func put(ctx context.Context, to *rcl.Backend, src *source, name, old string, sh
 			return err
 		}
 	}
-	if direct && isS3 {
+	if direct && isStoreS3 {
 		// The server refuses the upload if the name is taken when it ends. That is not enough by
 		// itself: chunker sends such a condition with its parts, but not with the object that
 		// gets the name.
 		ci.UploadHeaders = []*fs.HTTPOption{{Key: "If-None-Match", Value: "*"}}
 	}
-	target := newFiles(to, old, shuts, i, src.comes)
+	target := newFiles(ctx, to, old, shuts, i, src)
 	src.goes = sending.Leaves
 	defer func() { src.goes = nil }()
 	o, err := operations.Copy(ctx, target, nil, name, src)
 	if status(err) == http.StatusNotImplemented && ci.UploadHeaders != nil {
 		ci.UploadHeaders = nil // some servers do not know such conditions, and with some the last look gets no answer then
+		if err := src.half.again(ctx, to, name); err != nil {
+			return nil, err
+		}
 		src.again()
 		o, err = operations.Copy(ctx, to.Fs, nil, name, src)
 	}
+	if err != nil && src.half != nil && src.half.parts != nil && src.half.parts.IsGone() {
+		return nil, queue.BeginsAnew{Why: whyGone}
+	}
 	if err == nil {
-		if err = sending.Done(src.Size()); err != nil {
+		if err = sending.Done(src.Size() - src.half.there()); err != nil {
 			return nil, err
 		}
 	}
@@ -500,14 +555,16 @@ func status(err error) int {
 // sent says how much of what was read has gone. A backend can collect a part of a file before it sends it, and with a limit for the speed that takes
 // far longer than to read it. A source that is still read shows life too: some services get 48 MiB at once, and some take the hash of a whole file before
 // they send any of it.
-func follow(ctx context.Context, size int64, sent func(read int64) int64, say func(queue.Progress)) (stop func()) {
+//
+// there says how much of the file the target has already, see resume.go.
+func follow(ctx context.Context, size int64, there func() int64, sent func(read int64) int64, say func(queue.Progress)) (stop func()) {
 	stats := accounting.Stats(ctx)
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		tick := time.NewTicker(250 * time.Millisecond)
 		defer tick.Stop()
-		last, lastRead := int64(0), int64(0)
+		last, lastRead, lastThere := int64(0), int64(0), int64(0)
 		for {
 			select {
 			case <-done:
@@ -517,21 +574,25 @@ func follow(ctx context.Context, size int64, sent func(read int64) int64, say fu
 			case <-tick.C:
 			}
 			read := stats.GetBytes()
-			now := sent(read)
-			if now == last && read == lastRead {
+			now, at := sent(read), there()
+			if now == last && read == lastRead && at == lastThere {
 				continue
 			}
-			last, lastRead = now, read
+			last, lastRead, lastThere = now, read, at
 			rcl.Progress(ctx)
-			if size >= 0 {
+			if now += at; size >= 0 {
 				now = min(now, size) // a part that was sent twice counts twice
 			}
-			say(queue.Progress{State: wire.ItemCopying, Bytes: now, Read: read})
+			say(queue.Progress{State: wire.ItemCopying, Bytes: now, Read: at + read, From: at})
 		}
 	})
 	return func() {
 		close(done)
 		wg.Wait()
+		if at := there(); at > 0 { // what comes next says that all of the file is there, and this must not look like speed
+			read := stats.GetBytes()
+			say(queue.Progress{State: wire.ItemCopying, Bytes: min(at+sent(read), max(size, 0)), Read: at + read, From: at})
+		}
 	}
 }
 
@@ -900,9 +961,14 @@ func rename(ctx context.Context, b *rcl.Backend, o fs.Object, from, to string) e
 // discard deletes what an upload has left. hasSource reports whether the source is certainly
 // still there. It is not asked about a copy that is known to be bad.
 func discard(ctx context.Context, b *rcl.Backend, u queue.Upload, i *item, hasSource func() bool) error {
-	if i.unused {
+	if i.unused && (u.Half == nil || u.Half.Size == 0 && u.Half.Parts == "") {
 		i.unused = false
 		return nil
+	}
+	if u.Half != nil && u.Half.Parts != "" {
+		if err := endParts(ctx, b, u.Target.Path, u.Half.Parts); err != nil {
+			return err
+		}
 	}
 	if !b.IsDirect() {
 		if err := discardPartial(ctx, b, u); err != nil {

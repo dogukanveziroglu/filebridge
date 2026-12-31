@@ -35,7 +35,48 @@ import (
 // turn. If somebody adds another way for content, or one counts twice, the two are not the same.
 
 // line is a server behind something that counts the bytes.
-type line struct{ up, down atomic.Int64 }
+type line struct {
+	up, down atomic.Int64
+	// left is how many bytes it still takes, both ways together, if it isBrittle. Then all of its connections end.
+	left      atomic.Int64
+	isBrittle atomic.Bool
+	isDown    atomic.Bool
+	isNarrow  atomic.Bool // little is on its way at a time, as on a slow line
+	mu        sync.Mutex
+	open      map[net.Conn]bool
+}
+
+// breakAfter mends the line, and lets it break after so many bytes, if that is not 0. Then nobody comes through any more.
+func (l *line) breakAfter(bytes int64) {
+	l.left.Store(bytes)
+	l.isBrittle.Store(bytes > 0)
+	l.isDown.Store(false)
+}
+
+func (l *line) takes(n int) {
+	if !l.isBrittle.Load() || l.left.Add(-int64(n)) > 0 || !l.isBrittle.CompareAndSwap(true, false) {
+		return
+	}
+	l.isDown.Store(true)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for c := range l.open {
+		_ = c.(*net.TCPConn).SetLinger(0)
+		_ = c.Close()
+	}
+	clear(l.open)
+}
+
+func (l *line) keep(all ...net.Conn) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.open == nil {
+		l.open = map[net.Conn]bool{}
+	}
+	for _, c := range all {
+		l.open[c] = true
+	}
+}
 
 // to returns another address for a server, which goes over the line. With isFTP, the connections for content do that as well.
 func (l *line) to(t testing.TB, address string, isFTP bool) string {
@@ -53,20 +94,28 @@ func (l *line) to(t testing.TB, address string, isFTP bool) string {
 			}
 			go func() {
 				defer client.Close()
+				if l.isDown.Load() {
+					return
+				}
 				server, err := net.Dial("tcp", address)
 				if err != nil {
 					return
 				}
 				defer server.Close()
+				l.keep(client, server)
+				if l.isNarrow.Load() {
+					_ = client.(*net.TCPConn).SetWriteBuffer(64 << 10)
+					_ = server.(*net.TCPConn).SetReadBuffer(64 << 10)
+				}
 				go func() {
-					_, _ = io.Copy(counts{server, &l.up}, client)
+					_, _ = io.Copy(counts{server, &l.up, l}, client)
 					_ = server.(*net.TCPConn).CloseWrite()
 				}()
 				if isFTP {
 					l.passesFTP(t, client, server)
 					return
 				}
-				_, _ = io.Copy(counts{client, &l.down}, server)
+				_, _ = io.Copy(counts{client, &l.down, l}, server)
 			}()
 		}
 	}()
@@ -92,11 +141,13 @@ func (l *line) passesFTP(t testing.TB, client io.Writer, server io.Reader) {
 type counts struct {
 	io.Writer
 	n *atomic.Int64
+	l *line
 }
 
 func (c counts) Write(p []byte) (int, error) {
 	n, err := c.Writer.Write(p)
 	c.n.Add(int64(n))
+	c.l.takes(n)
 	return n, err
 }
 
@@ -571,7 +622,7 @@ func TestCollectingIsNoSilence(t *testing.T) {
 		ctx, cancel := rcl.WithLimit(accounting.WithStatsGroup(t.Context(), "collecting"), time.Minute)
 		defer cancel()
 		var last queue.Progress
-		stop := follow(ctx, 1_000_000, func(int64) int64 { return 0 }, func(p queue.Progress) { last = p })
+		stop := follow(ctx, 1_000_000, (*resumed)(nil).there, func(int64) int64 { return 0 }, func(p queue.Progress) { last = p })
 		for range 300 {
 			accounting.Stats(ctx).Bytes(1000)
 			time.Sleep(time.Second)

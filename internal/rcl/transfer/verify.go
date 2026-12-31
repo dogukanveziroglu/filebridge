@@ -54,7 +54,7 @@ func newSource(ctx context.Context, o fs.Object, to *rcl.Backend, item string) *
 	return &source{
 		Object:  o,
 		retries: fs.GetConfig(ctx).LowLevelRetries,
-		sums:    hash.NewHashSet(proof, serverHash(to)),
+		sums:    others(serverHash(to)),
 		hidden:  hidden,
 		item:    item,
 	}
@@ -62,6 +62,16 @@ func newSource(ctx context.Context, o fs.Object, to *rcl.Backend, item string) *
 
 // proof is the hash that all copies are compared with when they are read back.
 var proof = hash.SHA256
+
+// others are the hashes that a source needs besides the proof.
+func others(types ...hash.Type) (set hash.Set) {
+	for _, t := range types {
+		if t != proof && t != hash.None {
+			set.Add(t)
+		}
+	}
+	return set
+}
 
 var errDiffers = errors.New("the copy is not the same as the source")
 

@@ -3,6 +3,7 @@ package transfer
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -222,7 +223,7 @@ func TestSourceWithMoreThanItsSize(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &reading{ReadCloser: io.NopCloser(strings.NewReader(text)), want: 5, hasher: hasher}
+		r := &reading{ReadCloser: io.NopCloser(strings.NewReader(text)), want: 5, hasher: hasher, proof: sha256.New()}
 		got := make([]byte, 5)
 		n, err := io.ReadFull(r, got)
 		if err != want || want != nil && n >= 5 {
@@ -250,7 +251,7 @@ func TestSourceThatGrowsAfterItsEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &reading{ReadCloser: io.NopCloser(growing{strings.NewReader("12345")}), want: want, hasher: hasher}
+		r := &reading{ReadCloser: io.NopCloser(growing{strings.NewReader("12345")}), want: want, hasher: hasher, proof: sha256.New()}
 		if text, err := io.ReadAll(r); err != nil || string(text) != "12345" {
 			t.Errorf("got %q, %v", text, err)
 		}

@@ -17,6 +17,8 @@ import (
 var waysOfContent = map[string]string{
 	"dav_delete.go callDAV sendDAV":                 "a question",
 	"dav_versions.go OpenDAVVersion sendDAV":        "Comes",
+	"half.go putOnSMB ReadFrom":                     "counted while the source is read",
+	"half.go ReadAt ReadAt":                         "takeTurn",
 	"hostkeys.go readKey Open":                      "the way to a server",
 	"newfile.go isEndOf ReadAt":                     "a few bytes at the end",
 	"newfile.go OpenBack Open":                      "Paced: a copy that is read back",
@@ -55,6 +57,9 @@ var waysOfContent = map[string]string{
 	"transfer/open.go read ReadAt":                  "SFTPFile.ReadAt",
 	"transfer/open.go rest WriteTo":                 "SFTPFile.WriteTo",
 	"transfer/open.go whole Open":                   "FTPFile.Open",
+	"transfer/resume.go compareSamples OpenAlone":   "as in OpenAlone",
+	"transfer/resume.go readAt ReadAt":              "bytes that are here, or ReadAt in half.go",
+	"transfer/resume.go sealAgain Open":             "bytes that are here",
 	"transfer/source.go change Open":                "bytes that are here",
 	"transfer/source.go Open Open":                  "Paced",
 	"transfer/store_s3.go put PutObject":            "an empty object",
