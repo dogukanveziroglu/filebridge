@@ -1557,3 +1557,8 @@
 - **Result:** the packages changes, volume (393), queue (940), transfer (951) and fusefront (111) pass, and so do 2,100 random scenarios of the volume models. Real vsftpd, ProFTPD and Apache were not there and were skipped.
 - **Open:** in scenario 820054 of `TestVolumesAtRandom`, which failed before too, a version has itself as its base and is never sent; it stays on this computer. In scenario 810012 of `TestVolumeModel` the model is wrong about a rename that was refused; nothing is lost.
 - **Files:** `internal/changes/{times,ends}.go`, `internal/queue/{over,times,send,away}.go`, `internal/volume/{times,numbers,writer}.go`, `internal/rcl/times.go`, `internal/rcl/transfer/times.go`, `docs/design/volumes.md`
+
+## 2026-12-31 03:47 — A copy that is read back while its server goes
+- **Found** in the CI, twice in a night: over FTP, a server that goes looks like the end of the file. A copy that was just being read back seemed to be shorter than its original, so it was thrown away as damaged, the file was sent once more from the beginning, and one of its attempts was gone.
+- **Done:** if less was read than the file has, the error of the close counts, and that is a lost connection. The copy stays, and is looked at again when the server is there.
+- **Files:** `internal/rcl/transfer/verify.go`, `internal/rcl/transfer/ftp_upload_test.go`
