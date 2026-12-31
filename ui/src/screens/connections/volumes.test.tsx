@@ -1182,17 +1182,16 @@ test('a folder that waits for the store asks for it with another try', async () 
   await waitFor(() => expect(requests(`POST /v1/connections/${connection('Backup server').id}/check`)).toHaveLength(1))
 })
 
-test('a folder of a server with a question that nobody can answer yet has another try', async () => {
-  connection('Backup server').fails = ['remote_auth_failed', 'the server has asked "Code:"', { asked: 'Code:' }]
+test('a folder of a server that asks for a code leads to the sign-in', async () => {
+  connection('Backup server').asks = { text: 'Code:', echo: false, takes: ['1'] }
   await mounted('Backup server')
   await show()
   const server = await row('Backup server')
   expect(within(server).queryByRole('button', { name: 'Enter a new password' })).toBeNull()
-  delete connection('Backup server').fails
-  await user.click(button('Try again', server))
+  await user.click(button('Sign in', server))
+  await user.type(within(await dialog()).getByLabelText('Code:'), '1{Enter}')
   await within(server).findByText('Works')
-  act(() => fake.volumes.tell())
-  await waitFor(() => expect(within(server).queryByRole('button', { name: 'Try again' })).toBeNull())
+  await waitFor(() => expect(within(server).queryByRole('button', { name: 'Sign in' })).toBeNull())
 })
 
 test('what programs have met in a folder is said below it', async () => {

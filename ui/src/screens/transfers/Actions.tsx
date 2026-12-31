@@ -3,6 +3,7 @@ import { showBlocking } from '../../app/blocked'
 import { navigate, stay } from '../../app/router'
 import { TransferSpeedDialog } from '../../app/Speed'
 import { Button, IconButton } from '../../components/Button'
+import { CodeDialog } from '../../components/CodeDialog'
 import { ConfirmDialog } from '../../components/ConfirmDialog'
 import { toast, toastError } from '../../components/Toast'
 import { TrustDialog } from '../../components/TrustDialog'
@@ -52,6 +53,7 @@ export function Actions({
   const [asking, setAsking] = useState<'cancel' | 'remove' | 'speed' | null>(null)
   const [question, setQuestion] = useState<Challenge | null>(null)
   const [seen, setSeen] = useState<string | null>(null)
+  const [signingIn, setSigningIn] = useState<string | null>(null)
   const { id, operation, state, reason, files, in_trash: inTrash } = transfer
   const ended = hasEnded(transfer)
   const failed = failedOf(transfer)
@@ -129,7 +131,9 @@ export function Actions({
       {needsUser(transfer) &&
         (reason?.code === 'trust_required'
           ? button('solve', 'key', reason.details?.challenge?.certificate ? 'Review the certificate' : 'Review the server key', () => run('solve', review))
-          : !isOfPrograms && button('solve', 'refresh', 'Try again', () => run('solve', goOn)))}
+          : reason?.code === 'code_required' && reason.details?.sign_in !== undefined
+            ? button('solve', 'key', 'Sign in', () => setSigningIn(reason.details?.sign_in ?? null))
+            : !isOfPrograms && button('solve', 'refresh', 'Try again', () => run('solve', goOn)))}
       {failed > 0 &&
         !isOfPrograms &&
         state !== 'cancelled' &&
@@ -199,6 +203,8 @@ export function Actions({
           )}
         </ConfirmDialog>
       )}
+      {/* The engine goes on by itself with everything that waits for this server. */}
+      {signingIn !== null && <CodeDialog connection={signingIn} onSignedIn={() => setSigningIn(null)} onClose={() => setSigningIn(null)} />}
       {question && (
         <TrustDialog
           key={question.id}

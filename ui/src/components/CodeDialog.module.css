@@ -1,0 +1,17 @@
+/* The words of a server stand apart from ours. */
+.said {
+  margin: 0;
+  padding: var(--s2) var(--s3);
+  border-left: 3px solid var(--line);
+  background: var(--sunken);
+}
+
+.said p {
+  min-height: 1lh;
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.error {
+  color: var(--danger);
+}

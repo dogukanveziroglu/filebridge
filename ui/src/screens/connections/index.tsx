@@ -8,6 +8,7 @@ import { ErrorPanel } from '../../components/ErrorPanel'
 import { Screen } from '../../components/Screen'
 import { EmptyState, Loading } from '../../components/States'
 import { toast } from '../../components/Toast'
+import { CodeDialog } from '../../components/CodeDialog'
 import { TrustDialog } from '../../components/TrustDialog'
 import { isUnsure, toEngineError } from '../../engine/errors'
 import { useChanges, useConnections, useEngine, useEngineState, useTransfers, useVolumes } from '../../engine/hooks'
@@ -26,7 +27,7 @@ import { isUnsent } from '../unsent/words'
 import { isAddress, useAddress, useDroppedLink } from './address'
 import { BuiltForm } from './BuiltForm'
 import type { Filled, Given } from './change'
-import { challengeIn, type Checked, inTurn, reachedOf, useChecks } from './checks'
+import { challengeIn, type Checked, inTurn, reachedOf, signInFor, useChecks } from './checks'
 import { ConnectionForm } from './ConnectionForm'
 import { ConnectionRow } from './ConnectionRow'
 import { DetailsPage } from './DetailsPage'
@@ -116,7 +117,8 @@ export function ConnectionsScreen() {
   }
   /** After something has changed: a new connection, another password, or an answer about the server. */
   const checkAndAsk = async (id: string) => {
-    if (challengeIn(await check(id, true))) setAsking(id)
+    const result = await check(id, true)
+    if (challengeIn(result) || signInFor(result) !== null) setAsking(id)
   }
   /**
    * Checks the others again that have failed for a reason that is settled now, but not before `first` has ended. A check that
@@ -301,7 +303,9 @@ export function ConnectionsScreen() {
           setAsking(null)
           // The answer counts for the server. An import can bring many connections to one, and one can lead to many.
           const answered = challengeIn(checks.last[id])
+          const signedIn = signInFor(checks.last[id])
           void few(() => checkAndAsk(id), true)
+          if (signedIn !== null) checkOthers(id, (result) => signInFor(result) === signedIn)
           if (!answered) return
           checkOthers(id, (result) => {
             const open = challengeIn(result)
@@ -666,6 +670,7 @@ function ConnectionList({
 
   const asked = data?.find((each) => each.id === asking)
   const challenge = asked && challengeIn(checks[asked.id])
+  const signingIn = asked ? signInFor(checks[asked.id]) : null
   const isAnother = Boolean(changing || copying || exporting || unclear || mounting || deleting)
   const hasServers = data?.some((each) => !each.built_in) ?? false
   return (
@@ -806,6 +811,9 @@ function ConnectionList({
           onAnswered={() => onAnswered(asked.id)}
           onClose={() => onAsk(null)}
         />
+      )}
+      {asked && signingIn !== null && !isAnother && (
+        <CodeDialog key={`${asked.id} ${signingIn}`} connection={signingIn} onSignedIn={() => onAnswered(asked.id)} onClose={() => onAsk(null)} />
       )}
       {changing && isEncrypted(changing) && (
         <PasswordDialog

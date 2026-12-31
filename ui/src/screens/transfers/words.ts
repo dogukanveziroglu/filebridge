@@ -437,7 +437,7 @@ export function statusOf(transfer: Transfer): Status {
       return { tone: 'accent', icon: 'transfers', text: scanned || files.total > 0 || operation !== 'copy' ? running : 'Reading folders' }
     case 'waiting':
       if (!needsUser(transfer)) return { tone: 'warn', icon: 'waiting', text: 'Waiting' }
-      return { tone: 'danger', icon: reason?.code === 'trust_required' ? 'key' : 'error', text: 'Needs you' }
+      return { tone: 'danger', icon: reason?.code === 'trust_required' || reason?.code === 'code_required' ? 'key' : 'error', text: 'Needs you' }
     case 'paused':
       return { tone: 'neutral', icon: 'pause', text: 'Paused' }
     case 'cancelled':
@@ -711,7 +711,7 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
   return { title: errorTitle(reason, connections), message, next: nextStep(reason, connections) }
 }
 
-const isAboutSignIn = ({ code }: ErrorPayload) => ['trust_required', 'remote_auth_failed', 'wrong_password'].includes(code)
+const isAboutSignIn = ({ code }: ErrorPayload) => ['trust_required', 'code_required', 'remote_auth_failed', 'wrong_password'].includes(code)
 
 function nextStep(reason: ErrorPayload, connections: Connections, isOfPrograms = false): string {
   const { code, retryable } = reason
@@ -720,8 +720,9 @@ function nextStep(reason: ErrorPayload, connections: Connections, isOfPrograms =
   switch (code) {
     case 'trust_required':
       return `Look at the ${reason.details?.challenge?.certificate ? 'certificate of the server' : 'server key'} and decide whether you trust it.`
+    case 'code_required':
+      return 'Sign in to the server and answer what it asks. Then the transfer goes on by itself, and so does everything else that waits for this server.'
     case 'remote_auth_failed':
-      if (reason.details?.asked !== undefined) return 'filebridge cannot answer such a question yet. It goes on after a sign-in without one, for example with another user name.'
       if (reason.details?.connection !== undefined) {
         const between = connections?.find(({ id }) => id === reason.details?.connection)
         const what = between && needsPage(between) ? 'Sign in again there' : 'Correct its sign-in, for example if its password was changed or its key has a passphrase'

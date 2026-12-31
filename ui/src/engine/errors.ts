@@ -81,6 +81,7 @@ const titles: Record<Code | LocalCode, string> = {
   store_save_failed: 'The change was not saved',
   internal: 'Something went wrong inside filebridge',
   remote_auth_failed: 'The server refused the sign-in',
+  code_required: 'The server wants an answer from you',
   remote_denied: 'Access was refused',
   wrong_password: 'The encrypted folder cannot be used with this password', // also if nothing there shows that it is right
   remote_error: 'The connection reported an error',
@@ -126,6 +127,7 @@ export function errorTitle(error: { code: string; message?: string; details?: De
     if (isChanged) return `The ${thing} of ${name} ${change}`
     if (error.code === 'trust_required') return `The ${thing} of ${name} needs your approval`
     if (error.code === 'remote_auth_failed') return refusesClient(error) ? `${name} does not accept the client id` : `${name} refused the sign-in`
+    if (error.code === 'code_required') return `${name} wants an answer from you`
     if (error.code === 'remote_unreachable') return `${name} cannot be reached`
     if (error.code === 'remote_timeout') return `${name} did not answer in time`
   } else if (between !== undefined) {
@@ -134,6 +136,7 @@ export function errorTitle(error: { code: string; message?: string; details?: De
     if (isChanged) return `The ${thing} of the ${server} ${change}`
     if (error.code === 'trust_required') return `The ${thing} of the ${server} needs your approval`
     if (error.code === 'remote_auth_failed') return `The ${server} refused the sign-in`
+    if (error.code === 'code_required') return `The ${server} wants an answer from you`
     // It can be away, forbid it, or not reach the next one. The message says which.
     if (error.code.startsWith('remote_')) return `The way through the ${server} does not work`
   }

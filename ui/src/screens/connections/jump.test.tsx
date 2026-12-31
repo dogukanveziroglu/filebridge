@@ -525,20 +525,19 @@ test('the passphrase that is missing for the key of a jump server can be entered
   ])
 })
 
-test('a password is no answer to a code that a jump server asks for, so nothing leads to one', async () => {
-  const text = 'the jump server "Old gateway" refused the sign-in; it has asked "Verification code:", which filebridge cannot answer yet'
-  connection('Old gateway').fails = ['remote_auth_failed', text, { asked: 'Verification code:' }]
+test('a password is no answer to a code that a jump server asks for, so everything leads to the sign-in', async () => {
+  connection('Old gateway').asks = { text: 'Verification code:', echo: false, takes: ['123456'] }
   await show()
   const [gate, behind] = [await row('Old gateway'), await row('Customer files')]
   for (const [name, item] of [['Old gateway', gate], ['Customer files', behind]] as const) {
     await user.click(button(`Check ${name}`))
-    await within(item).findByText('Does not work')
-    within(item).getByText(/which filebridge cannot answer yet/)
+    await within(item).findByText('Waits for your sign-in')
+    button('Sign in', item)
     expect(within(item).queryByRole('button', { name: /password|^Change the sign-in( of “Old gateway”)?$/ })).toBeNull()
   }
   const files = connection('Customer files').id
   await user.click(button('Open Customer files in Files'))
-  await screen.findAllByText(/which filebridge cannot answer yet/)
+  await screen.findAllByText(/^“Old gateway” wants something at the sign-in that only you have/)
   expect(screen.queryByRole('button', { name: /password|Change the sign-in/ })).toBeNull()
 
   const { id } = await store.startTransfer({
@@ -547,8 +546,12 @@ test('a password is no answer to a code that a jump server asks for, so nothing 
   })
   act(() => fake.transfers.step(1))
   act(() => navigate('transfers', { id }))
-  await screen.findByText(/^filebridge cannot answer such a question yet\./)
+  await screen.findByText(/^Sign in to the server and answer what it asks\. Then the transfer goes on by itself/)
   expect(screen.queryByRole('link', { name: /password|Change the sign-in|Open Connections/ })).toBeNull()
+  await user.click(button('Sign in'))
+  await user.type(within(await screen.findByRole('dialog', { name: 'Sign in to Old gateway' })).getByLabelText('Verification code:'), '123456{Enter}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(fake.signIns.answers).toEqual(['123456'])
 })
 
 test('a server without SFTP does not look broken while others are reached through it', async () => {
