@@ -416,3 +416,15 @@ func TestDriveIsNoScheme(t *testing.T) {
 		}
 	}
 }
+
+// Other programs have the port in a field of its own. Whoever has written it behind the name would get a connection to the usual port.
+func TestHostThatStandsAlone(t *testing.T) {
+	for name, want := range map[string]string{
+		"NAS.example.": "nas.example", " nas.example ": "nas.example", "192.0.2.1": "192.0.2.1", "2001:DB8::1": "[2001:db8::1]", "[2001:db8::1]": "[2001:db8::1]", "fe80::1%eth0": "[fe80::1%eth0]", "münchen.example": "xn--mnchen-3ya.example",
+		"nas.example:2222": "", "[2001:db8::1]:2222": "", "": "", "a b": "", "me@nas.example": "", "nas.example/x": "", "nas%2eexample": "", "https://nas.example": "",
+	} {
+		if got, _, err := Host(name); got != want || (err != nil) != (want == "") {
+			t.Errorf("%q: got %q, %v, want %q", name, got, err, want)
+		}
+	}
+}

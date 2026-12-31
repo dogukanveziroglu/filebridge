@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Protocol</key>
+	<string>sftp</string>
+	<key>Nickname</key>
+	<string><![CDATA[Müller & Söhne]]></string>
+	<key>UUID</key>
+	<string>9f1d2b1c-3a52-4a57-9b57-0e6b3a1f8a11</string>
+	<key>Hostname</key>
+	<string>sftp.example.com</string>
+	<key>Port</key>
+	<string>2222</string>
+	<key>Username</key>
+	<string>anna</string>
+	<key>Path</key>
+	<string>/srv/www</string>
+	<key>Encoding</key>
+	<string>UTF-8</string>
+	<key>Private Key File</key>
+	<string>~/.ssh/id_ed25519</string>
+	<key>Private Key File Dictionary</key>
+	<dict>
+		<key>Path</key>
+		<string>~/.ssh/id_ed25519</string>
+	</dict>
+	<key>Download Folder</key>
+	<string>~/Downloads/shop</string>
+	<key>Download Folder Dictionary</key>
+	<dict>
+		<key>Path</key>
+		<string>~/Downloads/shop</string>
+	</dict>
+	<key>Upload Folder Dictionary</key>
+	<dict>
+		<key>Path</key>
+		<string>~/Desktop</string>
+	</dict>
+	<key>Timezone</key>
+	<string>Europe/Istanbul</string>
+	<key>Comment</key>
+	<string>Ask Ayşe first.
+Second line</string>
+	<key>Web URL</key>
+	<string>https://www.example.com/</string>
+	<key>Access Timestamp</key>
+	<string>1767168000000</string>
+	<key>Readonly</key>
+	<string>true</string>
+	<key>Custom</key>
+	<dict>
+		<key>ssh.compression</key>
+		<string>zlib</string>
+	</dict>
+	<key>Labels</key>
+	<array>
+		<string>Clients</string>
+		<string>Clients/2024</string>
+	</array>
+</dict>
+</plist>

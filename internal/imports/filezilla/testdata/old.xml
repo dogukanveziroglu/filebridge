@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes" ?>
+<FileZilla3>
+    <Servers>
+        <Server>
+            <Host>ftp.example.com</Host>
+            <Port>21</Port>
+            <Protocol>0</Protocol>
+            <Type>0</Type>
+            <User>anna</User>
+            <Pass>plain &lt;&amp;&gt; text </Pass>
+            <Logontype>1</Logontype>
+            <TimezoneOffset>0</TimezoneOffset>
+            <PasvMode>MODE_DEFAULT</PasvMode>
+            <MaximumMultipleConnections>0</MaximumMultipleConnections>
+            <EncodingType>Auto</EncodingType>
+            <BypassProxy>0</BypassProxy>
+            <Name>From 2008</Name>
+            <LocalDir></LocalDir>
+            <RemoteDir></RemoteDir>From 2008&#x0A;        </Server>
+        <Server>
+            <Host>name.example.com</Host>
+            <Port>21</Port>
+            <Protocol>0</Protocol>
+            <User>anna</User>
+            <Logontype>1</Logontype>Only behind the elements&#x0A;        </Server>
+    </Servers>
+</FileZilla3>

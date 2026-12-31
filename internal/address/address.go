@@ -383,6 +383,19 @@ func bare(text string) (Place, error) {
 	return p, err
 }
 
+// Host reads the name of a server that stands alone, as in the settings of another program, and returns it in the form in which computers
+// look it up. An IPv6 address needs no brackets there.
+func Host(name string) (host string, notes []wire.ImportNote, err error) {
+	if name = strings.TrimSpace(name); strings.Count(name, ":") > 1 && !strings.HasPrefix(name, "[") {
+		name = "[" + name + "]"
+	}
+	if strings.Contains(name, "]:") || !strings.HasPrefix(name, "[") && strings.Contains(name, ":") || strings.Contains(name, "%") && !strings.HasPrefix(name, "[") {
+		return "", nil, problem("the name of the server is not right")
+	}
+	host, _, notes, err = splitHost(name)
+	return host, notes, err
+}
+
 // splitHost reads the name of a server and its port. The name comes back in the form in which computers look it up.
 func splitHost(server string) (host, port string, notes []wire.ImportNote, err error) {
 	host = server
