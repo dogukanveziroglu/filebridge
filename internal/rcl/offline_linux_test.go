@@ -179,7 +179,7 @@ func offlineChild(t *testing.T) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for _, ri := range fs.Registry {
-		if ri.Name == "local" || ri.Name == "memory" || ri.Name == "fbtestfatal" || ri.Name == "testquestions" || fewestOptions(ri, closed) == nil {
+		if ri.Name == "local" || ri.Name == "memory" || ri.Name == "fbtestfatal" || ri.Name == "testquestions" || ri.Name == policy.Vault || fewestOptions(ri, closed) == nil {
 			continue
 		}
 		providers++

@@ -363,7 +363,7 @@ func (r *Runtime) remote(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if lens.IsLens(c) { // rclone would find neither the root below it nor the names of the engine there
+	if lens.IsLens(c) || c.Type == policy.Vault { // rclone would find neither the root below it nor the names of the engine there
 		return "", wire.Errorf(wire.CodeInternal, "nobody has asked where the files of %q are, which is built on another connection", c.Label)
 	}
 	if policy.IsReadOnly(c.Type) && len(c.BuildsOn) > 0 {

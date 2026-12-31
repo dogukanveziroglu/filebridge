@@ -235,7 +235,8 @@ func (f Folder) open(k *keys, stored string, long []byte) (Opened, error) {
 		if size < 0 {
 			size = len(text) - from
 		}
-		for end := from + size - size%4; end-from >= leastSealed; end -= 4 {
+		// Nothing that is longer than Longest is one of our names, and a server that sends thousands of long ones must not keep the program busy.
+		for end := from + min(size, f.v.info.Longest)&^3; end-from >= leastSealed; end -= 4 {
 			if plain, ok := f.decrypt(k, text[from:end]); ok && f.name(k, norm.NFC.String(plain)) == (Name{Stored: text[from:end] + sealedEnd}) {
 				return Opened{plain, text[:from] + text[end:]}, nil
 			}

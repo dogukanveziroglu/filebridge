@@ -68,6 +68,8 @@ type Runtime struct {
 	// MayEnter, if set before the first call, refuses a place in a connection that has files of its own if nobody may look there. A look at an
 	// encrypted folder also goes into the folders in it, and nobody else knows which.
 	MayEnter func(ctx context.Context, at wire.Location) error
+	// Vaults, if set before the first call, has the files of the connections that show a vault of Cryptomator.
+	Vaults Vaults
 	// Heard, if set before the first call, gets what any work with a connection says about its server: nil whenever that has just answered, or
 	// the error with which the work has ended. begun is when the work has begun: the connection can lead somewhere else by now. It is called very
 	// often and must not wait for anything. Work with two connections says nothing, because nobody can tell which of them has answered.
@@ -244,6 +246,7 @@ var fixedSettings = sync.OnceValue(func() error {
 
 	fs.SetLogger(logHandler{})
 	installJump()
+	installVault()
 	installGuard()
 	return nil
 })
@@ -473,6 +476,9 @@ func (r *Runtime) List(ctx context.Context, id, path string) (wire.Listing, erro
 }
 
 func (r *Runtime) list(ctx context.Context, id, path string) (wire.Listing, error) {
+	if r.isVault(id) {
+		return r.Vaults.List(ctx, wire.Location{Connection: id, Path: path})
+	}
 	at, err := r.OnDrive(wire.Location{Connection: id, Path: path})
 	if err != nil {
 		return wire.Listing{}, err
@@ -513,6 +519,9 @@ func (r *Runtime) Stat(ctx context.Context, id, path string) (wire.Entry, error)
 }
 
 func (r *Runtime) stat(ctx context.Context, id, path string) (wire.Entry, error) {
+	if r.isVault(id) {
+		return r.Vaults.Stat(ctx, wire.Location{Connection: id, Path: path})
+	}
 	at, err := r.OnDrive(wire.Location{Connection: id, Path: path})
 	if err != nil {
 		return wire.Entry{}, err

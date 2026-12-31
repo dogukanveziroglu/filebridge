@@ -132,6 +132,25 @@ type NewConnection struct {
 	BuildsOn []Reference `json:"builds_on,omitzero"`
 	// MakePassword asks for a password that nobody can guess, for crypt; not together with one in Options.
 	MakePassword bool `json:"make_password,omitzero"`
+	// Remember is false if the passphrase of a vault of Cryptomator shall not be saved. Then somebody has to type it after each start of the engine.
+	Remember *bool `json:"remember,omitzero"`
+}
+
+// Vault says how a connection is that shows a vault of Cryptomator.
+type Vault struct {
+	Locked     bool `json:"locked"`     // nothing can be read before somebody types the passphrase, see Unlock
+	Remembered bool `json:"remembered"` // the passphrase is saved
+}
+
+// Unlock is the body of POST /v1/connections/{id}/unlock. The answer is the connection.
+type Unlock struct {
+	Password string `json:"password"`
+	Remember bool   `json:"remember"` // save the passphrase, or take the saved one away
+}
+
+// Lock is the body of POST /v1/connections/{id}/lock. The volumes of the vault are unmounted first. in_use: a transfer or a program is at work there.
+type Lock struct {
+	Anyway bool `json:"anyway,omitzero"`
 }
 
 // Created answers POST /v1/connections. Only here, and in the answer to POST /v1/connections/{id}/recovery, does a password leave the
@@ -227,6 +246,8 @@ type Connection struct {
 	Contact Contact `json:"contact"`
 	// Certificates are those of its server that this computer does not trust and the user has accepted, for this connection alone.
 	Certificates []Certificate `json:"certificates"`
+	// Vault is only there for a connection that shows a vault of Cryptomator.
+	Vault *Vault `json:"vault,omitempty"`
 	// AsksPerson is true if its SSH server has wanted something from a person at the last sign-in, such as a one-time code. Then nothing happens
 	// there until somebody signs in, see ServerSignIn.
 	AsksPerson bool `json:"asks_person"`
@@ -313,6 +334,9 @@ type Listing struct {
 	// FollowsLinks is true if a folder in it can be a link, and the server does not tell, see names.LeadsBack. Object stores and most
 	// services have no links. Only the engine itself needs that.
 	FollowsLinks bool `json:"-"`
+	// NoLoops says that no folder in it leads back to one above it, whatever they have in common, because each has a number of its own that was
+	// compared, as in a vault of Cryptomator. Only the engine itself needs that.
+	NoLoops bool `json:"-"`
 }
 
 // Check answers POST /v1/connections/{id}/check.

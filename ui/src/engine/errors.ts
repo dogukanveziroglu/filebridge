@@ -84,6 +84,8 @@ const titles: Record<Code | LocalCode, string> = {
   code_required: 'The server wants an answer from you',
   remote_denied: 'Access was refused',
   wrong_password: 'The encrypted folder cannot be used with this password', // also if nothing there shows that it is right
+  locked: 'The vault is locked',
+  wrong_vault: 'This is another vault now, or none',
   remote_error: 'The connection reported an error',
   remote_unreachable: 'The server cannot be reached',
   engine_stopping: 'The engine is stopping',
@@ -122,6 +124,7 @@ export function errorTitle(error: { code: string; message?: string; details?: De
   const thing = error.details?.challenge?.certificate === undefined ? 'key' : 'certificate'
   const between = error.details?.connection
   const label = connections?.find(({ id }) => id === between)?.label
+  if (error.code === 'locked' && label !== undefined) return `“${visibleText(label)}” is locked`
   if (error.code === 'wrong_password' && label !== undefined) return `“${visibleText(label)}” cannot be used with its password`
   if (label !== undefined && isBase(between, connections)) {
     const name = `“${visibleText(label)}”`

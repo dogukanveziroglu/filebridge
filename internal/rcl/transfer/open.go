@@ -335,6 +335,21 @@ func (t *Files) Whole(ctx context.Context, at wire.Location, most int64) ([]byte
 	return content, now, nil
 }
 
+// Small is rcl.Backend.SmallFiles for some files of one connection.
+func (t *Files) Small(ctx context.Context, connection string, paths []string, most int64) (contents [][]byte, err error) {
+	err = t.useSoon(ctx, connection, func(ctx context.Context, b *rcl.Backend) error {
+		found, err := b.SmallFiles(ctx, paths, most)
+		if err == nil {
+			contents = found
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err // and nobody looks at what a call that is still running makes
+	}
+	return contents, nil
+}
+
 // file is a file that is being read, in the version that openFile has returned. The errors say what the server does wrong, or that
 // it is another file by now.
 type file interface {

@@ -41,6 +41,9 @@ var waysOfContent = map[string]string{
 	"sftp.go OpenOnSFTP openOnSFTP":                 "SFTPFile",
 	"sftp.go ReadAt ReadAt":                         "takeTurn",
 	"sftp.go WriteTo WriteTo":                       "withoutGaps",
+	"small.go SmallFiles Open":                      "the small files of a vault, which are a part of its list",
+	"small.go SmallFiles ReadAt":                    "the small files of a vault, which are a part of its list",
+	"small.go SmallFiles sendDAV":                   "the small files of a vault, which are a part of its list",
 	"transfer/erase_smb.go list Open":               "a list",
 	"transfer/ftp_upload.go Put Put":                "counted while the source is read",
 	"transfer/mark.go finishMarker OpenBack":        "a marker with a line of text",
@@ -72,6 +75,8 @@ var waysOfContent = map[string]string{
 	"transfer/verify.go readOnce Open":              "OpenBack",
 	"transfer/versions.go openOnDAV OpenDAVVersion": "Comes",
 	"transfer/versions.go openVersion GetObject":    "Comes",
+	"vaults/list.go askTogether Open":               "a name",
+	"vaults/list.go named Open":                     "a name",
 	"way/way.go Check Open":                         "the way to a server",
 	"way/way.go signIn Open":                        "the way to a server",
 }
