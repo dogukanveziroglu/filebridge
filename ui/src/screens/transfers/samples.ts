@@ -33,6 +33,7 @@ export function aTransfer(change: Partial<Transfer> = {}): Transfer {
     objects: null,
     speed: 0,
     eta: null,
+    speed_limit: 0,
     warnings: [],
     created_at: '2026-01-02T03:04:05Z',
     finished_at: '2026-01-02T03:05:05Z',

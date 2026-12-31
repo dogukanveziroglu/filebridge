@@ -285,6 +285,7 @@ export class FakeTransfers {
       objects: null,
       speed: 0,
       eta: null,
+      speed_limit: 0,
       warnings: [],
       created_at: new Date().toISOString(),
       finished_at: null,
@@ -321,6 +322,13 @@ export class FakeTransfers {
     if (transfer.operation === 'delete' || transfer.operation === 'erase') return null
     const path = entries[n]?.path ?? join(target.path, transfer.name || nameOf(source.path))
     return { connection: source.connection, path }
+  }
+
+  limit(id: string, limit: number): Transfer {
+    const job = this.job(id)
+    job.transfer = { ...job.transfer, speed_limit: limit }
+    this.disk.emit('transfer', job.transfer)
+    return job.transfer
   }
 
   control(id: string, action: string): Transfer {

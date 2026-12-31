@@ -24,6 +24,7 @@ const grace = 10 * time.Second
 
 func (a *app) cpCommand() *cobra.Command {
 	var detach, skip, replace, update, unencrypted bool
+	var limit string
 	c := &cobra.Command{
 		Use:   "cp SOURCE... [TARGET]",
 		Short: "Copy files and folders between connections and this computer",
@@ -92,6 +93,9 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 					chosen++
 				}
 			}
+			if err := changeSpeed(cmd, "limit", limit, &n.SpeedLimit); err != nil {
+				return err
+			}
 			if chosen > 1 {
 				return usageError{errors.New("only one of --skip-existing, --replace and --update is possible")}
 			}
@@ -123,6 +127,7 @@ With --json, the output at the end is that of "filebridge transfers ID --json".`
 	}
 	c.Flags().BoolVar(&skip, "skip-existing", false, "leave out files whose name exists already at the target")
 	c.Flags().BoolVar(&replace, "replace", false, "replace files that exist already at the target; the old versions go to the trash beside them")
+	c.Flags().StringVar(&limit, "limit", "", "the limit for this transfer alone, a `speed` such as 500k or 2M; see \"filebridge limit\"")
 	c.Flags().BoolVar(&update, "update", false, "like --replace, but only for files that were changed later than those at the target")
 	unencryptedFlag(c, &unencrypted)
 	detachFlag(c, &detach)

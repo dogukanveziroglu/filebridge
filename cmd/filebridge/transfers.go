@@ -65,6 +65,7 @@ with the skipped and the failed files, if there are any.`,
 	}
 	c.AddCommand(
 		a.transfersRestoreCommand(),
+		a.transfersLimitCommand(),
 		action("pause", "Pause a transfer", `Pause a transfer. "filebridge transfers resume" goes on with it.
 
 Files that have arrived stay. Those that are being copied, up to four at a time, begin anew

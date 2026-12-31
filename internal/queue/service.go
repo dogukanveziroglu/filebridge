@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -84,6 +85,7 @@ type memory struct {
 	marks     int     // how often the target has failed to take a marker, see mark
 	served    uint64  // when its last file was started
 	meter     meter
+	own       *pace.Pacer // its own limit for the speed
 	// Only for moves: the folders that were made for them, and which thing in the trash is inside of
 	// which other one, both by their items. See folderFor and outerItems.
 	made  map[wire.Location]*madeFolder
@@ -180,7 +182,10 @@ func (s *Service) Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer
 	if err != nil {
 		return wire.Transfer{}, err
 	}
-	q := request{transfer: transfer{operation: n.Operation, name: n.Name, targetHas: n.TargetHas, onConflict: n.OnConflict, origin: n.Origin, apart: isApart, unencrypted: n.Unencrypted}}
+	q := request{transfer: transfer{operation: n.Operation, name: n.Name, targetHas: n.TargetHas, onConflict: n.OnConflict, origin: n.Origin, apart: isApart, unencrypted: n.Unencrypted, speedLimit: n.SpeedLimit}}
+	if n.SpeedLimit != 0 && !q.copies() {
+		return wire.Transfer{}, errNoSpeed().WithField("speed_limit")
+	}
 	for _, source := range n.Sources {
 		q.chosen = append(q.chosen, source.Location)
 	}
@@ -253,9 +258,9 @@ func (s *Service) add(ctx context.Context, prepare func(*sql.Tx) (request, error
 		if q.asked != nil {
 			asked = packJSON(q.asked)
 		}
-		err = tx.QueryRow(`INSERT INTO transfers (id, operation, connections, target_connection, target_path, target_mount, name, target_has, on_conflict, origin, state, created_at, apart, asked, unencrypted)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?) RETURNING n`,
-			id, q.operation, packJSON(q.connections), q.target.Connection, q.target.Path, q.mount, q.name, q.targetHas, q.onConflict, q.origin, time.Now().UnixMilli(), q.apart, asked, q.unencrypted).Scan(&q.n)
+		err = tx.QueryRow(`INSERT INTO transfers (id, operation, connections, target_connection, target_path, target_mount, name, target_has, on_conflict, origin, state, created_at, apart, asked, unencrypted, speed_limit)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?) RETURNING n`,
+			id, q.operation, packJSON(q.connections), q.target.Connection, q.target.Path, q.mount, q.name, q.targetHas, q.onConflict, q.origin, time.Now().UnixMilli(), q.apart, asked, q.unencrypted, q.speedLimit).Scan(&q.n)
 		if err == nil {
 			err = exec(tx, sqlf("INSERT INTO sources (transfer, list) VALUES (?, ?)", q.n, packJSON(q.chosen)))
 		}
@@ -609,7 +614,7 @@ func (s *Service) view(t transfer, scanned bool) wire.Transfer {
 	v := wire.Transfer{
 		ID: t.id, Operation: t.operation, Name: t.name, Origin: t.origin,
 		State: wire.TransferState(t.state), Scanned: scanned, Files: t.files,
-		Warnings: t.warnings, CreatedAt: t.createdAt, FinishedAt: t.finishedAt,
+		Warnings: t.warnings, CreatedAt: t.createdAt, FinishedAt: t.finishedAt, SpeedLimit: t.speedLimit,
 	}
 	if t.target.Connection != "" {
 		v.Target, v.OnConflict = new(t.askedTarget()), t.onConflict
@@ -857,6 +862,29 @@ func (s *Service) Cancel(ctx context.Context, id string) (wire.Transfer, error) 
 		s.mu.Unlock()
 	}
 	return t, err
+}
+
+func errNoSpeed() *wire.Error {
+	return wire.Errorf(wire.CodeBadRequest, "the server does this by itself, so there is no speed to limit")
+}
+
+// SetSpeed gives a copy a limit of its own, for what it reads and for what it sends, or takes it away with 0. It holds at once.
+func (s *Service) SetSpeed(ctx context.Context, id string, limit int64) (wire.Transfer, error) {
+	err := s.update(ctx, id, func(_ *sql.Tx, t transfer) ([]statement, error) {
+		switch {
+		case t.isVolume():
+			return nil, errOfPrograms(t.name)
+		case !t.copies():
+			return nil, errNoSpeed()
+		case t.state == finished || t.state == cancelled:
+			return nil, wire.Errorf(wire.CodeChanged, "this transfer has ended")
+		}
+		return []statement{sqlf("UPDATE transfers SET speed_limit = ? WHERE n = ?", limit, t.n)}, nil
+	})
+	if err != nil {
+		return wire.Transfer{}, err
+	}
+	return s.Get(ctx, id)
 }
 
 func (s *Service) halt(ctx context.Context, id string, changes ...statement) (wire.Transfer, error) {

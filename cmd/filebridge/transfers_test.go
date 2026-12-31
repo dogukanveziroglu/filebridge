@@ -100,6 +100,9 @@ func (q *fakeQueue) Chosen(_ context.Context, id, cursor string) (wire.TransferI
 func (q *fakeQueue) Pause(_ context.Context, id string) (wire.Transfer, error) {
 	return q.call("pause " + id)
 }
+func (q *fakeQueue) SetSpeed(_ context.Context, id string, limit int64) (wire.Transfer, error) {
+	return q.call(fmt.Sprintf("speed %s %d", id, limit))
+}
 func (q *fakeQueue) Resume(_ context.Context, id string) (wire.Transfer, error) {
 	return q.call("resume " + id)
 }

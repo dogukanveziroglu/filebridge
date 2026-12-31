@@ -68,6 +68,8 @@ type NewTransfer struct {
 	Origin string `json:"-"`
 	// Unencrypted says that things go into an encrypted folder as they are, past the connection that would encrypt them.
 	Unencrypted bool `json:"unencrypted,omitzero"`
+	// SpeedLimit is that of the transfer.
+	SpeedLimit int64 `json:"speed_limit,omitzero"`
 }
 
 // TransferState is what a transfer as a whole is doing.
@@ -120,12 +122,14 @@ type Transfer struct {
 	// Objects is null unless something gets another place in an object store right now.
 	Objects *ObjectProgress `json:"objects"`
 	// Volume is only there for OperationVolume. Nobody can pause, cancel or repeat such a transfer.
-	Volume     *VolumeWork `json:"volume,omitempty"`
-	Speed      int64       `json:"speed"` // bytes per second, 0 when unknown
-	ETA        *int64      `json:"eta"`   // seconds
-	Warnings   []string    `json:"warnings"`
-	CreatedAt  time.Time   `json:"created_at"`
-	FinishedAt *time.Time  `json:"finished_at"`
+	Volume *VolumeWork `json:"volume,omitempty"`
+	Speed  int64       `json:"speed"` // bytes per second, 0 when unknown
+	ETA    *int64      `json:"eta"`   // seconds
+	// SpeedLimit is the limit of this transfer alone, for each of the two ways in bytes per second. 0 is none.
+	SpeedLimit int64      `json:"speed_limit"`
+	Warnings   []string   `json:"warnings"`
+	CreatedAt  time.Time  `json:"created_at"`
+	FinishedAt *time.Time `json:"finished_at"`
 }
 
 // FileCounts add up the items of a transfer. A folder that is moved as a whole counts as one.

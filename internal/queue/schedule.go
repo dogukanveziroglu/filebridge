@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -432,8 +433,9 @@ func (p *pass) remember(jobs []job) {
 	for _, j := range jobs {
 		m := p.memory[j.n]
 		if m == nil {
-			m = &memory{id: j.id}
+			m = &memory{id: j.id, own: pace.New()}
 		}
+		m.own.Set(j.speedLimit, j.speedLimit) // also for what is on its way
 		active[j.n] = m
 	}
 	for n, m := range p.memory {
@@ -487,7 +489,11 @@ func (p *pass) waitsAgain(st step) {
 
 // start does a step in the background.
 func (p *pass) start(r *run, do func(ctx context.Context)) {
-	ctx, cancel := context.WithCancel(p.ctx)
+	who := pace.Who{IsAwaited: r.isSending} // what a program has saved goes before the copies
+	if m := p.memory[r.transfer]; m != nil {
+		who.Own = m.own
+	}
+	ctx, cancel := context.WithCancel(pace.With(p.ctx, who))
 	r.cancel, r.since, r.moved, r.holds = cancel, p.now, p.now, p.tooLarge[r.item].objects
 	delete(p.tooLarge, r.item) // it says so again if there is still no room
 	p.runs[r] = true

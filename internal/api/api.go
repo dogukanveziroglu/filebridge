@@ -95,6 +95,8 @@ type Transfers interface {
 	Resume(ctx context.Context, id string) (wire.Transfer, error)
 	Cancel(ctx context.Context, id string) (wire.Transfer, error)
 	Retry(ctx context.Context, id string) (wire.Transfer, error)
+	// SetSpeed gives a copy a limit of its own, or takes it away with 0.
+	SetSpeed(ctx context.Context, id string, limit int64) (wire.Transfer, error)
 	Remove(ctx context.Context, id string) error
 	// Clear removes the transfers that have finished without a failure or a warning, and
 	// returns their number.
@@ -117,6 +119,17 @@ type Transfers interface {
 	ForgetEntries(ctx context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error)
 }
 
+// Speeds are the limits for the speed of everything together. The errors are wire.Errors.
+type Speeds interface {
+	Speed() wire.Speed
+	SetSpeed(ctx context.Context, limits wire.SpeedLimits) (wire.Speed, error)
+	// SpeedOff turns the limits off, for some time or until SpeedOn.
+	SpeedOff(ctx context.Context, off wire.SpeedOff) (wire.Speed, error)
+	SpeedOn(ctx context.Context) (wire.Speed, error)
+	// Subscribe calls changed after each change, also after one that comes with the time of the day.
+	Subscribe(changed func(wire.Speed))
+}
+
 // Credentials belong to one client.
 type Credentials struct {
 	Client    string
@@ -134,6 +147,7 @@ type Config struct {
 	Walks       Walks
 	Drops       Drops
 	AtSignIn    AtSignIn
+	Speeds      Speeds
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -164,6 +178,7 @@ func New(cfg Config) http.Handler {
 	cfg.Transfers.Subscribe(
 		func(t wire.Transfer) { s.events.add(t.ID, wire.EventTransfer, s.transfer(t)) },
 		func(id string) { s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id}) })
+	cfg.Speeds.Subscribe(func(is wire.Speed) { s.events.add(wire.EventSpeed, wire.EventSpeed, is) })
 	cfg.Volumes.Subscribe(
 		func(v wire.Volume) { s.events.add(v.ID, wire.EventVolume, s.volume(v)) },
 		func(id string) { s.events.add(id, wire.EventVolumeRemoved, wire.RemovedVolume{ID: id}) })
@@ -174,7 +189,7 @@ func New(cfg Config) http.Handler {
 }
 
 func (s *server) allRoutes() []route {
-	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.walkRoutes(), s.dropRoutes(), s.atSignInRoutes())
+	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.walkRoutes(), s.dropRoutes(), s.atSignInRoutes(), s.speedRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

@@ -441,6 +441,8 @@ export interface NewTransfer {
   on_conflict?: OnConflict
   /** Things go into an encrypted folder as they are, past the connection that would encrypt them. */
   unencrypted?: boolean
+  /** That of the transfer. */
+  speed_limit?: number
 }
 
 /** Files that a page hands over, because it gets only their content and never their place. */
@@ -512,6 +514,8 @@ export interface Transfer {
   volume?: VolumeWork
   speed: number
   eta: number | null
+  /** The limit of this transfer alone, for each of the two ways in bytes per second. 0 is none. */
+  speed_limit: number
   warnings: string[]
   created_at: string
   finished_at: string | null

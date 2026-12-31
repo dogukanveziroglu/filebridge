@@ -31,6 +31,7 @@ type fakeQueue struct {
 	err      error
 	changed  func(wire.Transfer)
 	removed  func(string)
+	limit    int64
 }
 
 func (q *fakeQueue) note(name string, args ...any) (wire.Transfer, error) {
@@ -62,6 +63,10 @@ func (q *fakeQueue) Chosen(_ context.Context, id, cursor string) (wire.TransferI
 }
 func (q *fakeQueue) Pause(_ context.Context, id string) (wire.Transfer, error) {
 	return q.note("pause", id)
+}
+func (q *fakeQueue) SetSpeed(_ context.Context, id string, limit int64) (wire.Transfer, error) {
+	q.limit = limit
+	return q.note("speed", id)
 }
 func (q *fakeQueue) Resume(_ context.Context, id string) (wire.Transfer, error) {
 	return q.note("resume", id)

@@ -84,6 +84,7 @@ type fakeEngine struct {
 	refused     map[string]error         // the answers of both, in the same way
 	forms       map[string]wire.Provider // more than sftp
 	queue       fakeQueue
+	speeds      fakeSpeeds
 	volumes     fakeVolumes
 	changes     fakeChanges
 	services    fakeServices
@@ -328,6 +329,7 @@ func startFake(t *testing.T) *fakeEngine {
 		Changes:     &f.changes,
 		Services:    &f.services,
 		Walks:       &f.walks,
+		Speeds:      speedsOf{&f.speeds},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
