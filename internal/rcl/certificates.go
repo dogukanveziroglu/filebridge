@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/certificate"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	pkgsftp "github.com/pkg/sftp"
@@ -494,16 +496,22 @@ func (s tlsServer) dial(ctx context.Context) (net.Conn, error) {
 	return fshttp.NewDialer(ctx).DialContext(ctx, "tcp", s.address)
 }
 
-// beginTLS says to an FTP server that TLS begins.
-func beginTLS(conn net.Conn) error {
-	const isReady, begins = 220, 234
-	answers := textproto.NewReader(bufio.NewReader(conn))
+// beginTLS says to an FTP server that TLS begins. Until then anybody on the way can answer, and the reader has no limit of its own.
+func beginTLS(conn net.Conn) (err error) {
+	const isReady, begins, most = 220, 234, 1 << 20
+	said := &io.LimitedReader{R: conn, N: most}
+	defer func() {
+		if err != nil && said.N <= 0 {
+			err = wire.Errorf(wire.CodeRemoteError, "the server has sent more than %s before TLS begins", units.Size(most))
+		}
+	}()
+	answers := textproto.NewReader(bufio.NewReader(said))
 	if _, _, err := answers.ReadResponse(isReady); err != nil {
 		return err
 	}
 	if _, err := conn.Write([]byte("AUTH TLS\r\n")); err != nil {
 		return err
 	}
-	_, _, err := answers.ReadResponse(begins)
+	_, _, err = answers.ReadResponse(begins)
 	return err
 }

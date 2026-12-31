@@ -317,6 +317,52 @@ func (s *ftpWithTLS) serve(c net.Conn) {
 	}
 }
 
+// Until TLS begins, anybody on the way can answer.
+func TestAnswersBeforeTLSHaveAnEnd(t *testing.T) {
+	const most = 16 << 20
+	for name, c := range map[string]struct {
+		begin, more string
+		isRight     bool
+	}{
+		"one line":      {"220 ", "a", false},
+		"many lines":    {"220-hello\r\n", " a line\r\n", false},
+		"after AUTH":    {"220 ready\r\n234-", "a", false},
+		"a long notice": {"220-hello\r\n" + strings.Repeat(" a line\r\n", 1000) + "220 ready\r\n234 go on\r\n", "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ours, theirs := net.Pipe()
+			sent := make(chan int)
+			go func() { _, _ = io.Copy(io.Discard, theirs) }()
+			go func() {
+				count, err := io.WriteString(theirs, c.begin)
+				for more := strings.Repeat(c.more, 1000); err == nil && more != "" && count < most; {
+					var n int
+					n, err = io.WriteString(theirs, more)
+					count += n
+				}
+				if !c.isRight {
+					_ = theirs.Close()
+				}
+				sent <- count
+			}()
+			err := beginTLS(ours)
+			_ = ours.Close()
+			if c.isRight {
+				if <-sent; err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			if e := wantCode(t, err, wire.CodeRemoteError); !strings.Contains(e.Message, "before TLS begins") {
+				t.Error(err)
+			}
+			if count := <-sent; count >= most {
+				t.Errorf("read %d bytes", count)
+			}
+		})
+	}
+}
+
 // atEachKind runs a test with each kind of connection. Nothing of one is left for the next.
 func atEachKind(t *testing.T, r *Runtime, s *fakeStore, test func(t *testing.T, kind tlsKind)) {
 	for _, kind := range tlsKinds {
