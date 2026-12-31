@@ -56,7 +56,7 @@ func attach(t *testing.T, owners string) string {
 		t.Fatal(err)
 	}
 	hdiutil := func(args ...string) (out string, err error) {
-		for range 5 { // "Resource busy", as long as something looks into the new disk
+		for range 60 { // "Resource busy", as long as something looks into the new disk. On a slow Mac that has taken longer than five seconds
 			text, runErr := exec.Command("hdiutil", args...).CombinedOutput()
 			if out, err = string(text), runErr; err == nil {
 				return out, nil

@@ -1743,3 +1743,8 @@
 - **Result:** the front's tests pass on a real Mac (run 52992187601), and so do 2,000 random scenarios with gaps on Linux.
 - **Files:** `internal/volume/nfsfront/{handler,handles,read,attr,mounted,front}.go`, `internal/volume/{mount,service,list,own_darwin,place_darwin}.go`, `docs/design/volumes.md` (section 12)
 - **Next / open issue:** the sharper test for the unmount (`TestMacWhileSomebodyUnmounts`) has not run on a Mac yet. A command with a path in such a folder does not find a name whose accents the server writes in the other form.
+
+## 2026-12-31 23:38 — The tests, shared out again
+- **Found:** the parts of the queue took between 13 and 26 of their 30 minutes, and with new tests one was cut off. The list of how long each test takes was old, and some of the longest were not in it. The tests of the engine came near their 25 minutes beside those of other packages.
+- **Done:** new numbers from four runs at GitHub, a computer of its own for the engine, and a limit of 45 minutes, because the same part takes twice as long on some of these computers.
+- **Files:** `scripts/test.sh`, `.github/workflows/ci.yml`
