@@ -2289,3 +2289,22 @@
 - **Done:** the release is built in a fresh copy of the commit. The second click waits for the first engine. The words for fish get their quotes back. The scripts in DEB and RPM never stop an installation. The workflow checks for a release, a draft and a tag first. The list of licences has what was missing.
 - **Result:** the tests of the command, the engine, the licences and the release pass on Linux, and the script of the CI passed at GitHub. Not tried: the completion in a real fish, and dpkg and rpm with the new scripts beyond what the CI does.
 - **Files:** `scripts/{release,try-packages}.sh`, `packaging/`, `.github/workflows/release.yml`, `cmd/filebridge/{about,start,ui,engine}.go`, `internal/engine/program.go`, `internal/licences/`, `ui/dev/licences.ts`, `docs/release.md`
+
+## 2027-01-01 02:32 — Vaults of Cryptomator open, for reading
+- **Done:** a vault in a folder of any server or of this computer becomes a connection: lists with real names, copies out, previews, search, jobs, mounted folders for reading, `lock` and `unlock`, also without a network. Every change is refused with a reason, through the vault and past it. A layer below the encrypted folders finds out where things are and has no call that changes anything.
+- **Found:** folders of one name in each other were left out of copies, 1,000 folders took 18 s on a slow line (now 2.3 s), a refused lock left volumes unmounted, and a second unlock broke whoever was reading.
+- **Result:** the vault of their program was read over a disk, SFTP, WebDAV, S3 and Samba, and nothing at the servers has changed. The tests of the queue, the volumes, the commands and the screens pass. Nothing of this has run on macOS and Windows yet.
+- **Files:** `internal/rcl/vaults`, `internal/rcl/small.go`, `internal/engine/vaults.go`, `internal/connection/vault.go`, `internal/store`, `cmd/filebridge/vault.go`, `ui/src/screens/encrypted`, `docs/design/cryptomator.md`
+- **Next / open issue:** writing in a vault; a CI job with `cryptomator-cli`.
+
+## 2027-01-01 16:22 — Vaults of Cryptomator: read once more before the pull request
+- **Found:** a lock during a copy could stop all copies of this computer; a mounted connection with the vault as one part still showed its names after the lock; a refused password was sent once for each folder; mounted folders did not come back after a restart; a broken line looked like a damaged vault.
+- **Done:** the error of a locked vault names it; a lock takes every volume and search away that shows the vault, and the store remembers the volumes; a list ends with the first error about its server; damaged things and second versions have words of their own.
+- **Result:** the tests of the engine, the jobs, the commands and the screens pass, and each commit builds on all three systems. Not run: the browser tests with the real engine, macOS, Windows.
+- **Files:** `internal/engine/vaults.go`, `internal/rcl/vaults/`, `internal/rcl/small.go`, `internal/store/`, `internal/tray/`, `ui/src/screens/`, `docs/design/cryptomator.md`
+
+## 2027-01-01 16:12 — The first run of all parts together
+- **Found:** In the first run of the CI with the tray, halves that go on, packages and vaults, 33 of 44 jobs passed. Most failures were tests: one vault for four views, two servers of Samba at one port, a clock of Windows that stands still, limits that a slow computer cannot keep. Three were faults: a line that breaks over SFTP looked like the end of a file, a program on a drive of Windows heard the same, and after the lock of a vault the gate of another connection stayed shut.
+- **Done:** Each is corrected in the commit where it came in. A copy into an encrypted folder does not begin anew any more because its line has broken.
+- **Result:** The tests that failed pass here. The next whole run has to show the rest.
+- **Next:** Files that stay open on a busy Mac.

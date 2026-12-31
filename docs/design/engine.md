@@ -58,7 +58,8 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `internal/imports`, with `found`, `site`, `xmltree` and a reader for each program below it | takes connections over from the settings of other programs: readers that do not import rclone, rules, previews; `exported` also writes the file of an export | 1 |
 | `internal/rcl` | rclone start-up, backend guard, config adapter, `Do`, open backends, listing, how names are written, SSH key probe | 0 |
 | `internal/rcl/lens` | where the things of a connection that is built on others are at their servers, and how names and bytes are written there; asks no server; see [lenses.md](lenses.md) | 1 |
-| `internal/cryptomator` | the format of Cryptomator's vaults: key files, names, folders, contents; asks no server, and nothing uses it yet; see [cryptomator.md](cryptomator.md) | 4 |
+| `internal/cryptomator` | the format of Cryptomator's vaults: key files, names, folders, contents; asks no server; see [cryptomator.md](cryptomator.md) | 4 |
+| `internal/rcl/vaults` | the open vaults: where each of their folders is at the server, their lists and files; it only reads; the layer in `internal/engine` that uses it is in [cryptomator.md](cryptomator.md) | 4 |
 | `internal/rcl/catalog` | provider registry to form schema | 0 |
 | `internal/rcl/signin` | the step of a sign-in that happens in the browser: address, answer, token | 1 |
 | `internal/rcl/way` | our own SSH client: the way to a server behind others, and the one sign-in to a server that wants a person; sharing, sign of life, the SOCKS server for rclone, and the channels for it in one connection | 1 |
@@ -455,6 +456,7 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 | `GET /v1/connections` | list, never with secrets; `used_at` is when somebody has used each one for the last time, and `contact` what its server has said to that, see below |
 | `POST /v1/connections` `{label, type, root, start, options}` | 201 with the new connection. `{label, type, options, builds_on, make_password}` for one that is built on others, see [lenses.md](lenses.md) |
 | `POST /v1/encryption/look`; `POST /v1/connections/{id}/recovery` | whether a password opens a folder; the password of an encrypted one with its recovery sheet, see [lenses.md](lenses.md) |
+| `POST /v1/connections/{id}/unlock`, `/lock` | a vault of Cryptomator, with `{password, remember}` and `{anyway}`; the answer is the connection, see [cryptomator.md](cryptomator.md) |
 | `GET`, `DELETE /v1/connections/{id}` | one connection |
 | `PATCH /v1/connections/{id}` `{label, note, groups, start, download_to, root, options, where, same_files, make_public}` | 200 with the connection; what is missing stays, and `null` is refused. The rules are in [connections.md](connections.md) |
 | `POST /v1/connections/{id}/copies`, with the same fields | 201 `{connection, notes}`; a second connection with the same secrets, see [connections.md](connections.md) |
@@ -545,7 +547,7 @@ Later in phase 1, `check` also returns the capabilities (section 8). Reserved fo
 | 400, 401, 403, 421 | `bad_request`; `unauthorized`; `bad_origin`; `bad_host` |
 | 404 | `not_found` (connection, provider, challenge, client, import), `path_not_found` |
 | 409 | `trust_required` (with `details.challenge`), `code_required` (an SSH server wants something from a person; `details.sign_in` is the connection to sign in to, and `details.asked` its last question, if somebody has seen it), `not_a_folder`, `store_uninitialised`, `in_use` (with `details.transfer` if a transfer is in the way, or `details.connections` if others lead through the connection; for a change, `details.same_files` with all that depends on it), `exists`, `changed`, `not_copied` |
-| 422 | `option_invalid` (with `details.field`), `option_denied` (with `details.make_public` if a clear answer is all that is missing), `setup_required`, `secrets_required` (with `details.fields`), `cannot_move`, `cannot_write` (filebridge never writes there), `wrong_password` (of an encrypted folder), `password_required` (a file is encrypted, or this is not its password), `file_invalid` (with `details.line`), `not_supported` (this service or connection can never do it). In an import, `details.entry` names the connection |
+| 422 | `option_invalid` (with `details.field`), `option_denied` (with `details.make_public` if a clear answer is all that is missing), `setup_required`, `secrets_required` (with `details.fields`), `cannot_move`, `cannot_write` (filebridge never writes there), `wrong_password` (of an encrypted folder or a vault), `locked` (a vault that somebody has to unlock first), `wrong_vault` (another vault is in its place, or none), `password_required` (a file is encrypted, or this is not its password), `file_invalid` (with `details.line`), `not_supported` (this service or connection can never do it). In an import, `details.entry` names the connection |
 | 423, 500 | `store_locked`, `store_wrong_key`; `store_damaged`, `store_save_failed`, `internal` |
 | 502, 503, 504 | `remote_auth_failed` (with `details.asked` if a person has answered a question of the server, which has not taken it), `remote_denied`, `remote_error`; `remote_unreachable`, `engine_stopping`; `remote_timeout` |
 | 507 | `no_room` (on the disk of this computer, for files that a page hands over, or to write down a new transfer) |
@@ -1210,7 +1212,7 @@ A place in `cp`, `mv`, `rename`, `rm`, `mkdir`, `touch`, `find`, `size` and `ui`
 
 `share` prints what a link means and asks, and without a terminal it wants `--yes`. The address stands alone on standard output. `connections rm` says how many links go on working without the connection.
 
-**Not built yet:** links at other services than S3, putting back old versions, file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, writing through `union`, `chunker` and `compress`, `cache` and `archive`, Cryptomator, capabilities, accepting unencrypted servers, volumes on Windows, saving in volumes on macOS, and imports from other programs than rclone and ssh.
+**Not built yet:** links at other services than S3, putting back old versions, file content through the API, moving, renaming and deleting in object stores other than S3, moving something out of any object store, writing through `union`, `chunker` and `compress`, `cache` and `archive`, changing anything in a vault of Cryptomator, capabilities, accepting unencrypted servers, volumes on Windows, saving in volumes on macOS, and imports from other programs than rclone and ssh.
 
 ### Acceptance criteria (automated tests unless stated otherwise)
 
