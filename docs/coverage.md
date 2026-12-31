@@ -45,10 +45,10 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 69 | 37 |
 | 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 9 | 54 | 0 |
-| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 24 | 52 | 0 |
+| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 24 | 54 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 7 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 54 | 189 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 54 | 191 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -649,8 +649,8 @@ Mountain Duck has no browser window and no transfer window, so its column is mos
 |---|---|---|---|---|---|
 | T33 Transfer list that survives a restart | - | yes ([cd-transfer]) | nothing: rclone jobs live in memory | yes | 1 |
 | T34 Start, stop, restart one transfer; add one for later | - | yes ([cd-transfer], [cd-download]) | part: `job/stop`, `_async` | partial: none can be added for later, and one that has ended well cannot start again | 1 |
-| T35 **Resume a half-finished upload** (FTP, SFTP, WebDAV, S3, Backblaze B2, Swift, ownCloud Infinite Scale; SMB and SabreDAV since 9.7) | yes, large files (changelog 5.0.0, 5.5.0) | yes ([cd-transfer]) | nothing: the file starts again from zero | no: an upload that was broken off begins again | 5? |
-| T36 **Resume a half-finished download** | - | yes: FTP, SFTP, WebDAV, S3 and Swift ([cd-transfer]); every protocol except Spectra BlackPearl, with limits for FTP and DRACOON ([features]) | nothing for a stopped job; reads can start at an offset, so we can build it | no: a download that was broken off begins again | 5? |
+| T35 **Resume a half-finished upload** (FTP, SFTP, WebDAV, S3, Backblaze B2, Swift, ownCloud Infinite Scale; SMB and SabreDAV since 9.7) | yes, large files (changelog 5.0.0, 5.5.0) | yes ([cd-transfer]) | nothing: the file starts again from zero | partial: SFTP, SMB and S3; over FTP and WebDAV and to other object stores and services it begins again | 5? |
+| T36 **Resume a half-finished download** | - | yes: FTP, SFTP, WebDAV, S3 and Swift ([cd-transfer]); every protocol except Spectra BlackPearl, with limits for FTP and DRACOON ([features]) | nothing for a stopped job; reads can start at an offset, so we can build it | partial: from all of these but Swift, and also from SMB; from B2, Google, Dropbox, OneDrive and Box too, but none of these services was asked | 5? |
 | T37 Existing file: ask | - | yes ([cd-transfer]) | nothing | partial: only for files from another program; for all others it is chosen before the copy, see T38 | 1 |
 | T38 Existing file: overwrite, compare, skip | - | yes ([cd-transfer]) | full: `ignore_times`, `checksum`, `ignore_existing` | partial: nothing can be replaced in object stores; files are compared by time and size, not by checksum. The old version goes to the trash | 1 |
 | T39 Existing file: rename the new one, or rename the existing one, with a time stamp | - | yes ([cd-transfer]) | part: `suffix` and `backup_dir` rename the existing one | partial: only the new file gets another name, and none has a time stamp | 1 |
