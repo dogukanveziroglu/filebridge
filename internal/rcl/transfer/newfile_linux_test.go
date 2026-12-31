@@ -63,7 +63,7 @@ func TestNewFileSurvivesAPowerFailure(t *testing.T) {
 		if !isFlushed {
 			t.Errorf("%s: nobody has flushed the folder after the file got its name: %q", name, all)
 		}
-		if content != nil && opened < 2 { // once for that, and once to see that it is still the one that was written
+		if content != nil && opened < 3 { // once for that, once to read it back, and once to see that it is still the one that was written
 			t.Errorf("%s: nobody has flushed the file: %q", name, all)
 		}
 	}

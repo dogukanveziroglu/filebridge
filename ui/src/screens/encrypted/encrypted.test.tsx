@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { App } from '../../app/App'
@@ -662,6 +662,10 @@ test('after a move into an encrypted folder, somebody has to know that the origi
   await waitFor(() => expect(store.getState().transfers.data).toHaveLength(1))
   await finish()
   await screen.findByText(/^The originals are in the trash and can still be read there\./)
+  // Nobody says that of one that is perhaps at its old place.
+  fake.trash.edit(() => ({ unclear: true }))
+  act(() => store.refresh())
+  await waitFor(() => expect(screen.queryByText(/can still be read there\./)).toBeNull())
   // The list of the server is new too, although nobody has written there through it.
   await row('Right', 'note.txt')
 })
@@ -1101,9 +1105,11 @@ test('a folder that was chosen at another server is chosen again, and a late ans
   await lead('berta')
   await user.click(button('Add connection'))
   await screen.findByText(/^This connection leads somewhere else since you have chosen it/)
-  screen.getByText('Folder: all of it')
+  await user.click(button('Add connection'))
+  screen.getByText('Choose a connection.')
   expect(requests('POST /v1/connections')).toHaveLength(0)
 
+  await user.selectOptions(screen.getByLabelText(/^Connection/), 'Backup server')
   await user.click(await within(await choose()).findByRole('button', { name: 'Take photos' }))
   const { asked, answer } = holdNext()
   await user.click(button('Add connection'))
@@ -1120,6 +1126,36 @@ test('a folder that was chosen at another server is chosen again, and a late ans
   act(() => navigate('connections', { add: '' }))
   await refuse()
   await screen.findByText(/^“Once more” was not saved: /)
+})
+
+test('as long as the connections are not known, the form for a folder of one does not look as if there were none', async () => {
+  await show()
+  const before = store.getState()
+  let state: typeof before = { ...before, connections: { data: null, error: null } }
+  vi.spyOn(store, 'getState').mockImplementation(() => state)
+  const refresh = vi.spyOn(store, 'refresh')
+  const open = () => {
+    cleanup()
+    render(
+      <EngineProvider store={store}>
+        <App />
+      </EngineProvider>,
+    )
+    return screen.findByLabelText(/^Name \(/)
+  }
+  act(() => navigate('connections', { add: 'alias' }))
+  await open()
+  screen.getByText('Reading the connections…')
+  expect([screen.queryByLabelText(/^Connection/), button('Add connection').disabled]).toEqual([null, true])
+  state = { ...before, connections: { data: null, error: new EngineError({ code: 'internal', message: 'no answer', retryable: true }) } }
+  await open()
+  screen.getByRole('heading', { name: 'The connections could not be read' })
+  await user.click(button('Try again'))
+  expect(refresh).toHaveBeenCalled()
+  state = before
+  await open()
+  screen.getByRole('option', { name: 'Backup server' })
+  expect(button('Add connection').disabled).toBe(false)
 })
 
 test('several folders side by side, each with a name, and a folder that is added from its menu', async () => {

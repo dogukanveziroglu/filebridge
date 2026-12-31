@@ -69,6 +69,7 @@ func (b *builder) buildOn(e *entry, c raw, below []*entry) {
 				e.block(found.BuiltOn, "", "It is built on “%s” with a folder that depends on where rclone runs. Write the whole path of the folder into the entry, and read the file again.", label)
 				return
 			}
+			one.path = b.Runtime.DiskPath(path.Clean(one.path), one.entry.options["encoding"]) // the built-in connection has none
 			one.entry, one.connection = nil, wire.LocalID
 		case strings.HasPrefix(one.path, "/"):
 			if !b.fromTheTop(e, &one, label) {

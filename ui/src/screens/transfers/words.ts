@@ -694,7 +694,7 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
     const next = isMissing
       ? 'What was saved there is sent when the folder is back. Under “Not sent” you can choose another place for it, or send it all the same.'
       : reason.retryable || isAboutSignIn(reason)
-        ? nextStep(reason, connections)
+        ? nextStep(reason, connections, true)
         : 'Solve the problem, and then it goes on by itself. Under “Not sent” you can see what waits.'
     return { title: isMissing ? 'A folder is missing at the server' : errorTitle(reason, connections), message, next }
   }
@@ -711,7 +711,7 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
 
 const isAboutSignIn = ({ code }: ErrorPayload) => ['trust_required', 'remote_auth_failed', 'wrong_password'].includes(code)
 
-function nextStep(reason: ErrorPayload, connections: Connections): string {
+function nextStep(reason: ErrorPayload, connections: Connections, isOfPrograms = false): string {
   const { code, retryable } = reason
   if (retryable) return 'It goes on by itself when this is over.'
   if (refusesClient(reason)) return 'Sign in again with another client id, or with a new secret. Then the transfer goes on by itself.'
@@ -727,7 +727,10 @@ function nextStep(reason: ErrorPayload, connections: Connections): string {
       }
       return 'If the password was changed at the server, enter the new one under Connections. If a service has ended the sign-in, sign in again there. Then the transfer goes on by itself.'
     case 'wrong_password':
-      return 'The reason says what to do. The transfer goes on by itself as soon as a check of the connection finds nothing against it. To remove the connection, cancel the transfer first.'
+      return (
+        'The reason says what to do. The transfer goes on by itself as soon as a check of the connection finds nothing against it.' +
+        (isOfPrograms ? ' Under “Not sent” you can see what waits.' : ' To remove the connection, cancel the transfer first.')
+      )
     case 'store_locked':
     case 'store_wrong_key':
       return 'Unlock the connections, then try again.'

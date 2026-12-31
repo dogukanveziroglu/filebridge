@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import written from '../../../../internal/policy/written.go?raw'
 import type { Import, ImportEntry } from '../../engine/types'
 import {
@@ -306,6 +306,21 @@ test('a file that was read again keeps what was typed, but not for an entry that
   // A passphrase opens a file on this computer, and a "no" to a server key stays.
   expect([...kept.passphrases]).toEqual([['/k/all', 'c']])
   expect([...kept.distrusted]).toEqual(['web.example.com:22 SHA256:abc'])
+})
+
+test('entries that are built on each other keep what was typed, and are quick to compare', () => {
+  const on = (key: string): ImportEntry['builds_on'] => [{ entry: key, path: 'a', name: '' }]
+  const made = (host: string) =>
+    preview([
+      entry('n0', { options: { host: { value: host } } }),
+      ...Array.from({ length: 10 }, (_, n) => entry(`n${n + 1}`, { builds_on: on(`n${n}`), options: { note: { value: '"\\"'.repeat(20) } } })),
+    ])
+  const typed = choices({ labels: new Map([['n10', 'Ten']]) })
+  const size = vi.spyOn(JSON, 'stringify')
+  expect(carryOver(typed, made('a.example'), made('a.example')).labels.size).toBe(1)
+  expect(Math.max(...size.mock.results.map(({ value }) => String(value).length))).toBeLessThan(10_000) // each level has doubled all quotes below it
+  size.mockRestore()
+  expect(carryOver(typed, made('a.example'), made('b.example')).labels.size).toBe(0)
 })
 
 test('what rclone writes into its file by itself makes no other entry', () => {

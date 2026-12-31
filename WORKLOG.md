@@ -1504,3 +1504,9 @@
 - **Later (15:05):** the recovery sheet of each new folder said that its password was not tried yet, because it was made before the look that settles it. The CI has found that. It is made once more after that now, and says so only if it is true.
 - **Result:** each test fails without its correction. queue, rcl, connection, changes and the acceptance tests of encrypted folders pass, and 150 random scenarios.
 - **Files:** `internal/engine/others.go`, `internal/rcl/{listing,look,recovery}.go`, `internal/rcl/lens/place.go`, `internal/connection/{change,connection,encrypted}.go`, `internal/changes/queue.go`, `internal/queue/move.go`, `cmd/filebridge/{connections,details,mv}.go`
+
+## 2026-12-31 14:13 — The smaller notes of the same review
+- **Done:** an import heeds `encoding` in paths, and answers `changed` if a connection below leads elsewhere since the preview. The head of a new encrypted file is read back where it gets its name with a rename. A thing of others with the path of one of ours stops no move. `links` also finds those below a `compress` or a `chunker`, and no recovery sheet is written if nobody knows the volumes. Screens: locks at parts of a `combine`, a form that waits for the list of connections, no word about originals that are perhaps not in the trash, and quick comparison of large imports.
+- **Not changed:** names of conflicts in four encrypted folders in each other (only an import can bring them), the password dialog and uploads beside a grey file (both are so on purpose), and empty lists over FTP (a test with three real servers covers them).
+- **Result:** the 1,977 tests of the screens pass, and those of imports, connection, rcl, queue and the command line. `TestLinksOfTheEngine` has a home folder of its own now; it made a folder in the real one.
+- **Files:** `internal/imports/`, `internal/rcl/{begins,names}.go`, `internal/rcl/transfer/newfile.go`, `internal/queue/plan.go`, `cmd/filebridge/encrypt.go`, `ui/src/`

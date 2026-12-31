@@ -239,6 +239,15 @@ func TestSheetInItsFolder(t *testing.T) {
 		}
 		contains(t, what, r.errOut, "choose another place")
 	}
+	f.volumes.noList = wire.Errorf(wire.CodeInternal, "nobody knows what they show")
+	unknown := filepath.Join(shown, "sheet.txt")
+	if r := f.run(t, "", "connections", "recovery", "Vault", "--sheet", unknown); r.code != exitError {
+		t.Errorf("without a list of volumes: %+v", r)
+	}
+	if _, err := os.Stat(unknown); !os.IsNotExist(err) {
+		t.Errorf("the sheet is there: %v", err)
+	}
+	f.volumes.noList = nil
 	for what, args := range map[string][]string{
 		"beside it":                    {"connections", "recovery", "Vault", "--sheet", filepath.Join(folder, "sheet.txt")},
 		"in the folder of another one": {"connections", "recovery", "Vault", "--sheet", filepath.Join(beside, "sheet.txt")},

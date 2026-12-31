@@ -1,9 +1,11 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -528,6 +530,17 @@ func TestNewFileLeavesNothing(t *testing.T) {
 			}
 		}
 	}
+	// Nor what the server has damaged: nobody could open an encrypted file with such a head.
+	to = webDAV(t, func(_ string, _ http.ResponseWriter, r *http.Request) bool {
+		if r.Method == "PUT" {
+			r.Body = io.NopCloser(bytes.NewReader(make([]byte, r.ContentLength)))
+		}
+		return false
+	})
+	if err := second(files.NewFile(t.Context(), to.at("new"), []byte("head"))); !errors.Is(err, queue.ErrDamaged) && wire.CodeOf(err) != wire.CodeRemoteError {
+		t.Errorf("a damaged head: got %v", err)
+	}
+	wantTree(t, to.root, map[string]string{})
 	server, _ := objectStore(t, map[string]string{"versions": "true"})
 	if err := second(files.NewFile(t.Context(), server.at("new"), nil)); wire.CodeOf(err) != wire.CodeCannotMove || !strings.Contains(err.Error(), "or empty files") {
 		t.Errorf("with an option in the way: got %v", err)

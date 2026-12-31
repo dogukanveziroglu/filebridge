@@ -223,6 +223,16 @@ func PathToDisk(path string) string {
 	return drive + localEncoding.FromStandardPath(path[len(drive):])
 }
 
+// DiskPath returns the path in the connection "local" for the file of this computer that rclone opens with a value of its option encoding.
+func (*Runtime) DiskPath(path, encoding string) string {
+	mask := encoder.MultiEncoder(encoder.OS)
+	if encoding == "" || mask.Set(encoding) != nil || mask == encoder.OS {
+		return path
+	}
+	drive := filepath.VolumeName(path)
+	return PathFromDisk(drive + mask.FromStandardPath(path[len(drive):]))
+}
+
 // Names turns the paths of people and other programs, who write names as they are on the server, into those of the engine, and back.
 type Names struct{}
 

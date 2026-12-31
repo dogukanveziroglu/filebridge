@@ -161,8 +161,8 @@ func (s *Service) Get(id string) (wire.Connection, error) {
 // withUsers adds the connections that need one. The disk of this computer must not wait for the store, and what needs it is not known then.
 func (s *Service) withUsers(v wire.Connection) wire.Connection {
 	if s.store.State() == store.Ready {
-		if behind, err := s.behind(v.ID); err == nil {
-			v.UsedBy = idsOf(behind)
+		if all, err := s.store.Connections(); err == nil {
+			v.UsedBy = idsOf(needing(v.ID, all))
 		}
 	}
 	return v

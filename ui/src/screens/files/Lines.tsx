@@ -239,10 +239,11 @@ function Line({
           </p>
         )
       )}
-      {isNewlySealed && ended && inTrash > 0 && (
+      {isNewlySealed && ended && certainOf(transfer) > 0 && (
         <p className={styles['leftOut']}>
           <Icon name="warning" />
-          The originals are in the trash and can still be read there. Delete them for good when you have looked at the copies.
+          {certainOf(transfer) === transfer.originals?.total ? 'The originals are' : 'Some of the originals are'} in the trash and can still be read there. Delete them for good
+          when you have looked at the copies.
         </p>
       )}
       {leftOut !== '' && (

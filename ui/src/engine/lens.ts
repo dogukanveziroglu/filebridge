@@ -172,6 +172,12 @@ export function showsFolderNames(at: Location, all: readonly Connection[]): bool
 export function encryptedIn(folder: Location, all: readonly Connection[]): ReadonlyMap<string, Connection> {
   const found = new Map<string, Connection>()
   const here = stepsBelow(folder, all).filter(({ isInside }) => !isInside)
+  for (const part of partsIn(folder, all)) {
+    const steps = stepsBelow(part, all)
+    const isAt = (at: Step) => !at.isInside && steps.some((step) => !step.isInside && step.connection === at.connection && step.path === at.path)
+    const each = all.find((one) => encrypts(one) && !steps.some(({ connection }) => connection === one.id) && foldersOf(one, all).some(isAt))
+    if (each) found.set(part.path, each)
+  }
   for (const each of all.filter(encrypts)) {
     if (here.some(({ connection }) => connection === each.id)) continue
     for (const { connection, path, isInside } of foldersOf(each, all)) {

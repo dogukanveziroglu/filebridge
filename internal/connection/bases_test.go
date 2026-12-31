@@ -188,7 +188,11 @@ func TestLensHasNoRoot(t *testing.T) {
 
 func TestWhatAConnectionIsBuiltOn(t *testing.T) {
 	s, f := newService()
+	s.hasLocal = true
 	addServers(t, f)
+	if err := f.Store.Add(store.Connection{ID: "c_here", Label: "here", Type: "alias", BuildsOn: on("local:srv")}); err != nil {
+		t.Fatal(err)
+	}
 	for id, want := range map[string]struct {
 		usedBy, servers []string
 		counts          bool
@@ -199,6 +203,7 @@ func TestWhatAConnectionIsBuiltOn(t *testing.T) {
 		"c_docs":  {[]string{"c_all", "c_part"}, []string{"c_inner"}, false},
 		"c_all":   {[]string{"c_part"}, []string{"c_inner", "c_s3"}, true},
 		"c_part":  {[]string{}, []string{"c_s3"}, true},
+		"local":   {[]string{"c_here"}, []string{"local"}, false},
 	} {
 		c, err := s.Get(id)
 		if err != nil || !slices.Equal(c.UsedBy, want.usedBy) || !slices.Equal(c.Servers, want.servers) || c.Counts != want.counts {

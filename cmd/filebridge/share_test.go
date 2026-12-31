@@ -239,11 +239,13 @@ func TestLinks(t *testing.T) {
 		{ID: "c_1", Label: "bucket", Type: "s3"}, {ID: "c_docs", Label: "Docs", Type: "alias", BuildsOn: []wire.Reference{{Connection: "c_1", Path: "docs"}}},
 		{ID: "c_vault", Label: "Vault", Type: "crypt", BuildsOn: []wire.Reference{{Connection: "c_1", Path: "vault"}}},
 		{ID: "c_all", Label: "All", Type: "combine", BuildsOn: []wire.Reference{{Connection: "c_docs", Name: "docs"}, {Connection: "c_vault", Name: "vault"}, {Connection: "c_2", Name: "other"}}},
+		{ID: "c_small", Label: "Small", Type: "compress", BuildsOn: []wire.Reference{{Connection: "c_1", Path: "archive"}}},
 	}
 	for arg, want := range map[string]string{
 		"Docs": "links c_docs|links c_1 docs", "c_docs:2026/a.txt": "links c_docs 2026/a.txt|links c_1 docs/2026/a.txt",
-		"Vault:letter.txt": "links c_vault letter.txt|links c_1 vault", // its name in the bucket is another one
-		"All":              "links c_all|links c_docs|links c_1 docs|links c_vault|links c_1 vault|links c_2", "All:docs/x": "links c_all docs/x|links c_docs x|links c_1 docs/x",
+		"Vault:letter.txt":      "links c_vault letter.txt|links c_1 vault",                                                                               // its name in the bucket is another one
+		"Small:2026/report.txt": "links c_small 2026/report.txt|links c_1 archive/2026", "Small:report.txt": "links c_small report.txt|links c_1 archive", // as report.txt.bin
+		"All": "links c_all|links c_docs|links c_1 docs|links c_vault|links c_1 vault|links c_2", "All:docs/x": "links c_all docs/x|links c_docs x|links c_1 docs/x",
 	} {
 		f.services.asked = nil
 		r := f.run(t, "", "links", arg)

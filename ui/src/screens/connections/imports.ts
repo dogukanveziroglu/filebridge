@@ -375,7 +375,10 @@ export const writtenByUse = new Set([
 ])
 
 /** Everything that says where an entry leads and what goes there, as one text. The same address behind another server is another place. */
-function placeOf(preview: Import, entry: ImportEntry): string {
+const placeOf = (preview: Import, entry: ImportEntry): string => JSON.stringify(partsOf(preview, entry))
+
+/** Not as text yet: each one around it would write all quotes in that once more. */
+function partsOf(preview: Import, entry: ImportEntry): unknown[] {
   const { type, root, options, way, builds_on: folders } = entry
   const sorted = Object.entries(options)
     .filter(([name]) => !writtenByUse.has(name))
@@ -383,7 +386,7 @@ function placeOf(preview: Import, entry: ImportEntry): string {
   // What is built on another one leads somewhere else as soon as that does. One that cannot be chosen has nothing that could go to another
   // place, and it can be built on itself.
   const below = canChoose(entry) ? folders.map((folder) => preview.entries.find(({ key }) => key === folder.entry)) : []
-  return JSON.stringify([type, root, sorted.map(([name, { value, set }]) => [name, value, set]), way, folders, below.map((each) => each && placeOf(preview, each))])
+  return [type, root, sorted.map(([name, { value, set }]) => [name, value, set]), way, folders, below.map((each) => each && partsOf(preview, each))]
 }
 
 /** The entries that have every word of a search in their name, service or address. */

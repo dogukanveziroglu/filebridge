@@ -80,6 +80,10 @@ test('a list knows the encrypted folders in it, also through other connections, 
   expect(locks('nas:media/photos')).toEqual(['media/photos/garden garden'])
   expect(locks('vault:more')).toEqual(['more/secret inner'])
   expect(locks('nas:')).toEqual([])
+  // The folder of a part is one, or the part leads through the password already.
+  const parts = make('parts', 'combine', [on('nas', 'backup/vault', 'raw'), on('vault', '', 'open'), on('nas', 'backup', 'above'), on('photos', 'garden', 'plants')], ['nas'])
+  expect([...encryptedIn(at('parts:'), [...all, parts])].map(([path, { id }]) => `${path} ${id}`)).toEqual(['raw vault', 'plants garden'])
+  expect([...encryptedIn(at('short:'), [...all, parts, make('short', 'alias', [on('parts', '')], ['nas'])])].map(([path]) => path)).toEqual(['raw', 'plants'])
   // An encrypted folder that is a whole connection has no name in any list.
   expect([...encryptedIn(at('cloud:'), [...all, make('whole', 'crypt', [on('cloud', '')], ['cloud'])])]).toEqual([])
 })
