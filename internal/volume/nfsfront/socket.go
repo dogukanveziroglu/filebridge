@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -38,7 +39,8 @@ func socketsIn() string {
 // socket is where a server listens. Its folder goes with it.
 type socket struct {
 	net.Listener
-	path string
+	path  string
+	share atomic.Pointer[func(*net.UnixConn) net.Conn] // with the guard, see keeper
 }
 
 func listen(in string) (*socket, error) {
@@ -52,15 +54,29 @@ func listen(in string) (*socket, error) {
 		_ = os.Remove(folder)
 		return nil, err
 	}
-	return &socket{l, path}, nil
+	return &socket{Listener: l, path: path}, nil
 }
 
 func (s *socket) Accept() (net.Conn, error) {
 	c, err := s.Listener.Accept()
-	if c, ok := c.(*net.UnixConn); ok {
-		_ = c.SetWriteBuffer(sendsAtOnce)
+	client, ok := c.(*net.UnixConn)
+	if !ok {
+		return c, err
 	}
-	return c, err
+	_ = client.SetWriteBuffer(sendsAtOnce)
+	share := s.share.Load()
+	if share == nil {
+		return c, nil
+	}
+	if c = (*share)(client); c != nil {
+		return c, nil
+	}
+	// The guard answers from now on, and has the same socket. Its path stays, because the client comes again by that.
+	if l, ok := s.Listener.(*net.UnixListener); ok {
+		l.SetUnlinkOnClose(false)
+	}
+	_ = s.Listener.Close()
+	return nil, net.ErrClosed
 }
 
 func (s *socket) Close() error {

@@ -686,6 +686,86 @@ func TestMacOtherVolumeIsSilent(t *testing.T) {
 	}
 }
 
+// silence is a server that has no answer about a file as long as it is not nil, as one that is dead.
+type silence struct {
+	nfs3.Handler
+	until *atomic.Pointer[chan struct{}]
+}
+
+func (s silence) GetAttr(ctx context.Context, h nfs3.Handle) (*nfs3.Attr, error) {
+	if until := s.until.Load(); until != nil {
+		<-*until
+	}
+	return s.Handler.GetAttr(ctx, h)
+}
+
+// silentServer mounts a folder with the file docs/a. falls makes its server say nothing any more, and answers ends that.
+func silentServer(t *testing.T) (at string, m *macMount, falls, answers func()) {
+	t.Helper()
+	var until atomic.Pointer[chan struct{}]
+	f := macFront(t)
+	f.Handler = func(v volume.View, m volume.Mount) (nfs3.Handler, string) {
+		h, path := NewHandler(v, m)
+		return silence{h, &until}, path
+	}
+	at = macPlace(t, "silent")
+	m = mountOnMac(t, f, newShelf(map[string]string{"docs/a": "a"}), at)
+	goesOn := make(chan struct{})
+	answers = sync.OnceFunc(func() { until.Store(nil); close(goesOn) })
+	t.Cleanup(answers)
+	return at, m, func() {
+		until.Store(&goesOn)
+		time.Sleep(2 * time.Second) // so long, the client goes by what it knows
+	}, answers
+}
+
+// waitsIn starts a program with a folder as $1. Nobody waits for its end.
+func waitsIn(t *testing.T, script, folder string) (c *exec.Cmd, tells func()) {
+	t.Helper()
+	c = exec.Command("sh", "-c", script, "sh", folder)
+	in, err := c.StdinPipe()
+	if err == nil {
+		err = c.Start()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = c.Process.Kill(), c.Wait() })
+	return c, func() { _, _ = io.WriteString(in, "go on\n") }
+}
+
+// More programs than somebody asks about side by side have a file open at a server that does not answer. Whoever unmounts another folder hears all the same which
+// program is in the way there, and sooner than the core gives up.
+func TestMacManyWaitForASilentServer(t *testing.T) { // alone, because others want to know who has their files open
+	f := macFront(t)
+	silentAt, silent, falls, answers := silentServer(t)
+	at := macPlace(t, "NAS")
+	m := mountOnMac(t, f, newShelf(map[string]string{"docs/a": "a"}), at)
+	for range 2 * mostAtOnce {
+		waitsIn(t, `exec 3<"$1/docs/a"; exec sleep 1000`, silentAt)
+	}
+	stands, _ := waitsIn(t, `cd "$1/docs" && exec sleep 1000`, at)
+	time.Sleep(2 * time.Second)
+	falls()
+	began := time.Now()
+	err := m.Unmount(false)
+	took := time.Since(began)
+	t.Logf("%v, after %v", err, took)
+	inTheWay := wire.Program{PID: stands.Process.Pid, Name: "sleep"}
+	e, _ := errors.AsType[*wire.Error](err)
+	if wire.CodeOf(err) != wire.CodeInUse || e.Details == nil || !slices.Contains(e.Details.Programs, inTheWay) || took > 9*time.Second {
+		t.Errorf("after %v: %v", took, err)
+	}
+	began = time.Now() // nobody asks about the others once more
+	if all, took := f.os.users(at), time.Since(began); !slices.Contains(all, inTheWay) || took > usersLimit/2 {
+		t.Errorf("the next look finds %v, after %v", all, took)
+	}
+	answers()
+	if err := errors.Join(m.Unmount(true), silent.Unmount(true)); err != nil {
+		t.Error(err)
+	}
+}
+
 // manyFolders is a view with a list for each of some folders, and what a program sees of it.
 func manyFolders() (v *memory, whole string) {
 	var files, names []string

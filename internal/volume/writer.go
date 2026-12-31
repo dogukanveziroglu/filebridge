@@ -1202,7 +1202,7 @@ func (e *edit) breaks(as wire.ChangeState, why error) {
 			if w.edits[n] == e { // what is left of the change is another file for programs
 				delete(w.edits, n)
 			}
-			e.file, e.isWeak, e.text = ownFile(e.file), true, e.text+"-" // the kernel forgets what it has of it then
+			e.file, e.isWeak, e.text = ownFile(e.file), true, e.text+half // the kernel forgets what it has of it then
 		})
 		if err == nil && left.N != 0 {
 			w.tells(left.N)

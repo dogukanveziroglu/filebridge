@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -65,6 +66,31 @@ func (m macOS) users(at string) []wire.Program {
 		}
 	}
 	return nil
+}
+
+func (m macOS) isWritten(at string) bool {
+	all, err := m.table()
+	if err != nil {
+		return false
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		if volume.SamePlace(all[i].at, at) {
+			return isWrittenAt(all[i].number)
+		}
+	}
+	return false
+}
+
+// opens are the questions of hasOpen.
+var opens looks
+
+// hasOpen implements computer. As long as there is no answer, the program still has it.
+func (macOS) hasOpen(w writer) bool {
+	is, ok := answerAbout(&opens, w.pid, func() bool {
+		files, err := filesOf(w.pid)
+		return err == nil && (w.fd == isMapped || slices.Contains(files, w.fd))
+	})
+	return is || !ok
 }
 
 // run runs a program of the system to its end, or to that of ctx, and returns what it writes.

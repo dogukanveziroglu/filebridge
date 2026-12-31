@@ -25,11 +25,11 @@ const handleSize, folderSize = 32, 8
 // mostThings is how many files and how many folders are known. Tests change it.
 const mostThings = 100_000
 
-// thing is what a handle stands for. The lock of the handler guards all but the first three.
+// thing is what a handle stands for. The lock of the handler guards all but the first one.
 type thing struct {
 	id     nfs3.Handle // the first handle
 	folder *thing      // nil for the folder of the volume
-	name   string      // as programs see it
+	name   string      // as programs see it, or was it, see isGone
 
 	handle nfs3.Handle // that the client gets now, see renews
 	others []nfs3.Handle
@@ -44,6 +44,35 @@ type thing struct {
 
 	isUnreadable bool // nobody knows its size, and the last try to find it out has failed
 	isOver       bool // the client has heard that this version is over, and was not given its handle again since
+
+	// For a file that programs can write, see pen.go and write.go.
+	pen     *pen
+	lastPen *pen           // the same one, also when it has ended
+	pinned  int            // for how many reasons it must not be forgotten
+	isGone  bool           // it has lost its name, and something else can have that
+	silly   silly          // the name that the client has given it instead
+	aside   spot           // where it was when it got that, as long as the core does not know it: a rename over it has to come next
+	held    volume.File    // its content, when it has lost its name
+	isNew   bool           // the client has not said yet with which permissions it was made
+	made    *nfs3.Verifier // of the call that has made it
+	lost    error          // of the disk, when its last version became whole and nobody heard that
+	cut     *cut           // the last call that gives it another size, if that runs or was no success
+	told    shownFile
+	asked   uint64 // see handler.asked
+}
+
+// shownFile is what the client was told about a file.
+type shownFile struct {
+	size    int64
+	at      time.Time
+	version string
+	later   time.Duration // see attr
+}
+
+// spot is a place in a folder.
+type spot struct {
+	folder *thing
+	name   string
 }
 
 type things struct {
@@ -51,6 +80,8 @@ type things struct {
 	folders map[uint64]*thing
 	recent  map[wire.EntryKind]*list.List // the one that was used last is in front
 	atMost  int
+	names   map[spot]*thing   // where programs can write
+	moved   map[string]*thing // by volume.Node.File: a program has moved them, and their handles still say the folder before
 
 	hasForgotten bool // a folder, because there were too many
 	renewed      int  // so many handles have come from renews
@@ -58,7 +89,7 @@ type things struct {
 
 func newThings() things {
 	return things{
-		by: map[nfs3.Handle]*thing{}, folders: map[uint64]*thing{}, atMost: mostThings,
+		by: map[nfs3.Handle]*thing{}, folders: map[uint64]*thing{}, atMost: mostThings, names: map[spot]*thing{}, moved: map[string]*thing{},
 		recent: map[wire.EntryKind]*list.List{wire.File: list.New(), wire.Folder: list.New()},
 	}
 }
@@ -71,9 +102,9 @@ func (h *handler) secret(what, text string) []byte {
 	return mac.Sum(nil)
 }
 
-// numberOfFolder is the first part of the handles of all that is in a folder.
-func (h *handler) numberOfFolder(path string) uint64 {
-	return binary.BigEndian.Uint64(h.secret("folder", path))
+// numberOfFolder is the first part of the handles of all that is in a folder. It comes out of volume.Node.File, which a folder keeps when it gets another name.
+func (h *handler) numberOfFolder(n volume.Node) uint64 {
+	return binary.BigEndian.Uint64(h.secret("folder", n.File))
 }
 
 // handleOf makes the handle for a file in a folder, whose part is above. again is for a file that has taken its handle from another one, see knows.
@@ -90,7 +121,7 @@ func (h *handler) above(folder *thing) uint64 {
 	if folder == nil {
 		return 0
 	}
-	return h.numberOfFolder(folder.node.Path)
+	return h.numberOfFolder(folder.node)
 }
 
 // nodeOf returns what the core has to know about something.
@@ -106,6 +137,11 @@ func (h *handler) knows(folder *thing, name string, n volume.Node) *thing {
 }
 
 func (h *handler) knowsIn(above uint64, folder *thing, name string, n volume.Node) *thing {
+	if t := h.moved[n.File]; t != nil && t.takes(n) {
+		h.puts(t, folder, name)
+		h.uses(t)
+		return t
+	}
 	for again := 0; ; again++ {
 		handle := h.handleOf(above, n.File, again)
 		t := h.by[handle]
@@ -115,8 +151,9 @@ func (h *handler) knowsIn(above uint64, folder *thing, name string, n volume.Nod
 		if t == nil {
 			t = &thing{id: handle, handle: handle, folder: folder, name: name, node: n}
 			h.by[handle] = t
+			h.puts(t, folder, name)
 			if n.Kind == wire.Folder {
-				h.folders[h.numberOfFolder(n.Path)] = t
+				h.folders[h.numberOfFolder(n)] = t
 				if h.hasForgotten { // perhaps this one, and nobody knows any more with which time the client has what it keeps of it
 					h.restamps(t)
 				}
@@ -127,8 +164,36 @@ func (h *handler) knowsIn(above uint64, folder *thing, name string, n volume.Nod
 			}
 			return t
 		}
+		h.puts(t, folder, name)
 		h.uses(t)
 		return t
+	}
+}
+
+// puts notes where something is. The caller holds the lock.
+func (h *handler) puts(t *thing, folder *thing, name string) {
+	if h.writes == nil || folder == nil {
+		return
+	}
+	if old := (spot{t.folder, t.name}); h.names[old] == t {
+		delete(h.names, old)
+	}
+	t.folder, t.name, t.isGone = folder, name, false
+	h.names[spot{folder, name}] = t
+}
+
+// pins keeps something from being forgotten until unpins. The caller holds the lock.
+func (h *handler) pins(t *thing) {
+	if t.pinned++; t.spot != nil {
+		h.recent[t.node.Kind].Remove(t.spot)
+		t.spot = nil
+	}
+}
+
+func (h *handler) unpins(t *thing) {
+	if t.pinned--; t.pinned == 0 && t.spot == nil && h.by[t.id] == t {
+		t.spot = h.recent[t.node.Kind].PushFront(t)
+		h.forgetsOld(h.recent[t.node.Kind])
 	}
 }
 
@@ -157,17 +222,34 @@ func (h *handler) uses(t *thing) {
 
 func (h *handler) forgetsOld(all *list.List) {
 	for all.Len() > h.atMost {
-		t := all.Remove(all.Back()).(*thing)
-		t.spot = nil
-		delete(h.by, t.id)
-		for _, other := range t.others {
-			delete(h.by, other)
-		}
+		t := all.Back().Value.(*thing)
 		if t.node.Kind == wire.Folder {
 			h.hasForgotten = true
-			if number := h.numberOfFolder(t.node.Path); h.folders[number] == t {
-				delete(h.folders, number)
-			}
+		}
+		h.forgetsThing(t)
+	}
+}
+
+// forgetsThing takes everything away that leads to something. The caller holds the lock.
+func (h *handler) forgetsThing(t *thing) {
+	if t.spot != nil {
+		h.recent[t.node.Kind].Remove(t.spot)
+		t.spot = nil
+	}
+	for _, handle := range append(t.others, t.id) {
+		if h.by[handle] == t {
+			delete(h.by, handle)
+		}
+	}
+	if at := (spot{t.folder, t.name}); h.names[at] == t {
+		delete(h.names, at)
+	}
+	if h.moved[t.node.File] == t {
+		delete(h.moved, t.node.File)
+	}
+	if t.node.Kind == wire.Folder {
+		if number := h.numberOfFolder(t.node); h.folders[number] == t {
+			delete(h.folders, number)
 		}
 	}
 }

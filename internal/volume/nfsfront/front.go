@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"syscall"
@@ -36,6 +37,7 @@ type Server interface {
 type Parts struct {
 	Handler Handler
 	Serve   func(net.Listener, nfs3.Handler, *slog.Logger) Server
+	Guard   func() (*exec.Cmd, error) // the second process, see guard.go. Without it, nobody answers for an engine that is dead
 }
 
 // computer is what a front needs of macOS. Nothing here may ask a mount, but for users. Tests have one in memory.
@@ -50,6 +52,10 @@ type computer interface {
 	unmount(at string, force bool) error // of the system, such as syscall.EBUSY
 	// users are the programs of this user that use what is mounted at a place, and can wait for it.
 	users(at string) []wire.Program
+	// isWritten reports whether one of them has a file there open for writing.
+	isWritten(at string) bool
+	// hasOpen reports whether a program still has something open with a number. It asks no mount what that is.
+	hasOpen(w writer) bool
 	isAlive(pid int) bool         // a process of this user
 	isMine(info fs.FileInfo) bool // a file or a folder of this user
 	// watch begins to look at the table. wait returns soon after something was mounted or unmounted since, or after a while.
@@ -59,8 +65,9 @@ type computer interface {
 // front implements volume.Front.
 type front struct {
 	Parts
-	log *slog.Logger
-	os  computer
+	log    *slog.Logger
+	os     computer
+	keeper *keeper // or nil
 
 	// Tests change these.
 	sockets   string        // the folder in which the folders of the sockets are
@@ -68,7 +75,9 @@ type front struct {
 	every     time.Duration // between two looks into the table of mounts, if nobody tells of a change
 	busyLimit time.Duration // for whatever uses a folder that nobody can name
 	busyPause time.Duration
+	finishes  time.Duration // for programs that save while the folder is unmounted with force
 	leaving   time.Duration // for a mount that somebody else is taking away at the moment
+	stands    time.Duration // for an engine that says nothing to its guard
 }
 
 var _ volume.Limited = (*front)(nil)
@@ -79,21 +88,24 @@ func New(logger *slog.Logger) volume.Front { return newFront(logger, usual, this
 var usual = Parts{
 	Handler: NewHandler,
 	Serve:   func(l net.Listener, h nfs3.Handler, log *slog.Logger) Server { return nfs3.Serve(l, h, log) },
+	Guard:   guardCommand,
 }
 
 func newFront(logger *slog.Logger, parts Parts, os computer) *front {
 	// By itself a mount takes a tenth of a second. But a Mac with much to do has needed more than 12 seconds for several of them at the same moment (tried).
-	return &front{Parts: parts, log: logger, os: os, sockets: socketsIn(), limit: 25 * time.Second, every: 5 * time.Second,
-		busyLimit: time.Second, busyPause: 20 * time.Millisecond, leaving: 5 * time.Second}
+	f := &front{Parts: parts, log: logger, os: os, sockets: socketsIn(), limit: 25 * time.Second, every: 5 * time.Second,
+		busyLimit: time.Second, busyPause: 20 * time.Millisecond, finishes: 2 * time.Second, leaving: 5 * time.Second, stands: standsFor}
+	if parts.Guard != nil {
+		f.keeper = newKeeper(parts.Guard, logger)
+	}
+	return f
 }
 
 // Problem implements volume.Front.
 func (f *front) Problem() error { return f.os.problem() }
 
 // MayWrite implements volume.Limited.
-func (f *front) MayWrite() error {
-	return wire.Errorf(wire.CodeCannotWrite, "On a Mac, programs can only read in such a folder so far, and not save there")
-}
+func (f *front) MayWrite() error { return nil }
 
 // ClosesFiles implements volume.Limited.
 func (f *front) ClosesFiles() bool { return true }
@@ -103,12 +115,16 @@ func (f *front) ClosesFiles() bool { return true }
 func (f *front) MakesFolders() bool { return true }
 
 // options are what mount_nfs gets, with the socket of the server. An option that a system does not know is only a warning there (tried).
-func options(socket string) string {
-	return strings.Join([]string{
-		// The kernel refuses every change with "Read-only file system" and asks nobody. And nothing starts from there, as on Linux.
-		"rdonly", "nosuid", "nodev", "noexec",
+func options(socket string, isReadOnly bool) string {
+	var all []string
+	if isReadOnly { // the kernel refuses every change with "Read-only file system" and asks nobody
+		all = append(all, "rdonly")
+	}
+	return strings.Join(append(all,
+		// Nothing starts from there, as on Linux.
+		"nosuid", "nodev", "noexec",
 		// Everything at our socket, see socket.go. The manual does not name this, but the program and the kernel have it (tried).
-		"vers=3", "proto=ticotsord", "port=" + socket, "mountport=" + socket,
+		"vers=3", "proto=ticotsord", "port="+socket, "mountport="+socket,
 		// One try with 8 seconds. By itself it takes two with 30, and a person waits for this.
 		"retrycnt=0",
 		// Without "soft" a program waits for ever for an engine that is dead (tried). Without "dumbtimer", the client goes by how fast the answers were: after many
@@ -127,10 +143,10 @@ func options(socket string) string {
 		// As on Linux: names and attributes count for a second, and a name that is missing not at all. By itself it is up to a minute.
 		"actimeo=1", "nonegnamecache",
 		// 128 KiB at once, as on Linux, and at most eight of them in advance: a stream has 1 MiB in store, and whoever asks beyond that gets "ask again".
-		"rsize=131072", "readahead=8",
+		"rsize=131072", "wsize=131072", "readahead=8",
 		// With 8 KiB, which it takes by itself, a large folder is hundreds of calls.
 		"dsize=65536",
-	}, ",")
+	), ",")
 	// No "nobrowse": people look for the disk in Finder. No "nfc": the handler has to see what a program has asked for, because a server can have both forms.
 }
 
@@ -156,15 +172,15 @@ func (f *front) Mount(v volume.View, m volume.Mount) (volume.Mounted, error) {
 	if err := f.Problem(); err != nil {
 		return nil, err
 	}
-	if _, ok := v.(volume.Writable); ok { // from the list of another computer. Nobody can make one here.
-		return nil, f.MayWrite()
-	}
 	type result struct {
 		*macMount
 		error
 	}
 	// All that waits in there has a limit of its own. But a disk with the place can be silent, and nobody can end a mount_nfs that waits for the system.
 	most := f.leaving + 3*f.limit
+	if f.keeper != nil {
+		most += guardAnswers
+	}
 	r, ok := inTime(most, func() result {
 		now, err := f.mount(v, m)
 		return result{now, err}
@@ -220,16 +236,29 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *macMount, err error) {
 			end()
 		}
 	}()
+	if w, ok := handler.(writing); ok {
+		w.isMounted(func() bool {
+			l, _, err := now.line()
+			return (l != nil || err != nil) && !f.isTaken(now.from)
+		})
+	}
+	_, isWritable := v.(volume.Writable)
+	if w, canTell := handler.(writing); canTell && isWritable && f.keeper != nil { // before any program can write there
+		if err := f.keeper.keeps(now.from, at); err != nil {
+			return nil, wire.Errorf(wire.CodeMountUnavailable, "Programs could not hear of it if filebridge crashed while they save, because a second process does not start: %w", err)
+		}
+		w.isWatched(watching{f.keeper, now.from})
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), f.limit)
 	defer cancel()
-	said, err := f.os.mount(ctx, now.from, m.Place, options(at.path))
+	said, err := f.os.mount(ctx, now.from, m.Place, options(at.path, !isWritable))
 	// The mount of a dead engine can have left the table, and the system is not done with it yet (tried).
 	for err != nil && strings.HasSuffix(strings.TrimSpace(said), "Resource busy") && ctx.Err() == nil && !f.isTakenByOthers(m.Place) {
 		select {
 		case <-time.After(f.busyPause * 10):
 		case <-ctx.Done():
 		}
-		said, err = f.os.mount(ctx, now.from, m.Place, options(at.path))
+		said, err = f.os.mount(ctx, now.from, m.Place, options(at.path, !isWritable))
 	}
 	if err := below.Chmod(volume.Closed); err != nil { // before anybody can unmount it, and also if nothing is mounted
 		f.log.Error("the folder of a volume is not closed", "volume", m.Volume, "error", err)
@@ -265,6 +294,11 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *macMount, err error) {
 // notMounted is for a system that takes too long. The core tries it again by itself for a volume that has to come back.
 func notMounted(place string, after time.Duration) error {
 	return wire.Errorf(wire.CodeRemoteTimeout, "macOS has not mounted anything at %s within %s. This Mac can have too much to do at the moment. Try it again.", place, after)
+}
+
+// isTaken reports whether the guard answers for a mount in place of this engine.
+func (f *front) isTaken(from string) bool {
+	return f.keeper != nil && watching{f.keeper, from}.isTaken()
 }
 
 // isTakenByOthers reports whether the table has something at a place that does not go by itself, or nobody can say it. A mount of this engine is one that has come
@@ -326,6 +360,9 @@ func (f *front) CleanUp(place string, number uint32) error {
 		if f.isServed(e) {
 			isUsed = wire.Errorf(wire.CodeInUse, "Another engine of filebridge shows a server at %s", e.at)
 			continue // the dead one can be elsewhere
+		}
+		if f.passes(e) {
+			continue
 		}
 		if err := f.away(e.from); err != nil {
 			return wire.Errorf(wire.CodeInternal, "%s", textOf(err))
@@ -392,6 +429,25 @@ func (f *front) Abort(numbers []uint32) {
 			}
 		}
 	}
+}
+
+// writing is a handler for a volume in which programs can write.
+type writing interface {
+	// halts makes whoever begins something new wait, until goesOn. It is false if programs can only read there. refuses is for an unmount that waits for the
+	// handler: nobody waits any more, and all get an error.
+	halts() bool
+	refuses()
+	goesOn()
+	// isWritten is true for a moment after each step of a program that writes, because the system shows an open file late.
+	isWritten() bool
+	// settles is for right before an unmount with force: the system says of what is still written there whether a program has it open, and afterwards
+	// nobody can say it. closes is for right before one without force, and false if that has not worked: if the mount goes, all files were closed.
+	settles()
+	closes(is bool)
+	// isWatched names somebody who hears of all files that programs write.
+	isWatched(by watcher)
+	// isMounted names somebody who can say whether the system still has the mount.
+	isMounted(isThere func() bool)
 }
 
 // closeHandler ends what a handler keeps for the next one who asks, such as an open file.

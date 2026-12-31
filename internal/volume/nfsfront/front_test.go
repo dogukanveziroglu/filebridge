@@ -41,7 +41,11 @@ type fakeMac struct {
 	busy      func() bool
 	unmounts  func(at string) error // before anything else
 	programs  []wire.Program
-	looks     func() // before somebody hears of them
+	looks     func()      // before somebody hears of them
+	writes    func() bool // isWritten
+	refuses   error       // of an unmount with force
+	sends     func()      // what the client does before an unmount without force: it sends all that it has
+	returns   func()      // before an unmount that has worked says so
 }
 
 func newFakeMac() *fakeMac {
@@ -112,11 +116,17 @@ func (c *fakeMac) unmount(at string, force bool) error {
 			return err
 		}
 	}
+	if !force && c.sends != nil {
+		c.sends()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.unmounted = append(c.unmounted, fmt.Sprintf("%s %v", at, force))
 	if !force && c.busy != nil && c.busy() {
 		return syscall.EBUSY
+	}
+	if force && c.refuses != nil {
+		return c.refuses
 	}
 	i := slices.IndexFunc(c.all, func(l line) bool { return l.at == at })
 	if i < 0 {
@@ -124,6 +134,11 @@ func (c *fakeMac) unmount(at string, force bool) error {
 	}
 	c.all = slices.Delete(c.all, i, i+1)
 	c.tell()
+	if c.returns != nil {
+		c.mu.Unlock()
+		defer c.mu.Lock()
+		c.returns()
+	}
 	return nil
 }
 
@@ -133,6 +148,11 @@ func (c *fakeMac) users(string) []wire.Program {
 	}
 	return c.programs
 }
+
+func (c *fakeMac) isWritten(string) bool { return c.writes != nil && c.writes() }
+
+func (c *fakeMac) hasOpen(w writer) bool { return c.writes != nil && c.writes() }
+
 func (c *fakeMac) isAlive(pid int) bool { return c.pids[pid] }
 func (c *fakeMac) isMine(info fs.FileInfo) bool {
 	return !strings.HasSuffix(info.Name(), "-of-another-user")
@@ -451,13 +471,27 @@ func TestFrontMountsAfterALateOne(t *testing.T) {
 
 type savesToo struct{ volume.Writable }
 
-func TestFrontIsOnlyForReading(t *testing.T) {
+// The kernel refuses every change only where programs can only read.
+func TestFrontSaysWhoCanWrite(t *testing.T) {
+	b := newMacBench(t)
+	if err := b.MayWrite(); err != nil {
+		t.Error(err)
+	}
+	for _, v := range []volume.View{noView{}, savesToo{}} {
+		at := b.folder(fmt.Sprintf("%T", v))
+		if _, err := b.Mount(v, volume.Mount{Volume: "v_1", Place: at, IsOurs: true}); err != nil {
+			t.Fatal(err)
+		}
+		_, isWritable := v.(savesToo)
+		if options := strings.Split(b.mac.options, ","); slices.Contains(options, "rdonly") == isWritable || !slices.Contains(options, "noexec") {
+			t.Errorf("%T is mounted with %q", v, options)
+		}
+	}
+}
+
+func TestFrontRefusesALink(t *testing.T) {
 	b := newMacBench(t)
 	at := b.folder("NAS")
-	_, err := b.Mount(savesToo{}, volume.Mount{Volume: "v_1", Place: at, IsOurs: true})
-	if wire.CodeOf(err) != wire.CodeCannotWrite || b.server != nil || wire.CodeOf(b.MayWrite()) != wire.CodeCannotWrite {
-		t.Errorf("got %v", err)
-	}
 	if err := os.Symlink(at, at+" 2"); err != nil {
 		t.Fatal(err)
 	}

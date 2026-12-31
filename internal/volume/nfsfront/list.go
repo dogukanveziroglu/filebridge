@@ -15,6 +15,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/nfs3"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 const (
@@ -69,6 +70,7 @@ type listing struct {
 	isBegun  bool        // a program has a part of it, and not the end
 	forget   *time.Timer // holds the whole list, so it ends with that
 	ofSystem map[string]bool
+	news     map[string]*volume.Node // what programs have made and taken away since, see changes
 
 	byFile func() map[uint64]int32 // where the file of a handle is, see finds. Made once, if somebody asks
 }
@@ -82,6 +84,39 @@ type lists struct {
 
 // entrance is when a program was last told that it may open a folder, and when one has last asked for something in it.
 type entrance struct{ yes, walked time.Time }
+
+// changes notes what a program has put at a name, or with nil that nothing is there any more. The caller holds the lock.
+func (l *listing) changes(name string, now *volume.Node) {
+	if l.news == nil {
+		l.news = map[string]*volume.Node{}
+	}
+	l.news[name] = now
+}
+
+// withNews returns a list with what programs have done since. Whoever is in the middle of the old one goes on at the same place, because that comes out of the
+// name. The caller holds the lock.
+func (h *handler) withNews(folder *thing, l *listing) *listing {
+	if len(l.news) == 0 {
+		return l
+	}
+	all := make([]volume.Named, 0, len(l.entries)+len(l.news))
+	for _, e := range l.entries {
+		if _, isNew := l.news[e.Name]; !isNew {
+			all = append(all, e.Named)
+		}
+	}
+	for name, now := range l.news {
+		if now != nil {
+			all = append(all, volume.Named{Name: name, Node: *now})
+		}
+	}
+	now := h.sorted(all)
+	now.isLost, now.at = l.isLost, l.at
+	if h.lists.by[folder.id] == l {
+		h.keeps(folder.id, now)
+	}
+	return now
+}
 
 func newLists() lists {
 	return lists{by: map[nfs3.Handle]*listing{}, entered: map[nfs3.Handle]entrance{}, tidied: mostLists}
@@ -154,7 +189,7 @@ func (h *handler) sorted(all []volume.Named) *listing {
 
 // listed asks the core for the list of a folder. It is an error if there is nothing of it.
 func (h *handler) listed(ctx context.Context, folder *thing) (*listing, error) {
-	return patiently(ctx, h, task{readingList, folder.id, ""}, func(ctx context.Context) (*listing, error) {
+	return patiently(ctx, h, task{what: readingList, handle: folder.id}, func(ctx context.Context) (*listing, error) {
 		began := time.Now()
 		all, err := h.view.List(ctx, h.nodeOf(folder))
 		if err != nil && len(all) == 0 {
@@ -257,7 +292,7 @@ func (h *handler) kept(folder *thing, isAtMost time.Duration) *listing {
 		return nil
 	}
 	l.used = time.Now()
-	return l
+	return h.withNews(folder, l)
 }
 
 // whole returns the list of a folder for whoever begins with it. If something of it is certainly missing, that is an error.
@@ -363,12 +398,16 @@ func (h *handler) last(folder *thing, handle nfs3.Handle) *listing {
 	if !h.isIn(handle) {
 		return nil
 	}
-	return h.lists.by[folder.id]
+	l := h.lists.by[folder.id]
+	if l == nil {
+		return nil
+	}
+	return h.withNews(folder, l)
 }
 
 // has is an error if a folder has no whole list.
 func (h *handler) has(ctx context.Context, folder *thing) error {
-	if folder.folder != nil {
+	if h.isBelow(folder) {
 		if err := h.isSame(ctx, folder); err != nil {
 			return err
 		}
@@ -418,6 +457,10 @@ func (h *handler) isOnlySilent(folder *thing) bool {
 // whoever wants the list hears at the open that he may not read it. The attributes are for a client that got some a moment before: what it has of the folder can
 // be from another list than the one that is there now.
 func (h *handler) mayEnter(ctx context.Context, folder *thing, handle nfs3.Handle) (nfs3.Access, *nfs3.Attr, error) {
+	may := nfs3.AccessLookup
+	if h.writes != nil {
+		may |= nfs3.AccessModify | nfs3.AccessExtend | nfs3.AccessDelete
+	}
 	isOld, err := h.offers(ctx, folder, handle)
 	h.mu.Lock()
 	l, isWalked := h.last(folder, handle), h.isWalked(handle)
@@ -425,7 +468,7 @@ func (h *handler) mayEnter(ctx context.Context, folder *thing, handle nfs3.Handl
 	h.mu.Unlock()
 	switch {
 	case isShut && isWalked: // with an error, the system would leave out the names for whoever goes through it
-		return nfs3.AccessLookup, nil, nil
+		return may, nil, nil
 	case isShut:
 		err = h.has(ctx, folder)
 	}
@@ -433,13 +476,16 @@ func (h *handler) mayEnter(ctx context.Context, folder *thing, handle nfs3.Handl
 	defer h.mu.Unlock()
 	switch {
 	case err == nfs3.ErrIO && folder.shown.isLost, err == nfs3.ErrAcces:
-		return nfs3.AccessLookup, nil, nil
+		return may, nil, nil
 	case err != nil:
 		return 0, nil, err
 	}
 	h.enters(handle)
-	return nfs3.AccessLookup | nfs3.AccessRead, h.attr(folder), nil
+	return may | nfs3.AccessRead, h.attr(folder), nil
 }
+
+// isBelow is false for the folder of the volume.
+func (h *handler) isBelow(folder *thing) bool { return folder != h.root }
 
 // openable returns the attributes of a folder. It is an error if they would let a program open the folder, and it has no whole list.
 func (h *handler) openable(ctx context.Context, folder *thing, handle nfs3.Handle) (*nfs3.Attr, error) {
@@ -452,7 +498,7 @@ func (h *handler) openable(ctx context.Context, folder *thing, handle nfs3.Handl
 		}
 		return h.attrOf(folder), nil
 	}
-	if folder.folder != nil {
+	if h.isBelow(folder) {
 		// Without a yes, the client asks with ACCESS before anybody can open it, and that is the error.
 		if err := h.isSame(ctx, folder); err != nil && !h.isOnlyListed(ctx, folder) {
 			return nil, err
@@ -470,7 +516,7 @@ func (h *handler) goesTo(ctx context.Context, folder *thing) (nfs3.Handle, *nfs3
 	h.mu.Unlock()
 	var isOld bool
 	var err error
-	if isIn && folder.folder != nil {
+	if isIn && h.isBelow(folder) {
 		ctx, cancel := context.WithTimeoutCause(ctx, moment, errMoment)
 		defer cancel()
 		isOld, err = h.offers(ctx, folder, handle)
@@ -480,7 +526,7 @@ func (h *handler) goesTo(ctx context.Context, folder *thing) (nfs3.Handle, *nfs3
 	if (err != nil || isOld && !h.isOnlySilent(folder)) && folder.handle == handle {
 		h.renews(folder)
 	}
-	if folder.folder == nil {
+	if !h.isBelow(folder) {
 		return folder.handle, h.attrBeside(folder)
 	}
 	return folder.handle, h.attr(folder)
@@ -495,8 +541,8 @@ func (h *handler) attrBeside(t *thing) *nfs3.Attr {
 	return h.attr(t)
 }
 
-// named returns something in a list, or nil.
-func (h *handler) named(l *listing, name string) *entry {
+// lineOf returns something in a list, or nil.
+func (h *handler) lineOf(l *listing, name string) *entry {
 	first, _ := slices.BinarySearchFunc(l.entries, h.cookie(name), func(e entry, cookie uint64) int { return cmp.Compare(e.cookie, cookie) })
 	for i := first; i < len(l.entries) && i < first+100; i++ { // two names with the same cookie are beside each other
 		if l.entries[i].Name == name {
@@ -529,8 +575,9 @@ func (h *handler) ReadDir(ctx context.Context, dir nfs3.Handle, cookie uint64, _
 			return nfs3.List{}, err
 		}
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	if h.writes != nil && cookie == 0 {
+		h.writes.Lists(h.nodeOf(folder), h.mac)
+	}
 	first, _ := slices.BinarySearchFunc(l.entries, cookie, func(e entry, after uint64) int {
 		if e.cookie <= after {
 			return -1
@@ -538,6 +585,20 @@ func (h *handler) ReadDir(ctx context.Context, dir nfs3.Handle, cookie uint64, _
 		return 1
 	})
 	rest := l.entries[first:]
+	some := rest[:min(len(rest), most)]
+	if h.writes != nil && isPlus {
+		// The list can be older than what a program has written since, and with an old size the client would cut the file.
+		some = slices.Clone(some)
+		for i := range some {
+			if e := &some[i]; e.Kind == wire.File {
+				now := h.writes.Now(e.Node)
+				now.Path = e.Path
+				e.Node = now
+			}
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	is := nfs3.List{Parent: h.fileID(folder), Verifier: h.list, IsEnd: len(rest) <= most}
 	l.isBegun = !is.IsEnd
 	if cookie == 0 {
@@ -550,7 +611,7 @@ func (h *handler) ReadDir(ctx context.Context, dir nfs3.Handle, cookie uint64, _
 	// The client goes by the attributes in a list without a question whether a file is still the same. So an old list has only names.
 	isNew := folder.shown.silent.IsZero() && folder.shown.failed.IsZero() && time.Since(l.at) < knownFor
 	above := h.above(folder)
-	for _, e := range rest[:min(len(rest), most)] {
+	for _, e := range some {
 		one := nfs3.Entry{FileID: h.numberOf(e.File), Name: e.Name, Cookie: e.cookie}
 		if isPlus && isNew {
 			t := h.knowsIn(above, folder, e.Name, e.Node)
