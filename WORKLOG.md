@@ -2216,3 +2216,20 @@
 - **Done:** exports, the start at the sign-in and trusted keys write JSON for a terminal without control characters too. New tests: nothing leaves TLS after a redirect, and only this computer reaches the API. The design says what lies on this computer in plain text, and that other users of a Mac cannot look into a folder there.
 - **Result:** both promises were kept; now a test would say if not.
 - **Files:** `cmd/filebridge/{text,export,atsignin,trust}.go`, `internal/rcl`, `internal/engine`, `docs/design/{engine,volumes}.md`
+
+## 2026-12-31 22:30 — Limits for what a server says
+- **Done:** A list in XML ends with an error if there is more than 1 MiB about one name or more than 5 million entries, before it is read as a whole, also for the first question about the root of a WebDAV connection. rclone gets only the links of a web page. An S3 server says at most 8 MiB besides files and lists, and an FTP server 1 MiB before TLS begins, when we look at its certificate. The design says what has no limit yet, and that a server on this computer can show the files of the engine.
+- **Result:** All 504 tests of `internal/rcl` pass; builds for Linux, macOS and Windows. Generated lists of 600,000 files in the form of Apache and Nextcloud come whole over WebDAV with about 1.7 GB; the web page of Apache needs 0.6 GB instead of 2.1.
+- **Files:** `internal/rcl/{bounds,lost,transports,guard,parts,certificates}.go`, `docs/design/engine.md`
+- **Next / open issue:** some answers are read as a whole by the libraries, and only they can change that.
+
+## 2026-12-31 23:16 — What the first hours have changed, read line by line
+- **Found:** a message about one argument too many repeated a password. New names were not cleaned of secrets any more since they are notes. A folder that nobody may read was called an empty original. `trash restore --run` ended with 0 although something could not come back. A row said "Works" after a refused sign-in, and a corrected connection got the failure of its old address. A NAS that is off, a computer without a network and a key of the SSH agent had sentences that blamed something else. An engine of another version was "no engine". Long names of servers did not wrap in the plan and its questions.
+- **Done:** each has a correction and a test. A look says how many folders nobody could read. What began before a connection was changed says nothing about it any more. The first backup script of the README runs as a test, and the README says what happens after a break in the middle of a file. The test about giving up waits two hours instead of a day, and the CI knows how long it takes.
+- **Result:** all tests of the changed packages and of the screens pass. Nothing of this has run on macOS and Windows yet.
+- **Files:** `cmd/filebridge/{app,compare,info,names,trash}.go`, `internal/{api,client,engine,jobs,rcl,wire}`, `internal/acceptance/{nights,jobs_waits}_test.go`, `ui/src/engine/store.ts`, `ui/src/screens/{connections,jobs}`, `README.md`, `docs/design/engine.md`
+
+## 2027-01-01 00:10 — All features together, on Linux, a Mac and Windows
+- **Done:** the CI ran with everything that waits here (53032812738). What failed was corrected in the commit where it belongs: tests that still expected the old units or names, two that trusted the clock of a fast computer, one that did not know that the disk of a Mac ignores case, and a harmless race on the drive of Windows, which read a value that it did not use.
+- **Result:** saving in folders on a Mac and on drives of Windows passed whole in it, and so did all tests of the queue.
+- **Files:** `internal/volume/winfspfront/programs.go`, tests in `internal/{acceptance,engine,rcl/transfer,volume/winfspfront}`
