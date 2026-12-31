@@ -234,6 +234,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T124: cmd/filebridge: `TestJSONIsUnchanged`, `TestServerFromStartToEnd`; internal/acceptance: `TestCommandLine`
 - T125: internal/acceptance: `TestVolume`, `TestVolumeAtStart`, `TestVolumeOfAServerInTrouble`; cmd/filebridge: `TestListOfMounts`
 - T126: see L16
+- T127: see L18
 
 ## 4. Features neither product has
 
@@ -255,11 +256,14 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - L1: internal/acceptance: `TestCommandLine`
 - L3: internal/acceptance: `TestVolume`, `TestVolumeInAMirror`, `TestVolumeOfAServerInTrouble`, `TestVolumeNeedsItsOwnFolder`, `TestVolumeWithProgramsThatSave`, `TestVolumeWithProgramsOfMacOS`, `TestVolumeInFinder`; internal/volume/nfsfront: `TestMacReads`, `TestMacDeadEngine`
 - L6: internal/vault: `TestKeychain`
-- L10: internal/acceptance: `TestCommandLine`
+- L9: internal/release: `TestSameBytes`; cmd/filebridge: `TestEngineAfterAnUpdate`; by hand on 2026-12-31: the formula was installed, updated to a second version while a folder was mounted and a copy ran, removed, and installed again, with a WebDAV server, on macOS 26 at GitHub, and the CI installs it on Linux
+- L10: internal/acceptance: `TestCommandLine`; by hand on 2026-12-31: installed, updated while a folder was mounted and a copy ran, and removed, with a WebDAV server, on Ubuntu 24.04 for ARM64 at GitHub
 - L11: internal/acceptance: `TestWebScreensInBrowser`, `TestCopyInBrowser`, `TestMovesInBrowser`, `TestBetweenInBrowser`, `TestKilledDuringACopy`, `TestKilledDuringAMove`
 - L12: internal/acceptance: `TestVolume`, `TestVolumeOfAServerInTrouble`, `TestVolumeOfAKilledEngine`, `TestVolumeWithProgramsThatSave`, `TestVolumeIsLikeADisk`, `TestVolumeOfAnEngineKilledWhileProgramsSave`; internal/volume/fusefront: `TestFilesAndFolders`, `TestWritingIsAsOnADisk`
 - L16: internal/acceptance: `TestFirstStartOnADesktop`, `TestCopyWaitsForTheVault`, `TestKeyFileRules`, `TestCriterion5WrongKeyAndDamage`; internal/vault: `TestGnomeKeyring`
 - L17: internal/autostart: `TestRealSignIn`, `TestRealSignInWithOddPaths`; internal/acceptance: `TestEngineStartsBeforeTheKeyring`
-- L19: internal/engine: `TestDrivesAreListed`, `TestOwnFilesOnWindows`; internal/rcl/transfer: `TestErase`; internal/queue: `TestRealBackend`; by hand on 2026-12-31: first start and restart, SSH with a key, and emptying the trash of this computer, on Windows Server 2025
+- L18: internal/release: `TestSameBytes`; cmd/filebridge: `TestManual`, `TestCompletion`, `TestUIStartsTheEngine`, `TestEngineAfterAnUpdate`; by hand on 2026-12-31: installed, updated to a second version while a folder was mounted and a copy ran, removed, and installed again, with a WebDAV server, on Ubuntu 26.04 and 24.04, Debian 13, Fedora 45 and openSUSE Tumbleweed, and the CI installs the DEB
+- L19: internal/engine: `TestDrivesAreListed`, `TestOwnFilesOnWindows`; internal/rcl/transfer: `TestErase`; internal/queue: `TestRealBackend`; by hand on 2026-12-31: first start and restart, SSH with a key, and emptying the trash of this computer, on Windows Server 2025; by hand on 2026-12-31: started from a ZIP and installed with Scoop, a WebDAV server as a drive, an update that Scoop refuses while the engine runs and makes after its end, and the removal, on Windows Server 2025 and on Windows 11 for ARM64
 - L21: internal/acceptance: `TestDriveAfterTheInstallation`, `TestDrive`, `TestDriveOfAServerInTrouble`, `TestDriveOfAKilledEngine`
 - L24: internal/vault: `TestVaultOfWindows`, `TestDamagedDataProtection`, `TestProtected`; internal/store: `TestWhereTheKeyIsOnWindows`; by hand on 2026-12-31: a restart, and a password of the account that was changed, reset and set back, with the whole program on Windows Server 2025
+- L25: cmd/filebridge: `TestEngineAfterAnUpdate`; by hand on 2026-12-31: the ZIP and Scoop, as for L19

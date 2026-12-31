@@ -2242,3 +2242,15 @@
 - **Result:** the whole packages of the queue, the connections, the jobs, the engine and the commands; 1,000 worlds of the model of the queue, 600 random copies on 15 ways; OpenSSH, Samba, MinIO and Versity with the built program.
 - **Files:** `internal/queue/{copy,half,move,service}.go`, `internal/rcl/{half,kept_parts,newfile,access_windows}.go`, `internal/rcl/transfer/{resume,upload}.go`, `internal/jobs/work.go`, `docs/design/resume.md`
 - **Next / open issue:** the check of access lists on Windows was only built. What a server has seen and not kept cannot be found after an earlier state was put back.
+
+## 2027-01-01 00:50 — Files that people can install
+- **Done:** `scripts/release.sh VERSION OUT` makes archives for six systems, DEB, RPM, a Homebrew formula and a Scoop manifest. New commands `version`, `licences`, `completion` and `ui --start`; the engine says when its program was updated or removed. A CI job `packages`, and a workflow *Release* that only makes a draft.
+- **Result:** tried at GitHub on Ubuntu, Debian, Fedora, openSUSE, macOS and Windows (also ARM64) with update and removal. The checksums are the same on two computers. After each update on a Mac the keychain asks for its password, because nothing is signed. The *Release* workflow itself was not run.
+- **Files:** `docs/release.md`, `packaging/`, `internal/licences`, `internal/release`, `scripts/release.sh`, `.github/workflows/release.yml`
+- **Next / open issue:** the licence is not chosen (all but GPL 2 only and non-free ones fit), then certificates, a tap and a bucket. Nothing is published before that.
+
+## 2027-01-01 02:18 — The files for an installation, read line by line
+- **Found:** the completion for fish could run what is in the name of a file. Two clicks on the entry in the menu could give two error pages while the engine started well. The bytes of a release depended on the tags of the copy, on the settings of Go, and on where the files go. The workflow would have made a second draft, or one for a tag of another commit. Styles, fonts and notices of npm packages, and the Public Suffix List (MPL 2.0), were missing in the licences.
+- **Done:** the release is built in a fresh copy of the commit. The second click waits for the first engine. The words for fish get their quotes back. The scripts in DEB and RPM never stop an installation. The workflow checks for a release, a draft and a tag first. The list of licences has what was missing.
+- **Result:** the tests of the command, the engine, the licences and the release pass on Linux, and the script of the CI passed at GitHub. Not tried: the completion in a real fish, and dpkg and rpm with the new scripts beyond what the CI does.
+- **Files:** `scripts/{release,try-packages}.sh`, `packaging/`, `.github/workflows/release.yml`, `cmd/filebridge/{about,start,ui,engine}.go`, `internal/engine/program.go`, `internal/licences/`, `ui/dev/licences.ts`, `docs/release.md`

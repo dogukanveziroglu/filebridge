@@ -45,10 +45,10 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 69 | 37 |
 | 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 9 | 54 | 0 |
-| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 24 | 54 | 0 |
+| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 24 | 55 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 7 | 0 |
-| 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 54 | 191 | 37 |
+| 5. Platforms | 25 | 5 | 1 | 18 | 1 | 5 | 9 | 0 |
+| Total | 549 | 204 | 109 | 222 | 14 | 55 | 194 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -788,7 +788,7 @@ Cyberduck's `duck` is a separate download. It runs on macOS, Windows and Linux (
 | T124 Quiet, verbose and debug output; machine-readable output | - | first three ([cli], [cli-support]) | full: JSON from the API | partial: no quiet and no verbose output of the commands | 0? |
 | T125 Mount, unmount, status | opens bookmark files, `umount` ([md-ui]) | - | full: `mount/*` | yes | 2? |
 | T126 Passwords on Linux in a key store, not in plain text | - | no: plain text ([cli]) | nothing | partial: see L16 | 1 |
-| T127 Homebrew, Chocolatey, RPM, DEB, Docker image, GitHub Action | - | yes ([cli]) | nothing | no | 5? |
+| T127 Homebrew, Chocolatey, RPM, DEB, Docker image, GitHub Action | - | yes ([cli]) | nothing | partial: a formula for Homebrew, a DEB and an RPM are made and were tried, and none is published before filebridge has a licence; no package for Chocolatey, no Docker image, no GitHub Action | 5? |
 
 ### 3.9 Notifications
 
@@ -858,13 +858,13 @@ The engine is the same Go code everywhere. What differs is the shell around it.
 | L6 Passwords in Keychain | yes ([cd-connection]) | yes | nothing | partial: only tried without the whole program. The keychain has the key of one encrypted file with all passwords | 1 |
 | L7 Permission for the local network, with a stable signature | not documented | not documented | nothing ([apple-tn3179]) | no | 1? |
 | L8 Help the user turn on the extension and the background item | documentation only ([md-install]) | - | nothing | no | 3? |
-| L9 Signed and notarized DMG; Homebrew | app bundle, PKG and Mac App Store ([md-install]) | yes; `duck` on Homebrew ([cli]) | nothing | no | 3? |
+| L9 Signed and notarized DMG; Homebrew | app bundle, PKG and Mac App Store ([md-install]) | yes; `duck` on Homebrew ([cli]) | nothing | partial: the formula for Homebrew works, but no tap has it; nothing is signed, and there is no DMG | 3? |
 
 ### 5.2 Linux
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| L10 Engine builds and runs, x86-64 and ARM64 | no | command line tool ([cli]) | full | partial: for ARM64 it is only built, never run | 0 |
+| L10 Engine builds and runs, x86-64 and ARM64 | no | command line tool ([cli]) | full | yes | 0 |
 | L11 Browser and transfer screens | no | no | nothing | yes | 1 |
 | L12 Mount with FUSE | no | no | full: `mount/mount` with `mount` or `mount2` | yes | 2 |
 | L13 Smart Synchronization mode | no | no | as in 2.1 | no: see M2 | 4 |
@@ -872,19 +872,19 @@ The engine is the same Go code everywhere. What differs is the shell around it.
 | L15 Badges and menu in GNOME Files, Dolphin and others | no | no | nothing | no | 4? |
 | L16 Passwords in the desktop key store (Secret Service, KWallet), and a safe way for servers without a desktop | no | plain text file ([cli]) | nothing | partial: only tried with GNOME Keyring, not with KWallet and KeePassXC. The key store has the key of one encrypted file with all passwords; without a desktop, a key file does the same | 1 |
 | L17 Start at sign-in (systemd user service) | no | no | nothing | partial: with real sign-ins over SSH, and not at a desktop | 2 |
-| L18 Packages: DEB, RPM, others | no | DEB and RPM for `duck` ([cli]) | nothing | no | 1? |
+| L18 Packages: DEB, RPM, others | no | DEB and RPM for `duck` ([cli]) | nothing | partial: DEB and RPM were tried on Ubuntu, Debian, Fedora and openSUSE, and are not published before filebridge has a licence | 1? |
 
 ### 5.3 Windows
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| L19 Engine builds and runs, x64 and ARM64 | yes, ARM64 since 5.3.0 (changelog) | yes; ARM64 not stated | full | partial: it is not built for ARM64; for x64, the CI runs the tests of its parts, and the whole program only with drives | 0? |
+| L19 Engine builds and runs, x64 and ARM64 | yes, ARM64 since 5.3.0 (changelog) | yes; ARM64 not stated | full | partial: for ARM64 no tests run in the CI; for x64, the CI runs the tests of its parts, and the whole program only with drives | 0? |
 | L20 Oldest supported Windows decided and tested | Windows 10 1809 for version 5 ([md-install]) | page is old: Windows 7 for 7.1 ([cd-install]) | nothing. The Cloud Files API needs Windows 10 1709 ([ms-cfapi]) | no | 6? |
 | L21 Drive letter mount | yes, with a driver ([md-install]) | - | full: `cmount` with WinFsp; needs a build with the `cmount` tag (`cmd/cmount/mount.go:1`). WinFsp is GPLv3 with an exception for open source software ([winfsp]); the plan checks the details in this phase | yes: see M11 | 6 |
 | L22 Integrated mode with Cloud Files | yes ([md-integrated]) | - | nothing | no: see M4 | 6 |
 | L23 Explorer badges and menu | yes ([md-ui]) | - | nothing | no | 6 |
 | L24 Passwords in Credential Manager | yes ([cd-connection]) | yes | nothing | yes: in a file that Windows encrypts for the account, and not in the Credential Manager. It has the key of one encrypted file with all passwords | 6 |
-| L25 Installer, signed | MSIX, EXE, Windows Store ([md-install]) | EXE, MSI, Chocolatey ([cd-install]) | nothing | no | 6 |
+| L25 Installer, signed | MSIX, EXE, Windows Store ([md-install]) | EXE, MSI, Chocolatey ([cd-install]) | nothing | partial: a ZIP and a file for Scoop, which makes the entry in the start menu; no installer, and nothing is signed | 6 |
 
 ## 6. Points to settle
 

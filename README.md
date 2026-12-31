@@ -101,6 +101,34 @@ go build ./cmd/filebridge
 Without the first two lines you get a program without the screens; the command line works
 all the same.
 
+## Packages
+
+There is no release yet, because filebridge has no licence. This makes everything that a release will have, on Linux
+and in a few minutes: archives for macOS, Linux and Windows, DEB, RPM, and files for Homebrew and Scoop. See
+[how a release is made](docs/release.md).
+
+```
+scripts/release.sh 0.1.0 OUT
+sudo apt install ./OUT/filebridge-0.1.0-linux-amd64.deb       # Debian and Ubuntu
+sudo dnf install ./OUT/filebridge-0.1.0-linux-amd64.rpm       # Fedora
+```
+
+A package puts `filebridge` into the menu of your desktop, and completions for your shell and `man filebridge` beside
+it. It starts nothing by itself: choose *filebridge* in the menu, or run `filebridge ui --start`, which starts the engine
+if none runs and opens the screens.
+
+- **After an update,** an engine that runs goes on with the old version, also with your folders and transfers, and the
+  screens and `filebridge status` say so. Close what programs have open in folders of filebridge, and run
+  `filebridge engine stop` and then `filebridge engine start`. Transfers go on where they were. Folders that you have not
+  mounted with `--at-start` have to be mounted again. On Windows, the engine has to stop before the program can be
+  replaced. On a Mac, a window asks once for the password of your keychain when the new engine starts, because filebridge
+  is not signed: choose *Always Allow*. Until then, connections cannot be used.
+- **Before you remove it,** look at `filebridge unsent`, and run `filebridge engine at-sign-in off` and `filebridge engine
+  stop`. Your connections, their key, and what was not sent to a server yet stay on this computer, and a later
+  installation finds them again. To delete them too, delete the folder that is named under "Where connections are kept",
+  and on Linux also `~/.local/state/filebridge`.
+- `filebridge version` says what you have, and `filebridge licences` shows the software of others in it, with its terms.
+
 ## First steps
 
 Start the engine. It does all the work, in the background, until `./filebridge engine stop`:
@@ -116,7 +144,7 @@ into a file that only your account can open. On a server without a desktop, run
 `./filebridge init --key-file ~/filebridge.key` once before it (see "Where connections are kept").
 
 Then open the screens in your browser. Over SSH, the command prints an address and a code
-instead:
+instead. With `--start` it starts the engine too, so that is all you need the next time:
 
 ```
 ./filebridge ui
