@@ -670,7 +670,12 @@ is left: filebridge only remembers at the end what shall stay. The same with com
 ```
 
 - What is deleted or replaced goes to the trash of that side, also in S3. The report has a button that puts the
-  deleted files back, and `./filebridge trash --run r_abcdefghijkl` lists everything.
+  deleted files back there, a link to the old versions of the replaced ones, and `./filebridge trash --run r_abcdefghijkl`
+  lists everything. If you have deleted something in the original by mistake, *Get files back from …* brings it there
+  from the copy, also before a run has deleted it in the copy.
+- Changes go in one direction. If two computers both have changes, compare a second time with the other one as the
+  original, both times without deleting. The first time, the newer one of two different files wins, and the older one goes
+  to the trash. After that, a file that was changed on both stays as it is on both, and each report names it.
 - `cp` puts a folder into the target, and `compare` looks at the two folders themselves: after
   `cp ~/Pictures NAS:backup`, compare with `NAS:backup/Pictures`.
 - Right before each deletion filebridge asks the original once more for this one name, and looks whether its disk is
@@ -680,8 +685,9 @@ is left: filebridge only remembers at the end what shall stay. The same with com
   are copied all the same.
 - A comparison remembers what both sides had. So the next one finds what was renamed and does not send it again, and
   sees what somebody has changed in the copy. `run --yes` leaves alone what is not as it was at the last run. Its exit
-  code is 4 if something waits for you, and 1 if something has failed. If you have decided something in a plan and not
-  begun it yet, `run --yes` does nothing for a day, and says how to begin or to end that plan.
+  code is 4 if something waits for you or if the original has no file at all, and 1 if something has failed. If you
+  have decided something in a plan and not begun it yet, `run --yes` does nothing for a day, and says how to begin or to
+  end that plan.
 - A run goes on after a crash, and can be paused. It waits for a server that is away, wants a code from you, or shows a
   certificate that you have not accepted. The page *Jobs* has all runs and says which ones need you. A command without
   a terminal ends then with the code 1 and says what to do, and the run goes on by itself after that.
