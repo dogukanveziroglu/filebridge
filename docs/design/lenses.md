@@ -53,7 +53,7 @@ What goes by the type or the backend of a connection asks for the place below fi
 
 **A reference must not lead** into a trash, because an erase could take it, nor to a place of the engine, which only `internal/engine` can check, nor to a connection of the type `ssh`, which has no files.
 
-**Room for Cryptomator.** The tree of a vault is flat at the server, and `Below` has to read there where a folder is. So it has a `ctx`, and the queue never calls it under a lock or in a transaction: it has other functions that never ask, and for a vault `Covers` will be the whole vault. The layer answers `MakeFolder`, `Move` and `TrashFolder` itself where one step is several at the server; the trash of a vault will be a folder of the vault. Names, bytes, the look, the sheet and the screens have the same shape.
+**Room for Cryptomator.** The tree of a vault is flat at the server, and `Below` has to read there where a folder is. So it has a `ctx`, and the queue never calls it under a lock or in a transaction: it has other functions that never ask. The layer answers `MakeFolder`, `Move` and `TrashFolder` itself where one step is several at the server; the trash of a vault will be a folder of the vault. Names, bytes and the screens have the same shape. How all of that is meant is in [cryptomator.md](cryptomator.md), also what `Covers` says for a vault.
 
 ## Every method of `queue.Files`
 
