@@ -1761,3 +1761,8 @@
 - **Done:** Such a name is a reason to look whether the password fits, like one that does not open. A real file with such a name is shown as before.
 - **Result:** The new test fails without the correction.
 - **Files:** `internal/rcl/look.go`, `internal/rcl/lens/place.go`, `docs/design/lenses.md`
+
+## 2026-12-31 23:38 — The tests, shared out again
+- **Found:** the parts of the queue took between 13 and 26 of their 30 minutes, and with new tests one was cut off. The list of how long each test takes was old, and some of the longest were not in it. The tests of the engine came near their 25 minutes beside those of other packages.
+- **Done:** new numbers from four runs at GitHub, a computer of its own for the engine, and a limit of 45 minutes, because the same part takes twice as long on some of these computers.
+- **Files:** `scripts/test.sh`, `.github/workflows/ci.yml`

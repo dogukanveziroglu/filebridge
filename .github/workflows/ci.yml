@@ -137,6 +137,7 @@ jobs:
           - { os: ubuntu-latest, parts: lens-crypt }
           - { os: ubuntu-latest, parts: rcl-files-1-of-2, race: -race }
           - { os: ubuntu-latest, parts: rcl-files-2-of-2 rcl-rest, race: -race }
+          - { os: ubuntu-latest, parts: engine, race: -race }
           - { os: ubuntu-latest, parts: others, race: -race }
           - { os: ubuntu-latest, parts: mounts, race: -race }
           - { os: ubuntu-latest, parts: people, race: -race }
@@ -149,7 +150,8 @@ jobs:
           # Servers as folders, with the client for NFS of the system.
           - { os: macos-latest, parts: mounts }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # The same part has taken 13 minutes on one of these computers and 26 on another one.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -219,7 +221,8 @@ jobs:
           - { os: windows-latest, parts: rcl-files-2-of-2 }
           - { os: windows-latest, parts: rcl-rest others }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # The same part has taken 13 minutes on one of these computers and 26 on another one.
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
