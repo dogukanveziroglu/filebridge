@@ -23,3 +23,5 @@ func checkOwner(path string) error {
 }
 
 func checkPlace(string) error { return nil }
+
+func isBusy(error) bool { return false }

@@ -158,6 +158,68 @@ func (s *Sealed) State() State {
 // Waiting for it asks nobody for the key.
 func (s *Sealed) Opened() <-chan struct{} { return s.ready }
 
+// lookAgain is how often Watch looks. Tests change it.
+var lookAgain = 5 * time.Second
+
+// Watch opens the store when its key can be read without a question to the user, such as after he has unlocked his keyring for another program, or
+// has mounted the disk with the key file. Otherwise nobody would notice that before the next use. It returns when the store is open, or when ctx ends.
+func (s *Sealed) Watch(ctx context.Context) {
+	wasOpen := false // a vault that was open and has not given out the key has asked somebody who refused, and is not asked again
+	for {
+		s.mu.Lock()
+		a := s.attempt
+		s.mu.Unlock()
+		if a != nil && a.wait(ctx) {
+			wasOpen = s.isKeyThere(ctx)
+		}
+		select {
+		case <-s.ready:
+			return
+		case <-ctx.Done():
+			return
+		case <-time.After(lookAgain):
+		}
+		isOpen := s.isKeyThere(ctx)
+		if isOpen && !wasOpen {
+			_, _ = s.use() // the state says how it went
+		}
+		wasOpen = isOpen
+	}
+}
+
+// isKeyThere reports whether a try to open the store would ask nobody. It is false for a store that has its key and cannot be used all the same.
+func (s *Sealed) isKeyThere(ctx context.Context) bool {
+	if state := s.State(); state != Locked && state != Uninitialised {
+		return false
+	}
+	slots := []slot{{}} // without a store, one is made with its key in the vault
+	if s.cfg.Vault != nil {
+		slots[0].Source = s.cfg.Vault.Kind()
+	}
+	file, err := read(s.path)
+	if err == nil {
+		var f sealedFile
+		if f, err = parse(file); err == nil {
+			slots = f.Slots
+		}
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	for _, slot := range slots {
+		if s.cfg.KeyFiles != nil && slot.Source == s.cfg.KeyFiles.Kind() {
+			if _, err := os.Stat(slot.Name); err == nil {
+				return true
+			}
+		}
+		looker, canLook := s.cfg.Vault.(vault.Looker)
+		if canLook && slot.Source == s.cfg.Vault.Kind() && looker.IsOpen(ctx) {
+			return true
+		}
+	}
+	return false
+}
+
 // Warnings returns what the user has to know about the store, for GET /v1/engine.
 func (s *Sealed) Warnings() []string {
 	s.mu.Lock()

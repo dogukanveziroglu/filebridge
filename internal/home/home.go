@@ -125,6 +125,15 @@ func (d Dirs) Create() error {
 	return nil
 }
 
+// CreateRuntime makes the runtime folder again while an engine runs, because the system deletes it at the end of a session. It makes no other one: the disk
+// with them can be going away at this very moment, and an empty folder in their place would be the home of the next engine.
+func (d Dirs) CreateRuntime() error {
+	if err := os.Mkdir(d.Runtime, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err // also if the folder around it is gone
+	}
+	return d.close(d.Runtime)
+}
+
 // Check looks at the directories once more. Under the locks, nobody can exchange them any more, but somebody could have done it before.
 func (d Dirs) Check() error {
 	for _, dir := range []string{d.Config, d.State, d.Cache, d.Runtime} {
@@ -301,20 +310,18 @@ func (d Dirs) ReadRuntime() (wire.RuntimeFile, error) {
 	return f, nil
 }
 
-// readersFor is how long RemoveRuntime waits for those who read the file.
-const readersFor = 5 * time.Second
+// busyLimit is how long RemoveRuntime waits for others to close the file.
+const busyLimit = 5 * time.Second
 
-// RemoveRuntime deletes engine.json. It is not an error when there is none.
-//
-// Windows deletes no file that somebody has open, and whoever waits for the end of the engine reads this one again and again. If it stayed, he would
-// wait for an engine that has ended.
+// RemoveRuntime deletes engine.json. It is not an error when there is none. Clients read the file at any moment, above all the one that waits for the
+// end of the engine, and Windows deletes no file that somebody has open.
 func (d Dirs) RemoveRuntime() error {
-	for end := time.Now().Add(readersFor); ; time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(busyLimit); ; time.Sleep(5 * time.Millisecond) {
 		err := os.Remove(d.runtimeFile())
 		if err == nil || errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		if runtime.GOOS != "windows" || time.Now().After(end) {
+		if !isBusy(err) || time.Now().After(end) {
 			return err
 		}
 	}
