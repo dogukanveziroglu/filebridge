@@ -1,0 +1,78 @@
+name: Release
+
+# Makes the files of a release and a draft with them, and never more: only a person publishes it, see docs/release.md. By hand it needs
+# no tag, because GitHub makes the one of a draft when somebody publishes that.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Such as 1.2.3 or 1.2.3-rc1
+        required: true
+
+permissions: {}
+
+concurrency: release
+
+jobs:
+  # Everything that runs code of others can only read.
+  files:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 20
+          package-manager-cache: false
+      # Both without a cache: what other runs have left there must not get into a release.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: scripts/release.sh "${VERSION#v}" "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 1 # everybody who has an account can download it, and the draft has the same files
+          compression-level: 0
+
+  draft:
+    needs: files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # there is no smaller right that can make a draft
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          version=${VERSION#v}
+          # With --draft, gh does not look for one that is there, and what people get as the source of a release is what its tag has, wherever the files are from.
+          there=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<<"$there"; then echo "::error::There is a release v$version already, or a draft of one. A draft has only a part of the files if its run has failed: delete it and begin again." && exit 1; fi
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$version" --jq '.[].ref')
+          if grep -qxF "refs/tags/v$version" <<<"$tags"; then
+            commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/v$version" --jq .sha)
+            if [ "$commit" != "$GITHUB_SHA" ]; then echo "::error::The tag v$version is at another commit: $commit." && exit 1; fi
+          fi
+          mv release/notes.md notes.md
+          (cd release && sha256sum -c SHA256SUMS)
+          kind=()
+          [[ $version != *-* ]] || kind=(--prerelease)
+          gh release create "v$version" release/* --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "filebridge $version" --notes-file notes.md "${kind[@]}"
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
