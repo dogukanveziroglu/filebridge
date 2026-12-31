@@ -798,10 +798,3 @@ func TestFrontAbort(t *testing.T) {
 	}
 	_ = mine.Unmount(true)
 }
-
-func TestProgramsOfLsof(t *testing.T) {
-	want := []wire.Program{{PID: 1309, Name: "sleep"}, {PID: 77, Name: "Google Chrome Helper"}, {PID: 78, Name: "?"}}
-	if got := programsIn("p1309\ncsleep\nfcwd\np77\ncGoogle Chrome Helper\nf12\nf13\np78\nlsof: WARNING: x\n\n"); !slices.Equal(got, want) {
-		t.Errorf("got %+v", got)
-	}
-}

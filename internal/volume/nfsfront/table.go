@@ -2,11 +2,9 @@ package nfsfront
 
 import (
 	"os"
-	"strconv"
 	"strings"
 
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
-	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 // line is one of the table of mounts.
@@ -57,25 +55,4 @@ func coveredAt(all []line, i int, at string) string {
 		}
 	}
 	return ""
-}
-
-// programsIn reads what lsof writes with -Fpc: a line "p123" for each program, "csleep" for its name, and "f3" for each file.
-func programsIn(said string) (all []wire.Program) {
-	for l := range strings.Lines(said) {
-		l = strings.TrimRight(l, "\n")
-		if l == "" {
-			continue
-		}
-		switch text := l[1:]; l[0] {
-		case 'p':
-			if pid, err := strconv.Atoi(text); err == nil {
-				all = append(all, wire.Program{PID: pid, Name: "?"})
-			}
-		case 'c':
-			if len(all) > 0 && text != "" {
-				all[len(all)-1].Name = text
-			}
-		}
-	}
-	return all
 }
