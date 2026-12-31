@@ -186,6 +186,12 @@ func (s realServer) startBehind(e *engine, through *cable) (*place, *realProcess
 		p := &place{engine: e, root: root, connection: e.add(s.typ, s.path, options), remote: true, untidy: true}
 		// Another program can have the port, and then this is not the folder of the test.
 		listing, err := p.list(p.connection, "")
+		if e.accepts && wire.CodeOf(err) == wire.CodeTrustRequired {
+			if err := e.trust(wantChallenge(e.t, err), wire.DecisionAccept); err != nil {
+				e.t.Fatal(err)
+			}
+			listing, err = p.list(p.connection, "")
+		}
 		if err == nil && len(listing.Entries) == 1 && listing.Entries[0].Name == mark {
 			if err := os.Remove(p.disk(mark)); err != nil {
 				e.t.Fatal(err)

@@ -43,12 +43,12 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 
 | Heading | Rows | rclone: full | part | nothing | other | Status: yes | partial | form |
 |---|---|---|---|---|---|---|---|---|
-| 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 67 | 37 |
+| 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 68 | 37 |
 | 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 8 | 51 | 0 |
 | 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 20 | 50 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 4 | 6 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 48 | 181 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 48 | 182 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -281,7 +281,7 @@ A provider is only covered when its users can sign in the way they do today.
 | P129 Basic sign-in | yes ([webdav]) | yes | full | yes | 1 |
 | P130 Digest sign-in | yes ([webdav]) | yes | nothing | no: filebridge only says that the server wants it | 1? |
 | P131 NTLM and Integrated Windows Authentication | yes ([webdav]) | yes | part: NTLM with a typed password for vendor `sharepoint-ntlm`; no single sign-on with the Windows account | no | 6? |
-| P132 Certificate warning: continue once, or always trust | yes ([webdav], [ftp]) | yes | part: `ca_cert` and `no_check_certificate` can be set per remote with the prefix `override.` (`fs/newfs.go:114`), but there is no choice per certificate. **Unsafe detail:** Swift, Azure, FTP and Proton Drive share one TLS setup in the process, made by the first remote that opens (`fs/fshttp/http.go:304`). An exception for one connection can therefore switch off the check for others (a local test showed that the setup is shared) | no: the system has to trust the certificate, and nobody can make an exception | 1 |
+| P132 Certificate warning: continue once, or always trust | yes ([webdav], [ftp]) | yes | part: `ca_cert` and `no_check_certificate` can be set per remote with the prefix `override.` (`fs/newfs.go:114`), but there is no choice per certificate. **Unsafe detail:** Swift, Azure, FTP and Proton Drive share one TLS setup in the process, made by the first remote that opens (`fs/fshttp/http.go:304`). An exception for one connection can therefore switch off the check for others (a local test showed that the setup is shared), so filebridge gives each connection its own | partial: for FTP, WebDAV, web pages, S3 and Swift. A yes is for one certificate at one address of one connection and counts until somebody takes it back, never only once. Real vsftpd, ProFTPD, Apache and MinIO; Swift only at a server made for the tests | 1 |
 | P133 Client certificate (mutual TLS) for WebDAV and FTPS, chosen per bookmark or in a prompt that lists the certificates of the system | yes ([webdav], [ftp]) | yes | part: `client_cert` and `client_key` name two files. They work per remote for WebDAV (`override.`), but `ftp` takes them from the shared setup of the row above (`backend/ftp/ftp.go:728`). A bad file ends the whole process (`fs/fshttp/http.go:247-254`). No access to the system's certificate store | no | 4? |
 | P171 Switches for servers with faulty HTTP: no `Expect: 100-continue`, no compressed answers, password sent as UTF-8 | expert settings ([webdav]) | expert settings | full: rclone's WebDAV backend never sends `Expect` and sends the password as UTF-8; `no_gzip_encoding` stops compressed answers | partial: only the password as UTF-8 was tried | 1? |
 | P134 Client certificate on a smartcard | page names Cyberduck 9.7 only ([webdav]) | yes, 9.7 | nothing | no | 4? |
@@ -896,7 +896,7 @@ The engine is the same Go code everywhere. What differs is the shell around it.
 6. **Accounts for provider tests.** A "yes" for a cloud service needs a real account. Without one the row stays "partial" or "form".
 7. **Integrated mode on Linux** (5.2). Agree that Smart Synchronization counts as the equivalent.
 8. **Store versions** (2.12). Both products are in the Mac App Store and the Windows Store. The plan does not say.
-9. **One rclone default that can weaken security.** An exception for one certificate can apply to other connections in the same process (1.4), so it has to be settled before anybody can make one (P132). Two others that can lose data are settled: filebridge does not use the mounts of rclone. In its own, what somebody else has changed meanwhile stays beside the new version (2.4), and what a program deletes or replaces goes to the trash (2.8).
+9. **Three rclone defaults that can do harm** are settled. An exception for one certificate can apply to other connections in the same process (1.4): in filebridge, every connection has a TLS setup of its own, and an exception is for one certificate at one server of it (P132). Two others can lose data: filebridge does not use the mounts of rclone. In its own, what somebody else has changed meanwhile stays beside the new version (2.4), and what a program deletes or replaces goes to the trash (2.8).
 
 ## 7. What could not be confirmed
 
