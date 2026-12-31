@@ -17,7 +17,7 @@ Non-goals for now: special speed work (plan phase 8), mobile apps, several users
 ## 2. Process model and lifetime
 
 - One engine process per operating system user. It alone opens the connection store and the state database, and it alone calls rclone. rclone keeps its config, jobs and statistics in process globals, so two engines would overwrite each other's refreshed OAuth tokens. Lock files enforce this, one in the config folder and one in the runtime folder: the two can be chosen separately, and an engine would delete the runtime file of another one. A second engine prints the process id of the first and exits. It cannot know the id if the first one uses a different runtime folder; then it says so and names `XDG_RUNTIME_DIR`.
-- There is one binary, `filebridge`. `filebridge engine run` is the engine; other commands are API clients. The exception is `filebridge init`, which creates the store while no engine runs.
+- There is one binary, `filebridge`. `filebridge engine run` is the engine; other commands are API clients. The exceptions are `filebridge init`, which creates the store while no engine runs, and `engine start` and `engine at-sign-in`, which let the system start an engine (section 10, "Start in the background and at the sign-in").
 - If no engine is running, the CLI says so and prints the command that starts it. *Rejected:* running the API handler inside the CLI process. It adds a second lifetime, and a long `ls` would hold the lock against the real engine.
 - Mounts, transfers and pollers all run inside the engine. *Rejected:* one worker process per mount or backend. It isolates crashes, but splits rclone's global state and multiplies memory use.
 - Service managers restart the engine after a crash, except after exit code 3. Durable work must therefore live on disk, never only in memory.
@@ -46,6 +46,7 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `internal/wire` | JSON types and error codes of the API; standard library only | 0 |
 | `internal/home` | directories and runtime file, shared by engine and clients | 0 |
 | `internal/rcenv` | removes rclone variables from the environment; standard library only | 0 |
+| `internal/autostart` | lets the system start the engine, at the sign-in and in the background; does not import rclone; see section 10 | 2 |
 | `internal/engine` | lock, start and stop order; keeps the files of the engine out of every copy | 0 |
 | `internal/names` | which names belong to filebridge itself, and when a folder can only be a link that leads back | 1 |
 | `internal/store` | store interface, sealed connection file | 0 |
@@ -291,6 +292,7 @@ Connections, options, tokens and trusted server keys live in one file, `connecti
 
 **When the key is not available** (vault locked or not running, key file missing), the engine starts with `store: "locked"`, and routes that need the store answer 423. There is no silent fallback to a weaker source.
 - Each request that needs the store asks the key source again, so nothing has to be restarted after the vault was unlocked. Requests that arrive together share one question.
+- Without a request, the engine looks every 5 seconds whether the vault can be read without a question (`Sealed.Watch`), so the folders and the transfers that wait go on when the user has unlocked his keyring for another program, or has mounted the disk with his key file. That look starts no service and asks nobody, also not KeePassXC, which would ask before it searches. A vault that was open and has refused is not asked again before it was closed. On macOS there is no such look: the question of the system stays open there.
 - The question to the user has no time limit, and there is never a second one behind it: with GNOME Keyring 50.0 the refusal of the first could then block the keyring for every program. Requests wait for 3 seconds and then get `store_locked`, so that a client can tell the user about the question. An engine that is stopped and started while its question is open does ask a second time; that is a known limit.
 - If the user refuses, the next request asks again. So while the store is not `ready`, a client must not poll a route that needs it. `GET /v1/engine` and the listings of `local` never ask.
 - Transfers that need a connection wait too. The queue asks once for all of them, and again only when the user resumes one or starts another. As soon as the store is open, they go on by themselves (section 8).
@@ -369,6 +371,7 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 | `GET /v1/hello?client=&nonce=` | `{product, api, proof}`; no token needed |
 | `GET /v1/engine` | versions, start time, `store` (`uninitialised`, `ready`, `locked`, `wrong_key`, `damaged`), `warnings` |
 | `POST /v1/engine/stop` | 202 |
+| `GET`, `PUT /v1/at-sign-in` `{on}` | 200 `{on, file, program, problem, can_repair, notes}`: whether the system starts this engine when the user signs in, and where that is written. `program` is there if another program would be started, and `problem` if none would be, or if somebody else has made or changed the file. 409 `changed` for that |
 | `GET /v1/providers` | type and title of every visible backend |
 | `GET /v1/providers/{type}` | the form schema |
 | `GET /v1/connections` | list, never with secrets; `used_at` is when somebody has used each one for the last time |
@@ -832,15 +835,40 @@ rclone's VFS cannot serve this layer. Its inode numbers are a process counter (`
 ## 10. Platform notes
 
 **macOS**
-- The engine runs as a launchd agent registered with `SMAppService` (macOS 13 or later, [docs](https://developer.apple.com/documentation/servicemanagement/smappservice)), not as a child of the menu bar app, because the system can start the extension while the app is closed.
+- Until there is an app, the engine runs as a launchd agent that a command writes, see below. Later, it runs as one registered with `SMAppService` (macOS 13 or later, [docs](https://developer.apple.com/documentation/servicemanagement/smappservice)), not as a child of the menu bar app, because the system can start the extension while the app is closed.
 - Agents need the user's Local Network permission, which is tied to the code signature. A process that exits right after a failed connection may never trigger the prompt ([TN3179](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)). The engine must stay alive and retry.
 - The Swift app puts the API address into the app group container, and the extension's token and proof key into a shared keychain access group ([docs](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps)), not into a file. The engine needs neither.
 - The extension needs the sandbox entitlement `com.apple.security.network.client`, also for a server on the same machine ([docs](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.client)). From macOS 14, connections to IP addresses need an App Transport Security exception for `127.0.0.1` ([docs](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsallowslocalnetworking)).
 - Mounts use local NFS. rclone's NFS server has no login (`cmd/serve/nfs/nfs.go`), and `nfsmount` keeps one global unmount callback for all mounts (`cmd/nfsmount/nfsmount.go:129`), so phase 2 needs its own small driver.
 
-**Linux.** A systemd user unit with `Restart=on-failure` and `RestartPreventExitStatus=3`. It must not use `PrivateMounts=`, `ProtectSystem=` or similar options, because mounts made inside such a unit are invisible to the rest of the system (`man systemd.exec`). Nor `NoNewPrivileges=`: `fusermount3`, which mounts for a user, is a program with more rights. Mounts left over from a crash are removed at start, using the paths in the database and the numbers in `mounts.json`. While something is mounted, the engine holds a delay lock of logind, so that no program waits for a server when the computer goes to sleep.
+**Linux.** A systemd user unit with `Restart=on-failure` and `RestartPreventExitStatus=3`, and `KillMode=mixed`, so that a program that the engine has started does not hear of the end before it. It must not use `PrivateMounts=`, `ProtectSystem=` or similar options, because mounts made inside such a unit are invisible to the rest of the system (`man systemd.exec`). Nor `NoNewPrivileges=`: `fusermount3`, which mounts for a user, is a program with more rights. Mounts left over from a crash are removed at start, using the paths in the database and the numbers in `mounts.json`. While something is mounted, the engine holds a delay lock of logind, so that no program waits for a server when the computer goes to sleep.
 
-**Windows.** A normal process started at logon, not a service, because drive letters and Explorer integration belong to the user's session. Whether Go can call the Cloud Files API without cgo is unverified and is the first task of phase 6. Until then there are no volumes on Windows.
+**Windows.** A normal process started at logon, not a service, because drive letters and Explorer integration belong to the user's session. Volumes are drives through WinFsp, see section 13 of [volumes.md](volumes.md), which also says why it is not the Cloud Files API.
+
+### Start in the background and at the sign-in
+
+`internal/autostart` has all of it, and the screens and the commands use the same. It needs no administrator. `engine at-sign-in on` and `off` are only about the next sign-in, so they start and end nothing. `engine start` starts one now, and waits until it answers or has said why it does not.
+
+| | At the sign-in | `engine start` | After a crash |
+|---|---|---|---|
+| Linux with systemd | `~/.config/systemd/user/filebridge.service`, with its link in `default.target.wants` | this unit, or if it is off or means another program a unit for once, `filebridge-started.service`, with the variables of the terminal | again after 5 seconds, five times within 5 minutes |
+| Linux without it | `~/.config/autostart/filebridge.desktop` | a process with a session of its own | not again |
+| macOS | `~/Library/LaunchAgents/io.github.dogukanveziroglu.filebridge.plist` | the same with `launchctl bootstrap`, or a process of its own if it is off | again after 10 seconds, see `Attempts` |
+| Windows | the value `filebridge` in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | a process without a window | not again |
+
+- **What is written down** is the path of the program, `--home` if there is one, and the `XDG` folders if the user has chosen others; on macOS also `PATH`, because launchd has one without Homebrew. Nothing of that is secret. A proxy can have a password in its address, so it is not kept but named, if the session does not have it. If the program was started through a link, the path is that of the link, because the file behind it often has the version in its path. An engine whose program was moved while it runs writes nothing down, and says so: nothing could start from that path. Each home folder has a name of its own, with a hash of its path.
+- **Only what filebridge has made** is replaced or deleted. Each file has a line with the checksum of the rest. Without it, with a wrong one, or if the file is a link, such as that of `systemctl --user mask`, the answer is `changed` with the path. On Windows, the value has to be exactly the line that filebridge writes. Settings of the user for the unit belong into `systemctl --user edit filebridge`.
+- **The option `--unattended`** of `engine run` is for an engine that no person watches. It does not show in the help.
+  - *The home folder is not there:* the engine waits for its config and its state folder and never makes them, because their disk can come later. A new, empty store would be behind that disk then, and all connections would seem to be gone. `on` makes the folders if it was off before, and `engine start` refuses while the start is on and they are missing. Without systemd and on Windows, `engine start --unattended` waits by itself before it starts the engine, whose log is in the state folder. An engine that runs does not make them again either, if their disk goes away.
+  - *Crashes* are counted in `starts.json` in the state folder, with the reason of the last one if the engine could say it. After five within 10 minutes the engine ends without an error, and the next sign-in begins anew. launchd would go on without an end: it knows only success and failure, and Go ends with the code 2 after a crash. For the same reason, an engine that finds another one ends without an error, and so does one that cannot write down its start and then fails, such as on a full disk.
+  - *The vault* gets 20 seconds to open before anybody is asked (`vault.Patient`). The sign-in gives the keyring its password a moment after systemd has begun, and a question before that would be one too many.
+- **The end of the session.** systemd and launchd ask the engine to stop and wait, 90 and 60 seconds. So programs have their time to finish what they save, and what is not sent stays. Windows asks only programs that have a window: without one, the engine was ended in the middle (*tried* with a real sign-out). So it has one there that nobody sees (`cmd/filebridge/session_windows.go`), and gets [5 seconds](https://learn.microsoft.com/en-us/windows/win32/shutdown/shutdown-changes-for-windows-vista). After that it is like a crash, which loses nothing either.
+- **An engine without systemd** goes on after the session, but its runtime folder is deleted then. Nobody could find it any more, and its locks would keep out every other one. So it looks every 5 seconds whether its runtime file is there, and writes it again as soon as there is a folder for it (`staysFound`).
+- **A unit for once** has the variables of the terminal, also those with a password in them. systemd keeps them in a file below `/run/user/<id>`, which is in memory and closed for other users, until the engine has ended (*tried*). It puts the values of variables into the words of such a unit too, so each `$` is doubled there. If the last engine has failed and systemd is about to try it again, `engine start` ends that and begins anew.
+- *systemd refuses quotes and backslashes* in the path of a program, so such a one is started with `/bin/sh`. A line of a desktop that has them is not read by all: GNOME does, `dex` does not (*tried*).
+- *Windows, decided:* the key `Run` and not a task. A task for the sign-in without a window needs "whether the user is signed in or not", and then Windows has no keys for the store (section 5). It would start an engine again after a crash, but it is not among the apps in the settings of Windows, where people look for what starts with it. The line has room for 260 characters, and a longer one is refused. `conhost.exe --headless` gives the program a terminal that nobody sees; without it, a black window would come at each sign-in. Microsoft does not document that option. It puts the values of variables into the line, so a path with the name of one, such as `%TEMP%`, is refused.
+- *Rejected:* a program of our own that watches the engine on all systems. It would have to be started, watched and updated too.
+- **Tests:** the texts and the rules run on every system, with stand-ins for systemd and launchd. `TestRealSignIn` and the two beside it ask the real ones, in the part `sign-in` of `scripts/test.sh`, which is only for the CI: on Linux a new user signs in and out over SSH; on a Mac launchd reads the folder of the agents, as at a sign-in; on Windows the line in the registry is started as the desktop starts it. A real sign-in on Windows, over Remote Desktop, was tried by hand on a computer of the CI.
 
 ## 11. Threat model
 
@@ -986,7 +1014,8 @@ The engine sends no telemetry and no crash reports, and never updates itself.
 
 ```
 filebridge init --key-file PATH          create a store with its key in a file; a desktop does not need this
-filebridge engine run [--debug] | stop   also: filebridge status
+filebridge engine run [--debug] | start | stop   also: filebridge status
+filebridge engine at-sign-in [on|off]    whether the system starts it when the user signs in
 filebridge ui [PATH]                     open the web screens, at this folder, and sign the browser in
 filebridge providers [TYPE]
 filebridge connections [list] | check ID | rm ID [--force]     list: [--group NAME] [--sort name|server|type|used]

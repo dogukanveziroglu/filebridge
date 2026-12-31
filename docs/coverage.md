@@ -44,11 +44,11 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 | Heading | Rows | rclone: full | part | nothing | other | Status: yes | partial | form |
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 67 | 37 |
-| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 8 | 50 | 0 |
+| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 8 | 51 | 0 |
 | 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 19 | 48 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 4 | 6 | 0 |
-| 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 6 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 47 | 177 | 37 |
+| 5. Platforms | 25 | 5 | 1 | 18 | 1 | 4 | 7 | 0 |
+| Total | 549 | 204 | 109 | 222 | 14 | 47 | 179 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -362,7 +362,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 | M161 Choosing a connected bookmark in the menu shows its volume | yes ([md-ui]) | - | nothing | no | 2? |
 | M11 Fixed drive letter on Windows | yes ([md-ui]) | - | full: drive letter as mount point | yes: the CI has Windows Server 2025 for it | 6 |
 | M12 Read-only volume | yes ([md-ui]) | - | full: `read_only` (`vfs/vfscommon/options.go:44`) | yes: on a Mac and on Windows, there is no other kind so far | 2 |
-| M13 Reconnect volumes at sign-in (login item plus saved workspace) | yes ([md-prefs]) | - | nothing | partial: the folders come back when filebridge starts, but nothing starts it at sign-in | 2 |
+| M13 Reconnect volumes at sign-in (login item plus saved workspace) | yes ([md-prefs]) | - | nothing | partial: a folder that comes back after a sign-in was only tried by hand on Linux, over SSH; the two halves have tests | 2 |
 | M14 Unmount or ask when the connection fails; option to stay mounted | yes ([md-online]) | - | nothing | partial: a folder always stays, says what it waits for, and works again by itself; nobody can choose that it goes | 2? |
 | M162 Connect while the server cannot be reached and work with the cached files | yes ([md-compare]); fixes in 4.15.0 and 5.0.2 (changelog) | - | nothing: opening an `sftp` remote already needs the server (`backend/sftp/sftp.go:1638`), so the mount cannot start | partial: a folder can be there without its server, but no files are in it then | 3 |
 | M15 Disconnect from the menu, from Finder or Explorer, or from the command line (`umount`, `net use`) | yes ([md-ui]) | - | part: `mount/unmount` covers our own menu; noticing an outside unmount is ours to test | partial: no menu; no file manager was tried, only `fusermount3`, `umount` and `diskutil` | 2 |
@@ -553,7 +553,7 @@ All rows need our own code. rclone's `crypt` backend is a different format and i
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
 | M135 Menu bar app on macOS, tray app on Windows; Dock icon as an option | yes ([md-ui]); the Dock icon is an expert setting ([md-issues]) | - | nothing | no | 4 |
-| M136 Start at sign-in | yes ([md-prefs]) | - | nothing | no | 2 |
+| M136 Start at sign-in | yes ([md-prefs]) | - | nothing | partial: nobody has tried a sign-in at the screen of a Mac; there, launchd reads the file as at a sign-in | 2 |
 | M137 Update check and self-update, with release, beta and snapshot channels | yes ([md-prefs]) | yes ([cd-prefs]) | nothing usable: `selfupdate` replaces the rclone program | no | 5? |
 | M138 User interface in many languages | 22 languages ([md-home]), Norwegian since 5.1.0 (changelog) | thirty languages ([cd-prefs]) | nothing | no | 5? |
 | M139 Log file with rotation, debug switch, "show log" button, record of requests and answers | yes, without the record of requests ([md-support]) | yes ([cd-support]) | full: `log_file`, `log_file_max_size`, `log_file_max_backups` (`fs/log/log.go:21-41`), log level, `dump` for requests. `dump` can write passwords, so it needs a warning | partial: only a debug switch; no log file, no button, no record of requests | 0? |
@@ -871,7 +871,7 @@ The engine is the same Go code everywhere. What differs is the shell around it.
 | L14 Integrated mode | no | no | nothing. Linux has no system function like File Provider that all desktops share; this file proposes to count Smart Synchronization as the answer on Linux | no | none: needs a decision |
 | L15 Badges and menu in GNOME Files, Dolphin and others | no | no | nothing | no | 4? |
 | L16 Passwords in the desktop key store (Secret Service, KWallet), and a safe way for servers without a desktop | no | plain text file ([cli]) | nothing | partial: only tried with GNOME Keyring, not with KWallet and KeePassXC. The key store has the key of one encrypted file with all passwords; without a desktop, a key file does the same | 1 |
-| L17 Start at sign-in (systemd user service) | no | no | nothing | no: see M136 | 2 |
+| L17 Start at sign-in (systemd user service) | no | no | nothing | partial: with real sign-ins over SSH, and not at a desktop | 2 |
 | L18 Packages: DEB, RPM, others | no | DEB and RPM for `duck` ([cli]) | nothing | no | 1? |
 
 ### 5.3 Windows

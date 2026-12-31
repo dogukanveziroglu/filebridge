@@ -1797,3 +1797,26 @@
 - **Found:** Samba takes a port that another server of the same user has already, without an error, and each of the two gets some of the connections. A test missed half of its folders until the other one ended.
 - **Done:** Each server of the tests gets a port that no other one has had. A transfer that fails in a test of the engine says why.
 - **Files:** `internal/acceptance/realservers_test.go`, `internal/engine/passphrase_test.go`
+
+## 2026-12-31 08:32 — The engine starts in the background, and when the user signs in
+- **Done:** `engine start` starts an engine in the background and says when it is ready or why it is not. `engine at-sign-in on | off` and a switch on the screens let the system start it at each sign-in, without an administrator: a unit of the user for systemd, a file for the autostart of the desktop where there is no systemd, an agent of launchd, and the key `Run` of Windows. Folders with `--at-start` are there again then.
+- **Decided:** what filebridge has not made as it is, it never changes or deletes; a checksum in each file shows that. An engine that no person watches never makes its home folder, because the disk with it can come later, and it gives up after five crashes. On Windows it is the registry and not a task, because a task without a window has no keys for the store.
+- **Found and corrected on the way:**
+  - The keyring can open after the engine has started. Nobody but the next request noticed that, so folders and transfers waited. The engine looks by itself now, without a question to the user, and at a sign-in it waits a moment before it asks.
+  - Without systemd, the runtime folder is deleted at the sign-out while the engine goes on, and nobody could find or stop it any more. It writes its file again now.
+  - Windows ended the engine in the middle at the sign-out. It has a window now that nobody sees, and so it is asked.
+  - `engine stop` could wait for more than a minute on Windows and then say that the engine still runs (seen once in the CI): the engine could not delete its runtime file while the command was just reading it. It tries again now.
+- **Tried with real systems:** Linux with a new user who signs in and out over SSH, launchd on a Mac, Windows Server 2022 and 2025, and there a second user with a real sign-in over Remote Desktop. Paths with spaces, quotes, `%`, `$` and letters of other languages, a program that was moved, one that crashes at each start, an engine that was stopped by hand or killed. By hand in a container: a folder of a server that is there again after the sign-in, files that a program saves while the session ends, lingering with a new start of the computer, no systemd (GNOME's reader and `dex`).
+- **Result:** the part `sign-in` of the CI passes on Linux, macOS and Windows (runs 52907641651 and 52909992886), and so do the parts `others`, `rcl-rest` and `people` beside it, with 1,983 tests of the screens. The run between them (52908783905) has the `engine stop` that waited. In the last run, three tests of narrow windows failed because of a second button at the top; the start is in one menu with the colours now, and all 47 tests of these files pass here, but that was not in the CI again.
+- **Open:** a sign-in at the screen of a Mac or of a Linux desktop, and the switch for background programs in the settings of macOS. On Windows nothing starts the engine again after a crash.
+- **Files:** `internal/autostart/`, `internal/engine/{found,atsignin}.go`, `internal/vault/patient.go`, `internal/store/sealed.go`, `cmd/filebridge/{start,atsignin,session_windows}.go`, `ui/src/app/Settings.tsx`, `docs/design/engine.md` (section 10), `README.md`
+
+## 2026-12-31 09:52 — Drives of Windows and the start at the sign-in: the hostile reader
+- **Found and corrected,** each with a test that fails without it:
+  - On Windows and without systemd, nothing waited for a home folder on a disk that comes after the sign-in. An engine that ran made its lost home folder again, empty.
+  - With systemd, a home folder with `${…}` or `$$` in its path became another one, and a start right after a failed one was refused. On a full disk, launchd would have tried it without an end.
+  - `unmount` named programs that had ended long ago, because Windows keeps files that were in their memory. Another user could find out which names a server has. A volume with a dot at the end of its name was not found on the network. Old versions through the drive were looked for under the name as typed.
+- **Texts:** a script that mirrors should use `\\filebridge\NAS`, because a stick can get the letter while the engine is away.
+- **Result:** no way was found to lose a file or to make a drive look empty. On Windows Server 2025 the package of the front and 11 tests with the whole program pass (run 52917633155). The real sign-ins pass on Linux, macOS and Windows (run 52916252892).
+- **Open:** another user can still cause requests to a server through the network path. Windows 10 and 11, the Explorer, sleep, and a drive after a real sign-in.
+- **Files:** `internal/volume/winfspfront/`, `internal/autostart/system_linux.go`, `internal/engine/{found,versions}.go`, `cmd/filebridge/{start,mount_help}.go`, `README.md`, `docs/design/{volumes,engine}.md`
