@@ -320,6 +320,56 @@ func TestStoresOtherThanS3CountWhileTheyRead(t *testing.T) {
 	}
 }
 
+// Go sends a request once more if the server has closed the connection right before, and a server can answer before it has got all of a request.
+// What goes over the line keeps the limit each time, and nobody waits with what nobody needs any more.
+func TestBodyThatGoesTwiceOrNotToTheEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const size = 100_000
+		var sent atomic.Int64
+		r := &Runtime{pacer: pace.New()}
+		r.pacer.Set(size/2, 0)
+		send := func(next roundTrip) (took time.Duration) {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, "https://x.example/film", strings.NewReader(strings.Repeat("x", size)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			began := time.Now()
+			if _, err := (&pacedRequests{next: next, r: r, sent: &sent}).RoundTrip(req); err != nil {
+				t.Error(err)
+			}
+			return time.Since(began)
+		}
+		took := send(func(req *http.Request) (*http.Response, error) {
+			again, err := req.GetBody()
+			for _, body := range []io.ReadCloser{req.Body, again} {
+				n, readErr := io.Copy(io.Discard, body)
+				if err = errors.Join(err, readErr, body.Close()); n != size {
+					t.Errorf("%d bytes were sent", n)
+				}
+			}
+			return nil, err
+		})
+		if took < 3*time.Second || sent.Load() != 2*size || r.pacer.Passed(pace.Up) != 2*size {
+			t.Errorf("twice %d bytes took %v, %d were sent and %d have kept the limit", size, took, sent.Load(), r.pacer.Passed(pace.Up))
+		}
+		took = send(func(req *http.Request) (*http.Response, error) {
+			ended := make(chan struct{})
+			go func() {
+				defer close(ended)
+				_, _ = io.Copy(io.Discard, req.Body)
+			}()
+			time.Sleep(time.Second)
+			synctest.Wait()
+			err := req.Body.Close()
+			<-ended
+			return nil, err
+		})
+		if took != time.Second {
+			t.Errorf("a request that nobody needed after a second has ended after %v", took)
+		}
+	})
+}
+
 func TestQuestions(t *testing.T) {
 	for _, one := range []struct {
 		method, kind string
