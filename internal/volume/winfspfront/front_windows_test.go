@@ -70,7 +70,7 @@ func needWinFsp(t *testing.T) *front {
 func freeDrive(t *testing.T) string {
 	t.Helper()
 	for letter := 'M'; letter <= 'Z'; letter++ {
-		if isTaken, err := isDrive(string(letter) + ":"); err == nil && !isTaken {
+		if targetOf(string(letter)+":") == "" {
 			return string(letter) + ":"
 		}
 	}
@@ -370,14 +370,15 @@ func TestNoFolderLooksEmptyAfterAKill(t *testing.T) {
 	e.Wait()
 	for _, folder := range []string{"", "docs", "new"} {
 		mirrors(t, "killed", e.at, folder)
+		mirrors(t, "killed, by the path of the network", `\\filebridge\engine `+drive[:1]+`\`, folder)
 	}
 	if n, err := open.Read(make([]byte, 100)); err == nil {
 		t.Errorf("an open file has %d bytes", n)
 	} else {
 		t.Logf("an open file: %v", err)
 	}
-	if isTaken, err := isDrive(drive); isTaken || err != nil {
-		t.Errorf("the drive is still there: %t, %v", isTaken, err)
+	if is := targetOf(drive); is != "" {
+		t.Errorf("the drive is still there: %s", is)
 	}
 	e = startEngine(t, drive) // the next one finds nothing in the way
 	if all, err := os.ReadDir(e.at); err != nil || len(all) != 5 {
@@ -523,6 +524,84 @@ func TestUnmountTellsWhoIsThere(t *testing.T) {
 	}
 }
 
+// Windows keeps the memory of a file for long after the end of the program that has had it there. Such a program does not use the drive any more. One
+// that has the file in its memory still does, also if it has closed the file.
+func TestUnmountAfterProgramsWithAFileInTheirMemory(t *testing.T) {
+	m, at := mount(t, someFiles())
+	for _, c := range [][]string{{"findstr", "text", at + `docs\one.txt`}, {"fc", at + `docs\one.txt`, at + `docs\two.txt`}, {"certutil", "-hashfile", at + "a.txt"}} {
+		run(t, c[0], c[1:]...)
+	}
+	f, err := os.Open(at + "b.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	section, err := windows.CreateFileMapping(windows.Handle(f.Fd()), nil, windows.PAGE_READONLY, 0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := windows.MapViewOfFile(section, windows.FILE_MAP_READ, 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows.CloseHandle(section)
+	f.Close()
+	err = m.Unmount(false)
+	e, isOurs := errors.AsType[*wire.Error](err)
+	if !isOurs || e.Code != wire.CodeInUse || len(e.Details.Programs) != 1 || e.Details.Programs[0].PID != os.Getpid() {
+		t.Errorf("while this program has a file in its memory: %v", err)
+	}
+	windows.UnmapViewOfFile(view)
+
+	drive := freeDrive(t)
+	is, err := m.front.Mount(someFiles().view(), volume.Mount{Volume: "v_2", Name: "second", Place: drive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer is.Unmount(true)
+	for _, c := range [][]string{{"findstr", "text", drive + `\docs\one.txt`}, {"certutil", "-hashfile", drive + `\a.txt`},
+		{"python", "-c", "import mmap,sys\nf=open(sys.argv[1],'rb')\nm=mmap.mmap(f.fileno(),0,access=mmap.ACCESS_READ)\nprint(m[:4])", drive + `\b.txt`}} {
+		run(t, c[0], c[1:]...)
+	}
+	if err := is.Unmount(false); err != nil {
+		t.Errorf("after the end of these programs: %v", err)
+	}
+}
+
+// An engine can be killed right between two steps of WinFsp. Then its letter stays, and nothing is there. It is no drive, and the next mount takes it.
+func TestLetterThatWasLeftBehind(t *testing.T) {
+	f, drive := needWinFsp(t), freeDrive(t)
+	const raw = 1
+	leaves := func() {
+		t.Helper()
+		dead := `\Device\Volume{01234567-89ab-cdef-0123-456789abcdef}\filebridge\NAS`
+		if err := windows.DefineDosDevice(raw, windows.StringToUTF16Ptr(drive), windows.StringToUTF16Ptr(dead)); err != nil {
+			t.Fatal(err)
+		}
+		if is := targetOf(drive); is != dead || !isDead(is) {
+			t.Fatalf("%s leads to %q, and is dead: %v", drive, is, isDead(is))
+		}
+	}
+	leaves()
+	if all, err := f.Drives(); err != nil || all[drive].What != "" || f.Leads(drive) != "" {
+		t.Errorf("a letter with nothing behind it counts as %+v, %v, and leads to %q", all[drive], err, f.Leads(drive))
+	}
+	if err := f.CleanUp(drive, 0); err != nil || targetOf(drive) != "" {
+		t.Errorf("after the cleaning, it leads to %q, %v", targetOf(drive), err)
+	}
+	leaves()
+	m, err := f.Mount(someFiles().view(), volume.Mount{Volume: "v_1", Name: "NAS", Place: drive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Unmount(true)
+	if all, err := os.ReadDir(drive + `\`); err != nil || len(all) != 5 || isDead(targetOf(drive)) {
+		t.Errorf("mounted there: %v, %v, and dead: %v", all, err, isDead(targetOf(drive)))
+	}
+	if err := f.CleanUp(drive, 0); wire.CodeOf(err) != wire.CodeInUse || targetOf(drive) == "" {
+		t.Errorf("a drive that lives: %v, and then it leads to %q", err, targetOf(drive))
+	}
+}
+
 func TestTwoDrivesWithOneName(t *testing.T) {
 	f, drive := needWinFsp(t), freeDrive(t)
 	first, err := f.Mount(someFiles().view(), volume.Mount{Volume: "v_1", Name: "NAS", Place: drive})
@@ -544,6 +623,21 @@ func TestTwoDrivesWithOneName(t *testing.T) {
 	for _, place := range append(first.Places(), second.Places()...) {
 		if all, err := os.ReadDir(place + `\`); err != nil || len(all) != 5 {
 			t.Errorf("%s: %v, %v", place, all, err)
+		}
+	}
+}
+
+// Windows takes dots and spaces away from the end of a share, so a volume with such a name has another one there, or no program would find it.
+func TestNameWithADotAtItsEnd(t *testing.T) {
+	f := needWinFsp(t)
+	m, err := f.Mount(someFiles().view(), volume.Mount{Volume: "v_1", Name: "NAS.", Place: freeDrive(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Unmount(true)
+	for _, path := range []string{m.Places()[1], m.Places()[1] + `\docs`} {
+		if all, err := os.ReadDir(path); err != nil || len(all) == 0 {
+			t.Errorf("%s: %v, %v", path, all, err)
 		}
 	}
 }
@@ -607,6 +701,14 @@ func TestAnotherUser(t *testing.T) {
 			t.Logf("%s: %v; %v", root, err, err2)
 			if err == nil || err2 == nil {
 				t.Errorf("%s: another user sees %v and %q", root, all, text)
+			}
+			if root == at { // that letter is not in his session
+				continue
+			}
+			for _, name := range []string{"none.txt", `docs\none.txt`, `none\one.txt`} { // or he could find out which names the server has
+				if _, err := os.ReadFile(root + name); !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+					t.Errorf("%s: another user hears that %s is not there: %v", root, name, err)
+				}
 			}
 		}
 	})

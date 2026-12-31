@@ -18,5 +18,17 @@ func (f *front) Mount(volume.View, volume.Mount) (volume.Mounted, error) { retur
 // CleanUp implements volume.Front. No engine has ever mounted anything here.
 func (f *front) CleanUp(string, uint32) error { return nil }
 
+// Drives implements volume.Lettered.
+func (f *front) Drives() (map[string]volume.Drive, error) { return nil, f.Problem() }
+
+// Leads implements volume.Lettered.
+func (f *front) Leads(string) string { return "" }
+
+// Notes implements volume.Lettered.
+func (f *front) Notes(string) []string { return nil }
+
+// OnNetwork implements volume.Lettered.
+func (f *front) OnNetwork(volume.Mounted) string { return "" }
+
 // Abort implements volume.Front.
 func (f *front) Abort([]uint32) {}

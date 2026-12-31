@@ -2,6 +2,7 @@ package winfspfront
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"sync"
@@ -16,7 +17,7 @@ import (
 
 // library are the functions of WinFsp. It is loaded once somebody has installed it, and stays.
 type library struct {
-	create, remove, setMountPoint, removeMountPoint, start, stop, setGuard, addDirInfo, operation, processID, version *windows.Proc
+	create, remove, setMountPoint, removeMountPoint, start, stop, setGuard, addDirInfo, operation, processID, notifyBegin, notify, notifyEnd, version *windows.Proc
 }
 
 var loaded struct {
@@ -26,7 +27,13 @@ var loaded struct {
 
 var errNoWinFsp = errors.New("WinFsp is not installed")
 
-// load finds WinFsp where its installer says it is. A library that is only somewhere in the PATH could be from anybody.
+// tooOld is the version of a WinFsp that has a hole, see oldest.
+type tooOld uint32
+
+func (v tooOld) Error() string { return fmt.Sprintf("WinFsp %d.%d is too old", v>>16, v&0xffff) }
+
+// load finds WinFsp where its installer says it is. A library that is only somewhere in the PATH could be from anybody. One that cannot be used is
+// given back, or its installer could not put a newer one in its place while the engine runs.
 func load() (*library, error) {
 	loaded.Lock()
 	defer loaded.Unlock()
@@ -49,18 +56,28 @@ func load() (*library, error) {
 	} else if err != nil {
 		return nil, err
 	}
+	isGood := false
+	defer func() {
+		if !isGood {
+			_ = dll.Release()
+		}
+	}()
 	l := &library{}
 	for name, to := range map[string]**windows.Proc{
 		"FspFileSystemCreate": &l.create, "FspFileSystemDelete": &l.remove, "FspFileSystemSetMountPoint": &l.setMountPoint,
 		"FspFileSystemRemoveMountPoint": &l.removeMountPoint, "FspFileSystemStartDispatcher": &l.start, "FspFileSystemStopDispatcher": &l.stop,
 		"FspFileSystemSetOperationGuardF": &l.setGuard, "FspFileSystemAddDirInfo": &l.addDirInfo, "FspFileSystemGetOperationContext": &l.operation, "FspFileSystemOperationProcessIdF": &l.processID,
-		"FspVersion": &l.version,
+		"FspFileSystemNotifyBegin": &l.notifyBegin, "FspFileSystemNotify": &l.notify, "FspFileSystemNotifyEnd": &l.notifyEnd, "FspVersion": &l.version,
 	} {
 		if *to, err = dll.FindProc(name); err != nil {
 			return nil, err
 		}
 	}
-	loaded.library = l
+	var version uint32
+	if r, _, _ := l.version.Call(uintptr(unsafe.Pointer(&version))); status(r) != nil || version < oldest {
+		return nil, tooOld(version)
+	}
+	loaded.library, isGood = l, true
 	return l, nil
 }
 
@@ -173,29 +190,42 @@ type request struct {
 	DesiredAccess, GrantedAccess uint32
 }
 
-// desired is what the program that opens something wants to do with it. What it is allowed to do can be much more, for example if it has asked for
-// everything that is possible.
-func (l *library) desired(granted uint32) uint32 {
-	context, _, _ := l.operation.Call()
-	if context == 0 {
-		return granted
+// hasChanged tells the driver that a file at a path such as \docs\a.txt is another one now. It gives back what Windows has of the old one in its memory, as
+// far as no program uses that. That happens a moment later.
+func (l *library) hasChanged(fs uintptr, path string) {
+	const byWriting, modified, patience = 0x10, 3, 1000 // the last one in milliseconds, for renames, of which there are none
+	letters := utf16.Encode([]rune(path))
+	about := append([]uint16{uint16(2 * (6 + len(letters))), 0, byWriting, 0, modified, 0}, letters...) // FSP_FSCTL_NOTIFY_INFO
+	if r, _, _ := l.notifyBegin.Call(fs, patience); status(r) != nil {
+		return
 	}
-	r := **(***request)(unsafe.Pointer(&context))
-	if r.GrantedAccess != granted { // then it is something else than this file believes
-		return granted
-	}
-	return r.DesiredAccess
+	l.notify.Call(fs, uintptr(unsafe.Pointer(&about[0])), uintptr(2*len(about)))
+	l.notifyEnd.Call(fs)
 }
 
-// asker returns the user who opens something, or nil if nobody can say that.
-func (l *library) asker() *windows.SID {
+// opening is the request of the call that is at work, or nil if that is not an open.
+func (l *library) opening() *request {
 	context, _, _ := l.operation.Call()
 	if context == 0 {
 		return nil
 	}
 	const create = 1 // the kind of an open
-	r := **(***request)(unsafe.Pointer(&context))
-	if r.Kind != create {
+	if r := **(***request)(unsafe.Pointer(&context)); r.Kind == create {
+		return r
+	}
+	return nil
+}
+
+// wantsAll reports whether a program opens something with every right that it can get.
+func (l *library) wantsAll() bool {
+	r := l.opening()
+	return r != nil && r.DesiredAccess&windows.MAXIMUM_ALLOWED != 0
+}
+
+// asker returns the user who opens something, or nil if nobody can say that.
+func (l *library) asker() *windows.SID {
+	r := l.opening()
+	if r == nil {
 		return nil
 	}
 	user, err := windows.Token(uint32(r.Token)).GetTokenUser()
