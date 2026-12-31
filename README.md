@@ -670,8 +670,8 @@ is left: filebridge only remembers at the end what shall stay. The same with com
 ```
 
 - What is deleted or replaced goes to the trash of that side, also in S3. The report has a button that puts the
-  deleted files back there, a link to the old versions of the replaced ones, and `./filebridge trash --run r_abcdefghijkl`
-  lists everything. If you have deleted something in the original by mistake, *Get files back from …* brings it there
+  deleted files back there, a link to the old versions of the replaced ones. `./filebridge trash --run r_abcdefghijkl`
+  lists everything, and `./filebridge trash restore --run r_abcdefghijkl` does what the button does. If you have deleted something in the original by mistake, *Get files back from …* brings it there
   from the copy, also before a run has deleted it in the copy.
 - Changes go in one direction. If two computers both have changes, compare a second time with the other one as the
   original, both times without deleting. The first time, the newer one of two different files wins, and the older one goes
@@ -986,6 +986,7 @@ of filebridge cannot open your connections any more.
 ./filebridge rm c_abcdefghijkl:backup/old.txt   # to the trash; says how to put it back
 ./filebridge trash                          # what is in there, with the ID of each thing
 ./filebridge trash restore ID
+./filebridge trash restore --run r_abcdefghijkl  # all that this run of a comparison has deleted
 ./filebridge trash empty                    # deletes everything in there for good, after a question
 ./filebridge trash empty --older-than 30d --yes    # without a question, for example every night
 ./filebridge trash empty --replaced         # only the old versions of files that were replaced

@@ -365,6 +365,55 @@ func TestGiveUpAfterOfRuns(t *testing.T) {
 	}
 }
 
+// All that a run has deleted comes back with one command. It is in the target then, and people look for it in the original.
+func TestPutBackWhatARunHasDeleted(t *testing.T) {
+	c := newComparison(t, ended(wire.ResultDone, 1256, 0))
+	old, going := binned("e_9", "b.txt", wire.File, nil), binned("e_8", "c.txt", wire.File, nil)
+	old.Replaced, going.Restoring = true, true
+	var all []wire.TrashEntry
+	var ids []string
+	for i := range mostBack + 1 {
+		ids = append(ids, fmt.Sprintf("x_%d", i))
+		all = append(all, binned(ids[i], fmt.Sprintf("%d.txt", i), wire.File, nil))
+	}
+	c.queue.trash = map[string]wire.Trash{"": {Entries: append(all, old, going)}}
+	c.queue.set(taking(wire.OperationRestore, wire.TransferFinished, 3))
+	r := c.run(t, "", "trash", "restore", "--run", "r_1")
+	want := []string{"restore trash " + strings.Join(ids[:mostBack], " "), "restore trash " + ids[mostBack]}
+	calls := slices.DeleteFunc(slices.Clone(c.queue.calls), func(call string) bool { return !strings.HasPrefix(call, "restore") })
+	if r.code != exitOK || !slices.Equal(calls, want) || *c.queue.which.Run != "r_1" {
+		t.Errorf("got %d with %d calls, %+v", r.code, len(calls), c.queue.which)
+	}
+	contains(t, "at the end", r.out, "What this run has deleted comes back in backup (NAS), and not in Documents, so the next comparison can want to delete it again. Bring it to Documents too with: "+
+		c.home+" compare -- c_nas:backup "+onScreen("/srv/Documents")+"\n", "The old versions of 1 file that it has replaced are still in the trash. See: "+c.home+" trash --run r_1 --replaced\n")
+
+	c.queue.trash, c.queue.calls = nil, nil
+	if r := c.run(t, "", "trash", "restore", "--run", "r_1"); r.code != exitOK || !strings.Contains(r.out, "Nothing that this run has deleted is in the trash any more.") || len(c.queue.calls) != 0 {
+		t.Errorf("with nothing there: %+v, %q", r, c.queue.calls)
+	}
+	// What somebody has begun to delete for good is missing after that, and no script may take it for put back. A bucket still has the files that are left.
+	part, hidden := binned("e_1", "a", wire.Folder, nil), binned("e_2", "b", wire.Folder, nil)
+	part.Incomplete, hidden.Incomplete, hidden.Way = true, true, wire.WayVersions
+	c.queue.trash = map[string]wire.Trash{"": {Entries: []wire.TrashEntry{part, hidden}}}
+	if r := c.run(t, "", "trash", "restore", "--run", "r_1"); r.code != exitError || !slices.Contains(c.queue.calls, "restore trash e_2") ||
+		!strings.Contains(r.errOut, "1 thing cannot be put back, because a deletion for good has begun. See: ") {
+		t.Errorf("with a part of one: %+v, %q", r, c.queue.calls)
+	}
+	c.queue.trash = map[string]wire.Trash{"": {Entries: []wire.TrashEntry{going}}}
+	if r := c.run(t, "", "trash", "restore", "--run", "r_1"); r.code != exitOK || !strings.Contains(r.out, "What this run has deleted is on its way back already.") {
+		t.Errorf("a second time: %+v", r)
+	}
+	c.queue.trash = nil
+	if r := c.run(t, "", "trash", "restore", "--run", "r_9"); r.code != exitError || !strings.Contains(r.errOut, `there is no run "r_9"`) {
+		t.Errorf("a run that is not there: %+v", r)
+	}
+	for _, args := range [][]string{{}, {"e_1", "--run", "r_1"}, {"--run", ""}} {
+		if r := c.run(t, "", append([]string{"trash", "restore"}, args...)...); r.code != exitUsage {
+			t.Errorf("%q: %+v", args, r)
+		}
+	}
+}
+
 // One night in which the server was away must not block all nights after it: the next one goes on with what is paused, and then compares again.
 func TestNightAfterAPause(t *testing.T) {
 	inTheWay := &wire.Error{Code: wire.CodeInUse, Message: "“Pictures” was paused in the middle of its work.", Details: &wire.Details{Run: "r_1"}}
