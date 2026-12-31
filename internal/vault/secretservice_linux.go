@@ -70,6 +70,32 @@ func (secretService) Get(ctx context.Context, name string) ([]byte, error) {
 	return key, nil
 }
 
+// IsOpen implements Looker. It looks only at the keyring in which Put keeps a key. It does not start the service, because the sign-in may be about to do
+// that with the password of the user, and it does not search, because KeePassXC asks the user to unlock everything before it does.
+func (secretService) IsOpen(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, answerLimit)
+	defer cancel()
+	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(ctx))
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	if conn.Auth(nil) != nil || conn.Hello() != nil {
+		return false
+	}
+	isRunning, isLocked := false, true
+	if conn.BusObject().CallWithContext(ctx, busName+".NameHasOwner", 0, serviceName).Store(&isRunning) != nil || !isRunning {
+		return false
+	}
+	c := &client{conn: conn}
+	collection, err := c.defaultCollection(ctx)
+	if err != nil || collection == nothing {
+		return false
+	}
+	err = c.call(ctx, collection, "org.freedesktop.DBus.Properties.Get", []any{collectionInterface, "Locked"}, &isLocked)
+	return err == nil && !isLocked
+}
+
 // Put implements Source.
 func (secretService) Put(ctx context.Context, name string, key []byte) error {
 	text, err := encode(key)

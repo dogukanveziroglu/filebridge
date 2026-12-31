@@ -164,3 +164,6 @@ func standsFor(disk string) string {
 func namesOf(path string) []string {
 	return strings.FieldsFunc(path[len(filepath.VolumeName(path)):], func(r rune) bool { return r == '\\' || r == '/' })
 }
+
+// isBusy reports whether another program has the file open.
+func isBusy(err error) bool { return errors.Is(err, windows.ERROR_SHARING_VIOLATION) }

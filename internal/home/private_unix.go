@@ -86,3 +86,6 @@ func checkPlace(path string) error {
 		dir, rest = filepath.Join(dir, rest[0]), rest[1:]
 	}
 }
+
+// isBusy is only for Windows. Here, a file can always be deleted.
+func isBusy(error) bool { return false }

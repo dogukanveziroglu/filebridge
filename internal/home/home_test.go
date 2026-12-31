@@ -153,6 +153,36 @@ func TestCreate(t *testing.T) {
 	checkMode(t, dirs.Runtime, 0o700)
 }
 
+// An engine that runs makes only what the system deletes at the end of a session. What was taken away with its disk must not come back as an empty folder.
+func TestCreateRuntimeMakesNothingElse(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "home")
+	d, err := Resolve(root)
+	if err == nil {
+		err = d.Create()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(d.State), os.Remove(d.Runtime), d.CreateRuntime(), d.CreateRuntime()); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(d.Runtime); err != nil || !isClosed(d.Runtime) {
+		t.Errorf("the runtime folder is %+v, %v", info, err)
+	}
+	if _, err := os.Stat(d.State); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the state folder is there again: %v", err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CreateRuntime(); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("without the home folder: %v", err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the home folder is there again: %v", err)
+	}
+}
+
 func TestCreateFailsOnAFile(t *testing.T) {
 	dirs := testDirs(t)
 	if err := os.Remove(dirs.Cache); err != nil {

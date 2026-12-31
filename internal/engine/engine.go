@@ -143,6 +143,7 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir,
 	}()
 
 	// The user may unlock the vault much later, and nobody but the store learns of it.
+	go b.store.Watch(ctx)
 	go func() {
 		select {
 		case <-b.store.Opened():
@@ -181,6 +182,8 @@ func hasEnded(dirs home.Dirs) bool {
 	return isGone(f.PID)
 }
 
+const runtimeLock = "runtime.lock"
+
 // lock makes sure that there is one engine for each folder with something that only one may change. The folders can be chosen
 // separately. The lock files have different names, because two of them can also be the same folder. The system releases the
 // locks when the process ends, however it ends, so the files themselves are never deleted.
@@ -195,7 +198,7 @@ func lock(dirs home.Dirs) (unlock func(), err error) {
 		dir, file string
 		why       func() string
 	}{
-		{dirs.Runtime, "runtime.lock", func() string {
+		{dirs.Runtime, runtimeLock, func() string {
 			// The first engine may still be starting and have no runtime file yet.
 			if f, err := dirs.ReadRuntime(); err == nil {
 				return fmt.Sprintf(" (process %d)", f.PID)
@@ -265,7 +268,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 
-	err = opts.Dirs.WriteRuntime(wire.RuntimeFile{
+	file := wire.RuntimeFile{
 		API:           wire.APIVersion,
 		URL:           "http://" + address,
 		Client:        "owner",
@@ -274,11 +277,18 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 		PID:           os.Getpid(),
 		EngineVersion: Version,
 		StartedAt:     b.started,
-	})
-	if err != nil {
+	}
+	if err := opts.Dirs.WriteRuntime(file); err != nil {
 		server.Close()
 		return fmt.Errorf("cannot write the runtime file: %w", err)
 	}
+	looking, enough := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		staysFound(looking, opts.Dirs, file, logger)
+	}()
+	defer func() { enough(); <-done }() // before Run deletes the file
 
 	info := b.Engine()
 	logger.Info("engine started", "address", address, "version", Version, "rclone", info.RcloneVersion, "store", info.Store)
