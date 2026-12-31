@@ -11,7 +11,7 @@ import { useFolder } from '../../engine/folder'
 import { useConnections, useEngine, useEngineState, useVolumes } from '../../engine/hooks'
 import { hasSealed } from '../../engine/lens'
 import type { EngineStore } from '../../engine/store'
-import type { Connection, ErrorPayload, NewVolume, Volume } from '../../engine/types'
+import type { Connection, ErrorPayload, NewVolume, Volume, VolumeSupport } from '../../engine/types'
 import { isElsewhere } from '../../lib/focus'
 import { sentence, visibleText } from '../../lib/text'
 import { useMoves } from '../files/moved'
@@ -35,7 +35,7 @@ export function VolumeDialog({
   const { data, error } = useEngineState((state) => state.engine)
   const title = `Use “${visibleText(connection.label)}” as a folder`
   if (data?.volumes.problem) return <Missing title={title} problem={data.volumes.problem} error={error} onClose={onClose} />
-  if (data) return <VolumeForm title={title} connection={connection} folder={data.volumes.folder} onMade={onMade} onClose={onClose} />
+  if (data) return <VolumeForm title={title} connection={connection} support={data.volumes} onMade={onMade} onClose={onClose} />
   return (
     <Dialog title={title} onClose={onClose}>
       {error ? <ErrorPanel error={error} onRetry={engine.refresh} /> : <Loading />}
@@ -103,14 +103,13 @@ const parts = [
 function VolumeForm({
   title,
   connection,
-  folder,
+  support: { folder, only_read: onlyRead, makes_folders: makesFolders },
   onMade,
   onClose,
 }: {
   title: string
   connection: Connection
-  /** Where the engine makes a folder if nobody names another place. */
-  folder: string
+  support: VolumeSupport
   onMade: () => void
   onClose: () => void
 }) {
@@ -268,7 +267,11 @@ function VolumeForm({
       <TextField
         ref={placeField}
         label="Place"
-        hint="An empty folder of this computer. If it is not there yet, filebridge makes it."
+        hint={
+          makesFolders
+            ? 'A folder that is not there yet. On a Mac, filebridge makes it itself, so that no program takes it for an empty one after a crash.'
+            : 'An empty folder of this computer. If it is not there yet, filebridge makes it.'
+        }
         value={typedPlace ?? ownPlace}
         placeholder={ownPlace}
         error={problemOf('place')}
@@ -279,6 +282,8 @@ function VolumeForm({
       />
       <Checkbox
         label={writeLabel}
+        hint={onlyRead ? sentence(onlyRead) : undefined}
+        disabled={onlyRead !== ''}
         checked={canWrite}
         onChange={(next) => {
           setCanWrite(next)

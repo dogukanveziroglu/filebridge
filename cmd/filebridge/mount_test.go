@@ -461,6 +461,11 @@ func TestUnmount(t *testing.T) {
 	}
 	contains(t, "a name that nothing has", r.errOut, `not_found: nothing is called "other"`, " mounts\n")
 
+	defer func(here bool) { closesFiles = here }(closesFiles)
+	closesFiles = true
+	f.volumes.noUnmount = &wire.Error{Code: wire.CodeInUse, Message: "cat (2) uses this folder", Details: &wire.Details{Programs: []wire.Program{{PID: 2, Name: "cat"}}}}
+	contains(t, "on a Mac", f.run(t, "", "unmount", "nas").errOut, "and the program gets errors for the files that it has open. A terminal")
+	closesFiles = false
 	for _, test := range []struct {
 		said     string
 		programs []wire.Program

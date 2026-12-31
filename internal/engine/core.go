@@ -23,7 +23,6 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
-	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/walk"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -64,7 +63,7 @@ type imports = *imported.Service
 // dead engine has mounted. own returns the places of the engine itself, which no transfer may touch. home is the folder that the user has
 // chosen for all of them, or empty.
 func startCore(cfg rcl.Config, home, stateDir, mounts string, own func() []string) (core, error) {
-	c, err := startWithFront(fusefront.New(cfg.Logger), cfg, home, stateDir, mounts, own)
+	c, err := startWithFront(newFront(cfg.Logger), cfg, home, stateDir, mounts, own)
 	if err != nil {
 		return nil, err // and no core at all, not even one that is nil
 	}

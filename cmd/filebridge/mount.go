@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -28,8 +29,9 @@ func (a *app) mountCommand() *cobra.Command {
 		Long: `Show a connection, or a folder of it, as a folder of this computer. Every program can then open and
 search the files as if they were here. With --write, they can also save, rename and delete them.
 
-FOLDER must be empty. If it does not exist, it is made. Without it, the folder is ~/filebridge/NAME, and
-NAME is that of the folder at the server or of the connection.
+FOLDER must be empty. If it does not exist, it is made. On a Mac it must not exist yet, because filebridge has
+to make it itself. Without FOLDER, it is ~/filebridge/NAME, and NAME is that of the folder at the server or of
+the connection.
 
 Nothing is downloaded before a program reads it. So a program that goes through your whole home folder,
 such as a backup, also reads everything at the server. Leave the folder out there by its name:
@@ -48,7 +50,8 @@ connection, and so does what programs delete. If somebody else has changed the f
 and yours gets another name. A program that is killed while it saves leaves its file in that list, and not at
 the server. At most 10 GiB can wait, and 1 GiB of the disk of this computer stays free: after that, programs
 hear that no space is left on the device. Where filebridge cannot keep the old version of a file, such as in
-object stores, programs can only read. --write=false ends that programs can save.
+object stores, programs can only read. --write=false ends that programs can save. On a Mac, programs can only
+read so far, and --write is refused.
 
 Programs see a symbolic link at the server as what it leads to, but they cannot delete what is behind a link to
 a folder. WebDAV and a few other servers do not say what is a link. Look for links there before you let a
@@ -57,6 +60,8 @@ program delete a large folder.
 While nothing is mounted, your programs cannot look into a folder that filebridge has made, so one that mirrors
 it does not delete its copies. A folder that was there before is only empty then. Before a program mirrors
 such a one, let it check: mountpoint -q FOLDER
+A Mac shows the folder below the server again when the engine was killed. So filebridge takes no folder there
+that was there before. To check all the same: mount | grep -qF " on FOLDER (" with the full path
 
 With --at-start, the folder is there whenever the engine starts. --at-start=false ends that. With both, the
 command also mounts it now.
@@ -134,7 +139,7 @@ the list, and "filebridge mount" with the same connection brings it back.
 
 If programs use the folder, they are named, nothing happens, and the exit code is 1. A terminal counts too,
 as long as it is in the folder. With --force, it is unmounted at once, and a program keeps the files that it
-has open until it closes them.
+has open until it closes them. On a Mac, it gets errors for them.
 
 Until the next mount, your programs cannot look into a folder that filebridge has made, and one that was there
 before is empty.`,
@@ -178,10 +183,18 @@ func orForce(details *wire.Details) string {
 	case details == nil || len(details.Programs) == 0:
 		return "If that does not help, use --force"
 	case len(details.Programs) == 1:
+		if closesFiles {
+			return "Close it, or use --force: then the folder is unmounted at once, and the program gets errors for the files that it has open." + terminalToo
+		}
 		return "Close it, or use --force: then the folder is unmounted at once, and the program keeps the files that it has open." + terminalToo
+	case closesFiles:
+		return "Close them, or use --force: then the folder is unmounted at once, and the programs get errors for the files that they have open." + terminalToo
 	}
 	return "Close them, or use --force: then the folder is unmounted at once, and the programs keep the files that they have open." + terminalToo
 }
+
+// closesFiles is VolumeSupport.ClosesFiles of the engine, which runs on this computer. Tests change it.
+var closesFiles = runtime.GOOS == "darwin"
 
 const terminalToo = " A terminal counts too, as long as it is in this folder"
 
