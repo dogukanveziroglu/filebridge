@@ -97,7 +97,7 @@ const desktopText = `# This file belongs to filebridge, and "filebridge engine a
 Type=Application
 Version=1.0
 Name=filebridge
-Comment=Starts filebridge in the background when you sign in
+Comment=%COMMENT%
 Exec=%START%
 Terminal=false
 NoDisplay=true
@@ -105,7 +105,16 @@ NoDisplay=true
 
 // desktopEntry writes the file with which a desktop starts something: https://specifications.freedesktop.org/autostart-spec/latest/
 func desktopEntry(e Engine, environment [][2]string) string {
-	line := e.line("engine", "start")
+	return desktopLine(e, environment, "Starts filebridge in the background when you sign in", "engine", "start")
+}
+
+// iconEntry is for the icon in the tray, if systemd starts the engine: that is there before the desktop.
+func iconEntry(e Engine, environment [][2]string) string {
+	return desktopLine(e, environment, "Shows the icon of filebridge in the tray when you sign in", "tray", "run")
+}
+
+func desktopLine(e Engine, environment [][2]string, comment string, args ...string) string {
+	line := e.line(args...)
 	if strings.ContainsAny(e.Program, "'\"\\$%`=") { // GNOME looks for the program before it has read all of that, and env takes a = for a variable
 		line = append([]string{"/bin/sh", "-c", `exec "$0" "$@"`}, line...)
 	}
@@ -122,7 +131,7 @@ func desktopEntry(e Engine, environment [][2]string) string {
 		}
 	}
 	start := strings.ReplaceAll(strings.Join(line, " "), `\`, `\\`) // all values are read in this way once more
-	return signed(e.Program, strings.ReplaceAll(desktopText, "%START%", start))
+	return signed(e.Program, strings.NewReplacer("%COMMENT%", comment, "%START%", start).Replace(desktopText))
 }
 
 // inFile is a way that is a file, and for systemd also a link to it.
@@ -258,6 +267,11 @@ func (c *computer) linux(isBooted bool, manager func() (systemd, error), lingers
 		byDesktop := inFile{folder: filepath.Join(config(c.getenv), "autostart"),
 			name:   func(e Engine) string { return e.name() + ".desktop" },
 			text:   func(e Engine) string { return desktopEntry(e, e.wanted(c)) },
+			reload: func(context.Context) {}}
+		c.needsIcon = isBooted
+		c.icon = inFile{folder: byDesktop.folder,
+			name:   func(e Engine) string { return e.name() + "-tray.desktop" },
+			text:   func(e Engine) string { return iconEntry(e, e.wanted(c)) },
 			reload: func(context.Context) {}}
 		if isBooted {
 			return []way{bySystemd, byDesktop}, nil

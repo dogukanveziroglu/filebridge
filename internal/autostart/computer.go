@@ -16,6 +16,10 @@ type computer struct {
 
 	ways    func(ctx context.Context) ([]way, error) // the first one is used, and the others can have been
 	wayNote func(ctx context.Context, e Engine) string
+	// icon is what brings the icon in the tray at the sign-in, or nil where there never is such a thing. Without needsIcon, what starts the engine
+	// brings the icon too.
+	icon      way
+	needsIcon bool
 	// begin starts an engine in the background, if the system does that by itself. false means that it does not.
 	begin func(ctx context.Context, e Engine) (*Begun, bool, error)
 	// sessionHas reports whether programs that start with the session have a variable.

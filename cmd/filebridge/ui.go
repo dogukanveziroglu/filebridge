@@ -130,8 +130,7 @@ func (a *app) openPage(ctx context.Context, target, text string) (*page, error) 
 		return nil, fmt.Errorf("cannot write the file for the browser: %w", err)
 	}
 	opener := openCommand(file)
-	// Set by internal/rcenv for this program only.
-	opener.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "RCLONE_CONFIG=") })
+	opener.Env = forOthers()
 	failed := make(chan error, 1)
 	if err := opener.Start(); err != nil {
 		failed <- err
@@ -144,6 +143,11 @@ func (a *app) openPage(ctx context.Context, target, text string) (*page, error) 
 		}
 	}()
 	return &page{file, failed}, nil
+}
+
+// forOthers is the environment for a program of the user. internal/rcenv has set a variable for this program only.
+func forOthers() []string {
+	return slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "RCLONE_CONFIG=") })
 }
 
 // isWebPage reports whether an address can be opened without danger. A browser would also open a file of this computer or
