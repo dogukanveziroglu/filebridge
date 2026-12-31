@@ -392,7 +392,7 @@ A backup is a job in the mode `mirror` or `copy` with `keep`. *Where:* what it r
 | while it writes the memory | goes on with the folders whose rows are not noted yet |
 | the database is damaged and an empty one takes its place | there are no jobs and no memory. A job that is made anew asks like a new one |
 
-- *Pause.* The parts are cancelled, half-copied files are deleted, renames that were sent come to their end, and the rows go back into the plan. So a paused run is in nobody's way. In an object store, files whose places were made free are missing as long as it is paused, and the page names them. `resume` looks at the roots and disks again and goes on with the same plan. Every step is still checked, so an old plan can only fail and not do harm.
+- *Pause.* The parts are cancelled, half-copied files are deleted, renames that were sent come to their end, and the rows go back into the plan. So a paused run is in nobody's way. In an object store, files whose places were made free are missing as long as it is paused, and the page names them. `resume` looks at the roots and disks again and goes on with the same plan. What is still left of the parts looks at the server at once then, as with `transfers resume`: after a request without an answer the next look comes only after half a minute, and the next night waited for that although the server was back (*measured*: 31 seconds, and now one). Every step is still checked, so an old plan can only fail and not do harm.
 - *Cancel.* The same, and then the lines of what is done are written. A run that is stopped in the middle ends like this, too. What is done stays done, and the page offers to undo the run (slice 3).
 - *A copy that is missing after its place was made free:* if the run ends there, the old version is in the trash and the name is free. The next run copies it in every mode, because A still has it, and in both directions a changed file comes back. The page names such files until then, with "Put back".
 - *A new run* begins only when nothing of the last one can still be at work at a server (`TakePart` says `in_use`). Otherwise a late rename would look like the wish of somebody. Only the rest of an unfinished copy does not count any more ten minutes after a pause or a cancellation: it has a name of its own, and if its disk or its server is gone for good, nobody could compare the two folders again or delete the job (*tried*). The run names such copies in its notes, and the queue deletes them if the server comes back. For a rename without an answer the run waits as long as it takes.
@@ -424,6 +424,8 @@ A backup is a job in the mode `mirror` or `copy` with `keep`. *Where:* what it r
 | `DELETE /v1/connections/{id}` | new: 409 `in_use`, also with `force`, with `details.jobs` as long as a saved job has a side there, or with `details.run` as long as a run is open that has one. This is asked before the transfers. A connection that is to lead somewhere else is `in_use` too, with `details.uses.jobs`, until somebody says that the same files are there |
 | events | `job`, `job_removed`, `run`; at most four in a second for one run |
 
+`Run.pausing` is true from a pause until the last server has answered. Until then, `state` is still `looking` or `working`.
+
 In the mode `copy`, nobody reads a folder that only B has. `GroupCount.folders` says how many of the "files" of a group are such folders, and the page and the commands say it beside the number of files of that side: "13 files, not counting what is in 1 folder that only it has". Otherwise a full backup has "0 files", which looks like a wrong direction. A look that has not come to its end has no numbers and no "There is no difference".
 
 While a run waits for a server, `reason.message` begins with the name of that connection, because a run can have two of them. That holds for its parts too: there the queue names in `details.connection` which connection is out of order, and the run takes that away again if it is one of its sides, because it stands for a server on the way everywhere else. Only an error that costs an attempt, and closes no gate, comes without a name.
@@ -451,7 +453,7 @@ What the choices mean is in section 5, and `never` in section 3. A choice for so
 **Commands**
 
 ```
-filebridge compare ORIGINAL TARGET [--delete-extra | --merge | --both] [--leave-out PATTERN]... [--only-look] [--yes]
+filebridge compare ORIGINAL TARGET [--delete-extra | --merge | --both] [--leave-out PATTERN]... [--only-look] [--yes] [--give-up-after TIME]
   Documents: 12,411 files, the newest from today 14:03. NAS: 13,603 files, the newest from 3 March.
   12,359 files are the same.
   40 changed files: replace them in NAS, 1.2 GB
@@ -467,11 +469,11 @@ filebridge jobs add NAME A B [--delete-extra | --merge | --both] [--leave-out PA
                              [--at 03:00 [--on mon,fri] | --every 60] [--on-change] [--keep-days 30 --keep-versions 3]
 filebridge jobs change NAME [the options of add] [--name NEW] [--copy] [--by-hand] [--keep-all] [--take-in PATTERN]...
 filebridge jobs show | rm | pause | resume NAME
-filebridge run NAME [--only-look] [--yes]
+filebridge run NAME [--only-look] [--yes] [--give-up-after TIME]
 filebridge runs NAME                        what each run has done
 filebridge runs show RUN [--group GROUP]    the entries, each side with its time and size
 filebridge runs choose RUN (--group GROUP | PATH...) (--do | --leave | --never | --read | --same | --both | --use first|second|newer)
-filebridge runs start RUN [--accept BRAKE]... [--hold BRAKE]...
+filebridge runs start RUN [--accept BRAKE]... [--hold BRAKE]... [--give-up-after TIME]
 filebridge runs pause | resume | cancel RUN
 filebridge runs cancel RUN --give-up [--yes]   the server never comes back; also: jobs rm NAME --give-up [--yes]
 filebridge versions NAME PATH               slice 3
@@ -481,13 +483,14 @@ filebridge versions NAME PATH               slice 3
 - `--delete-extra` is the mode `mirror`. The word "mirror" is not used, because in Cyberduck it means both directions without deleting (*read*); that is `--merge` here.
 - NAME is that of a job in any case, or the ID of a comparison that nobody has saved. `jobs` lists these too, so somebody can name one (`jobs change ID --name NAME`) or remove it.
 - After a STOP nobody is asked, also at a terminal: the command names the two ways to go on, `--accept` and, if a part can wait, `--hold`. The line with `--accept` says what it would do, with the side and the numbers, as the button of the page does: people take the last line (*tried*).
+- `--give-up-after` is that of `cp` (`engine.md`, section 2), with the exit code 5. When the time is over, the command does the same as after a Ctrl+C: a look ends, and work that has begun is paused. The next command with `--yes` for the same two folders goes on with a paused run if a command with `--yes` has begun it, waits for its end, and compares again after that, because the old plan does not have what is new since. Otherwise one night in which the server was away would block all nights after it (*tried*). What a person has begun and paused stays as it is, and the error says how to go on. If the server has not answered yet what it was asked for before the pause, the run is still at work for everybody else; `Run.pausing` says so, and `resume` takes the pause back.
 - Ctrl+C ends a look, which has changed nothing, and pauses the work. While the files of a plan are read (`--read`), it only ends the command: the choices in the plan stay.
 - After a pause, or if a run ends in the middle, the command names each file whose place was made free and whose new version has not come, with the command that puts the old one back. The page does that too, also for a copy that has failed after that.
 - `trash --run RUN` shows what a run has put into the trash, and `trash empty --run RUN` deletes only that for good.
 - In `runs choose`, the path of a folder without an entry of its own is about everything in it that has this choice.
 - `jobs change` changes only what it names. `--copy`, `--by-hand`, `--keep-all` and `--take-in` take back the mode, the schedule, `keep` and a pattern.
 - Without a terminal and without `--yes`, `compare` and `run` only look. With `--yes` they begin a run without a person (section 7). Only a "yes" at the terminal and `runs start` stand for somebody who has seen the plan, and only `runs start` answers a brake, for one plan, once.
-- *Exit codes:* 0, nothing is left to do; 1, stopped, or a step has failed; 4, as for `cp`: nothing has failed, but there are differences that nobody has decided, or entries that need somebody, or the original has no file at all although the target has some, or `--yes` has found a plan in which somebody has made choices, and names it with the commands that begin and end it. So a script never takes a run for complete that is not. In the mode `copy` an empty original is no brake, because nothing goes away, and the run is `done`: a script that reads only the result has to look at `look.files_a`, too.
+- *Exit codes:* 0, nothing is left to do; 1, stopped, or a step has failed; 4, as for `cp`: nothing has failed, but there are differences that nobody has decided, or entries that need somebody, or the original has no file at all although the target has some, or `--yes` has found a plan in which somebody has made choices, and names it with the commands that begin and end it; 5, the time of `--give-up-after` was over first. So a script never takes a run for complete that is not. In the mode `copy` an empty original is no brake, because nothing goes away, and the run is `done`: a script that reads only the result has to look at `look.files_a`, too.
 
 **Screens**
 1. *Files:* "Compare…" between the panes. The dialog asks first "Which one is the original?" with both folders, and then what shall happen, with the texts below, because these name the two sides. `copy` is chosen until somebody takes another one, and so is the folder on this computer, or the left one between two of a kind, but never one that is empty beside one that is not. The pane that was used last says nothing: people open the original first and then the folder for the copy, and with that one as the original they read "Done" and had no backup (*tried*). If the two have different names, the dialog says that no folder with the name of the original is made in the target. Button: "Compare".

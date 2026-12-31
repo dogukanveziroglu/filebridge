@@ -570,6 +570,7 @@ func (a *app) eachIn(ctx context.Context, run, folder string, do func(wire.RunEn
 
 func (a *app) runsStartCommand() *cobra.Command {
 	var accept, hold []string
+	var wait waiting
 	c := &cobra.Command{
 		Use:   "start RUN",
 		Short: "Begin the work of a plan that waits for an answer",
@@ -586,34 +587,36 @@ The exit codes are those of "filebridge compare".`,
   filebridge runs start r_abcdefghijkl --accept many_deleted`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			var r wire.Run
-			if _, err := a.call(ctx, http.MethodGet, runPath(args[0], ""), nil, &r); err != nil {
-				return err
-			}
-			var j wire.Job
-			if _, err := a.call(ctx, http.MethodGet, jobPath(r.Job, ""), nil, &j); err != nil {
-				return err
-			}
-			if r.State != wire.RunReady {
-				return wire.Errorf(wire.CodeChanged, "this run has no plan that waits: %s", describeRun(r, time.Now()))
-			}
-			err := a.startRun(ctx, j, r, wire.StartRun{Seen: r.Seen, Accept: accept, Hold: hold})
-			if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeNeedsAnswer {
-				if e.Details != nil && len(e.Details.Brakes) > 0 && !a.json {
-					open, s := r, a.sidesOf(ctx, j)
-					open.Brakes = e.Details.Brakes
-					if err := a.printBrakes(ctx, open, s); err != nil {
-						return err
-					}
-					a.sayHowToGoOn(r, tallyOf(r), s)
+			return a.inTime(cmd.Context(), wait, func(ctx context.Context) error {
+				var r wire.Run
+				if _, err := a.call(ctx, http.MethodGet, runPath(args[0], ""), nil, &r); err != nil {
+					return err
 				}
-				return staysError{err}
-			}
-			return err
+				var j wire.Job
+				if _, err := a.call(ctx, http.MethodGet, jobPath(r.Job, ""), nil, &j); err != nil {
+					return err
+				}
+				if r.State != wire.RunReady {
+					return wire.Errorf(wire.CodeChanged, "this run has no plan that waits: %s", describeRun(r, time.Now()))
+				}
+				err := a.startRun(ctx, j, r, wire.StartRun{Seen: r.Seen, Accept: accept, Hold: hold}, wait)
+				if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeNeedsAnswer {
+					if e.Details != nil && len(e.Details.Brakes) > 0 && !a.json {
+						open, s := r, a.sidesOf(ctx, j)
+						open.Brakes = e.Details.Brakes
+						if err := a.printBrakes(ctx, open, s); err != nil {
+							return err
+						}
+						a.sayHowToGoOn(r, tallyOf(r), s)
+					}
+					return staysError{err}
+				}
+				return err
+			})
 		},
 	}
 	c.Flags().StringArrayVar(&accept, "accept", nil, "let everything happen that this `reason` has stopped, such as many_deleted; can be repeated")
 	c.Flags().StringArrayVar(&hold, "hold", nil, "do the rest, and leave what this `reason` has stopped; can be repeated")
+	giveUpAfterFlag(c, &wait, "the work is paused then")
 	return c
 }

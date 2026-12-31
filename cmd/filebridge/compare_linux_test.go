@@ -103,6 +103,24 @@ func TestCtrlCDuringARun(t *testing.T) {
 	}
 }
 
+// A server is silent, so the engine needs ten seconds to say that the run pauses. That is no failure.
+func TestCtrlCWithASilentServer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("it waits for as long as the engine does")
+	}
+	working := planned()
+	working.State = wire.RunWorking
+	c := newComparison(t, working)
+	c.pauses = 10500 * time.Millisecond
+	ctx, cancel := context.WithCancel(t.Context())
+	c.asks = cancel
+	var out, errOut bytes.Buffer
+	if code := run(ctx, []string{"--home", c.fakeEngine.home, "run", "Pictures", "--yes"}, noInput(t), &out, &errOut); code != exitError {
+		t.Errorf("the exit code is %d", code)
+	}
+	contains(t, "errors", errOut.String(), "The run is paused. Go on with: ", "filebridge: interrupted\n", "!could not be stopped")
+}
+
 // A new server is asked about in the middle of a run, as in the middle of a copy, and the run goes on after the answer.
 func TestServerKeyDuringARun(t *testing.T) {
 	waits := looking()

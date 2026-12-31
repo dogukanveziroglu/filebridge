@@ -5,6 +5,7 @@ package acceptance
 import (
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -269,5 +270,72 @@ func TestJobsWithACertificate(t *testing.T) {
 		return r.State == wire.RunEnded && r.Result == wire.ResultDone && r.Steps.Failed == 0
 	})
 	got := readFiles(t, filepath.Join(root, "backup"))
+	compareTrees(t, "the server", got, want)
+}
+
+// A backup by a script, night after night, as README.md has it. The server is away from the first moment on, or stands still in the middle of the work: the
+// command ends when its time is over, with a code of its own, and the next night goes on by itself and has everything. Nobody has to do anything in between.
+// How much one night gets done says the computer. So there are as many short ones as it needs until the server stands still, and the time of the others is so
+// long that only something wrong uses it up.
+func TestJobsEveryNight(t *testing.T) {
+	t.Parallel()
+	e := start(t)
+	to, line := behindACable(e)
+	source := e.here()
+	want := map[string]string{}
+	for n := range 60 {
+		want[fmt.Sprintf("%d/letter %02d.txt", n%4, n)] = noise(20_000)
+	}
+	put(t, source.root, map[string]string{"docs/": ""})
+	put(t, filepath.Join(source.root, "docs"), want)
+	put(t, to.root, map[string]string{"backup/": ""})
+	night := func(limit string, code int, texts ...string) {
+		t.Helper()
+		began := time.Now()
+		out, errOut, got := e.run("", "run", "Backup", "--yes", "--give-up-after", limit)
+		if got != code {
+			t.Errorf("the night ended with code %d after %s, want %d: %s%s", got, time.Since(began), code, out, errOut)
+		}
+		wantTexts(t, "a night", out+errOut, texts...)
+	}
+	if _, errOut, code := e.run("", "jobs", "add", "Backup", source.root+"/docs", to.connection+":backup", "--delete-extra"); code != 0 {
+		t.Fatal(errOut)
+	}
+
+	line.setCut(true)
+	night("10s", 5, "gave up after 10 seconds; the ", "nothing was changed")
+	line.setCut(false)
+	night("15m", 0, "60 new files: copy them to backup (")
+
+	for n := range 60 {
+		name := fmt.Sprintf("%d/letter %02d.txt", n%4, n)
+		want[name] = noise(30_000 + n)
+		put(t, filepath.Join(source.root, "docs"), map[string]string{name: want[name]})
+	}
+	sent := 0
+	line.mu.Lock()
+	line.seen = func(_ net.Conn, some []byte) { // which has the lock
+		if sent += len(some); sent > 900_000 { // about half of it
+			line.frozen, line.seen = make(chan struct{}), nil
+		}
+	}
+	line.mu.Unlock()
+	standsStill := func() bool {
+		line.mu.Lock()
+		defer line.mu.Unlock()
+		return line.frozen != nil
+	}
+	// Its time can also be over before that, and then the next one goes on just the same. The last one has met the server that stands still.
+	for n := 0; !standsStill(); n++ {
+		if night("10s", 5, "gave up after 10 seconds; the "); n == 60 {
+			t.Fatal("in so many nights, not even half of the files got to the server")
+		}
+	}
+	line.setFrozen(false)
+	want["after that.txt"] = "written on the third day"
+	put(t, filepath.Join(source.root, "docs"), map[string]string{"after that.txt": want["after that.txt"]})
+	night("15m", 0, "was paused before its end. It goes on first", "1 new file: copy it to backup (")
+	got := readFiles(t, filepath.Join(to.root, "backup"))
+	maps.DeleteFunc(got, func(at, _ string) bool { return isInTrash(at) || strings.HasSuffix(at, "/") })
 	compareTrees(t, "the server", got, want)
 }

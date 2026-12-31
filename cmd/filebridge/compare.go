@@ -45,19 +45,30 @@ that plan. After that, of the decisions only those stay that leave something out
 Ctrl+C ends the comparison as long as it reads, and pauses the work. "filebridge runs resume" goes on
 with that. If the engine is stopped or crashes, a run goes on when it is started again.
 
+If a server does not answer, the command waits until it does, also for days. In a script, use
+--give-up-after: when the time is over, it does the same as Ctrl+C and ends with 5. The next command
+with --yes goes on with a run that was paused like that, and compares the two folders again after it.
+
 The exit code is 0 if nothing is left to do. It is 4 if nothing has failed, but there are differences
 that nobody has decided, files that need somebody, or no file at all in the original. It is 1 if something has failed, or if the run was
-stopped, paused or cancelled.
+stopped, paused or cancelled, and 5 if the time of --give-up-after was over.
 
 With --json, the output at the end is that of "filebridge runs show RUN --json", without the entries.`
 
 // comparing is how a command compares.
-type comparing struct{ onlyLook, yes bool }
+type comparing struct {
+	onlyLook, yes bool
+	wait          waiting
+}
 
 func (c *comparing) flags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&c.onlyLook, "only-look", false, "say what is different, and ask nothing")
 	cmd.Flags().BoolVar(&c.yes, "yes", false, "do not ask: do what nobody has to decide, and leave the rest")
+	giveUpAfterFlag(cmd, &c.wait, runIsPaused)
 }
+
+// runIsPaused says in the help what becomes of a run when the time is over.
+const runIsPaused = "a comparison ends then, and work that has begun is paused"
 
 func (c *comparing) check() error {
 	if c.onlyLook && c.yes {
@@ -97,7 +108,6 @@ change ID --name NAME" makes it a job, which "filebridge run NAME" runs again.
   filebridge compare --only-look NAS:Documents ~/Documents`,
 		Args: usage(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
 			if err := how.check(); err != nil {
 				return err
 			}
@@ -107,18 +117,20 @@ change ID --name NAME" makes it a job, which "filebridge run NAME" runs again.
 				return err
 			}
 			n.Mode = cmp.Or(mode, n.Mode)
-			if n.A, n.B, err = a.sidesIn(ctx, args); err != nil {
-				return err
-			}
-			var j wire.Job
-			path := "/v1/jobs"
-			if how.yes { // it can be the comparison of somebody who has decided something in its plan
-				path += "?unseen=true"
-			}
-			if err := a.makes(ctx, path, n, &j); err != nil {
-				return a.besideAPlan(ctx, err)
-			}
-			return a.compare(ctx, j, how)
+			return a.inTime(cmd.Context(), how.wait, func(ctx context.Context) (err error) {
+				if n.A, n.B, err = a.sidesIn(ctx, args); err != nil {
+					return err
+				}
+				var j wire.Job
+				path := "/v1/jobs"
+				if how.yes { // it can be the comparison of somebody who has decided something in its plan
+					path += "?unseen=true"
+				}
+				if err := a.makesAfterThePaused(ctx, how, path, n, &j); err != nil {
+					return a.besideAPlan(ctx, err)
+				}
+				return a.compare(ctx, j, how)
+			})
 		},
 	}
 	does.modeFlags(c)
@@ -140,11 +152,13 @@ func (a *app) runCommand() *cobra.Command {
 			if err := how.check(); err != nil {
 				return err
 			}
-			j, err := a.job(cmd.Context(), args[0])
-			if err != nil {
-				return err
-			}
-			return a.compare(cmd.Context(), j, how)
+			return a.inTime(cmd.Context(), how.wait, func(ctx context.Context) error {
+				j, err := a.job(ctx, args[0])
+				if err != nil {
+					return err
+				}
+				return a.compare(ctx, j, how)
+			})
 		},
 	}
 	how.flags(c)
@@ -178,20 +192,50 @@ func (a *app) makes(ctx context.Context, route string, body, answer any) error {
 	})
 }
 
+// makesAfterThePaused is makes for a comparison. If a run of the same two folders is in the way that a command with --yes has begun, and that was paused in the
+// middle of its work, the next one with --yes goes on with it first: otherwise one night in which the server was away would block all nights after it. What
+// a person has begun stays as it is, and the error says so.
+func (a *app) makesAfterThePaused(ctx context.Context, how comparing, route string, body, answer any) error {
+	err := a.makes(ctx, route, body, answer)
+	e, ok := errors.AsType[*wire.Error](err)
+	if !how.yes || !ok || e.Code != wire.CodeInUse || e.Details == nil || e.Details.Run == "" {
+		return err
+	}
+	var r wire.Run
+	if _, callErr := a.call(ctx, http.MethodGet, runPath(e.Details.Run, ""), nil, &r); callErr != nil || !isPaused(r) || r.By != wire.ByScript {
+		return err
+	}
+	var j wire.Job
+	if _, err := a.call(ctx, http.MethodGet, jobPath(r.Job, ""), nil, &j); err != nil {
+		return err
+	}
+	say(a.errOut, "The run %s was paused before its end. It goes on first, and then the two folders are compared again.\n", r.ID)
+	if err := a.makes(ctx, runPath(r.ID, "/resume"), nil, &r); err != nil {
+		return err
+	}
+	if r, err = a.goWith(ctx, j, r.ID, hasEndedRun, how.wait); err != nil {
+		return err
+	}
+	if !a.json {
+		say(a.out, "%s: %s\n", r.ID, describeRun(r, time.Now()))
+	}
+	return a.makes(ctx, route, body, answer)
+}
+
 // compare begins a run of a job and goes with it as far as this command may.
 func (a *app) compare(ctx context.Context, j wire.Job, how comparing) error {
 	var r wire.Run
-	if err := a.makes(ctx, jobPath(j.ID, "/compare"), wire.NewRun{Unseen: how.yes}, &r); err != nil {
+	if err := a.makesAfterThePaused(ctx, how, jobPath(j.ID, "/compare"), wire.NewRun{Unseen: how.yes}, &r); err != nil {
 		return a.besideAPlan(ctx, err)
 	}
 	if how.yes {
-		r, err := a.goWith(ctx, j, r.ID, hasEndedRun)
+		r, err := a.goWith(ctx, j, r.ID, hasEndedRun, how.wait)
 		if err != nil {
 			return err
 		}
 		return a.reportRun(ctx, j, r, false)
 	}
-	r, err := a.goWith(ctx, j, r.ID, func(r wire.Run) bool { return r.State == wire.RunReady || hasEndedRun(r) })
+	r, err := a.goWith(ctx, j, r.ID, func(r wire.Run) bool { return r.State == wire.RunReady || hasEndedRun(r) }, how.wait)
 	switch {
 	case err != nil:
 		return err
@@ -210,10 +254,15 @@ func (a *app) compare(ctx context.Context, j wire.Job, how comparing) error {
 	will := tallyOf(r)
 	if !how.onlyLook && a.atTerminal() && len(r.Brakes) == 0 && will.steps() > 0 {
 		say(a.errOut, "\n%s? [y/N] ", will.text(s))
-		if err := a.agrees(ctx, ""); ctx.Err() != nil {
+		switch err := a.agrees(ctx, ""); {
+		case errors.Is(err, context.DeadlineExceeded):
+			say(a.errOut, "\n")
+			a.sayHowToGoOn(r, will, s)
+			return endedError{"gave up after " + how.wait.words + "; nobody has answered, and nothing was changed", exitGaveUp}
+		case ctx.Err() != nil:
 			return err
-		} else if err == nil {
-			return a.startRun(ctx, j, r, wire.StartRun{Seen: r.Seen})
+		case err == nil:
+			return a.startRun(ctx, j, r, wire.StartRun{Seen: r.Seen}, how.wait)
 		}
 	}
 	a.sayHowToGoOn(r, will, s)
@@ -241,11 +290,11 @@ func (a *app) besideAPlan(ctx context.Context, err error) error {
 }
 
 // startRun begins the work of a plan and goes with it to its end.
-func (a *app) startRun(ctx context.Context, j wire.Job, r wire.Run, answer wire.StartRun) error {
+func (a *app) startRun(ctx context.Context, j wire.Job, r wire.Run, answer wire.StartRun, wait waiting) error {
 	if err := a.makes(ctx, runPath(r.ID, "/start"), answer, &r); err != nil {
 		return err
 	}
-	r, err := a.goWith(ctx, j, r.ID, hasEndedRun)
+	r, err := a.goWith(ctx, j, r.ID, hasEndedRun, wait)
 	if err != nil {
 		return err
 	}
@@ -254,8 +303,16 @@ func (a *app) startRun(ctx context.Context, j wire.Job, r wire.Run, answer wire.
 
 func hasEndedRun(r wire.Run) bool { return r.State == wire.RunEnded }
 
-// goWith waits until a run has come somewhere, and shows how far it is. If that does not happen, the error says why, and what became of the run.
-func (a *app) goWith(ctx context.Context, j wire.Job, id string, until func(wire.Run) bool) (wire.Run, error) {
+// isPaused also counts a run that still waits for the answer of a server before it stands still. It goes on in the same way.
+func isPaused(r wire.Run) bool { return r.State == wire.RunPaused || r.Pausing }
+
+// graceOfRuns is grace for a run. If a server is silent, the engine only answers after ten seconds that the run pauses, and a command that has gone by then
+// would say that it could not be stopped.
+const graceOfRuns = grace + 5*time.Second
+
+// goWith waits until a run has come somewhere, and shows how far it is. If that does not happen, the error says why, and what became of the run. ctx ends
+// with a Ctrl+C or when the time of wait is over, and both do the same with the run.
+func (a *app) goWith(ctx context.Context, j wire.Job, id string, until func(wire.Run) bool, wait waiting) (wire.Run, error) {
 	f := runFollower{app: a, progress: a.newProgress(), until: until, job: j}
 	err := a.withTrust(ctx, func() error { return f.follow(ctx, id) })
 	switch {
@@ -268,7 +325,7 @@ func (a *app) goWith(ctx context.Context, j wire.Job, id string, until func(wire
 	}
 	// While it reads, nothing is lost. What it has done of its work is worth something, and nobody wants to begin with that again. The last answer is from
 	// before the Ctrl+C, and the run can have begun its work since.
-	longer, cancel := outlive(ctx)
+	longer, cancel := outliveBy(ctx, graceOfRuns)
 	defer cancel()
 	r := f.last
 	_, callErr := a.call(longer, http.MethodGet, runPath(id, ""), nil, &r)
@@ -297,9 +354,20 @@ func (a *app) goWith(ctx context.Context, j wire.Job, id string, until func(wire
 			is = "The run pauses as soon as a server has answered."
 		}
 		say(a.errOut, "%s Go on with: %s\nGive it up with: %s\nWhat is done so far stays done.\n", is, a.command("runs", "resume", id), a.command("runs", "cancel", id))
+		if r.By == wire.ByScript {
+			say(a.errOut, "The next command with --yes for these two folders goes on with it by itself.\n")
+		}
 	}
 	if missingErr := a.sayWhatIsMissing(longer, a.errOut, j, r); missingErr != nil {
 		return r, missingErr
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if a.json {
+			if err := a.show(longer, http.MethodGet, runPath(id, ""), nil, nil); err != nil {
+				return r, err
+			}
+		}
+		return r, wait.gaveUpRun(f.last)
 	}
 	return r, err
 }

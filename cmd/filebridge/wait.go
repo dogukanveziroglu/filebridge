@@ -30,6 +30,11 @@ func waitFlags(c *cobra.Command, w *waiting) {
 	if c.Name() == "empty" || c.Name() == "delete" { // see app.cancel
 		then = "what is still there then stays in the trash"
 	}
+	giveUpAfterFlag(c, w, then)
+}
+
+// giveUpAfterFlag adds --give-up-after alone. then says what becomes of the work.
+func giveUpAfterFlag(c *cobra.Command, w *waiting, then string) {
 	c.Flags().StringVar(&w.text, "give-up-after", "", "wait no longer than this `time`, such as 30m, 2h or 1d; "+then+", and the exit code is 5")
 	c.PreRunE = func(cmd *cobra.Command, _ []string) (err error) {
 		if !cmd.Flags().Changed("give-up-after") {
@@ -64,6 +69,28 @@ func (w waiting) gaveUp(t wire.Transfer) error {
 		what = "was at "
 	}
 	return endedError{fmt.Sprintf("gave up after %s; the transfer %s%s", w.words, what, describeTransfer(t)), exitGaveUp}
+}
+
+// inTime runs all of a command that compares two folders within its time. goWith has its own words for a run that has begun.
+func (a *app) inTime(whole context.Context, w waiting, do func(ctx context.Context) error) error {
+	ctx, end := a.within(whole, w)
+	defer end()
+	err := do(ctx)
+	_, isAnswer := errors.AsType[*wire.Error](err)
+	_, isEnd := errors.AsType[endedError](err)
+	if err != nil && !isAnswer && !isEnd && isOver(whole, ctx) {
+		return endedError{"gave up after " + w.words + ", because the engine has not answered", exitGaveUp}
+	}
+	return err
+}
+
+// gaveUpRun is gaveUp for the run of a comparison.
+func (w waiting) gaveUpRun(r wire.Run) error {
+	what := "the run was " + describeRun(r, time.Now())
+	if r.State == wire.RunLooking && r.Reason == nil {
+		what = "the two folders were still being read"
+	}
+	return endedError{fmt.Sprintf("gave up after %s; %s", w.words, what), exitGaveUp}
 }
 
 // spans are the units in which people write how long something is.

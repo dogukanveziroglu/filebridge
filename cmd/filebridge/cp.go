@@ -413,9 +413,11 @@ func (a *app) cancel(ctx context.Context, id string) error {
 }
 
 // outlive returns a context that ends some time after ctx.
-func outlive(ctx context.Context) (context.Context, context.CancelFunc) {
+func outlive(ctx context.Context) (context.Context, context.CancelFunc) { return outliveBy(ctx, grace) }
+
+func outliveBy(ctx context.Context, rest time.Duration) (context.Context, context.CancelFunc) {
 	longer, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(ctx, func() { time.AfterFunc(grace, cancel) })
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(rest, cancel) })
 	return longer, func() { stop(); cancel() }
 }
 

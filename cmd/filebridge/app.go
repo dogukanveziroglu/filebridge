@@ -315,8 +315,13 @@ func (a *app) report(ctx context.Context, err error) int {
 	if e.Details != nil && e.Details.Run != "" {
 		say(a.errOut, "The run: %s\n", a.command("runs", "show", e.Details.Run))
 		var r wire.Run
-		if _, err := a.call(ctx, http.MethodGet, runPath(e.Details.Run, ""), nil, &r); err == nil && r.State == wire.RunPaused {
-			say(a.errOut, "Go on with it: %s\n", a.command("runs", "resume", r.ID))
+		if _, err := a.call(ctx, http.MethodGet, runPath(e.Details.Run, ""), nil, &r); err == nil {
+			if r.Reason != nil { // such as a password that has not been the right one for three nights
+				say(a.errOut, "It is %s\n", describeRun(r, time.Now()))
+			}
+			if isPaused(r) {
+				say(a.errOut, "Go on with it: %s\n", a.command("runs", "resume", r.ID))
+			}
 		}
 		say(a.errOut, "End it with: %s\n", a.command("runs", "cancel", e.Details.Run))
 	}

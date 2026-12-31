@@ -1644,6 +1644,8 @@ export interface Run {
   /** That of the job when the run began. The plan is about this one, also if the job has another one by now. */
   mode: Mode
   state: RunState
+  /** Somebody has paused it, but a server has not answered yet what it was asked for before. Until then, `state` is still that of a run at work. */
+  pausing?: boolean
   /** Empty until it has ended. */
   result: RunResult | ''
   /** What it waits for, since `waits_since`, or why it was stopped. */

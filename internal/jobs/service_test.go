@@ -463,7 +463,7 @@ func TestServicePauseAndCancel(t *testing.T) {
 					if err != nil || r.State != wire.RunWorking {
 						t.Errorf("got %+v, %v", r, err)
 					}
-				case err != nil || r.State != wire.RunPaused || r.WaitsSince == nil || r.Result != "":
+				case err != nil || r.State != wire.RunPaused || r.Pausing || r.WaitsSince == nil || r.Result != "":
 					t.Errorf("got %+v, %v", r, err)
 				}
 			}
@@ -497,6 +497,9 @@ func TestServicePauseAndCancel(t *testing.T) {
 				}
 			}
 			synctest.Wait()
+			if q := p.queue; len(q.again) != 2 || q.again[0] != p.run.id { // what still waits for the answer of a server looks at once
+				t.Errorf("the queue was asked to try again for %q", q.again)
+			}
 			wantCalls := []string{"look 1, settle 1", "settle 1", "read 1", "work 1, remember 1"}[i]
 			if calls := p.log.took(); calls != wantCalls {
 				t.Errorf("after the pause: %q, want %q", calls, wantCalls)
@@ -625,7 +628,7 @@ func TestServicePauseAndCancel(t *testing.T) {
 			}
 			began := time.Now()
 			r, err := do(t.Context(), p.run.id)
-			if err != nil || r.State != wire.RunWorking || r.Result != "" || r.Reason == nil || time.Since(began) != waitsForEnd {
+			if err != nil || r.State != wire.RunWorking || r.Pausing != (call == "pause") || r.Result != "" || r.Reason == nil || time.Since(began) != waitsForEnd {
 				t.Errorf("got %+v, %v after %s", r, err, time.Since(began))
 			}
 			if _, err := p.Compare(t.Context(), p.job.id, false); wire.CodeOf(err) != wire.CodeInUse {

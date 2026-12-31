@@ -701,7 +701,7 @@ is left: filebridge only remembers at the end what shall stay. The same with com
   whether two files of one size are the same. The plan has them in a group of their own, and filebridge can read both.
 - Old versions stay in the trash of the target until you delete them. For a backup, run
   `trash empty --older-than 30d` now and then.
-- No job begins by itself yet. Let `cron` or a timer call `./filebridge run Photos --yes`, while the engine runs.
+- No job begins by itself yet. Let `cron` or a timer call it, while the engine runs. "A backup every night" has a script for that.
 
 ### Deleting and the trash
 
@@ -1076,6 +1076,36 @@ esac
   find it, although cron knows nothing of your session. On a desktop, the key for your connections is in your keyring, which is
   open from your sign-in on. An engine that something has started before that says so, and has your connections as soon as you
   have signed in. With a key file, as on a server, nobody has to sign in.
+
+`cp --update` never deletes anything and sends a file again that has another name now. A job, see "Comparing two folders", finds
+renamed files, can make the copy like the original, and stops if something looks like an accident. Make it once, with the
+folder for it, and look at its first plan yourself:
+
+```
+./filebridge mkdir NAS:laptop
+./filebridge jobs add Documents ~/Documents NAS:laptop --delete-extra
+./filebridge run Documents
+```
+
+Then this is the script:
+
+```
+#!/bin/sh
+filebridge run Documents --yes --give-up-after 4h >~/backup.log 2>&1
+code=$?
+case $code in
+0) ;; # the copy is like the original
+4) echo "The backup has run, but something needs you:"; tail -n 20 ~/backup.log ;;
+5) echo "THE TIME WAS OVER, and something is missing. The next night goes on with it:"; tail -n 20 ~/backup.log; exit 1 ;;
+*) echo "THE BACKUP HAS FAILED ($code):"; tail -n 20 ~/backup.log; exit 1 ;;
+esac
+```
+
+- **There is nothing to cancel after 5.** A comparison that was still reading has ended, and work that had begun is paused. The next
+  `run --yes` goes on with that first, and then compares again, so that it also has what is new since.
+- **1 also means that nothing was done, because the plan looks like an accident:** the original is empty, for example, because its
+  disk is missing. A full disk at the NAS is 1 too. The last lines say which one it is, and which command shows the plan.
+- **4 can come every night** as long as nobody decides. `filebridge run Documents` without `--yes` shows what it is about, and asks.
 
 ### Another server, user or folder
 
