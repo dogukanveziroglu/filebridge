@@ -172,7 +172,7 @@ test('a copy replaces files if somebody has chosen that, and a drop never does',
   // Below the rows, because each folder there takes what is dropped on it.
   await row(page, 'Left', 'Contracts').dragTo(pane(page, 'Right').getByRole('grid'), { targetPosition: { x: 200, y: 480 } })
   await expect(row(page, 'Right', 'Contracts \\(2\\)')).toBeVisible()
-  await expect(page.getByRole('group', { name: 'Last copy' })).toContainText('38 files copied, with warnings', { timeout: 15_000 })
+  await expect(page.getByRole('group', { name: 'Last copy' })).toContainText(/^38 files copied(?!, with warnings)/, { timeout: 15_000 })
 
   await row(page, 'Left', 'Contracts').click()
   await page.keyboard.press('Control+Enter')
@@ -688,7 +688,7 @@ test('things move to another connection, come back with one key, and go for good
   await expect(row(page, 'Left', 'Çalışma notları')).toBeVisible()
 
   await move()
-  await expect(line).toContainText('2 entries moved, with warnings.') // the copies have other names
+  await expect(line).toContainText(/2 entries moved\. The originals/) // that the copies have other names is only a note
   // In a narrow window, all buttons of the line can still be reached.
   await page.setViewportSize({ width: 700, height: 800 })
   await expect(line.getByRole('button', { name: 'Put the originals back' })).toBeInViewport({ ratio: 1 })

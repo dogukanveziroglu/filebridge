@@ -395,7 +395,7 @@ func TestNameThatIsTaken(t *testing.T) {
 		id := p.move("there", p.sources("a.txt", "photos", "link", "empty", "notes.txt")...)
 		p.wholeWithWarnings(id, 5)
 		tr := p.transfer(http.MethodGet, id, "")
-		if tr.OnConflict != wire.KeepBoth || !strings.Contains(strings.Join(tr.Warnings, "\n"), "a (3).txt") {
+		if tr.OnConflict != wire.KeepBoth || !strings.Contains(strings.Join(tr.Notes, "\n"), "a (3).txt") {
 			t.Errorf("nobody says that things have other names: %s, %q", summary(tr), tr.OnConflict)
 		}
 		now = p.want(now.after(t, nil, rename{"a.txt", "there/a (3).txt"}, rename{"photos", "there/photos (2)"},

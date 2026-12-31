@@ -839,7 +839,7 @@ func TestAllNewNames(t *testing.T) {
 		}
 	}
 	copied := transferIn(wire.TransferFinished, 10)
-	copied.Warnings = []string{more}
+	copied.Notes = []string{moreNames + "2. And so on."}             // with KeepBoth, these are no warnings
 	inPart := item(wire.ItemFailed, "docs/z", "srv/copy/docs/z (2)") // such as every folder from an FTP server
 	inPart.Kind = new(wire.Folder)
 	f.queue.pages = map[string]wire.TransferItems{"chosen": {Items: []wire.TransferItem{item(wire.ItemDone, "", "srv/copy"), item(wire.ItemDone, "docs/x", "srv/copy/docs/x"),

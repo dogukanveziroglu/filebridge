@@ -307,7 +307,7 @@ func TestNothingIsCopiedOfWhatCannotGo(t *testing.T) {
 			}
 			tr = b.finish(tr.ID)
 			wantOriginals(t, name+", again", tr, 2, 2, 0)
-			if tr.Files != (wire.FileCounts{Total: 4, Done: 4}) || tr.Bytes.Total != tr.Bytes.Done || len(b.outside(there)) != 0 || len(b.outside(other)) != 5 || len(tr.Warnings) != 1 {
+			if tr.Files != (wire.FileCounts{Total: 4, Done: 4}) || tr.Bytes.Total != tr.Bytes.Done || len(b.outside(there)) != 0 || len(b.outside(other)) != 5 || len(tr.Notes) != 1 || len(tr.Warnings) != 0 {
 				t.Errorf("%s, again: got %+v; %v", name, tr, b.outside(other))
 			}
 			b.clean(t)
@@ -315,7 +315,7 @@ func TestNothingIsCopiedOfWhatCannotGo(t *testing.T) {
 	}
 }
 
-// Ten files have got other names at the target, so the warning about the folder is only counted. It is refused, and then nothing has
+// Ten files have got other names at the target, so the note about the folder is only counted. It is refused, and then nothing has
 // another name any more, however often somebody tries it.
 func TestRefusedBesideManyNames(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -331,7 +331,7 @@ func TestRefusedBesideManyNames(t *testing.T) {
 		v.others["docs/sub/l"] = "link"
 		tr := b.finish(b.take(append(paths, "docs")...).ID)
 		for try := range 3 {
-			if tr.Files.Failed != 1 || len(tr.Warnings) != mostNewNames || strings.Contains(tr.Warnings[mostNewNames-1], "not shown") {
+			if tr.Files.Failed != 1 || len(tr.Warnings) != 0 || len(tr.Notes) != mostNewNames || strings.Contains(tr.Notes[mostNewNames-1], "not shown") {
 				t.Errorf("try %d: got %+v", try, tr)
 			}
 			if _, err := b.Retry(t.Context(), tr.ID); err != nil {
@@ -344,7 +344,7 @@ func TestRefusedBesideManyNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		tr = b.finish(tr.ID)
-		if last := tr.Warnings[len(tr.Warnings)-1]; tr.Files.Failed != 0 || len(tr.Warnings) != mostNewNames+1 || !strings.Contains(last, "not shown here: 1.") {
+		if tr.Files.Failed != 0 || len(tr.Warnings) != 0 || len(tr.Notes) != mostNewNames+1 || !strings.Contains(tr.Notes[mostNewNames], "not shown here: 1.") {
 			t.Errorf("at the end: got %+v", tr)
 		}
 		b.clean(t)

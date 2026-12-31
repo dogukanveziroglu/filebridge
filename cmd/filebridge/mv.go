@@ -257,6 +257,7 @@ func (a *app) showOutcome(ctx context.Context, id string) (t wire.Transfer, fail
 		return t, failed, err
 	}
 	a.warn(t.Warnings)
+	a.sayNotes(t)
 	if err := a.sayNewNames(ctx, t); err != nil {
 		return t, failed, err
 	}

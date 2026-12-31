@@ -384,7 +384,7 @@ func TestStoreNameTakenInTheLastMoment(t *testing.T) {
 				<-crashed
 				b.crash()
 			}
-			if tr = b.finish(tr.ID); tr.Files.Done != 1 || len(tr.Warnings) != 1 {
+			if tr = b.finish(tr.ID); tr.Files.Done != 1 || len(tr.Notes) != 1 || len(tr.Warnings) != 0 {
 				t.Errorf("got %+v, %q", tr, b.problems(tr.ID))
 			}
 			tr = b.finish(b.renameTo("b/photos", "pictures", wire.KeepBoth).ID)

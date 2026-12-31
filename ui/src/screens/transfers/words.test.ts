@@ -39,7 +39,6 @@ const reason = (code: Code, retryable = false): ErrorPayload => ({ code, message
 
 // A warning has no code, so the screens go by its words.
 const relocations = Object.values(import.meta.glob<string>('../../../../internal/queue/relocate.go', { query: '?raw', import: 'default', eager: true })).join('')
-const plan = Object.values(import.meta.glob<string>('../../../../internal/queue/plan.go', { query: '?raw', import: 'default', eager: true })).join('')
 
 describe('the state of a transfer', () => {
   test.each<[string, string, Transfer]>([
@@ -614,26 +613,15 @@ describe('something that gets another place in an object store', () => {
     expect(texts(others).filter((text) => said(text.slice(0, 1).toUpperCase() + text.slice(1)))).toEqual([])
   })
 
-  test('that a second copy has a new name is no news, and everything else is', () => {
-    const named = (n: number) => `"${n}.txt" exists already at the target, so the copy is called "${n} (2).txt".`
-    const more = 'Warnings that are not shown here: 3. The list of files has all new names.'
-    const ten = Array.from({ length: 10 }, (_, n) => named(n))
-    const own = { connection: 'local', path: 'a' }
-    const duplicate = (warnings: string[], change: Partial<Transfer> = {}) =>
-      aTransfer({ sources: [{ connection: 'local', path: 'a/1.txt' }, { connection: 'local', path: 'a/2.txt' }], target: own, warnings, ...change })
-    expect(shownWarnings(duplicate([...ten, more]))).toEqual([])
-    expect(statusOf(duplicate([...ten, more]))).toMatchObject({ tone: 'ok', text: 'Copied' })
-    expect(needsALook(duplicate(ten))).toBe(false)
+  test('what somebody has chosen is no warning, and everything else is one', () => {
+    const notes = ['"1.txt" exists already at the target, so the copy is called "1 (2).txt".']
     const loud = 'an unfinished copy of "x" could not be deleted'
-    expect(shownWarnings(duplicate([named(1), loud]))).toEqual([loud])
-    expect(statusOf(duplicate([named(1), loud]))).toMatchObject({ text: 'Copied, with warnings' })
-    // With so many of them, one of the others can be missing.
-    expect(plan).toMatch(/mostWarnings = 50\n/)
-    expect(shownWarnings(duplicate([...ten, ...Array.from({ length: 40 }, () => loud), more]))).toContain(more)
-    // Elsewhere, nobody has asked for another name.
-    for (const target of [{ connection: 'local', path: 'b' }, { connection: 'c_abc', path: 'a' }, { connection: 'local', path: '' }]) {
-      expect(shownWarnings(duplicate([named(1)], { target }))).toEqual([named(1)])
-    }
+    expect(statusOf(aTransfer({ notes }))).toMatchObject({ tone: 'ok', text: 'Copied' })
+    expect(needsALook(aTransfer({ notes }))).toBe(false)
+    expect(problemsOf(aTransfer({ notes }))).toEqual([])
+    expect(statusOf(aDelete({ notes }))).toMatchObject({ tone: 'ok' })
+    expect(shownWarnings(aTransfer({ notes, warnings: [loud] }))).toEqual([loud])
+    expect(statusOf(aTransfer({ notes, warnings: [loud] }))).toMatchObject({ tone: 'warn', text: 'Copied, with warnings' })
   })
 
   test('after a cancellation, the warnings say which things go back, also between two steps', () => {

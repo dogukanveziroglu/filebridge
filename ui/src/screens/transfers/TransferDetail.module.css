@@ -92,6 +92,14 @@
   color: var(--warn);
 }
 
+.notes {
+  background: var(--sunken);
+}
+
+.notes > svg {
+  color: var(--text-muted);
+}
+
 .warnings > :last-child {
   min-width: 0;
 }

@@ -85,19 +85,10 @@ function ClearButton() {
   const { data: transfers } = useTransfers()
   const [busy, setBusy] = useState(false)
   if (!transfers?.some(isFine)) return null
-  const removeAll = async () => {
-    // The engine leaves everything with a warning in the list, also a second copy, of which this page shows none.
-    const others = transfers.filter((each) => isFine(each) && each.warnings.length > 0)
-    await store.clearTransfers()
-    for (const { id } of others) {
-      await store.removeTransfer(id).catch((err: unknown) => {
-        if (toEngineError(err).code !== 'not_found') throw err // another window can have been faster
-      })
-    }
-  }
   const clear = () => {
     setBusy(true)
-    removeAll()
+    store
+      .clearTransfers()
       .catch((err: unknown) => {
         if (!isAbort(err)) toastError(toEngineError(err))
       })

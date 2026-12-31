@@ -61,9 +61,9 @@ test('a copy arrives, and a second one gets another name', async () => {
   for (let round = 0; round < 2; round++) {
     const { id } = await client.createTransfer(request)
     for (let n = 0; n < 8; n++) fake.transfers.step(1)
-    const { files, warnings } = await client.transfer(id)
+    const { files, notes } = await client.transfer(id)
     expect(files).toEqual({ total: 2, done: 2, skipped: 0, failed: 0, replaced: 0, unchanged: 0 })
-    expect(warnings).toHaveLength(round)
+    expect(notes).toHaveLength(round)
   }
   const { entries } = await client.files('local', 'media/usb', null)
   expect(entries.map((entry) => entry.name)).toEqual(['Çalışma notları', 'Çalışma notları (2)'])

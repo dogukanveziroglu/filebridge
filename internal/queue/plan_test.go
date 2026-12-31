@@ -197,8 +197,8 @@ func TestNewNamesAreTold(t *testing.T) {
 			`"d" exists already at the target, so the copy is called "d (2)".`,
 			`"later.txt" exists already at the target, so the copy is called "later (2).txt".`,
 		}
-		if tr := b.finish(b.create("", at(there, ""), at(here, "d"), at(here, "later.txt")).ID); !slices.Equal(tr.Warnings, want) {
-			t.Errorf("got %q, want %q", tr.Warnings, want)
+		if tr := b.finish(b.create("", at(there, ""), at(here, "d"), at(here, "later.txt")).ID); !slices.Equal(tr.Notes, want) || len(tr.Warnings) != 0 { // nothing is wrong: with KeepBoth, that was asked for
+			t.Errorf("got %q and the warnings %q, want %q", tr.Notes, tr.Warnings, want)
 		}
 		if tr := b.finish(b.create(wire.Skip, at(there, ""), at(here, "d")).ID); len(tr.Warnings) != 0 {
 			t.Errorf("a file that is skipped: %q", tr.Warnings)
@@ -210,8 +210,8 @@ func TestNewNamesAreTold(t *testing.T) {
 			target.put(fmt.Sprint(i), "theirs")
 			many = append(many, at(here, fmt.Sprint(i)))
 		}
-		if tr := b.finish(b.create("", at(there, ""), many...).ID); len(tr.Warnings) != mostNewNames+1 || !strings.Contains(tr.Warnings[mostNewNames], fmt.Sprint(2*mostNewNames)) {
-			t.Errorf("got %q", tr.Warnings)
+		if tr := b.finish(b.create("", at(there, ""), many...).ID); len(tr.Notes) != mostNewNames+1 || !strings.Contains(tr.Notes[mostNewNames], fmt.Sprint(2*mostNewNames)) || len(tr.Warnings) != 0 {
+			t.Errorf("got %q and the warnings %q", tr.Notes, tr.Warnings)
 		}
 	})
 }
@@ -667,10 +667,37 @@ func TestFileAndFolderOfOneName(t *testing.T) {
 				t.Errorf("got %+v", tr.Files)
 			}
 			b.wantTree(here, map[string]string{"report/": "", "report/page": "a page", "report (2)": "the file", "z": "z"})
-			if want := []string{`"report" exists already at the target, so the copy is called "report (2)".`}; !slices.Equal(tr.Warnings, want) {
-				t.Errorf("got %q, want %q", tr.Warnings, want)
+			if want := []string{`"report" exists already at the target, so the copy is called "report (2)".`}; !slices.Equal(tr.Notes, want) || len(tr.Warnings) != 0 {
+				t.Errorf("got %q and the warnings %q, want %q", tr.Notes, tr.Warnings, want)
 			}
 		})
+	}
+}
+
+// A name can have everything in it, also the words of a warning.
+func TestNotesAreOnlyNewNames(t *testing.T) {
+	name := `a" exists already at the target, so the copy is called "b`
+	it := item{source: at(here, name), targetPath: "c"}
+	other := fmt.Sprintf("An unfinished copy of %q may still be at the target.", name)
+	v := wire.Transfer{OnConflict: wire.KeepBoth, Warnings: []string{newNameText(it), other}}
+	takeNotes(&v, transfer{})
+	if !slices.Equal(v.Notes, []string{newNameText(it)}) || !slices.Equal(v.Warnings, []string{other}) {
+		t.Errorf("got the notes %q and the warnings %q", v.Notes, v.Warnings)
+	}
+	moved := `"a" exists already there, so it is called "a (2)" now.`
+	v = wire.Transfer{OnConflict: wire.KeepBoth, Warnings: []string{moved}}
+	if takeNotes(&v, transfer{}); !slices.Equal(v.Notes, []string{moved}) || len(v.Warnings) != 0 {
+		t.Errorf("a move: got the notes %q and the warnings %q", v.Notes, v.Warnings)
+	}
+	// With so many of them, one that was only counted can be something else, also after a new name was taken back.
+	few, many := transfer{moreWarnings: 3, warnings: make([]string, mostNewNames)}, transfer{moreWarnings: 3, warnings: make([]string, mostWarnings-1)}
+	if v := (wire.Transfer{OnConflict: wire.KeepBoth}); !countsOnlyNames(v, few) || countsOnlyNames(v, many) || countsOnlyNames(wire.Transfer{}, few) {
+		t.Errorf("only names: %v with few warnings, %v with many, %v without a rule", countsOnlyNames(v, few), countsOnlyNames(v, many), countsOnlyNames(wire.Transfer{}, few))
+	}
+	// Whoever wants no other names has to hear of one.
+	v = wire.Transfer{OnConflict: wire.Update, Warnings: []string{newNameText(it)}}
+	if takeNotes(&v, transfer{}); len(v.Notes) != 0 || len(v.Warnings) != 1 {
+		t.Errorf("with an update: %q and %q", v.Notes, v.Warnings)
 	}
 }
 

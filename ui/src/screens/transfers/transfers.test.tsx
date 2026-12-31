@@ -278,23 +278,21 @@ test('all that ended well is removed at once, and what somebody has to look at s
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Transfers' })))
 })
 
-test('a second copy is removed with the others, because nobody sees the warning about its name', async () => {
-  const { id } = fake.transfers.create({ sources: [small], target: local(downloads) })
-  fake.transfers.create({ sources: [small], target: local(downloads) })
+test('what somebody has chosen is a note in the details, and keeps nothing in the list', async () => {
+  fake.transfers.create({ sources: [small], target: local(downloads), on_conflict: 'keep_both' })
+  const { id } = fake.transfers.create({ sources: [small], target: local(downloads), on_conflict: 'keep_both' })
   await step(5)
-  expect(fake.transfers.list().map(({ warnings }) => warnings.length)).toEqual([1, 1])
   show()
   await waitFor(() => expect(titles()).toHaveLength(2))
-  // Another window has already taken one of them away.
-  const remove = store.client.deleteTransfer.bind(store.client)
-  vi.spyOn(store.client, 'deleteTransfer').mockImplementationOnce(async (each) => {
-    await remove(each)
-    throw new EngineError({ code: 'not_found', message: 'no such transfer', retryable: false })
-  })
+  expect(screen.getAllByText('Copied')).toHaveLength(2)
+  expect(screen.queryByText(/warning/)).toBeNull()
+  act(() => navigate('transfers', { id }))
+  const note = await screen.findByText(/^"sources\.tar\.zst" exists already at the target, so the copy is called "sources\.tar \(\d\)\.zst"\.$/)
+  expect(note.closest('div')?.className).toContain('notes')
+  act(() => navigate('transfers', {}))
   await user.click(screen.getByRole('button', { name: 'Remove finished ones' }))
   expect(await screen.findByRole('heading', { name: 'No transfers' })).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
-  expect(fake.transfers.list().some((each) => each.id === id)).toBe(false)
 })
 
 test('a refused sign-in waits for the user, who can try again', async () => {

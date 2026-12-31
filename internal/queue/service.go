@@ -532,7 +532,7 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 			if t.outdated > 0 {
 				v.Warnings = append(v.Warnings, outdatedText(t))
 			}
-			if t.moreWarnings > 0 {
+			if t.moreWarnings > 0 && !countsOnlyNames(v, t) { // see takeNotes
 				v.Warnings = append(v.Warnings, fmt.Sprintf("Warnings that are not shown here: %d. All new names are listed by \"filebridge transfers %s\", and the log of the engine has all copies that could not be deleted.", t.moreWarnings, t.id))
 			}
 			// A pause does not end a rename that the server was asked for, and an unfinished copy goes on later. What a
@@ -570,6 +570,7 @@ func (s *Service) views(ctx context.Context, where string, args ...any) ([]wire.
 					}
 				}
 			}
+			takeNotes(&v, t)
 			views = append(views, v)
 		}
 		return nil

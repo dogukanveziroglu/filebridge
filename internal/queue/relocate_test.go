@@ -163,7 +163,7 @@ func TestRenameInStore(t *testing.T) {
 			t.Errorf("got %+v", tr)
 		}
 		tr := b.finish(b.renameTo("b/photos", "pictures", wire.KeepBoth).ID)
-		if tr.Files.Done != 1 || len(tr.Warnings) != 1 || !strings.Contains(tr.Warnings[0], `"pictures (2)"`) {
+		if tr.Files.Done != 1 || len(tr.Notes) != 1 || len(tr.Warnings) != 0 || !strings.Contains(tr.Notes[0], `"pictures (2)"`) {
 			t.Errorf("got %+v, %+v", tr, b.problems(tr.ID))
 		}
 		if it := one(t, b.items(tr.ID, wire.ItemDone)); it.Verified != "server" || it.Target.Path != "b/pictures (2)" || *it.Kind != wire.Folder {

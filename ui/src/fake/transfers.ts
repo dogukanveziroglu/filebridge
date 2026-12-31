@@ -287,6 +287,7 @@ export class FakeTransfers {
       eta: null,
       speed_limit: 0,
       warnings: [],
+      notes: [],
       created_at: new Date().toISOString(),
       finished_at: null,
     }
@@ -985,7 +986,7 @@ export class FakeTransfers {
     }
     const originals = job.originals.length > 0 ? countOriginals(job.originals, this.trash.of(job.transfer.id)) : null
     const present = change.state ?? job.transfer.state
-    const next = { ...job.transfer, files, bytes, originals, objects: this.objectsIn(job, present), warnings: [...warningsOf(job), ...this.pendingIn(job, present)], ...change }
+    const next = { ...job.transfer, files, bytes, originals, objects: this.objectsIn(job, present), ...saidOf(job, this.pendingIn(job, present)), ...change }
     const running = next.state === 'active' && next.scanned && next.speed > 0
     next.eta = running ? Math.ceil((bytes.total - bytes.done) / next.speed) : null
     job.transfer = next
@@ -1065,14 +1066,20 @@ function warn(job: Job, warning: string, most = mostWarnings): void {
   else job.moreWarnings++
 }
 
-/** The warnings of a transfer, with the numbers of what an update has left out and of what is not shown. */
-function warningsOf({ warnings, leftOut, moreWarnings }: Job): string[] {
-  const all = [...warnings]
+const isNewName = (warning: string) => / exists already (?:at the target, so the copy is|there, so it is) called /.test(warning)
+
+/** The warnings of a transfer, with the numbers of what an update has left out and of what is not shown. With `keep_both`, new names are only notes. */
+function saidOf({ transfer, warnings, leftOut, moreWarnings }: Job, pending: string[]): Pick<Transfer, 'warnings' | 'notes'> {
+  const isChosen = transfer.on_conflict === 'keep_both'
+  const notes = isChosen ? warnings.filter(isNewName) : []
+  const all = isChosen ? warnings.filter((warning) => !isNewName(warning)) : [...warnings]
   if (leftOut > 0) all.push(`Files that are newer at the target, or of which nobody can tell: ${leftOut}. They were not copied; the list of files names them.`)
-  if (moreWarnings > 0) {
+  if (moreWarnings > 0 && isChosen && warnings.length < mostWarnings - mostNewNames) {
+    notes.push(`New names that are not shown here: ${moreWarnings}. All of them are in the list of files.`)
+  } else if (moreWarnings > 0) {
     all.push(`Warnings that are not shown here: ${moreWarnings}. The list of files has all new names, and the log of the engine all copies that could not be deleted.`)
   }
-  return all
+  return { warnings: [...all, ...pending], notes }
 }
 
 /** The first thing on the way to a folder that is none, or null. */

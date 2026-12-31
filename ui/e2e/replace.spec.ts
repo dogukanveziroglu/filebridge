@@ -83,7 +83,7 @@ test('update and replace files at a server, and find the old versions in the tra
     await expect(rule(page)).toHaveText('If a name exists: replace it (only with "Copy to")')
     await row(left(page), 'letter\\.txt').dragTo(right(page).getByRole('grid'))
     await expect(row(right(page), 'letter \\(2\\)\\.txt')).toBeVisible()
-    await expect(lastCopy(page)).toContainText('1 file copied, with warnings')
+    await expect(lastCopy(page)).toContainText(/^1 file copied(?!, with warnings)/)
   })
 
   await test.step('the old versions have a list of their own, to which their copy leads', async () => {
