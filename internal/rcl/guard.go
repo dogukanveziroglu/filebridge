@@ -175,7 +175,7 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 					f, err = original(ctx, remote, root, m)
 					return err
 				})
-			case len(accepts.certificates) > 0 || provider == "s3" && len(servers) > 0:
+			case len(accepts.certificates) > 0, provider == "s3" && len(servers) > 0, provider == "webdav" && root != "": // see findIn
 				f, err = accepts.openWith(ctx, provider, root, func(root string) (fs.Fs, error) { return original(ctx, remote, root, m) })
 			default:
 				f, err = original(ctx, remote, root, m)
