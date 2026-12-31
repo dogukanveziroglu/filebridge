@@ -557,7 +557,7 @@ function timeLeft(seconds: number): string {
 /** What a pause costs. For a large file, that can be hours. */
 export function pauseNote(transfer: Transfer): string | undefined {
   const { operation } = transfer
-  if (copiesFiles(transfer) && !isAtOriginals(transfer)) return 'Files that are only half copied begin again from the start.'
+  if (copiesFiles(transfer) && !isAtOriginals(transfer)) return 'Files that are only half copied go on where they were, or begin anew if the server cannot do that.'
   if (operation === 'erase') return 'What is left cannot be put back before this is cancelled.'
   return undefined
 }
@@ -858,10 +858,10 @@ export function itemStatus(item: TransferItem, transfer: Transfer): Status {
   const { running, done, left } = fileWordsFor(transfer)
   switch (item.state) {
     case 'queued':
-      return { tone: 'neutral', icon: 'waiting', text: 'Queued' }
+      return { tone: 'neutral', icon: 'waiting', text: item.resumed_at ? `Goes on at ${formatBytes(item.resumed_at)}` : 'Queued' }
     case 'copying': {
       const percent = item.size ? ` ${formatPercent(Math.min(0.99, item.bytes / item.size))}` : ''
-      return { tone: 'accent', icon: 'transfers', text: `Copying${percent}` }
+      return { tone: 'accent', icon: 'transfers', text: `Copying${percent}${item.resumed_at ? `, went on at ${formatBytes(item.resumed_at)}` : ''}` }
     }
     case 'verifying':
       return { tone: 'accent', icon: 'search', text: 'Checking the copy' }

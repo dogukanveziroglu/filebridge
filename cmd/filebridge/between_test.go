@@ -370,7 +370,7 @@ func TestHowToDeleteOriginals(t *testing.T) {
 
 func TestInterruptedMoveToAnotherConnection(t *testing.T) {
 	const (
-		half     = " Files that were only half copied begin anew.\n"
+		half     = " Files that were only half copied go on where they were, or begin anew if the server cannot do that.\n"
 		maybe    = " What the server is doing now may still be finished.\n"
 		asKnown  = ", as far as is known." + maybe
 		noAnswer = `It is not known yet whether "docs" got to the trash as it was copied. Until then, look for it there and at "docs".`
@@ -477,8 +477,8 @@ func TestPausedAndCancelledMoves(t *testing.T) {
 		{"cancel", unclear(with(cancelled, 120, 1), 2), "1 of 3 originals is in the trash, and nobody knows whether 2 more are. Look for them at their old place too.\n", ""},
 		{"pause", unclear(with(paused, 120, 0), 1), "Nobody knows whether 1 of 3 originals is in the trash. Look for it at its old place too. The others are where they were, as far as is known." + late + "\n", ""},
 		{"pause", unclear(with(paused, 120, 0, noAnswer), 1), "Nobody knows whether 1 of 3 originals is in the trash. Look for it at its old place too. It is not known yet where all of the others are." + late + "\n", noAnswer},
-		{"pause", unclear(with(paused, 40, 0), 3), "Nobody knows whether 3 of 3 originals are in the trash. Look for them at their old place too. Files that were only half copied begin anew.\n", ""},
-		{"pause", with(paused, 40, 0), "The originals are all where they were. Files that were only half copied begin anew.\n", ""},
+		{"pause", unclear(with(paused, 40, 0), 3), "Nobody knows whether 3 of 3 originals are in the trash. Look for them at their old place too. Files that were only half copied go on where they were, or begin anew if the server cannot do that.\n", ""},
+		{"pause", with(paused, 40, 0), "The originals are all where they were. Files that were only half copied go on where they were, or begin anew if the server cannot do that.\n", ""},
 		{"cancel", with(wire.TransferFinished, 120, 3), "", ""}, // it had ended before
 		// Somebody has put them back, or deleted them for good.
 		{"cancel", left(with(cancelled, 120, 3), 3), "3 of 3 originals went to the trash, and nothing of that is left to put back.\n", ""},

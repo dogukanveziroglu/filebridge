@@ -202,6 +202,30 @@ func (a *app) showProblems(ctx context.Context, id string) (t wire.Transfer, fai
 	return t, failed, nil
 }
 
+// sayHalves names the files of a copy that go on where they were. Only the few that were on their way have come so far, and they are among the first.
+func (a *app) sayHalves(ctx context.Context, t wire.Transfer) error {
+	if hasEnded(t) || !copiesFiles(t) || t.Bytes.Done == 0 {
+		return nil
+	}
+	for _, state := range []wire.ItemState{wire.ItemCopying, wire.ItemQueued} {
+		var page wire.TransferItems
+		if _, err := a.call(ctx, http.MethodGet, transferPath(t.ID, "/items?"+url.Values{"state": {string(state)}}.Encode()), nil, &page); err != nil {
+			return err
+		}
+		for _, item := range page.Items {
+			if item.ResumedAt == nil {
+				continue
+			}
+			goes := "goes on"
+			if state == wire.ItemCopying {
+				goes = "went on"
+			}
+			say(a.out, "%s %s at %s\n", printSource(t, item.Source), goes, units.Size(*item.ResumedAt))
+		}
+	}
+	return nil
+}
+
 // showTransfer prints a transfer and what was not done. It also returns what has failed.
 func (a *app) showTransfer(ctx context.Context, id string) (t wire.Transfer, failed []wire.TransferItem, err error) {
 	t, failed, err = a.showProblems(ctx, id)
@@ -211,6 +235,9 @@ func (a *app) showTransfer(ctx context.Context, id string) (t wire.Transfer, fai
 	a.warn(warningsOf(t))
 	a.sayNotes(t)
 	if err := a.sayNewNames(ctx, t); err != nil {
+		return t, failed, err
+	}
+	if err := a.sayHalves(ctx, t); err != nil {
 		return t, failed, err
 	}
 	if isDropped(t) {

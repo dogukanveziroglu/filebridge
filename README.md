@@ -988,8 +988,16 @@ somebody has shared with you, it is in the file.
 `backup` has to exist on the server: `cp` copies into a folder and never makes that folder
 itself. It follows the copy to its end and prints what was not copied and why. The exit code is 0 if
 everything was copied, 4 if something was only skipped, 5 if the time of `--give-up-after` was over
-first, and 1 if something has failed. Ctrl+C pauses the copy. Files that are only half copied at a pause, or when the engine stops, begin
-again from the start.
+first, and 1 if something has failed. Ctrl+C pauses the copy.
+
+A large file that was broken off goes on where it was: after a lost connection, a pause, a stop of the engine, a crash and a restart of
+the computer. That works from this computer to SFTP and SMB servers and to S3, to this computer from these and from FTP, WebDAV and
+most online services, and from one SFTP, SMB, FTP or WebDAV server to an SFTP or SMB server. Everywhere else such a file begins anew.
+A copy into an encrypted folder goes on too, but not after a crash: nobody knows then how much of it was encrypted already, and two
+contents must never be encrypted with the same random number. Before a file goes on, filebridge makes sure that the source is still the same and that what is at the target is
+what was sent, and at the end all of it is verified like every other copy. If anything is in doubt, it begins anew, and the transfer says
+why. Until then, the unfinished copy stays at the target as `fb-….partial`, also while a transfer is paused. In S3 it is in no list, and
+costs as much as a file there. `transfers cancel` deletes it.
 
 If you can reach a server only through another SSH server, add that one first: with the type `ssh` if it
 only leads to others, or with `sftp` if you want its files too. Then name its ID:

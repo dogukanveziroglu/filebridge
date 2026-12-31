@@ -247,6 +247,8 @@ describe('names', () => {
 describe('the state of a file', () => {
   test.each<[string, string, Parameters<typeof anItem>[0]]>([
     ['neutral', 'Queued', { state: 'queued' }],
+    ['neutral', 'Goes on at 31.2 GB', { state: 'queued', size: 50_000_000_000, bytes: 31_200_000_000, resumed_at: 31_200_000_000 }],
+    ['accent', 'Copying 80%, went on at 31.2 GB', { state: 'copying', size: 50_000_000_000, bytes: 40_000_000_000, resumed_at: 31_200_000_000 }],
     ['accent', 'Copying 50%', { state: 'copying', bytes: 1_000_000 }],
     ['accent', 'Copying 99%', { state: 'copying' }],
     ['accent', 'Copying', { state: 'copying', size: null }],
