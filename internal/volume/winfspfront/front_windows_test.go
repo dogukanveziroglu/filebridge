@@ -24,13 +24,13 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// The tests start their own program as an engine that can be killed.
-func TestMain(m *testing.M) {
-	if drive := os.Getenv("FRONT_TEST_DRIVE"); drive != "" {
+// actsAsEngine lets the tests start their own program as an engine that can be killed.
+func actsAsEngine() bool {
+	drive := os.Getenv("FRONT_TEST_DRIVE")
+	if drive != "" {
 		actAsEngine(drive)
-		return
 	}
-	os.Exit(m.Run())
+	return drive != ""
 }
 
 // actAsEngine shows a few files until its input ends, and says "mounted" when they are there. Then the line "ask" makes it ask its own drive.

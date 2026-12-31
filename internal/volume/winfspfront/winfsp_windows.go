@@ -103,6 +103,7 @@ const (
 	postCleanupModified = 1 << 10
 	purgeOnCleanup      = 1 << 14 // Windows keeps nothing of a file that nobody has open or in his memory
 	contextIsOfTheOpen  = 1 << 16 // each open has a context of its own
+	likePOSIX           = 1 << 29 // what is deleted or replaced loses its name at once, also if other programs have it open, as on NTFS
 )
 
 type volumeParams struct {
@@ -154,7 +155,7 @@ type dirInfo struct {
 	Name    [260]uint16
 }
 
-// operations is FSP_FILE_SYSTEM_INTERFACE: 64 functions, of which a volume for reading needs these.
+// operations is FSP_FILE_SYSTEM_INTERFACE: 64 functions, of which a volume needs these.
 type operations [64]uintptr
 
 const (
@@ -167,10 +168,10 @@ const (
 	opClose             = 7
 	opRead              = 8
 	opWrite             = 9
+	opFlush             = 10
 	opGetFileInfo       = 11
 	opSetBasicInfo      = 12
 	opSetFileSize       = 13
-	opCanDelete         = 14
 	opRename            = 15
 	opGetSecurity       = 16
 	opSetSecurity       = 17
@@ -188,19 +189,25 @@ type request struct {
 	Security                     [2]uint16
 	AllocationSize, Token        uint64 // the token in the lower half, and in the other one the process that it is from
 	DesiredAccess, GrantedAccess uint32
+	ShareAccess                  uint32
 }
 
 // hasChanged tells the driver that a file at a path such as \docs\a.txt is another one now. It gives back what Windows has of the old one in its memory, as
-// far as no program uses that. That happens a moment later.
-func (l *library) hasChanged(fs uintptr, path string) {
-	const byWriting, modified, patience = 0x10, 3, 1000 // the last one in milliseconds, for renames, of which there are none
+// far as no program uses that. That happens a moment later. Before that it sends what programs have changed in their memory of the file, and with isNew, those
+// that watch the folder hear of it too. It returns false if somebody waits for longer than a second to give anything on the drive another name.
+func (l *library) hasChanged(fs uintptr, path string, isNew bool) bool {
+	const byWriting, modified, patience = 0x10, 3, 1000 // the last one in milliseconds, for renames
 	letters := utf16.Encode([]rune(path))
 	about := append([]uint16{uint16(2 * (6 + len(letters))), 0, byWriting, 0, modified, 0}, letters...) // FSP_FSCTL_NOTIFY_INFO
-	if r, _, _ := l.notifyBegin.Call(fs, patience); status(r) != nil {
-		return
+	if !isNew {
+		about[2] = 0
 	}
-	l.notify.Call(fs, uintptr(unsafe.Pointer(&about[0])), uintptr(2*len(about)))
+	if r, _, _ := l.notifyBegin.Call(fs, patience); status(r) != nil {
+		return false
+	}
+	r, _, _ := l.notify.Call(fs, uintptr(unsafe.Pointer(&about[0])), uintptr(2*len(about)))
 	l.notifyEnd.Call(fs)
+	return status(r) == nil
 }
 
 // opening is the request of the call that is at work, or nil if that is not an open.
