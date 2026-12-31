@@ -321,14 +321,8 @@ func (noContacts) Subscribe(func(wire.Contact)) {}
 
 func startFake(t *testing.T) *fakeEngine {
 	t.Helper()
-	return startWith(t, noJobs{})
+	return startWith(t, &fakeJobs{})
 }
-
-type anyJobs = api.Jobs // the field of an api.Jobs would hide its method of that name
-
-type noJobs struct{ anyJobs }
-
-func (noJobs) Subscribe(func(wire.Job), func(string), func(wire.Run)) {}
 
 // startWith is startFake with the given jobs.
 func startWith(t *testing.T, all api.Jobs) *fakeEngine {

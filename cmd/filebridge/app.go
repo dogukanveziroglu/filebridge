@@ -106,6 +106,7 @@ func (a *app) rootCommand() *cobra.Command {
 		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.providersCommand(),
 		a.connectionsCommand(), a.encryptCommand(), a.importCommand(), a.exportCommand(), a.lsCommand(), a.findCommand(), a.sizeCommand(), a.infoCommand(), a.catCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(), a.touchCommand(),
+		a.compareCommand(), a.runCommand(), a.jobsCommand(), a.runsCommand(),
 		a.trashCommand(), a.transfersCommand(), a.shareCommand(), a.linksCommand(), a.versionsCommand(), a.limitCommand(),
 		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
@@ -307,6 +308,12 @@ func (a *app) report(ctx context.Context, err error) int {
 	}
 	if e.Details != nil && len(e.Details.Changes) > 0 {
 		a.sayUnsent(ctx, e.Details.Changes)
+	}
+	if e.Details != nil && len(e.Details.Jobs) > 0 {
+		a.sayWhichJobs(ctx, e.Details.Jobs)
+	}
+	if e.Details != nil && e.Details.Run != "" {
+		say(a.errOut, "The run: %s\nEnd it with: %s\n", a.command("runs", "show", e.Details.Run), a.command("runs", "cancel", e.Details.Run))
 	}
 	return exitError
 }
