@@ -232,7 +232,7 @@ func TestImportInScripts(t *testing.T) {
 		shown       []string
 	}{
 		{name: "all that is ready", args: []string{"--all"}, want: []wire.ChosenEntry{nas, drive},
-			shown: []string{"Imported 2 connections:\n  c_nas  nas\n  c_my drive  my drive\n", "connections check c_nas\n", "SHA256:nas", "Ciphers are left out", "built on another"}},
+			shown: []string{"Imported 2 connections:\n  c_nas  nas\n  c_my drive  my drive\n", "connections check c_nas\n", "SHA256:nas", "Ciphers are left out", "built on another", "This leaves out what has something missing. Without --all, the command asks for that"}},
 		{name: "without the keys", args: []string{"--all", "--no-server-keys"}, want: []wire.ChosenEntry{{Key: "nas"}, drive}},
 		{name: "one", args: []string{"--only", "nas"}, want: []wire.ChosenEntry{nas},
 			shown: []string{"Imported 1 connection:\n", "SHA256:nas", "Ciphers are left out", "!built on another", "!box1"}},

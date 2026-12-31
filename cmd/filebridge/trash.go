@@ -17,7 +17,7 @@ import (
 )
 
 func (a *app) trashCommand() *cobra.Command {
-	var filter func(args []string) (wire.TrashFilter, error)
+	var filter func(ctx context.Context, args []string) (wire.TrashFilter, error)
 	c := &cobra.Command{
 		Use:   "trash [CONNECTION]",
 		Short: "Show what is in the trash, put it back, or delete it for good",
@@ -26,7 +26,7 @@ for what somebody has deleted with filebridge, "moved" for the original of somet
 another connection, and "replaced" for the old version of a file whose name "filebridge cp --replace" or
 "--update" has given to a new one. With --deleted, show what was deleted or moved, and with --replaced
 only old versions. With --transfer, show only what one transfer has put there, also if it was removed
-from the list. With the ID of a connection, show only what was there. On this computer, that is "local".
+from the list. With the ID or the name of a connection, show only what was there. On this computer, that is "local".
 
 An S3 bucket that keeps versions only hides what is deleted. That is at no other place, so the list says
 "kept by the bucket", and until when, if the bucket has a rule for that.
@@ -35,14 +35,14 @@ All of it stays here also when its transfer is removed from the list. It takes u
 deleted for good, with "filebridge trash empty" or "filebridge trash delete".`,
 		Args: usage(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			which, err := filter(args)
+			which, err := filter(cmd.Context(), args)
 			if err != nil {
 				return err
 			}
 			return a.listTrash(cmd.Context(), which)
 		},
 	}
-	filter = filterFlags(c)
+	filter = a.filterFlags(c)
 	c.AddCommand(a.trashRestoreCommand(), a.trashEmptyCommand(), a.trashDeleteCommand(), a.trashForgetCommand())
 	return c
 }
@@ -68,27 +68,31 @@ The exit code is 1 if anything was not put back. It is still in the trash then.`
 	return c
 }
 
-// connectionIn returns the connection that a command names, or nil if it names none. A variable that a
-// script has not set must not mean all of them.
-func connectionIn(args []string) (*string, error) {
+// connectionIn returns the id of the connection that a command names, or nil if it names none. A variable that a
+// script has not set must not mean all of them. People write "NAS:" too, as for a place in it.
+func (a *app) connectionIn(ctx context.Context, args []string) (*string, error) {
 	switch {
 	case len(args) == 0:
 		return nil, nil
 	case args[0] == "":
 		return nil, usageError{errors.New("the ID of the connection is empty")}
 	}
-	return &args[0], nil
+	id, err := a.idOf(ctx, strings.TrimSuffix(args[0], ":"))
+	if err != nil {
+		return nil, err
+	}
+	return &id, nil
 }
 
 // filterFlags adds the options that choose between what was deleted, what was replaced, and what one transfer has put
 // into the trash. The function that it returns reads them and the connection.
-func filterFlags(c *cobra.Command) func(args []string) (wire.TrashFilter, error) {
+func (a *app) filterFlags(c *cobra.Command) func(ctx context.Context, args []string) (wire.TrashFilter, error) {
 	var deleted, replaced bool
 	var transfer string
 	c.Flags().BoolVar(&deleted, "deleted", false, "only what somebody has deleted, or moved to another connection")
 	c.Flags().BoolVar(&replaced, "replaced", false, "only the old versions of files that a copy has replaced")
 	c.Flags().StringVar(&transfer, "transfer", "", "only what the transfer with this `ID` has put there")
-	return func(args []string) (which wire.TrashFilter, err error) {
+	return func(ctx context.Context, args []string) (which wire.TrashFilter, err error) {
 		if c.Flags().Changed("transfer") {
 			if transfer == "" { // a variable that a script has not set
 				return which, usageError{errors.New("the ID of the transfer is empty")}
@@ -104,7 +108,7 @@ func filterFlags(c *cobra.Command) func(args []string) (wire.TrashFilter, error)
 		case deleted || replaced:
 			which.Replaced = &replaced
 		}
-		which.Connection, err = connectionIn(args)
+		which.Connection, err = a.connectionIn(ctx, args)
 		return which, err
 	}
 }

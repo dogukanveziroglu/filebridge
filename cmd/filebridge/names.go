@@ -67,5 +67,12 @@ func (a *app) idOf(ctx context.Context, name string) (string, error) {
 	case strings.HasPrefix(name, "c_") && !strings.Contains(name, "/"):
 		return name, nil // the engine says that there is none
 	}
-	return "", wire.Errorf(wire.CodeNotFound, "no connection has the ID or the name %q; to see all of them, use: %s", name, a.command("connections"))
+	// It is only named and not taken: two connections can differ in nothing else, and a command such as "rm" must not guess.
+	perhaps := ""
+	for _, c := range all {
+		if !c.BuiltIn && strings.EqualFold(norm.NFC.String(c.Label), norm.NFC.String(name)) {
+			perhaps = fmt.Sprintf("; perhaps you mean %q", c.Label)
+		}
+	}
+	return "", wire.Errorf(wire.CodeNotFound, "no connection has the ID or the name %q%s; to see all of them, use: %s", name, perhaps, a.command("connections"))
 }

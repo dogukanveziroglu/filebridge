@@ -68,6 +68,11 @@ A file counts as copied only after the copy was verified. What is in the trash o
 copied with it. Symbolic links on this computer are skipped. With a / after the name of a link,
 what it leads to is copied, under its own name.
 
+If the server does not answer, the command waits until it does, also for days. A script that has to
+end says how long, for example with "timeout -s INT 2h filebridge cp ...", which ends with 124 then and
+leaves the transfer paused. If a server wants a password, a code or an answer about its key and nobody
+is at a terminal, the command ends with 1 at once.
+
 The engine does the work. Ctrl+C pauses the transfer. If the engine is stopped or crashes, the
 transfer goes on when it is started again. In each case, a file that was only half copied begins
 anew.

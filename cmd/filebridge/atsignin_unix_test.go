@@ -82,7 +82,7 @@ func TestEngineStart(t *testing.T) {
 	b := newBackground(t)
 	out := b.must(exitOK, "engine", "start")
 	pid := strconv.Itoa(b.pid())
-	contains(t, "start", out, "The engine runs in the background (process "+pid+"). Stop it with: filebridge engine stop\n", "NOTICE: The key of the store is in the file")
+	contains(t, "start", out, "The engine runs in the background (process "+pid+"). Stop it with: filebridge engine stop\n", "Open the screens with: filebridge ui\n", "NOTICE: The key of the store is in the file")
 	// It has no terminal, and does not hold the folder in which the command was called.
 	if group, err := syscall.Getpgid(b.pid()); err != nil || group != b.pid() {
 		t.Errorf("its group is %d, %v", group, err)

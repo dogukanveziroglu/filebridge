@@ -298,7 +298,7 @@ func (a *app) sayWhatNext(ctx context.Context, t wire.Transfer, failed []wire.Tr
 		areNamed = t.State == wire.TransferFinished && a.sayWhereOriginalsAre(ctx, t, found)
 	}
 	isMissing := func(item wire.TransferItem) bool { return isAboutTarget(item, wire.CodePathNotFound) }
-	if t.Operation == wire.OperationMove && t.Name == "" && t.Target != nil && slices.ContainsFunc(failed, isMissing) {
+	if (t.Operation == wire.OperationMove && t.Name == "" || isCopy(t)) && t.Target != nil && slices.ContainsFunc(failed, isMissing) {
 		// In an object store, a folder goes with the last thing in it, so it can be the one that something has just left.
 		makeIt := []string{"mkdir", quote(printPlace(*t.Target))}
 		if !a.connectionOf(ctx, t.Target.Connection).Counts {

@@ -38,7 +38,7 @@ func ImportOption(class Class, provider, name, value string) Import {
 			return LeaveOut
 		}
 	}
-	if RunsOnServer(provider, name) && !usualCommand(name, value) || MakesPublic(provider, name, value) {
+	if RunsOnServer(provider, name) && !UsualCommand(name, value) || MakesPublic(provider, name, value) {
 		return LeaveOut
 	}
 	return Keep
@@ -56,9 +56,9 @@ func RunsOnServer(provider, name string) bool {
 	return provider == "sftp" && (name == "server_command" || strings.HasSuffix(name, "sum_command"))
 }
 
-// usualCommand reports whether rclone itself could have written the command, after it has found out
+// UsualCommand reports whether rclone itself could have written the command, after it has found out
 // what the server has. It writes some of them into the option of another checksum.
-func usualCommand(name, value string) bool {
+func UsualCommand(name, value string) bool {
 	return value == "" || name != "server_command" && slices.Contains(sumCommands, value)
 }
 

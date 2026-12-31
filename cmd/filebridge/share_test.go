@@ -138,7 +138,7 @@ func TestShareRefuses(t *testing.T) {
 		"a wrong time":       {nil, []string{"c_1:a", "--yes", "--for", "1 day"}, exitUsage, "--for needs a whole number with h, d or w, such as 12h or 7d,"},
 		"an empty variable":  {nil, []string{"c_1:a", "--yes", "--for", ""}, exitUsage, "--for needs"},
 		"no file":            {nil, []string{"", "--yes"}, exitUsage, "a path is empty"},
-		"two files":          {nil, []string{"c_1:a", "c_1:b", "--yes"}, exitUsage, "accepts 1 arg"},
+		"two files":          {nil, []string{"c_1:a", "c_1:b", "--yes"}, exitUsage, `"c_1:b" is one too many; the command is written like this: filebridge share ID:PATH`},
 		"too long":           {nil, []string{"c_1:a", "--yes", "--for", "8d"}, exitError, "at most 7 days"},
 		"the engine refuses": {func(f *fakeEngine) {
 			f.services.offer = wire.LinkOffer{Refused: &wire.ErrorPayload{Code: wire.CodeNotSupported, Message: "S3 has no links to folders"}}

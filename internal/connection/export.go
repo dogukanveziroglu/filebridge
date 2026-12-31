@@ -147,6 +147,9 @@ func (e *exporting) option(one *exported.Connection, c store.Connection, class p
 		}
 		one.Options[name] = path
 	case policy.RunsOnServer(c.Type, name):
+		if policy.UsualCommand(name, value) { // nobody has chosen it: rclone finds out by itself what a server has, also on the other computer
+			return
+		}
 		e.leaveOut(c, name, "the command "+name+", because nobody takes over what a stranger wants a server to run")
 	case policy.CanHaveSecret(name):
 		e.leaveOut(c, name, "the variables in "+name+", because one of them can be a password")

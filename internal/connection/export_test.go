@@ -38,6 +38,18 @@ func TestAddressesInAnExport(t *testing.T) {
 	}
 }
 
+// Nobody has to read about a command that rclone has found out by itself, only about one that somebody has chosen.
+func TestCommandsInAnExport(t *testing.T) {
+	s, _ := newService()
+	for value, isNamed := range map[string]bool{"none": false, "md5sum": false, "/opt/mine --md5": true} {
+		e := exporting{Service: s}
+		got := e.connection(store.Connection{Label: "NAS", Type: "sftp", Options: map[string]string{"md5sum_command": value}})
+		if _, has := got.Options["md5sum_command"]; has || len(e.answer.LeftOut) == 1 != isNamed {
+			t.Errorf("%s: %v, left out: %+v", value, got.Options, e.answer.LeftOut)
+		}
+	}
+}
+
 func TestWhoIsStillNamed(t *testing.T) {
 	s, _ := newService()
 	for user, places := range map[string]map[string]bool{

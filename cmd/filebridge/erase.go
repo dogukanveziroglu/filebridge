@@ -25,7 +25,7 @@ import (
 func (a *app) trashEmptyCommand() *cobra.Command {
 	var age string
 	var yes, detach bool
-	var filter func(args []string) (wire.TrashFilter, error)
+	var filter func(ctx context.Context, args []string) (wire.TrashFilter, error)
 	c := &cobra.Command{
 		Use:   "empty [CONNECTION]",
 		Short: "Delete everything in the trash for good",
@@ -54,10 +54,10 @@ nothing to delete. With --json, the output at the end is that of "filebridge tra
 "filebridge trash --json" if there was nothing to delete.`,
 		Example: `  filebridge trash empty c_abcdefghijkl
   filebridge trash empty --deleted
-  filebridge trash empty --replaced --older-than 30d --yes`,
+  filebridge trash empty NAS --replaced --older-than 30d --yes`,
 		Args: usage(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			which, err := filter(args)
+			which, err := filter(cmd.Context(), args)
 			if err != nil {
 				return err
 			}
@@ -71,7 +71,7 @@ nothing to delete. With --json, the output at the end is that of "filebridge tra
 			return a.emptyTrash(cmd.Context(), which, age, yes, detach)
 		},
 	}
-	filter = filterFlags(c)
+	filter = a.filterFlags(c)
 	c.Flags().StringVar(&age, "older-than", "", "only what has been in the trash for longer than this `time`: a whole number with h, d or w, such as 30d")
 	eraseFlags(c, &yes, &detach)
 	return c
@@ -136,7 +136,7 @@ connect that instead.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			which := wire.ForgetTrash{IDs: args}
 			if missing {
-				connection, err := connectionIn(args)
+				connection, err := a.connectionIn(cmd.Context(), args)
 				if err != nil {
 					return err
 				}
