@@ -82,7 +82,9 @@ func (a *app) printEntries(entries []wire.Entry) error {
 				name += "  shows “" + escape(e.Volume) + "”"
 			}
 		case e.Kind == wire.Foreign:
-			size, name = "not encrypted", "! "+name
+			if size, name = "not encrypted", "! "+name; e.Why != "" { // the warnings say more
+				size = "not readable"
+			}
 		case e.Kind != wire.File:
 			size = escape(string(e.Kind))
 		case e.Size != nil:

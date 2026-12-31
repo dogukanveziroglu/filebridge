@@ -383,7 +383,7 @@ type runFollower struct {
 }
 
 // asksSomebody are the errors that no time heals. Everything else that a run waits for can end by itself, such as another run in the same folder.
-var asksSomebody = []wire.Code{wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeSetupRequired, wire.CodePathNotFound,
+var asksSomebody = []wire.Code{wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeLocked, wire.CodeWrongVault, wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeSetupRequired, wire.CodePathNotFound,
 	wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreUninitialised, wire.CodeStoreDamaged}
 
 func (f *runFollower) follow(ctx context.Context, id string) error {

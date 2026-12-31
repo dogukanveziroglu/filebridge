@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"github.com/dogukanveziroglu/filebridge/internal/cryptomator/testvault"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -526,6 +527,63 @@ func TestDriveWithAWrongPassword(t *testing.T) {
 	if got := readFile(t, `S:\a.txt`); got != "content" || server.WrongPasswords() != 1 {
 		t.Errorf("after the right one: %q", got)
 	}
+}
+
+// A vault of Cryptomator as a drive: programs read what is in it, nothing that they or Windows itself try gets into it, and once it is locked, nobody
+// reads there before somebody has typed its passphrase again.
+func TestDriveOfAVault(t *testing.T) {
+	needDrives(t)
+	const passphrase = "a passphrase of a vault"
+	v, err := testvault.New(passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"a.txt": "content", "docs/Günlük.txt": "Dear diary", "docs/large.bin": strings.Repeat("0123456789", 20_000)} {
+		if err := v.Put(name, content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := start(t)
+	folder := filepath.Join(t.TempDir(), "vault")
+	if err := v.WriteDisk(folder); err != nil {
+		t.Fatal(err)
+	}
+	before := readTree(t, folder)
+	server := testssh.Start(t, testssh.Config{Dir: filepath.Dir(folder)})
+	id := e.create(wire.NewConnection{Type: "cryptomator", Label: "Letters", Options: map[string]string{"password": passphrase}, BuildsOn: []wire.Reference{{Connection: e.add(server.Options()), Path: "vault"}}})
+	shown := e.mounted(id+":", "S:")
+	if got := readFile(t, `S:\docs\Günlük.txt`); got != "Dear diary" {
+		t.Errorf("a file is %q", got)
+	}
+	if got := readFile(t, `S:\docs\large.bin`); got != strings.Repeat("0123456789", 20_000) {
+		t.Errorf("a large file has %d bytes", len(got))
+	}
+	for what, err := range map[string]error{
+		"a new file":   os.WriteFile(`S:\new.txt`, []byte("x"), 0o600),
+		"a new text":   os.WriteFile(`S:\a.txt`, []byte("x"), 0o600),
+		"Thumbs.db":    os.WriteFile(`S:\docs\Thumbs.db`, []byte("x"), 0o600),
+		"a new folder": os.Mkdir(`S:\new`, 0o700),
+		"another name": os.Rename(`S:\a.txt`, `S:\b.txt`),
+		"a deletion":   os.Remove(`S:\a.txt`),
+		"another time": os.Chtimes(`S:\a.txt`, time.Unix(0, 0), time.Unix(0, 0)),
+	} {
+		if err == nil {
+			t.Errorf("%s works in a vault", what)
+		}
+	}
+	e.must("lock", "Letters")
+	e.until(shown, wire.VolumeOff)
+	if _, err := e.list(id, ""); err == nil {
+		t.Error("the locked vault has a list")
+	}
+	if said, code := e.typed(passphrase+"\n", "unlock", "Letters"); code != 0 {
+		t.Fatalf("unlock: code %d, %s", code, said)
+	}
+	e.until(shown, wire.VolumeOn)
+	if got := readFile(t, `S:\a.txt`); got != "content" {
+		t.Errorf("after the unlock a file is %q", got)
+	}
+	wantTree(t, "the vault at the server", readTree(t, folder), before)
 }
 
 // 50,000 names in one folder.
