@@ -764,8 +764,7 @@ test('on a Mac, programs can save, an unmount ends what they have open, and file
 
 /** A computer with Windows, where a volume is a drive. */
 const onWindows = () => {
-  const why = 'On Windows, programs can only read in such a drive so far, and not save there'
-  Object.assign(fake.info.volumes, { folder: '', only_read: why, closes_files: true, drives: ['Z:', 'Y:', 'S:'] })
+  Object.assign(fake.info.volumes, { folder: '', closes_files: true, drives: ['Z:', 'Y:', 'S:'] })
 }
 
 test('on Windows a connection becomes a drive with a letter', async () => {
@@ -778,7 +777,11 @@ test('on Windows a connection becomes a drive with a letter', async () => {
   const letter = within(box).getByRole<HTMLSelectElement>('combobox', { name: 'Letter' })
   expect([...letter.options].map(({ value }) => value)).toEqual(['Z:', 'Y:', 'S:'])
   expect(letter.value).toBe('Z:')
-  expect(within(box).getByRole<HTMLInputElement>('checkbox', { name: saves }).disabled).toBe(true)
+  const save = within(box).getByRole<HTMLInputElement>('checkbox', { name: saves })
+  expect(save.disabled).toBe(false)
+  await user.click(save)
+  expect(box.textContent).toContain('What they save is sent a moment after they have closed the')
+  await user.click(save)
   expect(box.textContent).toContain('A backup or a search that goes through all drives downloads everything on this one')
   expect(box.textContent).toContain('A program that was started as an administrator does not see the drive.')
   // Its licence asks for that.
