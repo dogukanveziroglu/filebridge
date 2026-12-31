@@ -82,9 +82,9 @@ What it cannot do yet:
 What is built for Windows has not been tried there by people yet.
 The tests run on Linux and macOS, and most of them on Windows, with servers that are made for them and with real ones:
 OpenSSH, Samba, Apache, vsftpd and ProFTPD. Folders that show a server were tried with command line programs.
-On a Mac, Finder has also copied and renamed files there, and a small program has saved documents as those of
-macOS do. On Linux and Windows, no file manager and no desktop program was tried yet. Nothing has been tried with
-real cloud services yet: the sign-in and S3 are tested with programs that stand for them. Try S3 with files first
+On a Mac, Finder has also copied, renamed and deleted files and folders there, and a small program has saved documents as those of
+macOS do. On Windows, a script has worked with the Explorer and Notepad. On Linux, no file manager and no desktop
+program was tried yet. Nothing has been tried with real cloud services yet: the sign-in and S3 are tested with programs that stand for them. Try S3 with files first
 that you can lose.
 
 ## Build
@@ -168,11 +168,11 @@ service can charge: after 10,000 of them you are asked.
 
 If a copy makes everything else on your line slow, limit its speed, see below.
 
-To see what is in a file, double-click it, or select it and press F3. filebridge shows pictures (PNG, JPEG, GIF and WebP, up to 20 MB) and the
+To see what is in a file, double-click it, or select it and press F3, or the space bar on a Mac. filebridge shows pictures (PNG, JPEG, GIF and WebP, up to 20 MB) and the
 beginning of a text, and says of everything else what it is. A picture is read as a whole and of a text only the beginning, and
 nothing is saved on this computer.
 The arrow keys go to the next file. *Keep it beside the lists* gives the preview a column of its own, which follows what you
-select. Alt+Enter shows the details: the whole path, the size, the times, whose the file is, and what else the server says;
+select. Alt+Enter shows the details, and so does Cmd+I on a Mac: the whole path, the size, the times, whose the file is, and what else the server says;
 what it does not say is named there too. A web page or a drawing (SVG) is shown as its text, because it can have a script in
 it. Copies and programs in mounted folders go first: if the server allows only a few connections, a preview waits for them.
 
@@ -281,6 +281,9 @@ mounted with `--at-start` are there again after each sign-in, as soon as the eng
 - **Put the program into its place first.** The system starts it from where it is now. If you move it, switch this on once
   more there; `at-sign-in` says when the program is missing or is another one. A new version at the same place is started
   the next time. With `--home`, each folder has a switch of its own.
+- **To put a new version in its place,** run `engine stop` first. On Windows, the file is in use until then. On a Mac, a program that was
+  written over with `cp` or `scp` while it ran is damaged for the system, which ends each start with nothing but "killed". Then
+  delete the file and copy it once more.
 - **Before you delete the program**, run `engine at-sign-in off` and `engine stop`. Then nothing is left that starts.
 - **`engine stop`** ends the engine until your next sign-in. If it crashes, systemd starts it again, and so does macOS while this
   is switched on, but not more than five times within a few minutes. `filebridge status` says why the last one has failed.
@@ -292,7 +295,9 @@ mounted with `--at-start` are there again after each sign-in, as soon as the eng
   computer on: `loginctl enable-linger` does that for your account. If that is refused, an administrator can do it, with your
   name behind it. Without systemd, your desktop starts it.
 - **On a Mac**, it is an agent of yours for launchd. macOS may tell you that something was added that can run in the background,
-  and lets you switch that off in the System Settings, under *Login Items*.
+  and lets you switch that off in the System Settings, under *Login Items*. It also asks once whether filebridge may find devices in
+  your own network, such as a NAS. Without a yes, such a server "cannot be reached", although other programs reach it: the switch
+  is under *Privacy & Security*, *Local Network*. An engine that you start in the Terminal of macOS does not need it.
 - **On Windows**, it is an entry in the registry that starts it without a window. Windows starts it only at the desktop, and not over
   SSH. If it crashes, it comes back at the next sign-in or with `engine start`.
 
@@ -424,6 +429,8 @@ beside the disks. Most of the above holds there too. This is different:
   Linux it could go on reading them. A program that stands in the folder, such as a terminal, hears "No such file
   or directory" about everything in it. With `--force`, and when filebridge ends, programs have two seconds to finish
   what they are saving. Finder does not wait, so close your documents before you press *Eject*.
+- **Finder can say that something is deleted at once and for good,** because no disk of the network has a Trash. It goes to the trash
+  of the connection all the same, and you can put it back there.
 - **If the engine was killed,** programs that save there get an error at once, and those that read stand still for
   some seconds first. A second process sees to that: `filebridge engine guard`, which runs as long as there is a
   folder in which programs can save. It knows no password and no server. After 12 seconds at most, the folder has
@@ -482,6 +489,8 @@ different:
   that for the server. No disk ever gets the second path, so let a script mirror `\\filebridge\NAS` and not `S:\`.
 - **A program that was started as an administrator does not see the letter.** It finds the same files at a second path, such
   as `\\filebridge\NAS`. If you start filebridge itself as an administrator, only such programs see the drive.
+- **The Explorer asks whether you want to delete something "permanently",** because no drive of the network has a Recycle Bin. It goes
+  to the trash of the connection all the same, and you can put it back there.
 - **A backup or a search that goes through all drives** also reads everything at the server, and downloads it for that. Leave
   the drive out there. For Windows it is a drive of the network, and many programs leave those out by themselves.
 - **Names.** For Windows, names that differ only in case are one. If a folder at the server has `README` and `readme`, the second one
@@ -498,7 +507,7 @@ different:
   `safe.directory`.
 
 The drive was tried on Windows Server 2025, which has the kernel of Windows 11, with programs of the command line, and with a
-script that lets the Explorer copy, rename and delete. Nobody has tried it by hand yet, nor with an office program, Windows 10
+script that lets the Explorer copy, rename and delete. Notepad has saved a text there, and Paint has shown a picture. Nobody has tried it by hand yet, nor with an office program, Windows 10
 or an ordinary Windows 11.
 
 The drives come from WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,
@@ -603,6 +612,8 @@ like one on your disk. To change that later, unmount the folder first.
 - **A program that is killed right after it has begun with a file** can leave a half at the server: filebridge needs
   a moment to see which program writes. So can one that you have started with `sudo`, if it is killed or pauses for
   longer than a minute. The version before is in the trash.
+- **What a program with `sudo` has saved can be sent up to a minute later,** because filebridge cannot see whether such
+  a program still has the file open.
 - **To change a part of a large file,** filebridge fetches all of it first, and a program waits for that for up to 44
   seconds. After that it gets "Host is down", and nothing has changed. Try it again a little later: the file is
   here then. To save all of a file anew takes no such time. While the server is away, a program can go on only with
@@ -1045,7 +1056,7 @@ of filebridge cannot open your connections any more.
 ./filebridge size c_abcdefghijkl:photos     # everything below it, added up
 ./filebridge info c_abcdefghijkl:docs/report.txt    # what is known about it; with --hash also its SHA-256
 ./filebridge cat c_abcdefghijkl:docs/notes.txt      # what is in it, also for other programs: cat ... | grep error
-./filebridge ls local:                      # this computer, from its root
+./filebridge ls ~/Documents                 # a folder of this computer; "local:" is its root
 ./filebridge status
 ./filebridge providers                      # every type of server and service
 ./filebridge providers sftp                 # the options of one
@@ -1109,6 +1120,15 @@ esac
   find it, although cron knows nothing of your session. On a desktop, the key for your connections is in your keyring, which is
   open from your sign-in on. An engine that something has started before that says so, and has your connections as soon as you
   have signed in. With a key file, as on a server, nobody has to sign in.
+- **`cron` looks for programs only in `/usr/bin` and `/bin`,** and so does `launchd` on a Mac. Write the full path of filebridge into the
+  script, and give it `--home` if your engine has a folder of its own: they do not know the variables of your terminal.
+- **A Mac that sleeps at that hour** runs what is in `launchd` when it wakes up, but not what is in `cron`.
+- **On Windows,** the Task Scheduler takes the command itself. *Last Run Result* shows its exit code. In the settings of the task, tick
+  *Run task as soon as possible after a scheduled start is missed*:
+
+```
+schtasks /Create /TN "filebridge backup" /SC DAILY /ST 03:00 /TR "C:\Tools\filebridge.exe cp --update --give-up-after 4h C:\Users\Ada\Documents NAS:laptop"
+```
 
 `cp --update` never deletes anything and sends a file again that has another name now. A job, see "Comparing two folders", finds
 renamed files, can make the copy like the original, and stops if something looks like an accident. Make it once, with the
@@ -1388,6 +1408,10 @@ command shows the question with its choices, ends with the exit code 1 and saves
 ./filebridge connections add onedrive --label Work --answer config_type=onedrive --answer config_driveid=ID
 ```
 
+What a command prints is UTF-8. PowerShell takes the output of a program for the old character set of the terminal as soon as it goes
+through a `|` or into a variable, and shows `├ñ` in place of `ä`. This line puts that right, also in your profile:
+`[Console]::OutputEncoding = [Text.Encoding]::UTF8`. No shell of Windows replaces a word such as `*.jpg`, so `cp`, `mv` and `rm` do it there.
+
 ## Try it without a trace
 
 `--home DIR` or the variable `FILEBRIDGE_HOME` keeps all files of the engine below one
@@ -1414,7 +1438,9 @@ opens it is not in there:
 
 - **On a desktop** it is in the keyring of the system: GNOME Keyring, KWallet, KeePassXC or
   the macOS keychain. The engine creates the file and the key when it starts for the first
-  time. Only GNOME Keyring is tested so far.
+  time. Of those on Linux, only GNOME Keyring is tested so far. On a Mac, a window asks for your password after
+  each new version of filebridge, because the program has no signature of a known developer. Choose *Always Allow*: until
+  you have answered, there are no connections.
 - **On Windows** it is in a file beside it, `connections.….key`, which Windows encrypts for your account
   (DPAPI). The engine makes it when it starts for the first time, and you are never asked anything. The two
   files belong together, so move or copy both. Other users cannot open the key, and a copy of the folder on

@@ -2221,3 +2221,9 @@
 - **Found:** the CI with the icon in it (53047427923) found four things. Two were in the program: if somebody set the rights of a file on a Mac, gave up, set others and set the first ones again, the last step could be left out and said to be done; and an engine whose folders were taken away at just that moment made empty ones in their place. The others were in tests.
 - **Done:** a step makes older ones old also while their answer is on its way. An engine that runs makes only its runtime folder again.
 - **Files:** `internal/volume/nfsfront/{handler,write,pen}.go`, `internal/home/home.go`, `internal/engine/found.go`
+
+## 2027-01-01 02:07 — The first hour on a real Mac and a real Windows
+- **Done:** somebody used the program as a person would, on the computers of GitHub. Corrected: Finder copies and deletes whole folders and shows the name of the disk; a wrong SMB password goes out once and not three times; the keys of a Mac in the menus; `~` in path fields; commands that work as they are printed, and `*.jpg` on Windows; the build of the screens on a Mac and on Windows. The NFS server has one table of who may ask for what.
+- **Result:** on a Mac, 18 commands of root in a mounted folder are refused, and Finder works (53052282923). The client names the user who has opened a file, not the program that writes. Safari could not be judged there: that computer shows every page empty. The WebKit of Playwright paints all screens.
+- **Files:** `internal/volume/nfsfront/rights.go`, `internal/nfs3/server.go`, `internal/rcl/guard.go`, `ui/src/lib/keys.ts`, `cmd/filebridge/text.go`, `README.md`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** the screens in a real Safari; a signature for both systems; WebKit in the CI; a mapped file and an fsync by root on a Mac were not tried.
