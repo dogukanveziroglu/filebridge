@@ -86,13 +86,15 @@ func (h *handle) Node() Node {
 	// As long as it is the server that has it, somebody can change there who can use it.
 	e := h.edit
 	if e == nil {
-		h.node.Mode = w.modeAt(h.at, h.node)
+		h.node.Mode, h.node.IsHere = w.modeAt(h.at, h.node), false // a front can have got the node from an open file
 		return h.node
 	}
 	if e.isPlaced && !e.isShown() {
 		e.mode = w.modeAt(e.row.At, w.nodeOfEdit(e, ""))
 	}
-	return w.nodeOfEdit(e, h.node.Path)
+	n := w.nodeOfEdit(e, h.node.Path)
+	n.IsHere = true
+	return n
 }
 
 // ReadAt implements Reader.

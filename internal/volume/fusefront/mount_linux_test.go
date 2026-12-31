@@ -74,14 +74,9 @@ func TestNameOfAVolumeIsNoOption(t *testing.T) {
 	f := testFront(t)
 	options := func(s *server) (options, source string) {
 		t.Helper()
-		all, err := table()
-		if err != nil {
-			t.Fatal(err)
-		}
-		text, _ := os.ReadFile("/proc/self/mountinfo")
-		for i, line := range strings.Split(strings.TrimSpace(string(text)), "\n") {
-			if all[i].at == s.place {
-				words := strings.Fields(line)
+		text, _ := os.ReadFile("/proc/self/mountinfo") // read once, because other tests can mount something at any moment
+		for line := range strings.Lines(string(text)) {
+			if words := strings.Fields(line); words[4] == s.place {
 				return words[5] + " " + words[len(words)-1], words[len(words)-2]
 			}
 		}

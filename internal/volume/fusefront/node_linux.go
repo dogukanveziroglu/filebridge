@@ -100,6 +100,7 @@ type inode struct {
 	later       time.Duration // by how much the kernel is told a later time than it has; see show
 	kept        time.Time     // since when the kernel keeps the content that it has, and of which version it is; see cache
 	keptVersion string
+	appended    time.Time   // when somebody who has appended to it has let go of it for the last time; see isALog
 	isOther     bool        // the kernel can keep something else than the version of which it was told last; see hasOther
 	isGone      atomic.Bool // it has lost its name through this mount; see loses
 	open        []*open
