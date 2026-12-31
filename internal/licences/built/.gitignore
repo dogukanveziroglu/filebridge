@@ -1,0 +1,3 @@
+# scripts/release.sh writes the licences of others for one system here. This file keeps the folder, which the embed pattern of licences.go needs.
+*
+!.gitignore
