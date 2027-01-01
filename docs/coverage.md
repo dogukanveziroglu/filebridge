@@ -407,7 +407,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 | M44 Files kept offline are never removed by cache cleaning | yes ([md-prefs]) | - | nothing | no | 3 |
 | M45 Cache size limit per bookmark (default 5 GiB) | yes, removes larger files first ([md-prefs]) | - | full: `vfs_cache_max_size`, removes the least recently used first (`vfs/vfs.md`) | no | 3 |
 | M46 Cache age limit (default 30 days) | yes ([md-prefs]) | - | full: `vfs_cache_max_age`; rclone's default is 1 hour, so we must set our own | no | 3 |
-| M47 Free space protection on the local disk | Integrated: the system may remove files ([md-prefs]) | - | full: `vfs_cache_min_free_space` | partial: there is no cache yet; what programs have saved, and what a page hands over, leaves 1 GiB of the disk free | 3 |
+| M47 Free space protection on the local disk | Integrated: the system may remove files ([md-prefs]) | - | full: `vfs_cache_min_free_space` | partial: there is no cache yet; what programs have saved, and what a page hands over, leaves 1 GB of the disk free | 3 |
 | M48 Choose the cache folder (not in Integrated mode) | yes ([md-prefs]) | - | part: one cache folder for the whole process (`fs/config/config.go:821`) | no | 4 |
 | M163 Cache left out of Time Machine backups | yes, 3.1.0 (changelog) | - | nothing | no | 3? |
 | M49 Cached files stored in obfuscated form | yes ([md-sync]) | - | nothing: rclone stores plain files | no: what waits for its server is not encrypted on this computer | 4? |

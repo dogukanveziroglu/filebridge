@@ -2342,3 +2342,9 @@
 - **Done**  Applied the reviewed changes through 6c1a128dd to the later writable front. Kept the write guard, file version in cached reads, cleanup on close and reconnection support. A regression retries a request on a new connection and cancels another without closing that connection.
 - **Result**  The NFS packages passed with race checks. Focused volume, engine, policy, cloud configuration, front and save tests passed on Linux. The integrated editor and preview had passed in Chromium with SFTP, encrypted folders and the CLI. Both mount acceptance tests passed after enabling their isolated mount namespace.
 - **Open**  The Mac and Windows desktop checks still need the full candidate in CI.
+
+## 2027-01-01 17:50 — Offline reading and editing design
+- **Done**  Brought in the six-part plan and its independent review from 9d7fb9170 and bbc9817bc. The design ties replacements to a specific version and waits for related operations before applying the next change.
+- **Result**  The review covered 72 local sequences and 1,440 cases with a concurrent change. The metadata-only model chose a wrong version in 482 cases and the guarded model in none. This work changes documentation only.
+- **Files**  docs/design/offline.md, docs/design/volumes.md, docs/design/engine.md, docs/coverage.md
+- **Open**  Test the plan with the actual queue and lost replies. The first implementation step is to keep complete listings and copies of opened files.

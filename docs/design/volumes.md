@@ -11,7 +11,7 @@ Every program can then open, search and copy the files of a server, as if they w
 4. One table of names, one gate for each server. A volume asks through the same functions as the queue, so every rule about names, passwords, links and places of the engine holds without being written again.
 5. What a program has saved is not lost: it is at the server, or in a list of the engine that says why not. (Part 2.)
 
-**Built:** reading and saving on Linux, macOS and Windows. **Not yet:** a cache on the disk, files without a server.
+**Built:** reading and saving on Linux, macOS and Windows. **Not yet:** a cache on the disk, files without a server. [offline.md](offline.md) has the design for both.
 
 *Rejected:* the cache of rclone (`vfs`). After a crash it sent a mix of two files, it replaced a file that somebody else had changed, and a program that waited could not be ended (*tried*). It also needs an `fs.Fs`, and an encrypted folder of filebridge will have none.
 
