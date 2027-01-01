@@ -9,6 +9,10 @@
 # MOUNTS=1 is for tests that mount something on Linux, and RACE= switches the race detector off. The CI does this for whole groups of packages:
 #
 #	gh workflow run ci.yml --ref BRANCH -f repeat=35
+#
+# and for those that you name, on all three systems, which is the fastest way to hear whether something new works there:
+#
+#	gh workflow run ci.yml --ref BRANCH -f repeat=5 -f packages="./internal/spool ./internal/state"
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 [ $# -ge 2 ] || { echo "use: scripts/repeat.sh MINUTES PACKAGE..." >&2 && exit 2; }

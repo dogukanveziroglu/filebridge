@@ -9,6 +9,15 @@ on:
       repeat:
         description: Only repeat tests, for so many minutes, to find those that fail by chance
         default: ""
+      packages:
+        description: Repeat only the tests of these packages, on all three systems
+        default: ""
+      run:
+        description: Of these, only the tests whose name fits this pattern
+        default: ""
+      mounts:
+        description: They mount something
+        type: boolean
 
 permissions:
   contents: read
@@ -370,7 +379,7 @@ jobs:
 
   # Only by hand, see scripts/repeat.sh: gh workflow run ci.yml --ref BRANCH -f repeat=35
   repeat:
-    if: inputs.repeat
+    if: inputs.repeat && !inputs.packages
     needs: screens
     name: repeat (${{ matrix.os }}, ${{ matrix.name }})
     strategy:
@@ -394,10 +403,10 @@ jobs:
           - { os: windows-latest, name: files, packages: ./internal/rcl/transfer ./internal/rcl }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    defaults:
+    defaults: &bash
       run:
         shell: bash
-    steps:
+    steps: &repeat
       - if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -427,23 +436,37 @@ jobs:
       - env:
           MINUTES: ${{ inputs.repeat }}
           LOGS: ${{ runner.temp }}/logs
-          RUN: ${{ matrix.run }}
-          MOUNTS: ${{ runner.os == 'Linux' && matrix.mounts || '' }}
-          FILEBRIDGE_TEST_MOUNTS: ${{ runner.os == 'macOS' && matrix.mounts || matrix.people || '' }}
+          PACKAGES: ${{ matrix.packages || inputs.packages }}
+          RUN: ${{ matrix.run || inputs.run }}
+          MOUNTS: ${{ runner.os == 'Linux' && (matrix.mounts || inputs.mounts) || '' }}
+          FILEBRIDGE_TEST_MOUNTS: ${{ runner.os == 'macOS' && (matrix.mounts || inputs.mounts) || matrix.people || '' }}
           # Windows has no compiler for it, and with it SQLite is too slow on a Mac.
           RACE: ${{ runner.os == 'Linux' && '-race' || '' }}
         run: |
           [ -z "$FILEBRIDGE_TEST_MOUNTS" ] || unset TEST_TMPDIR # see people in scripts/test.sh
-          scripts/repeat.sh "$MINUTES" ${{ matrix.packages }}
+          scripts/repeat.sh "$MINUTES" $PACKAGES
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: repeated ${{ matrix.os }} ${{ matrix.name }}
+          name: repeated ${{ matrix.os }} ${{ matrix.name || 'chosen' }}
           path: |
             ${{ runner.temp }}/logs/*.out
             ${{ runner.temp }}/logs/failed
           if-no-files-found: ignore
           retention-days: 7
+
+  # To try something new on all three systems before everything runs: gh workflow run ci.yml --ref BRANCH -f repeat=5 -f packages="./internal/spool ./internal/state"
+  chosen:
+    if: inputs.repeat && inputs.packages
+    needs: screens
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults: *bash
+    steps: *repeat
 
   # The rules of the main branch ask for this one alone, so all others can be renamed or split.
   all-checks:

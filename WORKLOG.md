@@ -2662,3 +2662,7 @@
 - **Result**  Shown here: with another world that begins at that moment, the same test fails with the same words, and the list of whoever holds the mount names it. It is no fault of the program.
 - **Done**  At GitHub, the world of the icon begins at once now, before anybody has mounted anything, as that of the part mounts does. The repeated tests have a group with mounts as people have them.
 - **Files**  scripts/test.sh and .github/workflows/ci.yml
+
+## 2027-01-01 23:19 — A new package is tried on all three systems in minutes
+- **Done**  The repeated tests at GitHub take the names of packages, a pattern and whether something is mounted (`-f packages=`, `-f run=`, `-f mounts=true`), and run only these, on Linux, macOS and Windows. Until now, a whole run of two hours was the only way to hear whether something new works on a Mac or on Windows.
+- **Files**  .github/workflows/ci.yml and scripts/repeat.sh
