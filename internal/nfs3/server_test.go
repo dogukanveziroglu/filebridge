@@ -423,6 +423,12 @@ func untilThereIsRoom(call func() error) (err error) {
 func TestManyReadsAtOnce(t *testing.T) {
 	s, _, c, _, file := mounted(t, nfs3.Limits{})
 	clients := []*nfs3test.Client{c, s.client(t)}
+	// The first connection has already mounted the volume. Give the second
+	// one a successful call too, before the burst of 100 reads per connection.
+	// TestStrangerGoesWhileAllCallsWait covers the lower limit before that.
+	if _, err := clients[1].GetAttr(t.Context(), file); err != nil {
+		t.Fatal(err)
+	}
 	want := strings.Repeat("8 bytes ", nfs3.MostData/8)
 	var all sync.WaitGroup
 	for i := range 200 {

@@ -1770,3 +1770,9 @@
 - **Done**  Remove inactive aliases when a folder gets a new handle. Retain its original id, full listing and active walks. A late lookup uses the current handle or the recoverable original id. A delayed access check cannot authorize a retired handle.
 - **Result**  Both new regressions failed before the change. The expiry, eviction and active walk cases passed with the race detector in the read-only and writable builds. Go vet passed for the NFS front on Linux, Darwin and Windows.
 - **Files**  internal/volume/nfsfront/handles.go, list.go and handles_renew_test.go
+
+## 2027-01-01 18:16 — Exercise concurrent reads on two established NFS connections
+- **Found**  Four of eight local runs reproduced the Windows CI failure. Before a new connection had a successful call, 100 reads could fill its 32 slots and receive the expected retry reply.
+- **Done**  Ask for the file's attributes on the second connection before sending all 200 reads. The test still checks every response, and the separate saturation test still requires the retry reply.
+- **Result**  All 40 local repeats passed. Both NFS packages passed the race detector. The policy checks and targeted acceptance checks passed. Windows execution is for CI.
+- **Files**  internal/nfs3/server_test.go
