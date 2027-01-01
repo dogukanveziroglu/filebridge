@@ -837,6 +837,45 @@ func TestSettleLastCopyOfAChangedFile(t *testing.T) {
 	b.wants(before...)
 }
 
+// A choice for a single new name can hold back thousands of deletions. Each old row needs only one write, including the reason.
+func TestSettleLastCopiesWithOneTrace(t *testing.T) {
+	b := settleNew(t, settleMirror)
+	old := []string{"first", "second", "third"}
+	for _, path := range old {
+		lookBoth(b.begun, path, 4096, settleTime)
+	}
+	b.remember()
+	for _, path := range old {
+		b.a.drop(path)
+	}
+	b.a.put("new", 4096, settleTime)
+	b.settles()
+	before := b.plan()
+	b.write(func(tx *sql.Tx) error {
+		_, err := tx.Exec(`CREATE TEMP TABLE writes(n INTEGER);
+			CREATE TEMP TRIGGER count_writes AFTER UPDATE ON entries WHEN old.grp = 'gone'
+			BEGIN INSERT INTO writes VALUES (old.n); END`)
+		return err
+	})
+	for i, choice := range []compare.Choice{compare.ChoiceLeave, compare.ChoiceDo} {
+		b.chooses(choice, "new")
+		b.write(func(tx *sql.Tx) error {
+			var writes int
+			err := tx.QueryRow("SELECT count(*) FROM writes").Scan(&writes)
+			settleWant(t, "writes to the old rows", writes, (i+1)*len(old))
+			return err
+		})
+		for _, path := range old {
+			want := ""
+			if choice == compare.ChoiceLeave {
+				want = lastCopy + "“new”, which is not copied to this side"
+			}
+			settleWant(t, path, b.row(path).b.Why, want)
+		}
+	}
+	b.wants(before...)
+}
+
 // Thousands of files can have one size and one time, such as the pieces of a data set from an archive, in one folder or in many. A choice for one of them must not compare each with
 // each: the queue waits as long. So four times as many files take about four times as long, and not sixteen times.
 func TestSettleManyFilesWithOneTrace(t *testing.T) {
@@ -862,15 +901,18 @@ func TestSettleManyFilesWithOneTrace(t *testing.T) {
 			if err := b.settle(t.Context(), b.run.n); err != nil {
 				t.Fatal(err)
 			}
-			began := time.Now()
+			// Time the choice in its transaction. A commit can also checkpoint the log of the look and of the whole plan.
+			var took time.Duration
 			b.write(func(tx *sql.Tx) error {
+				began := time.Now()
 				folders, err := list(tx, scanOne[int64], test.choice)
 				if err != nil {
 					return err
 				}
-				return b.resettle(tx, b.run.n, folders[0])
+				err = b.resettle(tx, b.run.n, folders[0])
+				took = time.Since(began)
+				return err
 			})
-			took := time.Since(began)
 			b.write(func(tx *sql.Tx) error {
 				var stay int
 				err := tx.QueryRow("SELECT count(*) FROM entries WHERE grp = 'gone' AND kind = 'file' AND step = 'none'").Scan(&stay)

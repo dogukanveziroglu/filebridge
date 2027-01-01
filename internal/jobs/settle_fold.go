@@ -699,13 +699,21 @@ func (p *plan) waitsFor(tx *sql.Tx, trace []byte, canRelease bool) (folds []int6
 	if !slices.ContainsFunc(all, isGone) || !slices.ContainsFunc(all, isNew) && !slices.ContainsFunc(all, waited) {
 		return nil, nil
 	}
-	path := func(t twin) (path string, err error) {
-		err = tx.QueryRow("SELECT path FROM folders WHERE n = ?", t.folder).Scan(&path)
-		return joined(path, t.key), err
+	paths := map[int64]string{}
+	path := func(t twin) (string, error) {
+		folder, ok := paths[t.folder]
+		if !ok {
+			if err := tx.QueryRow("SELECT path FROM folders WHERE n = ?", t.folder).Scan(&folder); err != nil {
+				return "", err
+			}
+			paths[t.folder] = folder
+		}
+		return joined(folder, t.key), nil
 	}
 	type missing struct {
 		*twin
 		path string
+		why  string // the same missing file can hold back thousands of deletions
 	}
 	lacks := map[compare.Side][]missing{} // what does not get to a side
 	for _, side := range p.changing() {
@@ -715,7 +723,7 @@ func (p *plan) waitsFor(tx *sql.Tx, trace []byte, canRelease bool) (folds []int6
 				if err != nil {
 					return nil, err
 				}
-				lacks[side] = append(lacks[side], missing{o, name})
+				lacks[side] = append(lacks[side], missing{twin: o, path: name})
 			}
 		}
 	}
@@ -723,7 +731,7 @@ func (p *plan) waitsFor(tx *sql.Tx, trace []byte, canRelease bool) (folds []int6
 		if !isGone(t) || !t.hasLine || !t.hasChoices || t.isFolderish {
 			continue // or it is a folder by now, and not the file any more
 		}
-		var in *twin
+		var in *missing
 		if len(lacks[t.to]) > 0 {
 			at, err := path(t)
 			if err != nil {
@@ -731,7 +739,7 @@ func (p *plan) waitsFor(tx *sql.Tx, trace []byte, canRelease bool) (folds []int6
 			}
 			// One that takes the place of a folder around this file does not count, or each would wait for the other.
 			if i := slices.IndexFunc(lacks[t.to], func(m missing) bool { return !strings.HasPrefix(at, m.path+"/") }); i >= 0 {
-				in = lacks[t.to][i].twin
+				in = &lacks[t.to][i]
 			}
 		}
 		if in == nil && !(canRelease && t.choice == compare.ChoiceNothing) || in != nil && t.step != compare.StepDelete {
@@ -742,18 +750,25 @@ func (p *plan) waitsFor(tx *sql.Tx, trace []byte, canRelease bool) (folds []int6
 			return nil, err
 		}
 		found := e.on(t.to)
-		switch {
-		case in == nil && !strings.HasPrefix(found.Why, lastCopy):
-			continue // it stays for another reason
-		case in == nil:
-			found.Why, e.choice, e.step, e.whole = "", e.choices[0], compare.StepDelete, 0
-			err = saveDecision(tx, &e, true)
-		case in.group == compare.GroupLeft && !in.isFolderish:
-			err = p.leaves(tx, &e, t.to, fmt.Sprintf(lastCopy+"“%s”, which cannot be copied to this side", p.shownPath(tx, in)))
-		default:
-			e.whole = stopped
-			found.Why, e.choice, e.step = fmt.Sprintf(lastCopy+"“%s”, which is not copied to this side", p.shownPath(tx, in)), "", compare.StepNone
-			err = saveDecision(tx, &e, true)
+		if in != nil && in.group == compare.GroupLeft && !in.isFolderish {
+			if in.why == "" {
+				in.why = fmt.Sprintf(lastCopy+"“%s”, which cannot be copied to this side", p.shownPath(tx, in.twin))
+			}
+			err = p.leaves(tx, &e, t.to, in.why)
+		} else {
+			switch {
+			case in == nil && !strings.HasPrefix(found.Why, lastCopy):
+				continue // it stays for another reason
+			case in == nil:
+				found.Why, e.choice, e.step, e.whole = "", e.choices[0], compare.StepDelete, 0
+			default:
+				if in.why == "" {
+					in.why = fmt.Sprintf(lastCopy+"“%s”, which is not copied to this side", p.shownPath(tx, in.twin))
+				}
+				found.Why, e.choice, e.step, e.whole = in.why, "", compare.StepNone, stopped
+			}
+			// Waiting and letting go change neither the group nor the trace. Leave their indexes alone.
+			_, err = tx.Exec("UPDATE entries SET step = ?, choice = ?, whole = ?, a = ?, b = ? WHERE n = ?", e.step, e.choice, e.whole, packFound(e.a), packFound(e.b), e.n)
 		}
 		if err != nil {
 			return nil, err

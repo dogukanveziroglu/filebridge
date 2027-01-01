@@ -2394,3 +2394,9 @@
 - **Done**  Match the device and inode against files open for writing by the current user, with bounded kernel calls. Keep the ten second wait for programs that hold the file open. Test a writer in another process, writable and read-only copies in a private directory, and real saves with both versions of sed.
 - **Result**  Linux passed the editor tests and focused race checks including the four failing model seeds. Vet passed for the relevant Darwin and Windows packages. A protected Mac program can still be invisible. Native checks remain in CI.
 - **Files**  internal/edits, internal/volume/nfsfront/programs_darwin.go, internal/queue/edits*_test.go, README.md and docs/design/browser.md
+
+## 2027-01-01 18:49 — Handle many possible last copies in one pass
+- **Found**  A single choice wrote each waiting row twice, read identical paths repeatedly and timed an unrelated SQLite checkpoint at commit.
+- **Done**  Write each changed row once without touching the group and trace indexes. Reuse folder paths and reasons for the duration of the decision. Count writes in a test and time the choice inside the transaction with the same eightfold bound.
+- **Result**  The write-count test failed on the old code and passed with the fix. The jobs package passed on Linux, including 39 settlement tests. Five focused race tests passed. One choice over 1,000 and 4,000 entries took 32 and 130 ms in a local run. Windows still needs CI.
+- **Files**  internal/jobs/settle_fold.go and settle_test.go
