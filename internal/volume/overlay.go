@@ -674,7 +674,15 @@ func (w *writable) modeAt(at wire.Location, was Node) fs.FileMode {
 }
 
 // Room implements Writable.
-func (w *writable) Room() int64 { return w.with.Spool.Room() }
+func (w *writable) Room() int64 {
+	room := w.with.Spool.Room()
+	w.writes.mu.Lock()
+	defer w.writes.mu.Unlock()
+	for _, e := range w.writes.spare() {
+		room += e.size
+	}
+	return room
+}
 
 // Longest implements Writable.
 func (w *writable) Longest(folder Node) int {

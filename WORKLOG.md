@@ -2624,6 +2624,12 @@
 - **Files**  internal/volume/{writing,writable,writer}.go, internal/volume/nfsfront/{read,write}.go and docs/design/volumes.md
 - **Next**  The mounts of the Mac job have to run on a Mac.
 
+## 2027-01-01 22:43 — The S3 server of the tests asks about one request after the other
+- **Found**  37 functions of tests count or note the requests of this server without a lock, and two requests at once made the race detector stop a test and those beside it. Eight more do so at the SSH server.
+- **Done**  `Fail` calls its function for one request after the other, and a function that a request before has ended is asked nothing more. `FailAtOnce` is for those that wait: for another request, for the body of their own, or to be a slow server. Eleven use it. Two of them wait for the body of an upload, whose last bytes come only after other requests, and they have a lock of their own now. So have four at the SSH server. The other four have one client that sends one request after the other.
+- **Result**  Without the order, the new test counted 5 of 40 requests and had a race. The packages of both servers, all of the transfer tests that use them, the links and the engine passed with the race detector. So did the acceptance tests with a bucket, without it.
+- **Files**  internal/s3test, internal/rcl/transfer, internal/rcl/look_test.go and internal/acceptance/objectfaults_test.go
+
 ## 2027-01-01 22:46 — A test says what holds a mount that does not end
 - **Found**  At GitHub, a mount was not over 20 seconds after it had been unmounted, once, after 200 programs had waited in it. Here it ended in 24 of 24 runs, so the cause is open.
 - **Done**  If that happens again, the test names the requests without an answer, the programs that still use something of the mount or have it in a table of their own, and what every part of the program does.
@@ -2639,6 +2645,12 @@
 - **Done**  It waits for the first try. **Result**  No failure in 161 runs.
 - **Files**  internal/queue/half_test.go
 
+## 2027-01-01 22:51 — What readers keep makes room for what programs save
+- **Found**  A reader that rests keeps the content of a file for ten minutes after the last read, and that counted as taken room of the spool. So on a Mac, files that had been sent and looked into could be a full disk for the next ones, as it was before a name became free after two seconds.
+- **Done**  The server has such a content too. It does not count against the room that programs are told, and goes when there is none left, the one that has rested longest first. Whoever reads on there gets an error, and never the rest of another version. What is not at the server yet stays, and so does what was deleted and can be put back, as long as this is enough.
+- **Result**  The new test had 2 bytes of room and a full disk before, and has 22 and a saved file now. All of the core passed, and 200 scenarios of its model with readers that rest and a full spool, with the race detector. The test that counts the files of a mount goes by their names now, because one of another test can go meanwhile.
+- **Files**  internal/volume/{writer,writable,overlay}.go, write_rests_test.go, nfsfront/read_here_test.go and docs/design/volumes.md
+
 ## 2027-01-01 22:55 — Tests that fail by chance are looked for, and not waited for
 - **Found**  In each of the last whole runs, two or three tests failed that had passed for days. Each of them was a moment in the test itself: a look before something had happened, or a limit that one slow computer needed longer for.
 - **Done**  `scripts/repeat.sh` repeats the tests of packages for some minutes, in another order and on another number of processors each time, and lists what has failed, how often and with what words. In the CI the same runs by hand for 14 groups on the three systems (`-f repeat=35`), and nothing else runs then.
@@ -2650,8 +2662,3 @@
 - **Result**  Shown here: with another world that begins at that moment, the same test fails with the same words, and the list of whoever holds the mount names it. It is no fault of the program.
 - **Done**  At GitHub, the world of the icon begins at once now, before anybody has mounted anything, as that of the part mounts does. The repeated tests have a group with mounts as people have them.
 - **Files**  scripts/test.sh and .github/workflows/ci.yml
-## 2027-01-01 22:43 — The S3 server of the tests asks about one request after the other
-- **Found**  37 functions of tests count or note the requests of this server without a lock, and two requests at once made the race detector stop a test and those beside it. Eight more do so at the SSH server.
-- **Done**  `Fail` calls its function for one request after the other, and a function that a request before has ended is asked nothing more. `FailAtOnce` is for those that wait: for another request, for the body of their own, or to be a slow server. Eleven use it. Two of them wait for the body of an upload, whose last bytes come only after other requests, and they have a lock of their own now. So have four at the SSH server. The other four have one client that sends one request after the other.
-- **Result**  Without the order, the new test counted 5 of 40 requests and had a race. The packages of both servers, all of the transfer tests that use them, the links and the engine passed with the race detector. So did the acceptance tests with a bucket, without it.
-- **Files**  internal/s3test, internal/rcl/transfer, internal/rcl/look_test.go and internal/acceptance/objectfaults_test.go

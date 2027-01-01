@@ -826,7 +826,8 @@ func (w *writes) attaches(e *edit) {
 }
 
 // withRoom does something on the disk of this computer. If there is no room, what was deleted goes, the oldest first, but no more than is
-// needed, and nothing if that is not enough: it can still be put back, and this computer has the only copy.
+// needed, and nothing if that is not enough: it can still be put back, and this computer has the only copy. What only those keep who have not read it for a while
+// goes before that, because the server has it.
 func (w *writes) withRoom(do func() error) error {
 	for isRefused := false; ; {
 		err := do()
@@ -834,6 +835,9 @@ func (w *writes) withRoom(do func() error) error {
 		// What is missing stays so, whatever goes.
 		if !errors.As(err, &full) || errors.Is(err, spool.ErrMissing) || full.OfDisk && isRefused {
 			return err
+		}
+		if w.sparesOne() {
+			continue
 		}
 		isRefused = full.OfDisk
 		var gone []int64
@@ -847,6 +851,51 @@ func (w *writes) withRoom(do func() error) error {
 		w.deletes(gone)
 		w.tells()
 	}
+}
+
+// spare returns the edits of which all was sent, and whose content is here only for open files that rest. The one that has rested longest is the first. The caller
+// holds the lock.
+func (w *writes) spare() (all []*edit) {
+	for n, e := range w.contents {
+		if n == e.n && !e.isPlaced && len(e.handles) > 0 && e.isUnused() && slices.Contains(e.mine, n) {
+			all = append(all, e)
+		}
+	}
+	last := func(e *edit) (at time.Time) {
+		for h := range e.handles {
+			if h.rested.After(at) {
+				at = h.rested
+			}
+		}
+		return at
+	}
+	slices.SortFunc(all, func(a, b *edit) int { return last(a).Compare(last(b)) })
+	return all
+}
+
+// sparesOne takes the content of one of them away, and reports whether there was one. Whoever reads on there gets an error.
+func (w *writes) sparesOne() bool {
+	w.mu.Lock()
+	all := w.spare()
+	w.mu.Unlock()
+	for _, e := range all {
+		select {
+		case e.turn <- struct{}{}:
+		default: // the caller can have the turn of another one, so nobody waits here
+			continue
+		}
+		w.mu.Lock()
+		isSpare := slices.Contains(w.spare(), e) // or somebody has read on meanwhile
+		w.mu.Unlock()
+		if isSpare {
+			e.puts(nil, 0)
+		}
+		e.free()
+		if isSpare {
+			return true
+		}
+	}
+	return false
 }
 
 // MakesRoom implements Writable.
@@ -1326,7 +1375,7 @@ func (e *edit) finish() error {
 // isUnused reports whether no program seems to have an edit open any more, see File.Rests. The caller holds the lock.
 func (e *edit) isUnused() bool {
 	for h := range e.handles {
-		if !h.isResting {
+		if h.rested.IsZero() {
 			return false
 		}
 	}

@@ -138,7 +138,7 @@ type File interface {
 	Sync() error
 	// Rests says that nobody has read for a while. It is for a front that hears of no close, and only for an open file that is not for writing. As long as a program
 	// has a file open that another one has written here, nobody else on this computer can save there, also after all was sent. One that rests does not count for
-	// that until somebody reads on, and that one gets the same version, whatever has come there since.
+	// that until somebody reads on, and that one gets the same version, whatever has come there since, or changed if programs have needed its room meanwhile.
 	Rests()
 	// Abandon is Close if the kernel has gone away, or if a program was ended while it wrote. Nobody knows whether it was done, so its version is
 	// interrupted. If isLeft is not nil, it is asked last, after the wait for the disk: another program can have gone on with the file by then, and

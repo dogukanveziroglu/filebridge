@@ -1,11 +1,15 @@
 package volume
 
 import (
+	"errors"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/testspool"
+	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 // A front that hears of no close says when nobody has read for a while. Then the name is free as soon as all was sent, and whoever reads on after all gets the rest
@@ -142,5 +146,43 @@ func TestCrashWithAReaderThatRests(t *testing.T) {
 		next := b.nextEngine()
 		b.is("the next engine", next.rows(), []string(nil))
 		b.is("the file", next.readsAs(program(3), "a.txt"), "ours")
+	})
+}
+
+// The content that a reader keeps is at the server too. So it goes when programs need the room, and they hear that this is there. Whoever reads on after that gets an
+// error, and never the rest of another version.
+func TestRoomBesideAReaderThatRests(t *testing.T) {
+	writeTest(t, func(t *testing.T, b *writeBench) {
+		readers := map[string]File{}
+		for _, name := range []string{"a", "b", "c"} { // c is not at the server yet
+			b.saves(program(1), name, strings.Repeat(name, 10))
+			readers[name] = b.mustOpen(program(2), name, toRead)
+			defer readers[name].Close()
+			if name != "c" {
+				time.Sleep(changes.Settle)
+				b.is("sent", b.send(), []string{name})
+			}
+			readers[name].Rests()
+			synctest.Wait()
+		}
+		b.spool.Set(func(s *testspool.Spool) { s.Most = 32 })
+		if room := b.Room(); room != 22 {
+			t.Errorf("there is room for %d bytes", room)
+		}
+		f := b.mustOpen(program(3), "new", toSave)
+		b.writes(f, "0123456789", 0)
+		if _, err := readers["a"].ReadAt(t.Context(), make([]byte, 5), 5); !isCode(err, wire.CodeChanged) {
+			t.Errorf("the one that has rested longest: %v", err)
+		}
+		for _, name := range []string{"b", "c"} {
+			if got, err := b.all(readers[name]); got != strings.Repeat(name, 10) || err != nil {
+				t.Errorf("%s: %q, %v", name, got, err)
+			}
+		}
+		if _, _, err := f.Write(t.Context(), []byte("more"), 10); !errors.Is(err, ErrFull) { // both have just been read
+			t.Errorf("without room: %v", err)
+		}
+		f.Close()
+		b.is("what was sent", b.readsAs(program(2), "a"), "aaaaaaaaaa")
 	})
 }

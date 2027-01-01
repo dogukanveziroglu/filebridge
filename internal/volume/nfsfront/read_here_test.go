@@ -55,7 +55,7 @@ func (f *opened) readsOn(begin string) (all string, err error) {
 	return begin + rest, err
 }
 
-// theSpool is how many files there are for versions, whoever needs them.
+// theSpool has the files for versions, whoever needs them.
 func theSpool(t *testing.T) (all map[string]bool) {
 	t.Helper()
 	all = map[string]bool{}
@@ -67,6 +67,17 @@ func theSpool(t *testing.T) (all map[string]bool) {
 		all[f.Name()] = true
 	}
 	return all
+}
+
+// moreThan returns how many files have come to the spool since. Those of a test before this one can still go meanwhile.
+func moreThan(t *testing.T, before map[string]bool) (n int) {
+	t.Helper()
+	for name := range theSpool(t) {
+		if !before[name] {
+			n++
+		}
+	}
+	return n
 }
 
 // Somebody else saves as many bytes in the second in which our version came to the server, and nobody can tell the two apart. But a program that has read a part of the
@@ -158,11 +169,11 @@ func TestReaderThatRestsGoesWithTheMount(t *testing.T) { // not beside others: i
 	newSaving(t, testssh.Config{}, map[string]string{"first": "so that there is a spool, also if no other test ran before"})
 	before := theSpool(t)
 	s, _, _ := newPaused(t, strings.Repeat("a", 64<<10))
-	if n := len(theSpool(t)) - len(before); n != 1 {
+	if n := moreThan(t, before); n != 1 {
 		t.Errorf("%d more files with the content", n)
 	}
 	s.h.Close()
-	if n := len(theSpool(t)) - len(before); n != 0 {
+	if n := moreThan(t, before); n != 0 {
 		t.Errorf("%d files are left", n)
 	}
 }

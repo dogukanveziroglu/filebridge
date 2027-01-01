@@ -75,9 +75,8 @@ type handle struct {
 	node     Node
 	timed    *time.Time    // the time that the server has for its file since a program has set that, or nil
 	read     *changes.Base // what this one has read last, if it has not written since: the version of the server, or of a program here
-	// isResting says that nobody has read for a while, see File.Rests.
-	isResting bool
-	isClosed  bool
+	rested   time.Time     // since when nobody reads, or zero, see File.Rests
+	isClosed bool
 }
 
 // Node implements File.
@@ -104,7 +103,7 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	c := h.volume.writes
 	c.mu.Lock()
 	e, r := h.edit, h.reader
-	h.isResting = false
+	h.rested = time.Time{}
 	c.mu.Unlock()
 	if e == nil {
 		n, err := r.ReadAt(ctx, p, off)
@@ -138,8 +137,8 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	}
 	e.content.RLock()
 	defer e.content.RUnlock()
-	if e.f == nil {
-		return 0, wire.Errorf(wire.CodeInternal, "the content of %q is not open", h.node.Path)
+	if e.f == nil { // and what the server has by now can be another version
+		return 0, wire.Errorf(wire.CodeChanged, "the content of %q had to make room for what programs save", h.node.Path)
 	}
 	n, err := e.f.ReadAt(p, off)
 	c.mu.Lock()
@@ -329,7 +328,9 @@ func (h *handle) Rests() {
 	c := h.volume.writes
 	c.mu.Lock()
 	e := h.edit
-	h.isResting = !h.how.Write
+	if !h.how.Write {
+		h.rested = time.Now()
+	}
 	c.mu.Unlock()
 	if e != nil {
 		c.whenFree(e, e.ends)
