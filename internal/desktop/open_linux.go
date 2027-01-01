@@ -109,8 +109,12 @@ func run(on Session, what, name string, args ...string) error {
 	line := append([]string{path}, args...)
 	if os.Getenv("INVOCATION_ID") != "" {
 		if scope, err := exec.LookPath("systemd-run"); err == nil {
-			if _, err := tool(on, "systemd-run", "--user", "--scope", "--quiet", "--", "true"); err == nil { // where that does not work, the program would not start
-				line = append([]string{scope, "--user", "--scope", "--quiet", "--"}, line...)
+			// Newer ones put the values of variables into names such as "${HOME}.txt". Those before version 254 never do that, and do not know the option.
+			for _, how := range [][]string{{"--user", "--scope", "--quiet", "--expand-environment=no", "--"}, {"--user", "--scope", "--quiet", "--"}} {
+				if _, err := tool(on, "systemd-run", append(slices.Clone(how), "true")...); err == nil { // where that does not work, the program would not start
+					line = slices.Concat([]string{scope}, how, line)
+					break
+				}
 			}
 		}
 	}

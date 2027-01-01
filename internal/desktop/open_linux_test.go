@@ -152,10 +152,16 @@ func TestOpenOutsideOfTheUnit(t *testing.T) {
 	d := newDesk(t)
 	d.set("image/jpeg", "")
 	t.Setenv("INVOCATION_ID", "x")
-	d.program("systemd-run", `printf 'run|%s\n' "$*" >>"`+d.said+`"; while [ "$1" != -- ]; do shift; done; shift; exec "$@"`)
-	started, err := d.opens("a.jpg", "x")
-	if lines := strings.Split(started, "\n"); err != nil || len(lines) != 3 || !strings.HasPrefix(lines[1], "run|--user --scope --quiet -- ") || !strings.HasPrefix(lines[2], "xdg-open|a.jpg|") {
-		t.Errorf("started %q, %v", started, err)
+	// Newer ones change "$" in what they start, unless they are told not to. Older ones end with an error if somebody tells them that.
+	const name = "cost ${HOME} $$.jpg"
+	for version, test := range map[string]struct{ refuses, how string }{
+		"259": {"nothing", "run|--user --scope --quiet --expand-environment=no -- "}, "253": {"*--expand-environment*", "run|--user --scope --quiet -- "},
+	} {
+		d.program("systemd-run", `case "$*" in `+test.refuses+`) exit 1 ;; esac; printf 'run|%s\n' "$*" >>"`+d.said+`"; while [ "$1" != -- ]; do shift; done; shift; exec "$@"`)
+		started, err := d.opens(name, "x")
+		if lines := strings.Split(started, "\n"); err != nil || len(lines) != 3 || !strings.HasPrefix(lines[1], test.how) || !strings.HasPrefix(lines[2], "xdg-open|"+name+"|") {
+			t.Errorf("version %s: started %q, %v", version, started, err)
+		}
 	}
 	d.program("systemd-run", "exit 1")
 	if started, err := d.opens("a.jpg", "x"); err != nil || !strings.HasPrefix(started, "xdg-open|a.jpg|") {
