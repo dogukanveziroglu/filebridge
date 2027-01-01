@@ -3,6 +3,7 @@ package tray
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,8 +20,13 @@ func TestNoticeOnTheDesktop(t *testing.T) {
 	heard := make(chan uintptr, 9)
 	oldFlags, oldHeard := noticeFlags, heardNotice
 	noticeFlags, heardNotice = niifNoSound, func(what uintptr) { heard <- what }
-	shown := make(chan struct{}, 1)
-	icon, err := NewIcon(Options{Patience: 20 * time.Second, Asks: Asks{Shown: func() { shown <- struct{}{} }, Told: func() {}}})
+	shown := make(chan struct{})
+	icon, err := NewIcon(Options{Patience: 20 * time.Second, Asks: Asks{
+		Shown: sync.OnceFunc(func() { close(shown) }),
+		Told:  func() {},
+		Opens: func() { t.Error("opening the menu can hide the notification before the screenshot") },
+		Click: func(int32) { t.Error("the notification test clicked a menu item") },
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,9 +57,9 @@ func TestNoticeOnTheDesktop(t *testing.T) {
 			t.Errorf("the Explorer has done %#x with the notification", what)
 		}
 		time.Sleep(time.Second)
-		testdesktop.Here(t).Picture(filepath.Join(pictures, "windows-notice.png"))
+		testdesktop.Screenshot(t, filepath.Join(pictures, "windows-notice.png"))
 	case <-time.After(30 * time.Second):
-		testdesktop.Here(t).Picture(filepath.Join(pictures, "windows-no-notice.png"))
+		testdesktop.Screenshot(t, filepath.Join(pictures, "windows-no-notice.png"))
 		t.Error("the Explorer has taken the notification and does not show it. Notifications can be off on this computer: Settings, System, Notifications")
 	}
 }

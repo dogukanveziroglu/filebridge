@@ -59,10 +59,10 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
     await grows(page, 'beach\\.jpg')
     await expect(state(page)).toContainText('Copying')
 
-    await page.getByRole('button', { name: 'Pause' }).click()
+    await page.getByRole('button', { name: 'Pause', exact: true }).click()
     await expect(state(page)).toContainText('Paused')
     await expect(file(page, 'beach\\.jpg')).toContainText('Queued')
-    await page.getByRole('button', { name: 'Resume' }).click()
+    await page.getByRole('button', { name: 'Resume', exact: true }).click()
     await grows(page, 'beach\\.jpg')
     await ask('fast')
     await expect(state(page)).toContainText('Copied, some skipped', whole)

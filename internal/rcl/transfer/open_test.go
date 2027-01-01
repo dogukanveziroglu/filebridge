@@ -875,6 +875,7 @@ func TestFileFrom1970IsAnotherOne(t *testing.T) {
 	t.Parallel()
 	const size = 3 * volume.FirstPart
 	old, other := strings.Repeat("old\n", size/4), strings.Repeat("NEW\n", size/4)
+	var servingHTTP sync.RWMutex
 	for name, place := range map[string]func(t testing.TB) *target{
 		"disk": localDisk, "OpenSSH": func(t testing.TB) *target { return openSSH(t, nil) }, "webdav": func(t testing.TB) *target { return webDAV(t, nil) },
 		"smb": func(t testing.TB) *target { return smbShare(t, "data", nil) }, "vsftpd": func(t testing.TB) *target { return realFTP(t, "vsftpd", "") },
@@ -882,7 +883,12 @@ func TestFileFrom1970IsAnotherOne(t *testing.T) {
 		"ftp with facts": func(t testing.TB) *target { return ftpServer(t, ftpKinds["proftpd"]) },
 		"http": func(t testing.TB) *target {
 			root := t.TempDir()
-			server := httptest.NewServer(http.FileServer(http.Dir(root)))
+			files := http.FileServer(http.Dir(root))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				servingHTTP.RLock()
+				defer servingHTTP.RUnlock()
+				files.ServeHTTP(w, r)
+			}))
 			t.Cleanup(server.Close)
 			return onDisk(t, connect(t, "http", "", map[string]string{"url": server.URL}), root)
 		},
@@ -892,8 +898,17 @@ func TestFileFrom1970IsAnotherOne(t *testing.T) {
 			at, files := place(t), patient()
 			replace := func(content string, mtime time.Time) {
 				t.Helper()
+				// The client can have the last byte of a range before FileServer closes the file. Windows refuses the rename until then.
+				if name == "http" {
+					servingHTTP.Lock()
+					defer servingHTTP.Unlock()
+				}
 				at.write("new", content)
-				if err := errors.Join(os.Chtimes(filepath.Join(at.root, "new"), mtime, mtime), os.Rename(filepath.Join(at.root, "new"), filepath.Join(at.root, "file"))); err != nil {
+				from := filepath.Join(at.root, "new")
+				if err := os.Chtimes(from, mtime, mtime); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(from, filepath.Join(at.root, "file")); err != nil {
 					t.Fatal(err)
 				}
 			}

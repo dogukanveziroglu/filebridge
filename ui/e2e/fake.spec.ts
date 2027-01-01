@@ -40,9 +40,9 @@ test('a file goes from one pane to the other', async ({ page }) => {
 
 test('a transfer can be paused, resumed, cancelled and removed', async ({ page }) => {
   await copy(page, 'driver-package.zip')
-  await page.getByRole('button', { name: 'Pause' }).click()
+  await page.getByRole('button', { name: 'Pause', exact: true }).click()
   await expect(state(page)).toContainText('Paused')
-  await page.getByRole('button', { name: 'Resume' }).click()
+  await page.getByRole('button', { name: 'Resume', exact: true }).click()
   await expect(state(page)).toContainText('Copying')
 
   await page.getByRole('button', { name: 'Cancel' }).click()

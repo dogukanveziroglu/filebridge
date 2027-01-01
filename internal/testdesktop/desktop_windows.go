@@ -227,10 +227,15 @@ func (e explorer) Picture(file string) {
 	}
 	defer e.close()
 	time.Sleep(time.Second)
+	Screenshot(e.t, file)
+}
+
+// Screenshot captures the desktop as it is. A click to open the menu can dismiss a notification.
+func Screenshot(t testing.TB, file string) {
 	code := `Add-Type -AssemblyName System.Drawing, System.Windows.Forms; $s = [System.Windows.Forms.SystemInformation]::VirtualScreen; ` +
 		`$b = New-Object System.Drawing.Bitmap $s.Width, $s.Height; $g = [System.Drawing.Graphics]::FromImage($b); ` +
 		`$g.CopyFromScreen($s.Left, $s.Top, 0, 0, $b.Size); $b.Save('` + file + `')`
 	if out, err := exec.Command("powershell", "-NoProfile", "-Command", code).CombinedOutput(); err != nil {
-		e.t.Logf("no picture: %v: %s", err, out)
+		t.Logf("no picture: %v: %s", err, out)
 	}
 }

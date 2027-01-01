@@ -2365,3 +2365,9 @@
 - **Done**  Treat a vault copy as encrypted at its source. Serialize locking with opening a copy. Direct users to finish or keep their edit before locking, including with the force option. The CLI and browser explain when forcing a lock cannot help.
 - **Checked**  Four end-to-end cases, including a restart and recovery of an edited read-only copy, passed. Tested the CLI and engine, the client package, 66 related UI tests and the vault and editor flows in Chromium.
 - **Files**  internal/engine, internal/acceptance/vault_edit_test.go, cmd/filebridge/vault.go, ui/src/screens/encrypted and documentation
+
+## 2027-01-01 18:18 — Exercise pause and desktop notifications in the combined build
+- **Done**  Use the exact per-transfer Pause and Resume buttons in fake, real copy and multi-tab tests. Capture the Windows notification without opening the tray menu. Wait for the test HTTP server to close its file before the next rename. Establish both NFS connections before the parallel read test.
+- **Checked**  The fake pause flows passed at two widths and the single-transfer action passed. Both real Chromium copy and multi-tab tests passed. NFS passed 40 repetitions and race checks. The HTTP case passed 15 repetitions and the folder identity tests passed all 14 cases. One additional Pure-FTPd variant was skipped.
+- **Open**  Windows desktop and WebKit need a new CI run. The earlier Windows trace identified an unexpected menu action, without a conclusive application stack.
+- **Files**  internal/nfs3, internal/testdesktop, internal/tray, internal/rcl/transfer and ui/e2e
