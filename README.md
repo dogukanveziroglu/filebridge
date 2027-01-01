@@ -966,8 +966,11 @@ change, with the same key.
 
 All of this is only for you, so filebridge does not work on a disk that keeps no permissions and is open to the other
 users of the computer, such as many network shares and sticks. It says then which folder it is. Mount that disk so that
-only you can use it (on a Mac: *Get Info* in Finder, and *Ignore ownership on this volume* off), or move the whole
-folder to another one and name its new place with `--home`.
+only you can use it (on a Mac, turn off *Ignore ownership on this volume* in Finder under *Get Info*).
+If you need to move existing data, stop the engine first. With the default locations, move the affected
+folder to a disk that preserves permissions and put a link to it at its original location.
+If you already use `--home`, move that entire folder and pass its new path to `--home`. The layout
+under `--home` has separate `config` and `state` folders, even on macOS and Windows.
 
 The list of transfers and of the trash is a file of its own, `state.db`, on Linux in
 `~/.local/state/filebridge`. It is not encrypted: it names files and servers, and says when you have

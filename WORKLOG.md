@@ -1759,3 +1759,8 @@
 - **Done**  Keep the reader available when no handler slot is free. Cancel the test client's write and pending call together. Check reply status, exclusive creation, hard-link renames and directory ancestry in the test helpers.
 - **Result**  The NFS packages passed on Linux with regression and race checks. The final combined local check excluded TestWholeModel.
 - **Files**  internal/nfs3 and its test client
+
+## 2027-01-01 17:45 — Resolve connection files as the operating system opens them
+- **Done**  Preserve parent components after links on Unix. Close sleep notifications when their watcher exits. Use the checked Google credentials for the current opening, handle legacy tokens and follow the explicit Azure account key when it takes precedence. Clarify the difference between default data locations and a custom home.
+- **Result**  The Unix path and watcher tests reproduced the previous faults. Focused tests with the race detector, policy and the three cross-package acceptance checks passed. No real cloud accounts were used.
+- **Files**  internal/engine, internal/policy, internal/rcl, README.md

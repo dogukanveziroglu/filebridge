@@ -203,6 +203,42 @@ func TestUnencryptedConnectionIsRefused(t *testing.T) {
 	}
 }
 
+// The file can change between the guard and NewFs. A private endpoint must get exactly the credentials that passed the guard.
+func TestGoogleKeyReadAtOpening(t *testing.T) {
+	r, _ := testRuntime(t, nil)
+	const provider = "google cloud storage"
+	ri, err := fs.Find(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "key.json")
+	options := configmap.Simple{"endpoint": "https://example.com", "env_auth": "true", "service_account_file": path}
+	check := func() (configmap.Simple, error) {
+		return r.check(t.Context(), &opening{}, provider, ri.Options, options)
+	}
+	_, err = check()
+	wantCode(t, err, wire.CodeOptionInvalid)
+	const key = `{"type":"service_account","token_uri":"https://oauth2.googleapis.com/token"}`
+	if err := os.WriteFile(path, []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	managed, err := check()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if file, ok := managed.Get("service_account_file"); !ok || file != "" || managed["service_account_credentials"] != key || managed["env_auth"] != "false" {
+		t.Error("the backend could read a different file or use the account of this computer")
+	}
+	if options["service_account_credentials"] != "" || options["env_auth"] != "true" {
+		t.Error("checking the key changed the saved connection")
+	}
+	_, err = check()
+	wantCode(t, err, wire.CodeOptionInvalid)
+}
+
 func TestCredentialProcessDoesNotRun(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	dir := t.TempDir()
@@ -432,9 +468,12 @@ func TestPartsOfSecretsReachTheRedactor(t *testing.T) {
 	r.learnAll("azurefiles", map[string]string{"connection_string": "AccountName=me;AccountKey=YWNjb3VudC1rZXk=;SharedAccessSignature=sv=1&sig=c2Vjb25kLXNpZw%3D%3D"})
 	r.learnAll("http", map[string]string{"url": "https://you:in-the-url@server.example/"})
 	r.learnAll("pixeldrain", map[string]string{"api_key": "drain-4711"})
+	r.learnAll("google cloud storage", map[string]string{"token": `{"AccessToken":"old-access-4711","RefreshToken":"old-refresh-4711"}`})
+	r.learnAll("google cloud storage", map[string]string{"token": `{"access_token":"new-access-4711","AccessToken":5}`})
 	r.learnAll("imagekit", map[string]string{"private_key": "private-4711"})
 	for _, text := range []string{
 		"key-4711-abc", "cookie-4711", "bearer-4711",
+		"old-access-4711", "old-refresh-4711", "new-access-4711",
 		"key-4712-abc", "key-4713-abc", "bearer-4714", "basic-4715", "cookie-4716", "cookie-4717", "name-4718", "Zmlyc3Qtc2ln=",
 		"c2lnNDcxMWFi+Yw==", "c2lnNDcxMWFi%2BYw%3D%3D", "YWNjb3VudC1rZXk=", "c2Vjb25kLXNpZw==",
 		basic("me:hunter2-hunter2"), basic("you:in-the-url"), basic(":drain-4711"), basic("private-4711:"),
