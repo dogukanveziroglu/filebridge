@@ -40,7 +40,10 @@ type editBench struct {
 	boot   string            // which start of this computer it is
 	leads  map[string]string // where links lead
 	opened []string
+	isCut  atomic.Bool  // the connection is deleted
 	inUse  atomic.Int64 // the change whose file a program still has open in the mounted folder
+	// isWritten takes the place of the question about programs from the next start on, see edits.Config.
+	isWritten func(file string) (is, isUnsure bool)
 }
 
 // On Windows the temporary disk used for the queue database in CI can be changed by another account.
@@ -166,6 +169,7 @@ func (b *editBench) starts() {
 			}
 			return edits.Place{At: at}, nil
 		},
+		Knows:  func(string) bool { return !b.isCut.Load() },
 		MayUse: func() error { return nil },
 		Keep: func(_ context.Context, content spool.File, name string, _ bool, _ wire.Location) (string, error) {
 			file := filepath.Join(b.kept, name)
@@ -181,7 +185,8 @@ func (b *editBench) starts() {
 			}
 			return file, os.WriteFile(file, text, 0o600)
 		},
-		Booted: func() string { return b.boot },
+		Booted:    func() string { return b.boot },
+		IsWritten: b.isWritten,
 	})
 	if err != nil {
 		b.t.Fatal(err)
@@ -857,6 +862,237 @@ func TestEditWhoseCopyStays(t *testing.T) {
 		time.Sleep(2 * time.Minute)
 		if _, err := os.Lstat(folder); err == nil {
 			t.Error("the copy is still there")
+		}
+	})
+}
+
+// On a Mac, the system asks each program what it has open, and one with a file at a server that is silent does not answer for days. That holds up no end. But if
+// it has the copy open after all, what it saves later is found.
+func TestEditBesideAProgramThatDoesNotAnswer(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		var isSilent, isOpen atomic.Bool
+		b.isWritten = func(string) (is, isUnsure bool) { return isOpen.Load(), isSilent.Load() && !isOpen.Load() }
+		b.crashes()
+		isSilent.Store(true)
+		b.put(there, "a", "first")
+		e := b.opensFile("a", false)
+		b.writes(e.File, "second")
+		time.Sleep(20 * time.Second)
+		b.is(e.ID, wire.EditOpen, "")
+		b.wants("a save beside it", map[string]string{"a": "second"}, "first")
+
+		isOpen.Store(true) // another program, which has answered
+		if _, err := b.edits.End(t.Context(), e.ID, nil); wire.CodeOf(err) != wire.CodeInUse || !fileHas(e.File, "second") {
+			t.Errorf("the end while a program has the copy open: %v", err)
+		}
+		isOpen.Store(false)
+		ended, err := b.edits.End(t.Context(), e.ID, nil)
+		if err != nil || ended.Copy != e.File || !fileHas(e.File, "second") {
+			t.Fatalf("the end: %+v, %v", ended, err)
+		}
+		if _, err := b.edits.Get(t.Context(), e.ID); wire.CodeOf(err) != wire.CodeNotFound {
+			t.Errorf("the edit is still there: %v", err)
+		}
+		time.Sleep(5 * time.Minute)
+		if all, err := b.edits.List(t.Context()); err != nil || !slices.Equal(all.Left, []string{e.File}) || !fileHas(e.File, "second") {
+			t.Errorf("nobody hears of the copy: %+v, %v", all, err)
+		}
+		var left []string // what the page finds when it hears that something is over
+		b.edits.Subscribe(func(wire.Edit) {}, func(string) {
+			all, err := b.edits.List(context.Background())
+			if err != nil {
+				t.Error(err)
+			}
+			left = append(left, fmt.Sprint(len(all.Left)))
+		})
+		if all, err := b.edits.Remaining(t.Context()); err != nil || len(all) != 1 || all[0] != (edits.Copy{At: at(there, "a"), File: e.File}) {
+			t.Errorf("the copies that can still be read: %+v, %v", all, err)
+		}
+
+		b.writes(e.File, "third") // by the one that did not answer
+		time.Sleep(2 * time.Minute)
+		b.is(e.ID, wire.EditOpen, "")
+		b.wants("a save after the end", map[string]string{"a": "third"}, "first", "second")
+
+		if ended, err = b.edits.End(t.Context(), e.ID, nil); err != nil || ended.Copy != e.File {
+			t.Fatalf("the second end: %+v, %v", ended, err)
+		}
+		isSilent.Store(false)
+		time.Sleep(2 * time.Minute)
+		if _, err := os.Lstat(filepath.Dir(e.File)); err == nil {
+			t.Error("everybody has answered, and the copy is still there")
+		}
+		if all, err := b.edits.Remaining(t.Context()); err != nil || len(all) != 0 || !slices.Equal(left, []string{"1", "0"}) {
+			t.Errorf("after that: %+v, %v, and the page has found %q", all, err, left)
+		}
+	})
+}
+
+// The copy has another name for the moment in which it is deleted, and can still be read there. If a second program saves the file in that moment, both are kept:
+// whoever did not answer can still save into the first one, and people find it beside the other.
+func TestEditWhoseCopyHasItsOtherName(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		var second atomic.Pointer[string]
+		var remains []edits.Copy
+		b.isWritten = func(file string) (is, isUnsure bool) {
+			if filepath.Base(file) != ".filebridge-ended" {
+				return false, false
+			}
+			var err error
+			if remains, err = b.edits.Remaining(context.Background()); err != nil {
+				t.Error(err)
+			}
+			if text := second.Swap(nil); text != nil {
+				b.writes(filepath.Join(filepath.Dir(file), "a.txt"), *text)
+				return false, true
+			}
+			return false, false
+		}
+		b.crashes()
+		b.put(there, "a.txt", "first")
+		e := b.opensFile("a.txt", false)
+		second.Store(new("of the second window"))
+		ended, err := b.edits.End(t.Context(), e.ID, nil)
+		if want := (edits.Copy{At: at(there, "a.txt"), File: e.File}); err != nil || !slices.Equal(remains, []edits.Copy{want}) {
+			t.Errorf("under its other name, %+v can be read, want %+v: %v", remains, want, err)
+		}
+		if ended.Copy != e.File || len(ended.Stays) != 1 || !strings.HasPrefix(filepath.Base(ended.Stays[0]), "a (conflict ") || filepath.Ext(ended.Stays[0]) != ".txt" {
+			t.Fatalf("the end beside a second window: %+v", ended)
+		}
+		time.Sleep(2 * time.Minute)
+		b.is(e.ID, wire.EditOpen, "")
+		b.writes(ended.Stays[0], "of the program that did not answer")
+		if _, err := b.edits.End(t.Context(), e.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+		if all, err := b.edits.List(t.Context()); err != nil || !slices.Equal(all.Left, ended.Stays) || !fileHas(ended.Stays[0], "of the program that did not answer") {
+			t.Errorf("nobody hears of the other file: %+v, %v", all, err)
+		}
+		b.wants("at the end", map[string]string{"a.txt": "of the second window"}, "first")
+	})
+}
+
+// A copy stays for as long as a program does not answer, which can be days. Nobody reads it again and again in that time.
+func TestEditWhoseCopyStaysIsReadOnce(t *testing.T) {
+	read := func() (n int) {
+		text, _ := os.ReadFile("/proc/self/io")
+		_, _ = fmt.Sscanf(string(text), "rchar: %d", &n)
+		return n
+	}
+	if read() == 0 {
+		t.Skip("only Linux says how much a program has read")
+	}
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		b.isWritten = func(string) (is, isUnsure bool) { return false, true }
+		b.crashes()
+		const size = 16 << 20
+		b.put(there, "a", strings.Repeat("a", size))
+		e := b.opensFile("a", false)
+		if ended, err := b.edits.End(t.Context(), e.ID, nil); err != nil || ended.Copy != e.File {
+			t.Fatalf("the end: %+v, %v", ended, err)
+		}
+		began := read()
+		time.Sleep(20 * time.Minute)
+		if n := read() - began; n > 3*size {
+			t.Errorf("in 20 minutes, %d MB were read of a copy with %d MB", n>>20, size>>20)
+		}
+		b.writes(e.File, "saved after the end")
+		time.Sleep(2 * time.Minute)
+		b.is(e.ID, wire.EditOpen, "")
+		if files, _ := b.server(); files["a"] != "saved after the end" {
+			t.Error("the save after the end is not at the server")
+		}
+	})
+}
+
+// A change was only in the copy, and somebody has deleted that. Nothing is left that anybody could lose, so people can end the edit. But if the copy comes back,
+// its change does too.
+func TestEditWhoseChangeIsGone(t *testing.T) {
+	for what, test := range map[string]struct {
+		isReadOnly bool
+		question   wire.EditQuestion
+		changes    func(t *testing.T, b *editBench, file string)
+	}{
+		"only to read": {true, wire.QuestionReadOnly, func(t *testing.T, _ *editBench, file string) { saveOverReadOnly(t, file, "changed") }},
+		"a folder that goes on with its save": {false, wire.QuestionChanged, func(t *testing.T, b *editBench, file string) {
+			b.files.set(func() { b.files.servers[there].down = errUnreachable })
+			b.writes(file, "changed")
+			time.Sleep(10 * time.Second)
+			b.savesInFolder("from the folder", false)
+			b.files.set(func() { b.files.servers[there].down = nil })
+		}},
+	} {
+		for _, isBack := range []bool{false, true} {
+			t.Run(fmt.Sprint(what, ", back ", isBack), func(t *testing.T) {
+				inEditBench(t, func(t *testing.T, b *editBench) {
+					b.put(there, "a", "first")
+					e := b.opensFile("a", test.isReadOnly)
+					test.changes(t, b, e.File)
+					b.is(e.ID, wire.EditAsks, test.question)
+					aside := filepath.Join(b.kept, "aside")
+					if err := os.Rename(e.File, aside); err != nil {
+						t.Fatal(err)
+					}
+					if now := b.is(e.ID, wire.EditAsks, wire.QuestionMissing); !slices.Contains(now.Choices, wire.ChoiceStop) {
+						t.Errorf("the choices are %q", now.Choices)
+					}
+					b.crashes()
+					if isBack {
+						if err := os.Rename(aside, e.File); err != nil {
+							t.Fatal(err)
+						}
+						b.is(e.ID, wire.EditAsks, test.question)
+						if ended, err := b.edits.End(t.Context(), e.ID, &wire.Location{Connection: here}); err != nil || !fileHas(ended.File, "changed") {
+							t.Errorf("the change is not back: %+v, %v", ended, err)
+						}
+						return
+					}
+					if _, err := b.edits.End(t.Context(), e.ID, nil); err != nil {
+						t.Errorf("nobody can end it: %v", err)
+					}
+					if err := b.edits.ConnectionMayGo(t.Context(), "NAS", there); err != nil {
+						t.Error(err)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A program has emptied the copy, and the save before that is not at the server. Whoever keeps it here gets that save: nobody else has it. Without a connection,
+// this is the only answer, and an empty copy alone can just be ended.
+func TestEditKeepsTheSaveBeforeAnEmptyOne(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		b.put(there, "a", "first")
+		e := b.opensFile("a", false)
+		b.files.set(func() { b.files.servers[there].down = errUnreachable })
+		b.writes(e.File, "second")
+		b.is(e.ID, wire.EditWaiting, "")
+		b.writes(e.File, "")
+		b.is(e.ID, wire.EditAsks, wire.QuestionEmpty)
+		b.isCut.Store(true)
+		if now := b.is(e.ID, wire.EditAsks, wire.QuestionRefused); !slices.Equal(now.Choices, []wire.EditChoice{wire.ChoiceKeep}) {
+			t.Errorf("without a connection: %+v, %+v", now, now.Reason)
+		}
+		if _, err := b.edits.End(t.Context(), e.ID, nil); wire.CodeOf(err) != wire.CodeChanged {
+			t.Errorf("the end with a save that nobody else has: %v", err)
+		}
+		ended, err := b.edits.End(t.Context(), e.ID, &wire.Location{Connection: here})
+		if err != nil || !fileHas(ended.File, "second") || ended.Copy != "" {
+			t.Errorf("kept: %+v, %v", ended, err)
+		}
+		b.isCut.Store(false)
+		b.files.set(func() { b.files.servers[there].down = nil })
+
+		e = b.opensFile("a", false)
+		b.writes(e.File, "")
+		b.is(e.ID, wire.EditAsks, wire.QuestionEmpty)
+		b.isCut.Store(true)
+		if now := b.is(e.ID, wire.EditAsks, wire.QuestionRefused); !slices.Equal(now.Choices, []wire.EditChoice{wire.ChoiceKeep, wire.ChoiceStop}) {
+			t.Errorf("empty, and without a connection: %+v, %+v", now, now.Reason)
+		}
+		if _, err := b.edits.End(t.Context(), e.ID, nil); err != nil {
+			t.Error(err)
 		}
 	})
 }

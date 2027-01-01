@@ -2624,6 +2624,31 @@
 - **Files**  internal/volume/{writing,writable,writer}.go, internal/volume/nfsfront/{read,write}.go and docs/design/volumes.md
 - **Next**  The mounts of the Mac job have to run on a Mac.
 
+## 2027-01-01 22:23 — A program that does not answer holds up no edit and no vault on a Mac
+- **Found**  On a Mac the engine asks every program of the user whether it has a copy open for writing, and one that did not answer counted as a yes. A program with a file at a silent server of another product does not answer for as long as that is so. Until then no edit could end and no vault could be locked, and the message said that a program still had the file open.
+- **Done**  The question has a third answer: nobody can say it. Then the edit ends, and the copy stays in its place until all programs have answered. What such a program saves later is found, and the edit is back. The copy is named at the end and, after two minutes, in the list of what is left. A vault with such a copy asks before it is locked, and can be locked anyway. Linux and Windows ask about the file, so nothing is different there.
+- **Result**  The new test with a program that does not answer fails with the old rule. The tests of edits, of the questions to programs and of a vault with an open copy passed on Linux, with the race detector where programs are asked. `go vet` is clean for the three systems.
+- **Next**  On a real Mac, a program with a file at a server that is silent has to show it.
+- **Files**  internal/volume/nfsfront/looks.go, internal/volume/nfsfront/programs_darwin.go, internal/edits, internal/engine/vaults.go, docs/design/browser.md
+
+## 2027-01-01 22:23 — A connection stays while its files are open in programs
+- **Found**  A connection could be deleted while one of its files was open in a program. The next save had nowhere to go, and the message had the bare id of the connection in it.
+- **Done**  Such files hold the deletion up, also with force, as folders, jobs and unsent files do. The answer says how many there are, and the dialog leads to them. If an old window saves something after all that, its line says that the connection was deleted, and the only answer is to keep the file on this computer.
+- **Result**  A run with the built program showed the fault, and the new test fails without the correction. The tests of the dialog passed.
+- **Files**  internal/edits/edits.go, internal/engine/volumes.go, ui/src/screens/connections/index.tsx, docs/design/browser.md
+
+## 2027-01-01 22:37 — The icon counts a save that only an open copy has
+- **Found**  The icon knew only of saves that the queue has. If a copy that was only to read was changed, if a copy was empty since its last save, or if this computer had no room for a save, the icon said that all is well. `filebridge unsent` also took a file that was not fetched yet for one with a save.
+- **Done**  The icon asks for the open files and hears of their changes. Such a save is in the same number as the others, and its line leads to the same page. A save that the queue has too counts once. A copy that is gone is not in the number, because the server has all of it.
+- **Result**  The new tests of the menu and of the events fail without the correction. A test with the real program and a desktop of its own changed a copy to read, and the icon said "1 file could not be sent".
+- **Files**  internal/tray, internal/wire/edit.go, cmd/filebridge/tray_linux_test.go, docs/design/tray.md
+
+## 2027-01-01 22:37 — The screens show what is still on this computer from files that are not open any more
+- **Found**  Backups that programs have left beside a copy, and folders with copies of which nobody knows the place, were only named by `filebridge edits`.
+- **Done**  They are below the open files, with their paths. If the engine has a desktop in front of the person, "Show in folder" opens the file manager there. The engine shows only what its own list names, and nothing is deleted from there. A copy that could not be deleted at the end is in the list until it goes, and the page hears of that.
+- **Result**  All tests of the screens, the type check and lint passed. So did the pages with the fake engine in Chromium in two widths, and the whole way of an edit with the real engine: a backup was left, shown in its folder, and gone from the list after somebody had deleted it.
+- **Files**  ui/src/screens/files/Leftovers.tsx, internal/engine/edits.go, internal/api/edits.go, internal/edits, docs/design/browser.md
+
 ## 2027-01-01 22:43 — The S3 server of the tests asks about one request after the other
 - **Found**  37 functions of tests count or note the requests of this server without a lock, and two requests at once made the race detector stop a test and those beside it. Eight more do so at the SSH server.
 - **Done**  `Fail` calls its function for one request after the other, and a function that a request before has ended is asked nothing more. `FailAtOnce` is for those that wait: for another request, for the body of their own, or to be a slow server. Eleven use it. Two of them wait for the body of an upload, whose last bytes come only after other requests, and they have a lock of their own now. So have four at the SSH server. The other four have one client that sends one request after the other.
@@ -2651,6 +2676,13 @@
 - **Result**  The new test had 2 bytes of room and a full disk before, and has 22 and a saved file now. All of the core passed, and 200 scenarios of its model with readers that rest and a full spool, with the race detector. The test that counts the files of a mount goes by their names now, because one of another test can go meanwhile.
 - **Files**  internal/volume/{writer,writable,overlay}.go, write_rests_test.go, nfsfront/read_here_test.go and docs/design/volumes.md
 
+## 2027-01-01 22:53 — An upload does not make its folder again when a disk has gone
+- **Found**  Over FTP and WebDAV, rclone makes the folder of a file before it sends the file, and over FTP, SFTP and WebDAV once more before the file gets its name. If the disk of the server went away in that moment, the folder was made on the disk below, and was in the way when the disk came back.
+- **Done**  Uploads leave that step out. Over FTP the file is sent and renamed with the calls that rclone makes after it. The WebDAV client answers that one request itself. SFTP gets the simple rename after a look at the new name. No code of rclone was copied. The test of a disk that goes away needs no exception any more.
+- **Result**  The new test shows the folder made again on FTP and WebDAV without the correction, and passes with it on all three. With a longer moment without a disk, the test with the real queue found the folder made again in 2 of 48 runs before, over SFTP and FTP, and in none after. The tests of uploads and the real backends with the race detector passed.
+- **Next**  Connections that rclone itself opens through others, such as `union` and `chunker`, and moves of whole folders still make the folder above. The native runs on a Mac and on Windows are pending.
+- **Files**  internal/rcl/infolder.go, internal/rcl/lost.go, internal/rcl/transfer, internal/queue/server_test.go, docs/design/engine.md
+
 ## 2027-01-01 22:55 — Tests that fail by chance are looked for, and not waited for
 - **Found**  In each of the last whole runs, two or three tests failed that had passed for days. Each of them was a moment in the test itself: a look before something had happened, or a limit that one slow computer needed longer for.
 - **Done**  `scripts/repeat.sh` repeats the tests of packages for some minutes, in another order and on another number of processors each time, and lists what has failed, how often and with what words. In the CI the same runs by hand for 14 groups on the three systems (`-f repeat=35`), and nothing else runs then.
@@ -2666,6 +2698,31 @@
 ## 2027-01-01 23:19 — A new package is tried on all three systems in minutes
 - **Done**  The repeated tests at GitHub take the names of packages, a pattern and whether something is mounted (`-f packages=`, `-f run=`, `-f mounts=true`), and run only these, on Linux, macOS and Windows. Until now, a whole run of two hours was the only way to hear whether something new works on a Mac or on Windows.
 - **Files**  .github/workflows/ci.yml and scripts/repeat.sh
+
+## 2027-01-01 23:25 — "Show in folder" finds a file whose name is not UTF-8
+- **Found**  On Linux, a program can leave a file beside a copy whose name is not UTF-8. The list has another text for such a name, so "Show in folder" said for ever that the file is not there any more.
+- **Done**  The engine compares with the text that its list has sent, and shows the real place. It still shows nothing else.
+- **Result**  The test of an edit and its connection leaves such a file, and fails without the correction. The tests of the engine and the API passed, and `go vet` is clean for the three systems.
+- **Files**  internal/engine/edits.go and internal/acceptance/edits_test.go
+
+## 2027-01-01 23:25 — What is left does not hide the last action, and "Not sent yet" says only what it knows
+- **Found**  The list of what is still on this computer stood above the line of the last action. With six files, or two in a narrow window, "Put back" was out of sight. "Not sent yet" said that the servers have everything while the open files could not be read, and while a folder was left that can have a save in it.
+- **Done**  The list stands below the lines of the transfers. "Not sent yet" shows why it could not read the open files, and names such folders with a link to the files page. It says that the servers have everything only if it has read both lists and no such folder is left.
+- **Result**  The new tests, two of them in Chromium in two widths, fail without the corrections. All tests of the screens, the type check and lint passed, and so did the whole way of an edit with the real engine in Chromium.
+- **Files**  ui/src/screens/files/Lines.tsx, ui/src/screens/files/Leftovers.tsx, ui/src/screens/unsent/index.tsx, ui/src/engine/hooks.tsx, docs/design/browser.md
+
+## 2027-01-01 23:33 — An open file counts when its connection leads elsewhere, and a readable copy is named without its alias
+- **Found**  A connection with an open file could be led to another folder or server without a question. If a file with the same size and time was there, the next save replaced that one. And if a file of a vault was opened through an alias, its copy could not be deleted at the end, and the alias was deleted then, the vault was locked without a word about the copy.
+- **Done**  Files that are open in programs are one more thing that such a change asks about, until somebody says that the same files are there. If the connection of a copy from an encrypted place is unknown, each lock of a vault names the copy, says that nobody knows where it is from, and goes on only with `--anyway`.
+- **Result**  Both were shown with the built program before. The tests `TestWhatDependsOnAConnection` and `TestVaultCopyWithoutItsAlias` fail without the corrections.
+- **Files**  internal/connection/change.go, internal/engine/core.go, internal/engine/vaults.go, internal/edits/edits.go, internal/wire/error.go, docs/design/connections.md, docs/design/browser.md
+
+## 2027-01-01 23:34 — Every edit can be ended, and no save is lost beside a program that does not answer
+- **Found**  If a change was only in a copy, and somebody deleted that, no answer worked any more: the edit, its connection and its vault stayed for ever. After the connection was deleted, a changed copy to read and an empty one offered answers that failed with the id of the connection. While a copy had its other name at the end, a lock did not know of it. If a second program saved the file in that moment, the next end deleted the first one unseen. And a copy that waited for a silent program was read as a whole every minute.
+- **Done**  A change that nobody has any more becomes the question `missing`, which can be ended. If the copy comes back, its question does too. Without a connection, every save says so and can only be kept here, and an empty copy can also be ended. If a copy is empty, keeping it takes the save before that, as long as the server does not have it. Two files that have to stay both get names that people see. A copy is left alone as long as a program can write to it, and read again only when it looks different.
+- **Result**  Each was shown by a run before, and the new tests fail without the corrections. The tests of edits with the race detector, the edits and vaults with the built program and all checks of the screens passed on Linux.
+- **Next**  On a real Mac, a program with a file at a server that is silent has to show it.
+- **Files**  internal/edits, internal/engine/edits.go, internal/queue/edits_test.go, ui/src/screens/files/EditLines.tsx, docs/design/browser.md
 
 ## 2027-01-01 23:38 — What half an hour of repeated tests has shown
 - **Result**  15 groups on three systems ran again and again for 35 minutes. Five tests have failed, each for a reason in the test itself, and nothing in the program. The queue, the volumes, 21 smaller packages, the files on Windows and the queue there had none.

@@ -2,6 +2,7 @@ package nfsfront
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -90,6 +91,18 @@ asking:
 		l.held[pid]++
 	}
 	return false
+}
+
+// finds asks whether something is so for one of some programs. isUnsure: for none of those that have answered within limit, and not all have.
+func (l *looks) finds(pids []int, limit time.Duration, ask func(pid int) bool) (is, isUnsure bool) {
+	var found atomic.Bool
+	isAll := l.each(pids, limit, func(pid int) {
+		if ask(pid) {
+			found.Store(true)
+		}
+	})
+	is = found.Load()
+	return is, !is && !isAll
 }
 
 // answerAbout asks something about one program. ok is false if nobody can say it now.

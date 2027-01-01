@@ -1,4 +1,4 @@
-import type { Edit, EditAnswer, EditChoice, EditQuestion, EndedEdit, NewEdit } from '../engine/types'
+import type { Edit, EditAnswer, EditChoice, EditQuestion, Edits, EndedEdit, NewEdit } from '../engine/types'
 import { Failure } from './fail'
 import { nameOf } from './moves'
 import { find } from './tree'
@@ -28,6 +28,10 @@ export class FakeEdits {
   isHeld = false
   /** What was opened in a program, or in the file manager. */
   readonly opened: string[] = []
+  /** What is still on this computer from files that are not open any more, and what the file manager has shown of it. */
+  left: string[] = []
+  strays: string[] = []
+  readonly shown: string[] = []
   private readonly around: Around
   private held: Edit[] = []
   private count = 0
@@ -38,6 +42,23 @@ export class FakeEdits {
 
   list(): Edit[] {
     return [...this.held]
+  }
+
+  all(): Edits {
+    return { edits: this.list(), strays: [...this.strays], left: [...this.left], has_desktop: this.hasDesktop }
+  }
+
+  show(file: unknown): void {
+    if (![...this.left, ...this.strays].includes(String(file))) throw new Failure('not_found', 'this file is not there any more')
+    this.shown.push(String(file))
+  }
+
+  /** Without the connection, nobody could send what is saved next. */
+  mustBeNone({ id, label }: FakeConnection): void {
+    const edits = this.held.filter((each) => each.connection === id).map((each) => each.id)
+    if (edits.length === 0) return
+    const files = edits.length === 1 ? '1 file of it is open in a program. Stop editing it' : `${edits.length} files of it are open in programs. Stop editing them`
+    throw new Failure('in_use', `“${label}” has to stay: ${files} first.`, { edits })
   }
 
   get(id: string): Edit {
@@ -133,6 +154,7 @@ export class FakeEdits {
     const { state, question, saved_at: savedAt, path, file } = this.get(id)
     const isSafe = state === 'open' || state === 'fetching' || question === 'missing'
     if (keep === null && !isSafe) throw new Failure('changed', `The save of ${savedAt ?? 'now'} is not at the server yet. Wait until it is there, or keep the copy only on this computer.`)
+    if (this.isHeld) this.left.push(file)
     this.drop(id)
     return { file: keep === null || file === '' ? '' : `/${keep}/${nameOf(path)}`, copy: this.isHeld ? file : '', stays: [] }
   }

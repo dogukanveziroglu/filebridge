@@ -44,6 +44,10 @@ func (e *fakeEdits) Open(_ context.Context, id string, how wire.OpenEdit, on des
 	}
 	return e.note("open", id, how.Folder)
 }
+func (e *fakeEdits) Show(_ context.Context, file string, on desktop.Session) error {
+	e.on = on
+	return e.note("show", file)
+}
 func (e *fakeEdits) Answer(_ context.Context, id string, a wire.EditAnswer, on desktop.Session) (wire.Edit, error) {
 	e.on = on
 	return anEdit, e.note("answer", id, a.Question, a.Choice, a.Seen != nil)
@@ -63,6 +67,7 @@ func TestEdits(t *testing.T) {
 		{"GET", "/v1/edits", "", "list"},
 		{"GET", "/v1/edits/e_1", "", "get e_1"},
 		{"POST", "/v1/edits", `{"connection": "c_1", "path": "docs/a.txt", "start": true}`, `create {"connection":"c_1","path":"docs/a.txt","start":true}`},
+		{"POST", "/v1/edits/show", `{"file": "/home/ada/a.bak"}`, "show /home/ada/a.bak"},
 		{"POST", "/v1/edits/e_1/open", `{}`, "open e_1 false"},
 		{"POST", "/v1/edits/e_1/open", `{"folder": true}`, "open e_1 true"},
 		{"POST", "/v1/edits/e_1/open", `{"here": true}`, "open e_1 false here"},
@@ -99,6 +104,9 @@ func TestEditsOnADesktop(t *testing.T) {
 		f.do("POST", "/v1/edits", `{"connection": "c_1", "path": "a.txt", "start": true}`, as(session))
 		if is := f.edits.on != nil; is != isThere || f.edits.on["LD_PRELOAD"] != "" || f.edits.call == "" {
 			t.Errorf("with %q: the desktop %v", body, f.edits.on)
+		}
+		if all := answer[wire.Edits](t, f.do("GET", "/v1/edits", "", as(session)), 200); all.HasDesktop != isThere {
+			t.Errorf("with %q: the page hears of a desktop: %v", body, all.HasDesktop)
 		}
 	}
 }

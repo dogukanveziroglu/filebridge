@@ -251,7 +251,7 @@ func (c *Core) askAll(ctx context.Context, engine *client.Client) error {
 	ctx, cancel := context.WithTimeout(ctx, askLimit)
 	defer cancel()
 	var a answers
-	for path, answer := range map[string]any{"engine": &a.engine, "connections": &a.connections, "volumes": &a.volumes, "transfers": &a.transfers, "changes": &a.changes, "jobs": &a.jobs,
+	for path, answer := range map[string]any{"engine": &a.engine, "connections": &a.connections, "volumes": &a.volumes, "transfers": &a.transfers, "changes": &a.changes, "edits": &a.edits, "jobs": &a.jobs,
 		"pause": &a.pause, "changes/room": &a.room, "notices": &a.notices} {
 		err := ask(ctx, engine, path, answer)
 		said, ok := errors.AsType[*wire.Error](err)

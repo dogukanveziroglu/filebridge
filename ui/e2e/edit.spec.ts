@@ -43,7 +43,18 @@ test('a file is edited, somebody else changes it, and nothing is lost', async ({
   await left(page).getByRole('row', { name: /^photo\.jpg/ }).click()
   await page.keyboard.press('F4')
   await expect(page.getByText(/“photo\.jpg” is a program/).first()).toBeVisible({ timeout: 30_000 })
+  const backup = await ask<string>('backup')
   await line(page).filter({ hasText: 'notes.txt' }).getByRole('button', { name: /^Stop editing/ }).click()
   await expect(line(page).filter({ hasText: 'notes.txt' })).toHaveCount(0)
+
+  // What the program has left beside the copy has its path, and the file manager shows where it is. Nothing here deletes it.
+  const beside = page.getByRole('list', { name: /still on this computer from files that are not open any more/ })
+  await expect(beside).toContainText(backup)
+  if (folder) await page.screenshot({ path: `${folder}/left.png` })
+  await beside.getByRole('button', { name: 'Show in folder' }).click()
+  expect(`${await ask<string>('opened')}/notes.txt.bak`).toBe(backup)
+  await ask('tidy')
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(beside).toHaveCount(0)
   expect(problems).toEqual([])
 })

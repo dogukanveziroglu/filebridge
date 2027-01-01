@@ -104,7 +104,8 @@ func (a *app) lockCommand() *cobra.Command {
 a restart and if its passphrase is saved. A folder of this computer that shows it is unmounted first.
 With --anyway, programs lose access to that folder and transfers wait until you unlock the vault.
 Copies opened with edit or open stay readable on this computer. Finish with them first, even with --anyway.
-List them with filebridge edits and close each with filebridge edits stop ID.`,
+List them with filebridge edits and close each with filebridge edits stop ID. If the copy of a closed one could not be
+deleted yet, the vault is only locked with --anyway.`,
 		Example: `  filebridge lock Photos`,
 		Args:    usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {

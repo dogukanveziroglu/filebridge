@@ -17,11 +17,12 @@ func changedAt(info fs.FileInfo) time.Time {
 	return time.Time{}
 }
 
-// isWritten asks about the file itself. A program can still write to it after a rename.
-func isWritten(file string) bool {
+// isWritten reports whether some program has a file open for writing. It asks about the file itself: a program can still write to it after a rename. isUnsure:
+// a program does not answer, so nobody can say what it has open.
+func isWritten(file string) (is, isUnsure bool) {
 	info, err := os.Lstat(file)
 	if err != nil || !info.Mode().IsRegular() {
-		return false
+		return false, false
 	}
 	stat := info.Sys().(*syscall.Stat_t)
 	return nfsfront.HasWriter(uint32(stat.Dev), stat.Ino)

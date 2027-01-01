@@ -13,16 +13,17 @@ import (
 func changedAt(fs.FileInfo) time.Time { return time.Time{} }
 
 // isWritten reports whether some program has a file open for writing: then nobody can open it without allowing that.
-func isWritten(file string) bool {
+// isUnsure is for a Mac.
+func isWritten(file string) (is, isUnsure bool) {
 	name, err := windows.UTF16PtrFromString(file)
 	if err != nil {
-		return false
+		return false, false
 	}
 	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err == nil {
 		_ = windows.CloseHandle(h)
 	}
-	return errors.Is(err, windows.ERROR_SHARING_VIOLATION)
+	return errors.Is(err, windows.ERROR_SHARING_VIOLATION), false
 }
 
 // isHeld reports whether nobody can delete a file now, because a program has opened it without allowing that. Many that only show a file do so.

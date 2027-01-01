@@ -73,7 +73,7 @@ func TestIsHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !isHeld(file) || isWritten(file) {
+	if !isHeld(file) || hasWriterNow(file) {
 		t.Error("a program reads it, and nobody can delete it")
 	}
 	if err := windows.CloseHandle(h); err != nil {

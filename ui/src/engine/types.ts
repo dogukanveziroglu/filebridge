@@ -981,6 +981,8 @@ export interface Details {
   volumes?: string[]
   /** The ids of the files that were not sent yet and are in the way, for `in_use`. */
   changes?: string[]
+  /** The ids of the files that are open in programs and are in the way, for `in_use`. */
+  edits?: string[]
   /** The names of the secrets that somebody has to enter again, for `secrets_required`. */
   fields?: string[]
   /**
@@ -1011,6 +1013,8 @@ export interface Uses {
   unsent: number
   /** Those that still work. */
   links: number
+  /** Files that are open in programs without a mounted folder. */
+  edits?: number
   /** Those that have a side there, also comparisons that nobody has saved. */
   jobs?: number
 }
@@ -1650,8 +1654,15 @@ export interface Edits {
   edits: Edit[]
   /** Folders with copies that no edit names. */
   strays: string[]
-  /** Files that programs have put beside copies that are not open any more. Nobody deletes them. */
+  /** Files that programs have put beside copies that are not open any more. Nobody deletes them. A copy that nobody could delete yet is one of them too. */
   left: string[]
+  /** Whoever looks at this page sits in front of the desktop of the engine, which can show a folder there. */
+  has_desktop: boolean
+}
+
+/** One of `left` or `strays`. */
+export interface ShowLeft {
+  file: string
 }
 
 /** `file` is where the copy was kept, and `stays` has other files beside it, which nobody deletes. `copy` is the copy itself if it is still there. */

@@ -124,6 +124,20 @@ func TestMenu(t *testing.T) {
 		"not sent": {running(answers{connections: []wire.Connection{nas}, changes: []wire.Change{one(wire.ChangeFailed, nil), one(wire.ChangeInterrupted, nil), one(wire.ChangeSending, nil), one(wire.ChangeKept, nil), one(wire.ChangeDeleted, nil)}}),
 			MarkNeedsYou, "filebridge: 1 thing needs you",
 			"2 files could not be sent\n1 saved file not sent yet\n---\nMount\n  NAS\n" + quit("3 files stay on this computer")},
+		"saves of open files": {running(answers{connections: []wire.Connection{nas}, changes: []wire.Change{
+			{ID: "w_1", State: wire.ChangeQueued, Edit: "e_sent"}, {ID: "w_2", State: wire.ChangeQueued, Edit: "e_empty"}, {ID: "w_3", State: wire.ChangeFailed, Edit: "e_refused"}},
+			edits: wire.Edits{Edits: []wire.Edit{
+				{ID: "e_sent", File: "f", State: wire.EditSending},
+				{ID: "e_empty", File: "f", State: wire.EditAsks, Question: wire.QuestionEmpty}, // the save before that is still on its way
+				{ID: "e_refused", File: "f", State: wire.EditAsks, Question: wire.QuestionRefused},
+				{ID: "e_read", File: "f", State: wire.EditAsks, Question: wire.QuestionReadOnly},
+				{ID: "e_full", File: "f", State: wire.EditWaiting, Reason: reason(wire.CodeNoRoom)},
+				{ID: "e_new", File: "f", State: wire.EditSaved},
+				{ID: "e_missing", File: "f", State: wire.EditAsks, Question: wire.QuestionMissing}, // the server has all of it
+				{ID: "e_open", File: "f", State: wire.EditOpen},
+				{ID: "e_fetched", State: wire.EditWaiting, Reason: reason(wire.CodeRemoteUnreachable)}}}}),
+			MarkNeedsYou, "filebridge: 1 thing needs you",
+			"4 files could not be sent\n2 saved files not sent yet\n---\nMount\n  NAS\n" + quit("6 files stay on this computer")},
 		"a locked store": {running(answers{engine: wire.Engine{Store: "locked"}, connections: []wire.Connection{here}}), MarkNeedsYou, "filebridge: 1 thing needs you",
 			"The passwords of the connections cannot be read\n(Nothing is on its way)\n---\nAdd a server\n" + simple},
 		"jobs": {running(answers{connections: []wire.Connection{nas}, jobs: []wire.Job{
@@ -376,18 +390,22 @@ func TestEvents(t *testing.T) {
 	began := time.Now()
 	tell(wire.EventTransfer, wire.Transfer{ID: "t_1", State: wire.TransferActive})
 	tell(wire.EventChange, wire.Change{ID: "w_1", State: wire.ChangeQueued})
+	tell(wire.EventEdit, wire.Edit{ID: "e_1", File: "f", State: wire.EditAsks, Question: wire.QuestionEmpty})
+	tell(wire.EventEdit, wire.Edit{ID: "e_2", File: "f", State: wire.EditSaved})
+	tell(wire.EventEdit, wire.Edit{ID: "e_2", File: "f", State: wire.EditOpen})
 	tell(wire.EventVolume, wire.Volume{ID: "v_1", State: wire.VolumeOn})
 	tell(wire.EventRun, wire.Run{ID: "r_2", Job: "j_1", State: wire.RunWorking, StartedAt: began})
 	tell(wire.EventRun, wire.Run{ID: "r_1", Job: "j_1", State: wire.RunEnded, StartedAt: began.Add(-time.Hour)}) // an older one, which somebody has given up
 	tell("something new", map[string]int{"x": 1})
-	if w := s.work(); w.active != 1 || w.unsent != 1 || w.jobs != 1 || len(s.Volumes) != 1 {
+	if w := s.work(); w.active != 1 || w.unsent != 1 || w.stuck != 1 || w.jobs != 1 || len(s.Volumes) != 1 {
 		t.Errorf("got %+v and %d volumes", w, len(s.Volumes))
 	}
 	tell(wire.EventTransfer, wire.Transfer{ID: "t_1", State: wire.TransferFinished, Files: wire.FileCounts{Total: 1, Done: 1}})
 	tell(wire.EventChangeRemoved, wire.RemovedChange{ID: "w_1"})
+	tell(wire.EventEditRemoved, wire.RemovedEdit{ID: "e_1"})
 	tell(wire.EventVolumeRemoved, wire.RemovedVolume{ID: "v_1"})
 	tell(wire.EventJobRemoved, wire.RemovedJob{ID: "j_1"})
-	if len(s.transfers)+len(s.changes)+len(s.Volumes)+len(s.jobs) != 0 {
+	if len(s.transfers)+len(s.changes)+len(s.edits)+len(s.Volumes)+len(s.jobs) != 0 {
 		t.Errorf("something is left: %+v", s)
 	}
 	if s.hear(wire.EventResync, nil) || s.hear(wire.EventTransfer, []byte("[")) {

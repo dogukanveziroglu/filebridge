@@ -766,6 +766,29 @@ func TestMacManyWaitForASilentServer(t *testing.T) { // alone, because others wa
 	if all, took := f.os.users(at), time.Since(began); !slices.Contains(all, inTheWay) || took > usersLimit/2 {
 		t.Errorf("the next look finds %v, after %v", all, took)
 	}
+
+	// The same programs say nothing about a file of this computer either. That is no yes, or nobody could ever end an edit. And it hides nobody who has the file.
+	disk := t.TempDir()
+	file := filepath.Join(disk, "copy")
+	if err := os.WriteFile(file, []byte("a"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Lstat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat := info.Sys().(*syscall.Stat_t)
+	if is, isUnsure := HasWriter(uint32(stat.Dev), stat.Ino); is || !isUnsure {
+		t.Errorf("nobody has the file open, and some do not answer: %v, unsure %v", is, isUnsure)
+	}
+	waitsIn(t, `exec 3>>"$1/copy"; exec sleep 1000`, disk)
+	is, isUnsure := false, false
+	for end := time.Now().Add(10 * time.Second); !is && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		is, isUnsure = HasWriter(uint32(stat.Dev), stat.Ino)
+	}
+	if !is || isUnsure {
+		t.Errorf("a program has it open for writing: %v, unsure %v", is, isUnsure)
+	}
 	answers()
 	if err := errors.Join(m.Unmount(true), silent.Unmount(true)); err != nil {
 		t.Error(err)

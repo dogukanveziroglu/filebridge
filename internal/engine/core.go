@@ -198,7 +198,7 @@ func (n news) Changed(connection string, behind ...string) {
 	n.core.volumes.Changed(connection, behind...)
 }
 
-// Uses implements connection.Queue. What programs have saved, the links and the files that a page is still handing over are not in the queue.
+// Uses implements connection.Queue. What programs have saved or have open, the links and the files that a page is still handing over are not in the queue.
 func (n news) Uses(ctx context.Context, connection string) (wire.Uses, error) {
 	uses, err := n.Service.Uses(ctx, connection)
 	if err != nil {
@@ -207,6 +207,11 @@ func (n news) Uses(ctx context.Context, connection string) (wire.Uses, error) {
 	uses.Transfers += n.core.drops.For(connection)
 	if uses.Links, err = n.core.links.Count(ctx, connection); err != nil {
 		return uses, err
+	}
+	if n.core.edits != nil {
+		if uses.Edits, err = n.core.edits.Count(ctx, connection); err != nil {
+			return uses, err
+		}
 	}
 	uses.Unsent, err = n.core.volumes.Unsent().Count(ctx, connection)
 	return uses, err // without the jobs, whose ids count too, see connection.Service.Compared

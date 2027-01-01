@@ -285,7 +285,8 @@ func (s *Service) looks(ctx context.Context, e *edit, n now) (wait time.Duration
 		if e.gone.IsZero() {
 			e.gone = time.Now()
 		}
-		if time.Since(e.gone) >= missingFor && n.question == "" && n.change == nil { // what becomes of the last save comes first. The spool has it
+		// What becomes of the last save comes first, as long as the spool has it. After that nobody has it, and no other question has an answer that works.
+		if time.Since(e.gone) >= missingFor && n.question != wire.QuestionMissing && (n.change == nil || !n.change.HasPlace()) {
 			return lookEvery, s.asksAbout(e, wire.QuestionMissing)
 		}
 		return lookEvery, nil
@@ -317,7 +318,7 @@ func (s *Service) looks(ctx context.Context, e *edit, n now) (wait time.Duration
 		}
 		return lookEvery, nil
 	}
-	if age := time.Since(e.since); age < still || age < stillOpen && s.isWritten(n.row) {
+	if age := time.Since(e.since); age < still || age < stillOpen && s.mayBeWritten(n.row) {
 		return lookEvery / 2, nil
 	}
 	if e.isStuck && time.Now().Before(e.notBefore) {
@@ -361,8 +362,8 @@ func (s *Service) isPending(e *edit, is bool) {
 // asksAbout writes a question about the copy itself down.
 func (s *Service) asksAbout(e *edit, question wire.EditQuestion) error {
 	_, err := s.change(e.id, func(_ *sql.Tx, r *row) error {
-		if r.question = question; question == wire.QuestionMissing {
-			r.theirs = nil
+		if r.question = question; question == wire.QuestionMissing { // whatever comes back is compared with what the server has
+			r.theirs, r.taken, r.version = nil, r.atServer, 0
 		}
 		return nil
 	})

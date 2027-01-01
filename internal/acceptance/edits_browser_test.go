@@ -31,7 +31,14 @@ func TestEditInBrowser(t *testing.T) {
 			}
 			return "nothing was opened"
 		},
-		"save": func() any { save(t, file, "second"); return nil },
+		"save":   func() any { save(t, file, "second"); return nil },
+		"backup": func() any { save(t, file+".bak", "first"); return file + ".bak" },
+		"tidy": func() any { // the program has shown the folder of it before
+			if err := os.Remove(filepath.Join(file, "notes.txt.bak")); err != nil {
+				t.Error(err)
+			}
+			return nil
+		},
 		"conflict": func() any {
 			put(t, dir, map[string]string{"notes.txt": "by somebody else"})
 			save(t, file, "third")

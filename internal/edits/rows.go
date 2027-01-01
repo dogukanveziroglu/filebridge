@@ -151,6 +151,7 @@ type now struct {
 	row
 	change *changes.Change // with the last save, if the server does not have it
 	step   changes.Step    // what the queue does with that
+	isCut  bool            // its connection is deleted, so nothing of it can be sent or fetched any more
 }
 
 func (r row) asOf(tx *sql.Tx) (n now, err error) {
@@ -166,6 +167,9 @@ func (r row) asOf(tx *sql.Tx) (n now, err error) {
 	n.step, err = changes.StepOf(tx, c)
 	return n, err
 }
+
+// isOurs reports whether the last save waits for the server, and belongs to this edit.
+func (n now) isOurs() bool { return n.change != nil && n.change.HasPlace() && n.change.Edit == n.id }
 
 // isOvertaken reports whether the last save is neither at the server nor on its way: a program in a mounted folder has saved something at its place, or
 // has taken it away. The copy has it.

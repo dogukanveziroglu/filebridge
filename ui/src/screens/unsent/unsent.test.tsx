@@ -177,6 +177,44 @@ test('a list that cannot be read is not an empty one', async () => {
   expect((await dialog('Delete “Backup server”?')).textContent).toContain('are deleted with it. Their list could not be read.')
 })
 
+test('without the list of the open files, nobody says that the servers have everything', async () => {
+  const gate = aGate()
+  let isBroken = true
+  await goThrough(async (route, go) => {
+    if (route !== 'GET /v1/edits') return go()
+    await gate.wait()
+    return isBroken ? answerWith(payload('internal', 'the database is damaged')) : go()
+  })
+  await show()
+  await said('Reading the list…')
+  expect(screen.queryByText('The servers have everything')).toBeNull()
+  await gate.goOn()
+  await said('The list of the open files could not be read')
+  expect(screen.queryByText('The servers have everything')).toBeNull()
+  isBroken = false
+  await user.click(screen.getByRole('button', { name: 'Try again' }))
+  await said('The servers have everything')
+  expect(screen.queryByRole('alert')).toBeNull()
+  // What was read before can be old by now.
+  isBroken = true
+  act(() => store.refresh())
+  await said('The list of the open files may be out of date')
+  expect(screen.queryByText('The servers have everything')).toBeNull()
+})
+
+test('a folder with a copy that no edit has can have a save, and the page says where it is', async () => {
+  fake.edits.strays = ['/home/ada/filebridge/Open files/e_lost']
+  act(() => store.refresh())
+  await show()
+  await said(/1 folder has a copy of which nobody knows any more where it belongs. A save can be in there that no server has/)
+  expect(screen.getByRole('link', { name: 'Show the folder' }).getAttribute('href')).toBe('/files')
+  expect(screen.queryByText('The servers have everything')).toBeNull()
+  // Somebody has tidied up in the file manager, and comes back.
+  fake.edits.strays = []
+  act(() => void window.dispatchEvent(new Event('focus')))
+  await said('The servers have everything')
+})
+
 test('a list that is on its way is not one that could not be read, and nobody says yes before it is there', async () => {
   const gate = aGate()
   await goThrough(async (route, go) => {

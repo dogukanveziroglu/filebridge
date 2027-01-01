@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -94,7 +95,7 @@ type Place struct {
 	File        string // of this computer, which is opened where it is. "" for a file at a server
 }
 
-// Config is what the service needs. All fields are required.
+// Config is what the service needs. All fields but the last are required.
 type Config struct {
 	DB      *state.DB
 	Spool   spool.Spool
@@ -113,12 +114,16 @@ type Config struct {
 	// Check returns the file that somebody means. It can be another one than the one that was named, if that is a link. cannot_write if nothing that is
 	// saved there could be sent, unless it is only to read.
 	Check func(ctx context.Context, at wire.Location, isReadOnly bool) (Place, error)
+	// Knows reports whether there is a connection. It is true if nobody can say it now.
+	Knows func(connection string) bool
 	// MayUse returns why nothing can be kept in Folder now.
 	MayUse func() error
 	// Keep puts the content of a save into a folder of this computer, under a name that is free there, and returns where it is.
 	Keep func(ctx context.Context, content spool.File, name string, isPrivate bool, folder wire.Location) (file string, err error)
 	// Booted names the last start of this computer. "": nobody knows.
 	Booted func() string
+	// IsWritten reports whether a program has a file open for writing, see isWritten. nil asks the system; tests have their own programs.
+	IsWritten func(file string) (is, isUnsure bool)
 }
 
 // Service has the edits of an engine. Its errors are wire.Errors, not_found for an edit that is over.
@@ -233,13 +238,28 @@ func (s *Service) canSeeWriters() bool {
 		return false
 	}
 	defer os.Remove(f.Name())
-	return f.Close() == nil && !isWritten(f.Name())
+	if f.Close() != nil {
+		return false
+	}
+	is, _ := isWritten(f.Name())
+	return !is
 }
 
-// isWritten reports whether a program has the copy of an edit open for writing, as far as anybody can know.
-func (s *Service) isWritten(r row) bool { return s.hasWriter(s.fileOf(r)) }
+// mayBeWritten reports whether a program has the copy of an edit open for writing, or whether nobody can say it. It is only for a wait that ends.
+func (s *Service) mayBeWritten(r row) bool {
+	is, isUnsure := s.hasWriter(s.fileOf(r))
+	return is || isUnsure
+}
 
-func (s *Service) hasWriter(file string) bool { return isWritten(file) && s.seesWriters() }
+// hasWriter is isWritten, as far as anybody can believe that.
+func (s *Service) hasWriter(file string) (is, isUnsure bool) {
+	ask := s.IsWritten
+	if ask == nil {
+		ask = isWritten
+	}
+	is, isUnsure = ask(file)
+	return is && s.seesWriters(), isUnsure
+}
 
 // Close ends all looks, but not longer than ctx. What programs save from now on is found by the next engine.
 func (s *Service) Close(ctx context.Context) error {
@@ -324,6 +344,9 @@ func (s *Service) read(ctx context.Context, id string) (n now, err error) {
 		}
 		return err
 	})
+	if err == nil {
+		n.isCut = !s.Knows(n.at.Connection)
+	}
 	return n, err
 }
 
@@ -365,6 +388,7 @@ func (s *Service) List(ctx context.Context) (all wire.Edits, err error) {
 		return all, err
 	}
 	for _, n := range open {
+		n.isCut = !s.Knows(n.at.Connection)
 		all.Edits = append(all.Edits, s.view(ctx, n))
 	}
 	if s.Folder != "" && s.MayUse() == nil {
@@ -376,8 +400,8 @@ func (s *Service) List(ctx context.Context) (all wire.Edits, err error) {
 			case !isKnown:
 				all.Strays = append(all.Strays, filepath.Join(s.Folder, entry.Name()))
 			case r.stage == ended && r.name != "":
-				for _, file := range others(s.folderOf(r), r.name) {
-					if file != s.awayOf(r) { // the copy itself goes, or is open again in a minute
+				for _, file := range others(s.folderOf(r), "") {
+					if file != s.awayOf(r) { // which is just being deleted
 						all.Left = append(all.Left, file)
 					}
 				}
@@ -385,6 +409,77 @@ func (s *Service) List(ctx context.Context) (all wire.Edits, err error) {
 		}
 	}
 	return all, nil
+}
+
+// remains reports whether the copy of an edit that has ended is still there, also under the name that it has while it is deleted.
+func (s *Service) remains(r row) bool {
+	if r.name == "" {
+		return false
+	}
+	for _, file := range []string{s.fileOf(r), s.awayOf(r), s.fileOf(r)} { // it can get its name back between two looks
+		if _, err := os.Lstat(file); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// Copy is that of an edit that has ended.
+type Copy struct {
+	At          wire.Location
+	File        string
+	IsEncrypted bool // at the server
+}
+
+// Remaining returns the copies of files that are not open any more, and that nobody could delete yet. They can still be read.
+func (s *Service) Remaining(ctx context.Context) (all []Copy, err error) {
+	if s.Folder == "" || s.MayUse() != nil {
+		return nil, nil
+	}
+	err = s.DB.Read(ctx, func(tx *sql.Tx) error {
+		rows, err := find(tx, "stage = 'ended' ORDER BY n")
+		for _, r := range rows {
+			if s.remains(r) {
+				all = append(all, Copy{r.at, s.fileOf(r), r.isEncrypted})
+			}
+		}
+		return err
+	})
+	return all, err
+}
+
+// openOf returns the ids of the files of a connection that are open in programs.
+func (s *Service) openOf(ctx context.Context, connection string) (ids []string, err error) {
+	err = s.DB.Read(ctx, func(tx *sql.Tx) error {
+		all, err := find(tx, "connection = ? AND stage <> 'ended' ORDER BY n", connection)
+		for _, r := range all {
+			ids = append(ids, r.id)
+		}
+		return err
+	})
+	return ids, err
+}
+
+// Count returns how many files of a connection are open in programs. Their next save goes to wherever the connection leads by then.
+func (s *Service) Count(ctx context.Context, connection string) (int, error) {
+	ids, err := s.openOf(ctx, connection)
+	return len(ids), err
+}
+
+// ConnectionMayGo returns in_use with details.edits if files of a connection are open in programs. Nobody could send their next save without it, and only its copy
+// would have that.
+func (s *Service) ConnectionMayGo(ctx context.Context, label, connection string) error {
+	ids, err := s.openOf(ctx, connection)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	files, them := "1 file of it is open in a program", "it"
+	if len(ids) > 1 {
+		files, them = fmt.Sprintf("%d files of it are open in programs", len(ids)), "them"
+	}
+	inUse := wire.Errorf(wire.CodeInUse, "“%s” has to stay: %s. Stop editing %s first.", label, files, them)
+	inUse.Details = &wire.Details{Edits: ids}
+	return inUse
 }
 
 // Get returns one that is open.
@@ -487,9 +582,12 @@ func orNil(t time.Time) *time.Time {
 
 // asks returns what a person has to decide, and why.
 func (n now) asks() (wire.EditQuestion, *wire.ErrorPayload) {
-	c := n.change
-	isOurs := c != nil && c.HasPlace() && c.Edit == n.id
+	c, isOurs := n.change, n.isOurs()
 	switch {
+	case n.isCut && n.question == wire.QuestionEmpty && !isOurs:
+		return wire.QuestionRefused, &wire.ErrorPayload{Code: wire.CodeNotFound, Message: "Its connection was deleted, and the copy on this computer is empty since the last save."}
+	case n.isCut && (isOurs || n.question != "" && n.question != wire.QuestionMissing): // somebody has saved it after the end, and the connection is gone by now
+		return wire.QuestionRefused, &wire.ErrorPayload{Code: wire.CodeNotFound, Message: "Its connection was deleted. Only this computer has what you have saved."}
 	case n.question != "" && n.question != wire.QuestionChanged && n.question != wire.QuestionGone: // about the copy itself
 		return n.question, n.reason
 	case isOurs && c.AsksPerson():
@@ -513,6 +611,15 @@ func (n now) changedOrGone() wire.EditQuestion {
 }
 
 func (n now) choices(question wire.EditQuestion) []wire.EditChoice {
+	switch {
+	case !n.isCut || question == "": // or nothing can be sent or fetched
+	case question == wire.QuestionMissing:
+		return []wire.EditChoice{wire.ChoiceStop}
+	case n.question == wire.QuestionEmpty && !n.isOurs():
+		return []wire.EditChoice{wire.ChoiceKeep, wire.ChoiceStop}
+	default:
+		return []wire.EditChoice{wire.ChoiceKeep}
+	}
 	switch question {
 	case wire.QuestionChanged:
 		if n.theirs == nil { // nobody has seen yet what would be replaced
@@ -712,14 +819,29 @@ func (s *Service) tells(ctx context.Context, e *edit) {
 
 // forgets ends the looks at an edit, and tells the page.
 func (s *Service) forgets(id string) {
+	if s.leaves(id) {
+		s.tellsGone(id)
+	}
+}
+
+// leaves ends the looks at an edit, and reports whether there were any.
+func (s *Service) leaves(id string) bool {
 	s.mu.Lock()
-	e, goes := s.edits[id], s.goes
+	e := s.edits[id]
 	delete(s.edits, id)
 	s.mu.Unlock()
 	if e != nil {
 		e.nudge()
-		if goes != nil {
-			goes(id)
-		}
+	}
+	return e != nil
+}
+
+// tellsGone tells the page that an edit is over, and once more when its copy is, if that has taken longer. A program can have saved it again since.
+func (s *Service) tellsGone(id string) {
+	s.mu.Lock()
+	goes, isBack := s.goes, s.edits[id] != nil
+	s.mu.Unlock()
+	if goes != nil && !isBack {
+		goes(id)
 	}
 }

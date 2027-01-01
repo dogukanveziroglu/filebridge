@@ -4,12 +4,14 @@ package acceptance
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -512,6 +514,74 @@ func TestEditBehindALink(t *testing.T) {
 	}
 }
 
+// A file is open, and its connection is to go. Without it, nobody could send what is saved next. So it stays until the files are closed, and what an old window
+// saves even after that can be kept. Nobody reads the id of a connection that is gone.
+func TestEditWhoseConnectionIsDeleted(t *testing.T) {
+	t.Parallel()
+	e, dir := start(t), t.TempDir()
+	put(t, dir, map[string]string{"a.txt": "first", "b.txt": "b", "other/a.txt": "first"})
+	id := e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir}))
+	a := e.edit(wire.Location{Connection: id, Path: "a.txt"}, false)
+	b := e.edit(wire.Location{Connection: id, Path: "b.txt"}, true)
+	err := e.do(http.MethodPatch, "/v1/connections/"+id, wire.ConnectionChange{Root: new("other")}, nil) // where the next save would replace another file
+	if refused, _ := errors.AsType[*wire.Error](err); refused == nil || refused.Code != wire.CodeInUse || refused.Details == nil || !refused.Details.SameFiles || refused.Details.Uses == nil ||
+		*refused.Details.Uses != (wire.Uses{Edits: 2}) || !strings.Contains(refused.Message, "2 files that are open in programs") {
+		t.Errorf("another folder for two open files: %v", err)
+	}
+	for _, rest := range []string{"", "?force=true"} {
+		err := e.do(http.MethodDelete, "/v1/connections/"+id+rest, nil, nil)
+		refused, _ := errors.AsType[*wire.Error](err)
+		if refused == nil || refused.Code != wire.CodeInUse || refused.Details == nil || !slices.Equal(refused.Details.Edits, []string{a.ID, b.ID}) ||
+			!strings.Contains(refused.Message, "2 files of it are open in programs") || strings.Contains(refused.Message, id) {
+			t.Errorf("the connection of two open files: %v", err)
+		}
+	}
+	if _, out, code := e.run("", "connections", "rm", id); code == 0 || !strings.Contains(out, "2 files of it are open in programs. Stop editing them first.") || strings.Contains(out, "--force") {
+		t.Errorf("the command: %d, %s", code, out)
+	}
+	save(t, a.File, "second")
+	e.untilEdit(a.ID, "sent", func(is wire.Edit) bool { return is.State == wire.EditOpen && is.SentAt != nil })
+	c := e.edit(wire.Location{Connection: id, Path: "other/a.txt"}, false)
+	for _, is := range []wire.Edit{b, a, c} {
+		if _, err := e.endEdit(is.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.do(http.MethodDelete, "/v1/connections/"+id+"?force=true", nil, nil); err != nil {
+		t.Fatalf("with no open file, and the old version in the trash there: %v", err)
+	}
+
+	e.stop(os.Interrupt) // the next engine looks at once whether a program has saved something after the end
+	for file, text := range map[string]string{a.File: "third, in an old window", b.File: "changed, although it was only to read", c.File: ""} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		save(t, file, text)
+	}
+	e.launch()
+	for _, back := range []struct {
+		wire.Edit
+		choices []wire.EditChoice
+	}{{a, []wire.EditChoice{wire.ChoiceKeep}}, {b, []wire.EditChoice{wire.ChoiceKeep}}, {c, []wire.EditChoice{wire.ChoiceKeep, wire.ChoiceStop}}} {
+		is := e.untilEdit(back.ID, "back", func(is wire.Edit) bool { return is.State == wire.EditAsks })
+		if is.Question != wire.QuestionRefused || !slices.Equal(is.Choices, back.choices) || is.Reason == nil || !strings.Contains(is.Reason.Message, "Its connection was deleted") || strings.Contains(is.Reason.Message, id) {
+			t.Errorf("a save of %s without a connection: %+v, %+v", is.Path, is, is.Reason)
+		}
+		if slices.Contains(back.choices, wire.ChoiceStop) {
+			if _, err := e.endEdit(is.ID); err != nil {
+				t.Errorf("nobody can end an empty copy: %v", err)
+			}
+			continue
+		}
+		if _, err := e.endEdit(is.ID); wire.CodeOf(err) != wire.CodeChanged || strings.Contains(err.Error(), "Wait") || strings.Contains(err.Error(), "Send it") || !strings.Contains(err.Error(), "connection") {
+			t.Errorf("the end of %s: %v", is.Path, err)
+		}
+		if _, out, code := e.run("", "edits", "keep", is.ID, t.TempDir()); code != 0 {
+			t.Errorf("keeping %s: %d, %s", is.Path, code, out)
+		}
+	}
+}
+
 // A connection does not go as long as a save is only here, and a file of this computer is opened where it is.
 func TestEditAndItsConnection(t *testing.T) {
 	t.Parallel()
@@ -524,6 +594,12 @@ func TestEditAndItsConnection(t *testing.T) {
 	save(t, is.File, "second")
 	e.untilEdit(is.ID, "waiting", func(is wire.Edit) bool { return is.State == wire.EditWaiting && is.Reason != nil && is.IsUnsent() })
 	wantCode(t, e.do(http.MethodDelete, "/v1/connections/"+id, nil, nil), wire.CodeInUse)
+	old := filepath.Join(filepath.Dir(is.File), "r\xe9sum\xe9\xe8.bak") // an old program has put it there, with a name that is no UTF-8
+	if runtime.GOOS == "linux" {
+		if err := os.WriteFile(old, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	kept := t.TempDir()
 	var ended wire.EndedEdit
 	if err := e.do(http.MethodDelete, "/v1/edits/"+is.ID+"?"+url.Values{"connection": {wire.LocalID}, "keep": {strings.TrimPrefix(kept, "/")}}.Encode(), nil, &ended); err != nil {
@@ -546,5 +622,23 @@ func TestEditAndItsConnection(t *testing.T) {
 	var here wire.Edit
 	if err := e.do(http.MethodPost, "/v1/edits", wire.NewEdit{Connection: wire.LocalID, Path: strings.TrimPrefix(local, "/")}, &here); err != nil || here.File != local || here.ID != "" {
 		t.Errorf("a file of this computer: %+v, %v", here, err)
+	}
+
+	// The page can have a folder shown if something is left there, and no other one. This client has no desktop.
+	stray := filepath.Join(filepath.Dir(filepath.Dir(is.File)), is.ID[:strings.LastIndex(is.ID, "_")]+"_lost")
+	if err := os.Mkdir(stray, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var all wire.Edits
+	if err := e.do(http.MethodGet, "/v1/edits", nil, &all); err != nil || !slices.Equal(all.Strays, []string{stray}) || all.HasDesktop {
+		t.Errorf("a folder that no edit has: %+v, %v", all, err)
+	}
+	wantCode(t, e.do(http.MethodPost, "/v1/edits/show", wire.ShowLeft{File: stray}, nil), wire.CodeCannotOpen)
+	wantCode(t, e.do(http.MethodPost, "/v1/edits/show", wire.ShowLeft{File: local}, nil), wire.CodeNotFound)
+	if runtime.GOOS == "linux" {
+		if want := filepath.Join(filepath.Dir(is.File), "r\ufffdsum\ufffd\ufffd.bak"); !slices.Equal(all.Left, []string{want}) {
+			t.Fatalf("left is %q, want %q", all.Left, want)
+		}
+		wantCode(t, e.do(http.MethodPost, "/v1/edits/show", wire.ShowLeft{File: all.Left[0]}, nil), wire.CodeCannotOpen)
 	}
 }

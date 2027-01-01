@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, use, useEffect, useSyncExternalStore } from 'react'
 import type { EngineStore, Loaded, State } from './store'
-import type { Change, Connection, Edit, Job, Pause, Speed, Transfer, Volume } from './types'
+import type { Change, Connection, Edit, Edits, Job, Pause, Speed, Transfer, Volume } from './types'
 
 const EngineContext = createContext<EngineStore | null>(null)
 
@@ -68,6 +68,20 @@ export function useChanges(): Loaded<Change[]> {
 /** The files of servers that are open in programs. */
 export function useEdits(): Loaded<Edit[]> {
   return useEngineState((state) => state.edits)
+}
+
+/** What is still on this computer from files that are not open any more. */
+export function useLeftovers(): Omit<Edits, 'edits'> {
+  const engine = useEngine()
+  const leftovers = useEngineState((state) => state.leftovers)
+  const isAny = leftovers.left.length + leftovers.strays.length > 0
+  useEffect(() => {
+    if (!isAny) return
+    const look = () => engine.lookForLeftovers() // somebody can have tidied up there, and no event tells that
+    window.addEventListener('focus', look)
+    return () => window.removeEventListener('focus', look)
+  }, [isAny, engine])
+  return leftovers
 }
 
 /** The jobs that compare two folders, each with its newest run. */

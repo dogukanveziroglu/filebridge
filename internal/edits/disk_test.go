@@ -12,7 +12,12 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/changes"
 )
+
+// hasWriterNow is isWritten for a test that knows all programs.
+func hasWriterNow(file string) bool { is, _ := isWritten(file); return is }
 
 func writes(t *testing.T, file, text string) {
 	t.Helper()
@@ -25,7 +30,7 @@ func writes(t *testing.T, file, text string) {
 func TestIsWritten(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "a.txt")
 	writes(t, file, "text")
-	if isWritten(file) {
+	if hasWriterNow(file) {
 		t.Error("nobody has it open")
 	}
 	r, err := os.Open(file)
@@ -33,21 +38,21 @@ func TestIsWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	if isWritten(file) {
+	if hasWriterNow(file) {
 		t.Error("it is only open for reading")
 	}
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !isWritten(file) {
+	if !hasWriterNow(file) {
 		t.Error("the file is open for writing")
 	}
 	if _, err := f.WriteString(" more"); err != nil { // and nobody was in the way of the program
 		t.Error(err)
 	}
 	f.Close()
-	if isWritten(file) || isWritten(file+" gone") {
+	if hasWriterNow(file) || hasWriterNow(file+" gone") {
 		t.Error("it is closed")
 	}
 }
@@ -71,7 +76,7 @@ func TestCanSeeWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if s.isWritten(r) {
+	if is, _ := s.hasWriter(s.fileOf(r)); is {
 		t.Error("on such a disk, no edit would ever end")
 	}
 }
@@ -100,7 +105,7 @@ func TestSaveWhileACopyIsDeleted(t *testing.T) {
 			}
 			f.Close()
 			writes(t, s.fileOf(r), unsafe)
-		}, map[string]string{"a.txt": unsafe, ".filebridge-ended": safe + unsafe}},
+		}, map[string]string{"a.txt": unsafe, "conflict": safe + unsafe}}, // under a name that people see
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := &Service{Config: Config{Folder: t.TempDir(), Logger: slog.New(slog.DiscardHandler)}}
@@ -139,7 +144,11 @@ func TestSaveWhileACopyIsDeleted(t *testing.T) {
 				if err != nil {
 					t.Error(err)
 				}
-				got[filepath.Base(file)] = string(text)
+				name := filepath.Base(file)
+				if changes.IsConflict(255, name, r.name) {
+					name = "conflict"
+				}
+				got[name] = string(text)
 			}
 			if !maps.Equal(got, test.want) {
 				t.Errorf("there is %q, want %q", got, test.want)

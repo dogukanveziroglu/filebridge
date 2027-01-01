@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -128,7 +129,7 @@ func (s *Service) rests(ctx context.Context, e *edit, n now) (p print, err error
 		if !p.is(e.looked) {
 			e.looked, e.since = p, time.Now()
 		}
-		if age := time.Since(e.since); age >= stillOpen || age >= still && !s.isWritten(n.row) {
+		if age := time.Since(e.since); age >= stillOpen || age >= still && !s.mayBeWritten(n.row) {
 			return p, nil
 		}
 		if time.Since(began) > stillOpen+still {
@@ -147,12 +148,7 @@ func (s *Service) newestOf(ctx context.Context, e *edit, n now) (snap *snapshot,
 	for range mostTries {
 		p, lookErr := s.rests(ctx, e, n)
 		if isGone(lookErr) && n.change != nil {
-			var v changes.Version
-			err := s.DB.Read(ctx, func(tx *sql.Tx) (err error) { v, err = changes.VersionOf(tx, n.change.Whole); return err })
-			if err != nil {
-				return nil, err
-			}
-			return s.repeats(ctx, v)
+			return s.lastSave(ctx, n)
 		}
 		if errors.Is(lookErr, errWriting) || ctx.Err() != nil {
 			return nil, lookErr
@@ -176,6 +172,15 @@ func (s *Service) newestOf(ctx context.Context, e *edit, n now) (snap *snapshot,
 		return nil, s.explain(err)
 	}
 	return snap, nil
+}
+
+// lastSave makes a snapshot of the last save, which the server does not have.
+func (s *Service) lastSave(ctx context.Context, n now) (snap *snapshot, err error) {
+	var v changes.Version
+	if err = s.DB.Read(ctx, func(tx *sql.Tx) (err error) { v, err = changes.VersionOf(tx, n.change.Whole); return err }); err != nil {
+		return nil, err
+	}
+	return s.repeats(ctx, v)
 }
 
 // renews sends the newest content with another base or to another place.
@@ -317,9 +322,10 @@ func (s *Service) putsAside(ctx context.Context, e *edit, n now, question wire.E
 }
 
 // isClosed returns in_use if a program has the copy open for writing: what it saves after the end could go into a file without a name. The same if nobody
-// can delete it while a program reads it: then the edit would be over, and the copy still there.
+// can delete it while a program reads it: then the edit would be over, and the copy still there. If nobody can say it, because a program does not answer,
+// nobody has to wait for that one, which can take days: the edit ends, and the copy stays where a save would be found, see deletes.
 func (s *Service) isClosed(n now) error {
-	if s.isWritten(n.row) || isHeld(s.fileOf(n.row)) {
+	if is, _ := s.hasWriter(s.fileOf(n.row)); is || isHeld(s.fileOf(n.row)) {
 		return wire.Errorf(wire.CodeInUse, "A program still has “%s” open. Close it there first.", n.name)
 	}
 	return nil
@@ -371,6 +377,9 @@ func (s *Service) End(ctx context.Context, id string, keep *wire.Location) (wire
 		if n.isReadOnly {
 			err = wire.Errorf(wire.CodeChanged, "You have changed this copy, which was only to read, and that is not at the server. Send it, or keep it only on this computer.")
 		}
+		if n.isCut {
+			err = wire.Errorf(wire.CodeChanged, "The save of %s cannot go to the server any more, because its connection was deleted. Keep the copy only on this computer.", at.Local().Format("15:04"))
+		}
 		return wire.EndedEdit{}, err
 	}
 	return s.ends(ctx, e, n, sum)
@@ -381,6 +390,13 @@ func (s *Service) keeps(ctx context.Context, e *edit, n now, folder wire.Locatio
 	snap, err := s.newestOf(ctx, e, n)
 	if err != nil {
 		return is, err
+	}
+	sum := snap.SHA256
+	if sum == emptySum && n.isOurs() { // nobody else has the save before the one that has emptied the copy
+		s.drop(snap)
+		if snap, err = s.lastSave(ctx, n); err != nil {
+			return is, err
+		}
 	}
 	defer s.drop(snap)
 	content, err := s.Spool.Open(snap.N)
@@ -405,7 +421,7 @@ func (s *Service) keeps(ctx context.Context, e *edit, n now, folder wire.Locatio
 	}
 	s.Told(news)
 	s.Sending.Wake() // its transfer can end now
-	is, err = s.ends(ctx, e, n, snap.SHA256)
+	is, err = s.ends(ctx, e, n, sum)
 	is.File = file
 	return is, err
 }
@@ -480,8 +496,10 @@ func (s *Service) ends(_ context.Context, e *edit, n now, sum string) (is wire.E
 	if err != nil {
 		return is, err
 	}
-	s.forgets(e.id)
-	for _, file := range s.removes(n.row, sum) {
+	s.leaves(e.id)
+	stays := s.removes(n.row, sum)
+	s.tellsGone(e.id) // after that, because whoever hears of it asks what is left
+	for _, file := range stays {
 		if file == s.fileOf(n.row) || file == s.awayOf(n.row) {
 			is.Copy = s.fileOf(n.row)
 		} else {
@@ -493,8 +511,13 @@ func (s *Service) ends(_ context.Context, e *edit, n now, sum string) (is wire.E
 
 // removes deletes the copy of an edit that has ended if it has the content that is safe, and the folder if nothing else is in it. It returns what stays.
 //
-// A program can save at the same moment. So the copy first gets a name that no program knows: whatever is saved from then on is another file, and stays.
+// A program can save at the same moment. So the copy first gets a name that no program knows: whatever is saved from then on is another file, and stays. As long
+// as a program can still write to it as far as anybody knows, which can take days, nothing happens to it.
 func (s *Service) removes(r row, sum string) (stays []string) {
+	s.comesBack(r)
+	if _, err := os.Lstat(s.awayOf(r)); err == nil || s.mayBeWritten(r) { // what is still there is another file, and nothing may replace it
+		return others(s.folderOf(r), "")
+	}
 	if err := os.Rename(s.fileOf(r), s.awayOf(r)); err == nil {
 		s.deletes(r, sum)
 	} else if !isGone(err) {
@@ -506,10 +529,11 @@ func (s *Service) removes(r row, sum string) (stays []string) {
 	return others(s.folderOf(r), "")
 }
 
-// deletes deletes what has the name of awayOf. If that is not what is safe, or a program can still write to it, it gets its name back.
+// deletes deletes what has the name of awayOf. If that is not what is safe, or a program can still write to it as far as anybody knows, it gets its name back,
+// and the next look tries it again.
 func (s *Service) deletes(r row, sum string) {
 	away := s.awayOf(r)
-	if !s.hasWriter(away) {
+	if is, isUnsure := s.hasWriter(away); !is && !isUnsure {
 		if now, err := sumAt(context.Background(), away); err == nil && now == sum {
 			if err = os.Remove(away); err == nil || isGone(err) {
 				return
@@ -520,18 +544,36 @@ func (s *Service) deletes(r row, sum string) {
 	s.comesBack(r)
 }
 
-// comesBack gives a copy its name back, also after an engine that has ended in the middle of a delete. If a program has saved another file there, both stay.
+// comesBack gives a copy its name back, also after an engine that has ended in the middle of a delete. If a program has saved another file there, both stay, and
+// this one gets a name of its own: whoever had it open can still save into it, and people have to find that.
 func (s *Service) comesBack(r row) {
-	file, away := s.fileOf(r), s.awayOf(r)
-	err := os.Link(away, file) // unlike a rename, this replaces nothing
-	if err == nil {
-		_ = os.Remove(away)
+	away := s.awayOf(r)
+	is, err := os.Lstat(away)
+	if err != nil {
 		return
 	}
-	if _, lookErr := os.Lstat(file); errors.Is(err, fs.ErrExist) || !errors.Is(lookErr, fs.ErrNotExist) {
+	for number, now := 0, time.Now(); number <= 100; number++ {
+		file := s.fileOf(r)
+		if number > 0 {
+			file = filepath.Join(s.folderOf(r), changes.ConflictName(r.name, now, number))
+		}
+		err := os.Link(away, file) // unlike a rename, this replaces nothing
+		if err == nil {
+			_ = os.Remove(away)
+			return
+		}
+		there, lookErr := os.Lstat(file)
+		switch {
+		case lookErr == nil && os.SameFile(is, there): // it has two names since an engine has ended in the middle of this
+			_ = os.Remove(away)
+			return
+		case lookErr == nil:
+			continue
+		case errors.Is(lookErr, fs.ErrNotExist):
+			_ = os.Rename(away, file) // for disks without such links
+		}
 		return
 	}
-	_ = os.Rename(away, file) // for disks without such links
 }
 
 // isForgotten reports whether nobody can have an edit open any more: all of it is at the server, nobody has used it for a week, and the computer was started
@@ -546,8 +588,9 @@ func (s *Service) isForgotten(n now) bool {
 
 // watchesEnded looks now and then whether a program has saved a file after its end.
 func (s *Service) watchesEnded() {
+	seen := map[string]content{}
 	for {
-		s.looksAtEnded(s.running)
+		s.looksAtEnded(s.running, seen)
 		select {
 		case <-s.running.Done():
 			return
@@ -556,7 +599,15 @@ func (s *Service) watchesEnded() {
 	}
 }
 
-func (s *Service) looksAtEnded(ctx context.Context) {
+// content is what a copy had when somebody last read it.
+type content struct {
+	print print
+	sum   string
+}
+
+// looksAtEnded does that once. seen has the copies that stay, by the ids of their edits: one that looks as before is not read again, because it can be large, and
+// can stay for days.
+func (s *Service) looksAtEnded(ctx context.Context, seen map[string]content) {
 	if s.Folder == "" || s.MayUse() != nil {
 		return
 	}
@@ -569,6 +620,7 @@ func (s *Service) looksAtEnded(ctx context.Context) {
 			return
 		}
 		if _, err := os.Lstat(s.folderOf(r)); errors.Is(err, fs.ErrNotExist) {
+			delete(seen, r.id)
 			if time.Since(r.endedAt) > rememberEnded {
 				_ = s.DB.WriteTogether(func(tx *sql.Tx) error {
 					_, err := tx.Exec("DELETE FROM edits WHERE n = ? AND stage = 'ended'", r.n)
@@ -582,9 +634,18 @@ func (s *Service) looksAtEnded(ctx context.Context) {
 			continue
 		}
 		s.comesBack(r)
-		sum, err := s.sumNow(ctx, r)
+		p, err := look(s.fileOf(r))
+		sum := seen[r.id].sum
+		if err == nil && !seen[r.id].print.is(p) {
+			if sum, err = reads(ctx, s.fileOf(r), p, nil); err == nil {
+				seen[r.id] = content{p, sum}
+			}
+		}
 		if isGone(err) || err == nil && (sum == r.taken || sum == r.atServer) { // the engine has ended before it could delete the copy
 			s.removes(r, sum)
+			if err == nil && !s.remains(r) {
+				s.tellsGone(r.id)
+			}
 			continue
 		}
 		if err != nil {
