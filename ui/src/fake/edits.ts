@@ -24,6 +24,8 @@ const choices: Record<EditQuestion, EditChoice[]> = {
 export class FakeEdits {
   /** Whether the one who looks at the page sits in front of the desktop of the engine. */
   hasDesktop = true
+  /** Whether nobody can delete a copy, such as on a disk that fails. */
+  isHeld = false
   /** What was opened in a program, or in the file manager. */
   readonly opened: string[] = []
   private readonly around: Around
@@ -132,7 +134,7 @@ export class FakeEdits {
     const isSafe = state === 'open' || state === 'fetching' || question === 'missing'
     if (keep === null && !isSafe) throw new Failure('changed', `The save of ${savedAt ?? 'now'} is not at the server yet. Wait until it is there, or keep the copy only on this computer.`)
     this.drop(id)
-    return { file: keep === null || file === '' ? '' : `/${keep}/${nameOf(path)}`, stays: [] }
+    return { file: keep === null || file === '' ? '' : `/${keep}/${nameOf(path)}`, copy: this.isHeld ? file : '', stays: [] }
   }
 
   private drop(id: string): void {

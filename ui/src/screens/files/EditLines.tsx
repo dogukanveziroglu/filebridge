@@ -12,7 +12,7 @@ import { cx } from '../../lib/cx'
 import { sentence, visibleText } from '../../lib/text'
 import { useChoice } from '../unsent/dialogs'
 import { connectionName } from '../transfers/words'
-import { choiceLabel, choiceTip, editText, isUnsentEdit, nameOfEdit, questionText } from './editWords'
+import { choiceLabel, choiceTip, editText, isUnsentEdit, nameOfEdit, questionText, spokenText } from './editWords'
 import styles from './Files.module.css'
 
 /** A line for each file of a server that is open in a program. Those that ask something come first, because nothing of them is sent before the answer. */
@@ -26,7 +26,7 @@ export function EditLines() {
       {/* Always there, because screen readers only follow a region that they know already. */}
       <p role="status" className="visually-hidden">
         {edits.map((edit) => (
-          <span key={edit.id}>{edit.question === '' ? `${nameOfEdit(edit)}: ${edit.state}` : questionText(edit, connections ?? [])}</span>
+          <span key={edit.id}>{edit.question === '' ? `${nameOfEdit(edit)}: ${spokenText(edit, connections ?? [])}` : questionText(edit, connections ?? [])}</span>
         ))}
       </p>
       {edits.map((edit) => (
@@ -125,9 +125,12 @@ function EditLine({ edit, connections, onKeep }: { edit: Edit; connections: read
   )
 }
 
-function tellEnd(name: string, { file, stays }: EndedEdit) {
+function tellEnd(name: string, { file, copy, stays }: EndedEdit) {
   const rest = stays.length > 0 ? ` Other files that were saved beside it stay there: ${stays.map(visibleText).join(', ')}.` : ''
-  toast({ text: file === '' ? `“${name}” is not open any more, and its copy on this computer is deleted.${rest}` : `“${name}” is only on this computer now: ${visibleText(file)}.${rest}`, tone: 'ok' })
+  const left = `The copy that was open could not be deleted yet: ${visibleText(copy)}. filebridge tries it again every minute.`
+  if (file !== '') toast({ text: `“${name}” is only on this computer now: ${visibleText(file)}.${copy === '' ? '' : ` ${left}`}${rest}`, tone: 'ok' })
+  else if (copy !== '') toast({ text: `“${name}” is not open any more. ${left}${rest}` })
+  else toast({ text: `“${name}” is not open any more, and its copy on this computer is deleted.${rest}`, tone: 'ok' })
 }
 
 /** For a save that is not at the server: it stays here in a folder that somebody chooses, or the edit goes on. */

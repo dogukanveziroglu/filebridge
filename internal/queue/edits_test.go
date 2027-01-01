@@ -731,6 +731,75 @@ func TestEditAsksAboutItsCopy(t *testing.T) {
 	})
 }
 
+// Somebody answers a question about the copy right after a program has written to it again. What it has saved is nowhere else, so it is not deleted.
+func TestEditSavedRightBeforeAnAnswer(t *testing.T) {
+	for question, test := range map[wire.EditQuestion]struct {
+		choice wire.EditChoice
+		harm   func(file string) error
+	}{
+		wire.QuestionEmpty:   {wire.ChoiceTheirs, func(file string) error { return os.Truncate(file, 0) }},
+		wire.QuestionMissing: {wire.ChoiceAgain, os.Remove},
+	} {
+		t.Run(string(question), func(t *testing.T) {
+			inEditBench(t, func(t *testing.T, b *editBench) {
+				b.put(there, "a", "first")
+				e := b.opensFile("a", false)
+				if err := test.harm(e.File); err != nil {
+					t.Fatal(err)
+				}
+				b.is(e.ID, wire.EditAsks, question)
+				b.writes(e.File, "the work of a day")
+				if _, err := b.edits.Answer(t.Context(), e.ID, wire.EditAnswer{Question: question, Choice: test.choice}, nil); wire.CodeOf(err) != wire.CodeChanged {
+					t.Errorf("the answer to a question that is over: %v", err)
+				}
+				b.is(e.ID, wire.EditOpen, "")
+				b.wants("at the end", map[string]string{"a": "the work of a day"}, "first")
+			})
+		})
+	}
+}
+
+// The copy is gone, and its last save is not at the server. People read that, and can decide about the save: it is still here.
+func TestEditMissingWithASave(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		b.put(there, "a", "first")
+		e := b.opensFile("a", false)
+		b.files.set(func() { b.files.servers[there].down = errUnreachable })
+		b.writes(e.File, "second")
+		b.is(e.ID, wire.EditWaiting, "")
+		if err := os.Remove(e.File); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		if now, err := b.edits.Get(t.Context(), e.ID); err != nil || now.State != wire.EditWaiting || now.Reason == nil || !now.IsUnsent() {
+			t.Errorf("nobody reads that the save waits: %+v, %v", now, err)
+		}
+		b.files.set(func() { b.files.servers[there].down = nil })
+		b.is(e.ID, wire.EditAsks, wire.QuestionMissing)
+		b.wants("with the server", map[string]string{"a": "second"}, "first")
+
+		next := b.answers(e.ID, wire.EditAnswer{Question: wire.QuestionMissing, Choice: wire.ChoiceAgain})
+		e = b.is(next.ID, wire.EditOpen, "")
+		isDenied := true
+		b.files.before("upload "+there, func() error {
+			if isDenied {
+				return wire.Errorf(wire.CodeRemoteDenied, "permission denied")
+			}
+			return nil
+		})
+		b.writes(e.File, "third")
+		b.is(e.ID, wire.EditAsks, wire.QuestionRefused)
+		if err := os.Remove(e.File); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		isDenied = false
+		b.answers(e.ID, wire.EditAnswer{Question: wire.QuestionRefused, Choice: wire.ChoiceRetry})
+		b.is(e.ID, wire.EditAsks, wire.QuestionMissing)
+		b.wants("after the answer", map[string]string{"a": "third"}, "first", "second")
+	})
+}
+
 // The end takes the copy away, and nothing else. What a program saves afterwards is found, and never replaces something that it has not seen.
 func TestEditEnds(t *testing.T) {
 	inEditBench(t, func(t *testing.T, b *editBench) {
@@ -762,6 +831,32 @@ func TestEditEnds(t *testing.T) {
 		b.is(e.ID, wire.EditAsks, wire.QuestionChanged)
 		if files, _ := b.server(); files["a"] != "newer" {
 			t.Errorf("an old window has replaced a newer version: %q", files)
+		}
+	})
+}
+
+// Nobody can delete the copy at the end. Whoever ends the edit hears that, and it goes as soon as that is possible.
+func TestEditWhoseCopyStays(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("here the rights of a folder keep nobody from deleting a file in it")
+	}
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		b.put(there, "a", "first")
+		e := b.opensFile("a", false)
+		folder := filepath.Dir(e.File)
+		if err := os.Chmod(folder, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		ended, err := b.edits.End(t.Context(), e.ID, nil)
+		if chmodErr := os.Chmod(folder, 0o700); chmodErr != nil {
+			t.Fatal(chmodErr)
+		}
+		if err != nil || ended.Copy != e.File || len(ended.Stays) != 0 || !fileHas(e.File, "first") {
+			t.Errorf("the end: %+v, %v", ended, err)
+		}
+		time.Sleep(2 * time.Minute)
+		if _, err := os.Lstat(folder); err == nil {
+			t.Error("the copy is still there")
 		}
 	})
 }
@@ -821,6 +916,38 @@ func TestEditEndsByItself(t *testing.T) {
 	})
 }
 
+// Somebody opens the copy again after a start of the computer. A week after the first time, its window is still open, and the copy stays.
+func TestEditOpenedAgainStays(t *testing.T) {
+	for name, opens := range map[string]func(b *editBench, e wire.Edit){
+		"edit": func(b *editBench, e wire.Edit) {
+			if again := b.opensFile("a", false); again.ID != e.ID || len(b.opened) != 2 {
+				b.t.Errorf("another copy, or no program: %+v, %q", again, b.opened)
+			}
+		},
+		"by a command": func(b *editBench, _ wire.Edit) { // which starts the program itself
+			if _, _, err := b.edits.Create(b.t.Context(), wire.NewEdit{Connection: there, Path: "a"}, nil); err != nil {
+				b.t.Error(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			inEditBench(t, func(t *testing.T, b *editBench) {
+				b.put(there, "a", "first")
+				e := b.opensFile("a", false)
+				b.exec("UPDATE edits SET used_at = used_at - ?", (7*24*time.Hour - 10*time.Minute).Milliseconds())
+				b.stops()
+				b.boot = "second"
+				b.starts()
+				opens(b, e)
+				time.Sleep(20 * time.Minute)
+				if _, err := b.edits.Get(t.Context(), e.ID); err != nil || !fileHas(e.File, "first") {
+					t.Errorf("the copy has gone while its program is open: %v", err)
+				}
+			})
+		})
+	}
+}
+
 // A save made during a global pause waits even after a restart. A change made
 // at the server in the meantime still needs a decision when the pause ends.
 func TestEditDuringGlobalPause(t *testing.T) {
@@ -875,6 +1002,27 @@ func TestEditWaitsForTheServer(t *testing.T) {
 		b.files.set(func() { b.files.servers[there].down = nil })
 		b.is(e.ID, wire.EditOpen, "")
 		b.wants("with the server", map[string]string{"a": "saved without an engine"}, "first")
+	})
+}
+
+// At a start, the queue can send a save before the volumes and the edits listen. What is left of it does not hold the place of the next save.
+func TestEditSentBeforeAnybodyListens(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		b.put(there, "a", "first")
+		e := b.opensFile("a", false)
+		b.files.set(func() { b.files.servers[there].down = errUnreachable })
+		b.writes(e.File, "second")
+		b.is(e.ID, wire.EditWaiting, "")
+		b.files.set(func() { b.files.servers[there].down = nil })
+		b.stops() // and only the next queue has begun
+		time.Sleep(time.Minute)
+		b.wants("before anybody listens", map[string]string{"a": "second"}, "first")
+		b.starts()
+		b.is(e.ID, wire.EditOpen, "")
+		b.writes(e.File, "third")
+		time.Sleep(20 * time.Second)
+		b.is(e.ID, wire.EditOpen, "")
+		b.wants("at the end", map[string]string{"a": "third"}, "first", "second")
 	})
 }
 
@@ -1064,6 +1212,33 @@ func TestEditSendsACopyToReadBehindALink(t *testing.T) {
 	})
 }
 
+// A copy to read was changed, and another copy of the file has a save that waits. Nobody is sent to a mounted folder that is not there.
+func TestEditSendsACopyToReadBesideAnEdit(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		b.put(there, "a", "first")
+		e, r := b.opensFile("a", false), b.opensFile("a", true)
+		b.files.set(func() { b.files.servers[there].down = errUnreachable })
+		b.writes(e.File, "second")
+		b.is(e.ID, wire.EditWaiting, "")
+		saveOverReadOnly(t, r.File, "from a copy to read")
+		b.is(r.ID, wire.EditAsks, wire.QuestionReadOnly)
+		answer := wire.EditAnswer{Question: wire.QuestionReadOnly, Choice: wire.ChoiceMine}
+		if _, err := b.edits.Answer(t.Context(), r.ID, answer, nil); wire.CodeOf(err) != wire.CodeInUse || !strings.Contains(err.Error(), "another copy") {
+			t.Errorf("beside a save that waits: %v", err)
+		}
+		b.files.set(func() { b.files.servers[there].down = nil })
+		b.is(e.ID, wire.EditOpen, "")
+		b.answers(r.ID, answer)
+		asks := b.waits(r.ID, "asking", func(e wire.Edit) bool { return e.Question == wire.QuestionChanged && e.Theirs != nil })
+		b.wants("before the answer", map[string]string{"a": "second"}, "first")
+		b.answers(r.ID, wire.EditAnswer{Question: wire.QuestionChanged, Choice: wire.ChoiceBoth})
+		b.is(asks.ID, wire.EditOpen, "")
+		if files, _ := b.server(); files["a"] != "second" || len(files) != 2 {
+			t.Errorf("at the end, the server has %q", files)
+		}
+	})
+}
+
 // A save with another name is another file for programs in a mounted folder: two files with one number would be one for the system.
 func TestEditWithAnotherNameIsAnotherFile(t *testing.T) {
 	inEditBench(t, func(t *testing.T, b *editBench) {
@@ -1197,6 +1372,28 @@ func TestEditWithAFullDisk(t *testing.T) {
 	})
 }
 
+// A program has left a backup beside a copy, and the edit has ended without anybody who could be told of that. The list names the file: the server can
+// have it only in an encrypted form.
+func TestEditThatLeavesABackup(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		b.put(there, "a", "first")
+		e := b.opensFile("a", false)
+		if err := editorWays["with a backup"](e.File, "second"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Second)
+		b.is(e.ID, wire.EditOpen, "")
+		if all, err := b.edits.List(t.Context()); err != nil || len(all.Left) != 0 {
+			t.Errorf("while it is open: %+v, %v", all, err)
+		}
+		b.somebodySaves("a", "newer")
+		next := b.opensFile("a", false)
+		if all, err := b.edits.List(t.Context()); err != nil || !slices.Equal(all.Left, []string{e.File + ".bak"}) || len(all.Strays) != 0 || next.ID == e.ID {
+			t.Errorf("after its end: %+v, %v", all, err)
+		}
+	})
+}
+
 // "Edit" again is the same copy. If the server has a newer version and nothing was saved here, it is a new one.
 func TestEditTwice(t *testing.T) {
 	inEditBench(t, func(t *testing.T, b *editBench) {
@@ -1216,6 +1413,21 @@ func TestEditTwice(t *testing.T) {
 		}
 		time.Sleep(20 * time.Second)
 		b.wants("at the end", map[string]string{"a": "mine"}, "newer")
+
+		// As LibreOffice has it. Without a word, people would take the old version in its window for the newest.
+		f, err := os.OpenFile(next.File, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.somebodySaves("a", "newest")
+		ask := wire.NewEdit{Connection: there, Path: "a"}
+		if _, _, err := b.edits.Create(t.Context(), ask, nil); wire.CodeOf(err) != wire.CodeInUse || !strings.Contains(err.Error(), "changed at the server") {
+			t.Errorf("with a program that holds the old version: %v", err)
+		}
+		f.Close()
+		if last := b.opensFile("a", false); last.ID == next.ID || !fileHas(last.File, "newest") {
+			t.Errorf("after its end: %+v", last)
+		}
 	})
 }
 

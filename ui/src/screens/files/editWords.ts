@@ -33,6 +33,12 @@ export function editText(edit: Edit, connections: readonly Connection[]): string
   }
 }
 
+/** The same for a screen reader, which would read each new percentage aloud. Only the word "saved" would sound as if the server had it. */
+export const spokenText = (edit: Edit, connections: readonly Connection[]): string => (edit.state === 'fetching' ? 'being fetched' : editText(edit, connections))
+
+/** Whether a save from before the last one is not at the server either. */
+const isBehind = ({ saved_at: savedAt, sent_at: sentAt }: Edit) => savedAt !== null && (sentAt === null || Date.parse(savedAt) > Date.parse(sentAt))
+
 /** Both versions, so that somebody can tell them apart. */
 const version = (of: Entry | null) => (of === null || of.size === null ? 'nobody knows more yet' : `${formatBytes(of.size)}${of.mtime ? `, saved at ${formatTime(of.mtime)}` : ''}`)
 
@@ -45,7 +51,7 @@ export function questionText(edit: Edit, connections: readonly Connection[]): st
     case 'gone':
       return `${name} is not at its place any more. Somebody has moved or deleted it, or its disk is not there.`
     case 'empty':
-      return `${name} is empty since the last save. The server has the version before that.`
+      return `${name} is empty since the last save. ${isBehind(edit) ? 'The version before that is not at the server yet.' : 'The server has the version before that.'}`
     case 'missing':
       return `The copy of ${name} on this computer is gone. The server has the last version that was sent.`
     case 'read_only':

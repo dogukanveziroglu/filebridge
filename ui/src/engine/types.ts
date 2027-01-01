@@ -1636,9 +1636,10 @@ export interface EditAnswer {
   seen?: Entry
 }
 
-/** `folder` shows the folder of the copy instead of its program. */
+/** `folder` shows the folder of the copy instead of its program. With `here`, whoever asks opens the copy. */
 export interface OpenEdit {
   folder?: boolean
+  here?: boolean
 }
 
 export interface RemovedEdit {
@@ -1649,11 +1650,14 @@ export interface Edits {
   edits: Edit[]
   /** Folders with copies that no edit names. */
   strays: string[]
+  /** Files that programs have put beside copies that are not open any more. Nobody deletes them. */
+  left: string[]
 }
 
-/** `file` is where the copy was kept, and `stays` has other files beside it, which nobody deletes. */
+/** `file` is where the copy was kept, and `stays` has other files beside it, which nobody deletes. `copy` is the copy itself if it is still there. */
 export interface EndedEdit {
   file: string
+  copy: string
   stays: string[]
 }
 

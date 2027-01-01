@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -35,7 +37,7 @@ func (a *app) editCommand() *cobra.Command {
 		Short: "Edit a file of a server in the editor of this terminal",
 		Long: `Edit a file of a server in this terminal, with the editor that $VISUAL or $EDITOR names. The file is fetched, and
 each save goes to the server by itself. The old version goes to the trash there. The command ends when the editor has
-ended and the server has everything.
+ended and the server has everything. If the file was open before, its copy stays for the program that has it.
 
 If somebody else has changed the file meanwhile, nothing is replaced, and the command asks which version stays.
 Everything that is not at the server stays on this computer, see "filebridge edits".`,
@@ -46,7 +48,7 @@ Everything that is not at the server stays on this computer, see "filebridge edi
 			if a.json {
 				return usageError{errors.New("an editor needs this terminal, so there is no --json for it; use: filebridge open")}
 			}
-			e, err := a.fetchCopy(cmd.Context(), args[0], false)
+			e, wasOpen, err := a.fetchCopy(cmd.Context(), args[0], false)
 			if err != nil {
 				return err
 			}
@@ -54,7 +56,7 @@ Everything that is not at the server stays on this computer, see "filebridge edi
 				_, err := a.runEditor(cmd.Context(), e.File)
 				return err
 			}
-			return a.editHere(cmd.Context(), e)
+			return a.editHere(cmd.Context(), e, wasOpen)
 		},
 	}
 }
@@ -82,12 +84,12 @@ Programs are not opened, whatever they are called. Web pages and scripts open in
 			if err := desktop.CheckName(args[0]); err != nil { // before anything is fetched
 				return err
 			}
-			e, err := a.fetchCopy(cmd.Context(), args[0], read)
+			e, wasOpen, err := a.fetchCopy(cmd.Context(), args[0], read)
 			if err != nil {
 				return err
 			}
 			if err := desktop.Open(on, e.File); err != nil {
-				if e.ID != "" {
+				if e.ID != "" && !wasOpen {
 					_, _ = a.call(cmd.Context(), http.MethodDelete, editPath(e.ID, ""), nil, nil)
 				}
 				return err
@@ -109,23 +111,33 @@ Programs are not opened, whatever they are called. Web pages and scripts open in
 	return c
 }
 
+// copyStays is for an edit that is over while its copy is still there.
+const copyStays = "The copy could not be deleted yet: %s\nfilebridge tries it again every minute.\n"
+
 func editPath(id, rest string) string { return "/v1/edits/" + url.PathEscape(id) + rest }
 
-// fetchCopy waits until the copy of a file is here.
-func (a *app) fetchCopy(ctx context.Context, arg string, isReadOnly bool) (e wire.Edit, err error) {
+// fetchCopy waits until the copy of a file is here. wasOpen: it was here before, so another program can have it in a window. Nobody can see that, and only
+// the one who has opened it says when it can go.
+func (a *app) fetchCopy(ctx context.Context, arg string, isReadOnly bool) (e wire.Edit, wasOpen bool, err error) {
 	at, err := a.parsePlace(ctx, arg)
 	if err != nil {
-		return e, err
+		return e, false, err
 	}
 	a.about = at.Connection
+	var before wire.Edits
+	if _, err := a.call(ctx, http.MethodGet, "/v1/edits", nil, &before); err != nil {
+		return e, false, err
+	}
 	err = a.withTrust(ctx, func() error {
 		_, err := a.call(ctx, http.MethodPost, "/v1/edits", wire.NewEdit{Connection: at.Connection, Path: at.Path, ReadOnly: isReadOnly}, &e)
 		return err
 	})
 	if err != nil || e.ID == "" {
-		return e, err
+		return e, false, err
 	}
-	return a.untilCopy(ctx, e)
+	wasOpen = slices.ContainsFunc(before.Edits, func(one wire.Edit) bool { return one.ID == e.ID && one.File != "" })
+	e, err = a.untilCopy(ctx, e)
+	return e, wasOpen, err
 }
 
 // untilCopy waits until the copy of an edit is here.
@@ -168,8 +180,8 @@ func sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// editHere runs the editor, waits until the server has everything, and ends the edit.
-func (a *app) editHere(ctx context.Context, e wire.Edit) error {
+// editHere runs the editor, waits until the server has everything, and ends the edit. With wasOpen, see fetchCopy, that goes on.
+func (a *app) editHere(ctx context.Context, e wire.Edit, wasOpen bool) error {
 	stays := func(why string) error {
 		say(a.errOut, "The copy is here: %s\nSee: %s\n", e.File, a.command("edits"))
 		return errors.New(why)
@@ -181,13 +193,16 @@ func (a *app) editHere(ctx context.Context, e wire.Edit) error {
 	took, err := a.runEditor(ctx, e.File)
 	if err != nil {
 		if now, sumErr := contentSum(e.File); sumErr == nil && now == first {
-			_, _ = a.call(context.WithoutCancel(ctx), http.MethodDelete, editPath(e.ID, ""), nil, nil)
+			if !wasOpen {
+				_, _ = a.call(context.WithoutCancel(ctx), http.MethodDelete, editPath(e.ID, ""), nil, nil)
+			}
 			return err
 		}
 		return errors.Join(err, stays("the editor has ended with an error after something was saved, and that goes to the server all the same"))
 	}
+	isSame := func() bool { now, err := contentSum(e.File); return err == nil && now == first }
 	const quick = 3 * time.Second // nobody reads a file and closes it in so short a time, but a program that only hands it to another one has ended by then
-	if now, err := contentSum(e.File); err == nil && now == first && took < quick {
+	if took < quick && isSame() {
 		if !a.atTerminal() {
 			say(a.errOut, "Nothing was changed yet, and nobody can be asked here whether the file is still open in a window. So it stays open. When you are done: %s\n", a.command("edits", "stop", e.ID))
 			return nil
@@ -197,30 +212,54 @@ func (a *app) editHere(ctx context.Context, e wire.Edit) error {
 			return errors.Join(err, stays("the file is still open"))
 		}
 	}
-	return a.endsEdit(ctx, e, stays)
+	if wasOpen { // or the engine could look at the copy only in some seconds, and nobody would know that something was saved
+		if _, err := a.call(ctx, http.MethodPost, editPath(e.ID, "/open"), wire.OpenEdit{Here: true}, nil); err != nil {
+			return err
+		}
+	}
+	return a.endsEdit(ctx, e, wasOpen, !isSame(), stays)
 }
 
-// endsEdit ends an edit as soon as the server has the last save, and asks at a terminal if somebody has to choose.
-func (a *app) endsEdit(ctx context.Context, e wire.Edit, stays func(why string) error) error {
+// heldText is what a command waits for when the server has everything.
+const heldText = "a program still has the file open. Close it there"
+
+// errNotYet is for an edit of which nobody knows yet whether the server has all of it.
+var errNotYet = wire.Errorf(wire.CodeInUse, "the last save can still be on its way")
+
+// endsEdit ends an edit as soon as the server has the last save, and asks at a terminal if somebody has to choose. With wasOpen it only waits for that.
+// isChanged: something was saved, and the server can have it already, because the engine does not wait for the end of the editor.
+func (a *app) endsEdit(ctx context.Context, e wire.Edit, wasOpen, isChanged bool, stays func(why string) error) error {
 	p, said := a.newProgress(), ""
 	defer func() { p.end() }()
 	stop := func() {
 		p.end()
 		p = a.newProgress()
 	}
-	isChanged, asked := false, time.Time{}
+	asked, atRest := time.Time{}, time.Now() // since when the server has everything, as far as the engine has said
 	for {
 		var ended wire.EndedEdit
-		_, err := a.call(ctx, http.MethodDelete, editPath(e.ID, ""), nil, &ended)
+		err := error(nil)
+		switch {
+		case !wasOpen:
+			_, err = a.call(ctx, http.MethodDelete, editPath(e.ID, ""), nil, &ended)
+		case time.Since(atRest) < 2*time.Second:
+			err = errNotYet
+		}
 		if err == nil {
 			stop()
 			for _, file := range ended.Stays {
 				say(a.errOut, "This file is beside the copy and stays on this computer: %s\n", file)
 			}
+			if ended.Copy != "" {
+				say(a.errOut, copyStays, ended.Copy)
+			}
 			if isChanged {
 				a.done("The server has what you have saved.")
 			} else {
 				a.done("Nothing was changed.")
+			}
+			if wasOpen {
+				a.done("The file was open before, so its copy stays. When nobody needs it any more: " + a.command("edits", "stop", e.ID))
 			}
 			return nil
 		}
@@ -237,7 +276,14 @@ func (a *app) endsEdit(ctx context.Context, e wire.Edit, stays func(why string) 
 		if _, err := a.call(ctx, http.MethodGet, editPath(e.ID, ""), nil, &e); err != nil {
 			return err
 		}
+		if e.State != wire.EditOpen {
+			atRest = time.Now()
+		}
 		switch {
+		case e.State == wire.EditOpen && !wasOpen && wire.CodeOf(err) == wire.CodeInUse && said != heldText:
+			said = heldText
+			stop()
+			say(a.errOut, "Waiting: %s\nWith Ctrl+C the copy stays, and each save goes to the server.\n", heldText)
 		case e.Question == wire.QuestionChanged && e.Theirs == nil && (asked.IsZero() || time.Since(asked) < 20*time.Second): // the engine is just asking the server what it has
 			if asked.IsZero() {
 				asked = time.Now()
@@ -254,6 +300,7 @@ func (a *app) endsEdit(ctx context.Context, e wire.Edit, stays func(why string) 
 			if err != nil {
 				return errors.Join(err, stays("the last save is not at the server"))
 			}
+			atRest = time.Now() // whoever was asked can have thought about it for long
 			if isOver && e.ID == was {
 				return nil
 			}
@@ -261,7 +308,7 @@ func (a *app) endsEdit(ctx context.Context, e wire.Edit, stays func(why string) 
 				if e, err = a.untilCopy(ctx, e); err != nil {
 					return err
 				}
-				return a.editHere(ctx, e)
+				return a.editHere(ctx, e, false)
 			}
 		case e.State == wire.EditWaiting && e.Reason != nil && e.Reason.Message != said:
 			said = e.Reason.Message
@@ -452,6 +499,9 @@ func (a *app) keepEdit(ctx context.Context, id, folder string) error {
 	err = a.show(ctx, http.MethodDelete, editPath(id, "?"+url.Values{"connection": {at.Connection}, "keep": {at.Path}}.Encode()), nil, &ended)
 	if err == nil {
 		a.done("It is only on this computer now: " + escape(ended.File))
+		if ended.Copy != "" {
+			say(a.errOut, copyStays, ended.Copy)
+		}
 	}
 	return err
 }
@@ -459,6 +509,41 @@ func (a *app) keepEdit(ctx context.Context, id, folder string) error {
 func isFolder(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+// seenOf is a short name for what the server had when somebody was asked. An answer that comes later gives it back, so that nobody replaces a version that
+// has come since.
+func seenOf(theirs *wire.Entry) string {
+	if theirs == nil {
+		return ""
+	}
+	text := "-"
+	if theirs.Size != nil {
+		text = fmt.Sprint(*theirs.Size)
+	}
+	if theirs.MTime != nil {
+		text += theirs.MTime.UTC().Format(time.RFC3339Nano)
+	}
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:4])
+}
+
+// answerCommand is what somebody types for an answer.
+func (a *app) answerCommand(e wire.Edit, c wire.EditChoice) string {
+	switch {
+	case c == wire.ChoiceKeep:
+		return a.command("edits", "keep", e.ID)
+	case c == wire.ChoiceStop:
+		return a.command("edits", "stop", e.ID)
+	case replacesTheirs(e, c):
+		return a.command("edits", "answer", e.ID, string(c), "--seen", seenOf(e.Theirs))
+	}
+	return a.command("edits", "answer", e.ID, string(c))
+}
+
+// replacesTheirs reports whether an answer replaces a version of somebody else.
+func replacesTheirs(e wire.Edit, c wire.EditChoice) bool {
+	return e.Question == wire.QuestionChanged && c == wire.ChoiceMine
 }
 
 func (a *app) editsCommand() *cobra.Command {
@@ -485,46 +570,13 @@ func (a *app) editsCommand() *cobra.Command {
 				if _, err := a.call(cmd.Context(), http.MethodGet, editPath(args[0], ""), nil, &e); err != nil {
 					return err
 				}
-				if e.File == "" {
-					return errors.New("the copy is not here yet")
+				if _, err := a.call(cmd.Context(), http.MethodPost, editPath(args[0], "/open"), wire.OpenEdit{Here: true}, nil); err != nil {
+					return err
 				}
 				return desktop.Open(desktop.From(os.Getenv), e.File)
 			},
 		},
-		&cobra.Command{
-			Use:   "answer ID ANSWER",
-			Short: "Choose what becomes of a save: both, mine, theirs, again or retry",
-			Long: `Choose what becomes of a save that is not at the server. "filebridge edits" says what the question is, and which answers
-it has:
-  both     send yours under another name, and go on with that
-  mine     send yours. What the server has goes to the trash there, if it is still what the list has shown
-  theirs   fetch what the server has. Yours can be put back for 7 days, see "filebridge unsent"
-  again    fetch the file once more
-  retry    try once more what the server has refused`,
-			Args: usage(cobra.ExactArgs(2)),
-			RunE: func(cmd *cobra.Command, args []string) error {
-				var e wire.Edit
-				if _, err := a.call(cmd.Context(), http.MethodGet, editPath(args[0], ""), nil, &e); err != nil {
-					return err
-				}
-				if e.Question == "" {
-					return errors.New("there is no question about this file")
-				}
-				if _, err := a.answerEdit(cmd.Context(), &e, wire.EditChoice(args[1]), ""); err != nil {
-					return err
-				}
-				if a.json {
-					return a.encode(e)
-				}
-				if wire.EditChoice(args[1]) == wire.ChoiceTheirs || wire.EditChoice(args[1]) == wire.ChoiceAgain {
-					say(a.errOut, "The version at the server is fetched as a new copy. To open it: %s\n", a.command("edits", "open", e.ID))
-				}
-				if wire.EditChoice(args[1]) != wire.ChoiceKeep {
-					say(a.out, "%s: %s\n", printPlace(wire.Location{Connection: e.Connection, Path: e.Path}), stateOfEdit(e))
-				}
-				return nil
-			},
-		},
+		a.answerEditCommand(),
 		&cobra.Command{
 			Use:   "keep ID [FOLDER]",
 			Short: "Keep the copy only on this computer, and end the edit",
@@ -549,10 +601,63 @@ is deleted.`,
 				for _, file := range ended.Stays {
 					say(a.out, "This file is beside the copy and stays on this computer: %s\n", file)
 				}
+				if ended.Copy != "" {
+					say(a.out, copyStays, ended.Copy)
+					return nil
+				}
 				a.done("The copy on this computer is deleted.")
 				return nil
 			},
 		})
+	return c
+}
+
+func (a *app) answerEditCommand() *cobra.Command {
+	seen := ""
+	c := &cobra.Command{
+		Use:   "answer ID ANSWER",
+		Short: "Choose what becomes of a save: both, mine, theirs, again or retry",
+		Long: `Choose what becomes of a save that is not at the server. "filebridge edits" says what the question is, and which answers
+it has:
+  both     send yours under another name, and go on with that
+  mine     send yours. What the server has goes to the trash there. If somebody else has changed it, that needs --seen from
+           the list, so that no version is replaced which you have not seen
+  theirs   fetch what the server has. Yours can be put back for 7 days, see "filebridge unsent"
+  again    fetch the file once more
+  retry    try once more what the server has refused`,
+		Args: usage(cobra.ExactArgs(2)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var e wire.Edit
+			if _, err := a.call(cmd.Context(), http.MethodGet, editPath(args[0], ""), nil, &e); err != nil {
+				return err
+			}
+			if e.Question == "" {
+				return errors.New("there is no question about this file")
+			}
+			if choice := wire.EditChoice(args[1]); replacesTheirs(e, choice) && slices.Contains(e.Choices, choice) && seen != seenOf(e.Theirs) {
+				sayLines(a.errOut, "", questionOf(e))
+				say(a.errOut, "To send yours over that version, use: %s\n", a.answerCommand(e, choice))
+				if seen == "" {
+					return usageError{errors.New("say with --seen which version at the server yours may replace")}
+				}
+				return wire.Errorf(wire.CodeChanged, "the server has another version than the one that you have seen")
+			}
+			if _, err := a.answerEdit(cmd.Context(), &e, wire.EditChoice(args[1]), ""); err != nil {
+				return err
+			}
+			if a.json {
+				return a.encode(e)
+			}
+			if wire.EditChoice(args[1]) == wire.ChoiceTheirs || wire.EditChoice(args[1]) == wire.ChoiceAgain {
+				say(a.errOut, "The version at the server is fetched as a new copy. To open it: %s\n", a.command("edits", "open", e.ID))
+			}
+			if wire.EditChoice(args[1]) != wire.ChoiceKeep {
+				say(a.out, "%s: %s\n", printPlace(wire.Location{Connection: e.Connection, Path: e.Path}), stateOfEdit(e))
+			}
+			return nil
+		},
+	}
+	c.Flags().StringVar(&seen, "seen", "", "for mine: the version at the server that you have seen, as the list names it")
 	return c
 }
 
@@ -580,15 +685,11 @@ func (a *app) listEdits(ctx context.Context) error {
 		say(a.out, "\n%s\n", e.ID)
 		sayLines(a.out, "  ", questionOf(e))
 		for _, c := range e.Choices {
-			word := a.command("edits", "answer", e.ID, string(c))
-			switch c {
-			case wire.ChoiceKeep:
-				word = a.command("edits", "keep", e.ID)
-			case wire.ChoiceStop:
-				word = a.command("edits", "stop", e.ID)
-			}
-			say(a.out, "  %s   %s\n", word, choiceText(e, c))
+			say(a.out, "  %s   %s\n", a.answerCommand(e, c), choiceText(e, c))
 		}
+	}
+	for _, file := range all.Left {
+		say(a.out, "This file was beside a copy that is not open any more, and stays on this computer: %s\n", file)
 	}
 	for _, folder := range all.Strays {
 		say(a.out, "This folder has a copy of which nobody knows any more where it belongs: %s\n", folder)

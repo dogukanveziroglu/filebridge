@@ -100,17 +100,23 @@ type EditAnswer struct {
 // OpenEdit is the body of POST /v1/edits/{id}/open.
 type OpenEdit struct {
 	Folder bool `json:"folder,omitempty"` // show the folder of the copy instead
+	// Here only says that the one who asks opens the copy, as a command does on its own desktop. Without that, the copy could go while it is open.
+	Here bool `json:"here,omitempty"`
 }
 
 // Edits answers GET /v1/edits.
 type Edits struct {
 	Edits  []Edit   `json:"edits"`  // the newest first
 	Strays []string `json:"strays"` // folders with copies that no edit names, as after a lost database. Nobody deletes them
+	// Left are files that programs have put beside copies that are not open any more, such as a backup. They can have what the server only has encrypted.
+	// Nobody deletes them, and an edit that has ended by itself had nobody to tell of them.
+	Left []string `json:"left"`
 }
 
 // EndedEdit answers DELETE /v1/edits/{id}.
 type EndedEdit struct {
 	File  string   `json:"file"`  // where the copy was kept, or ""
+	Copy  string   `json:"copy"`  // the copy itself if nobody could delete it now, or "". It goes later, or is open again if a program has saved it
 	Stays []string `json:"stays"` // other files in the folder of the copy, such as one of a "save as". Nobody deletes them
 }
 

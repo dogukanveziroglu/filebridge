@@ -64,6 +64,8 @@ test('a file is edited with a key, and its line says what has become of each sav
   act(() => fake.edits.save(only().id))
   await waitFor(() => expect(shown.textContent).toMatch(/saved at .*, and on its way to the server/))
   expect(screen.getByText('1 save is not at the server')).toBeTruthy()
+  // What a screen reader says must not sound as if the server had it.
+  expect(screen.getByText(/^report\.docx: saved at .*, and on its way to the server$/).closest('[role="status"]')).toBeTruthy()
   act(() => void fake.edits.change(only().id, { state: 'waiting', reason: { code: 'remote_unreachable', message: 'no answer', retryable: true } }))
   await waitFor(() => expect(shown.textContent).toContain('not at the server yet: the server does not answer'))
   act(() => void fake.edits.change(only().id, { state: 'sending', reason: null }))
@@ -106,6 +108,14 @@ test.each([
   expect(within(shown).getAllByRole('button').map(({ textContent }) => textContent)).toEqual(buttons)
 })
 
+test('the question about an empty file does not say that the server has a save which still waits', async () => {
+  const shown = await begin()
+  act(() => void fake.edits.change(only().id, { question: 'empty', saved_at: '2026-12-26T18:04:00.5Z', sent_at: '2026-12-26T18:04:00Z' }))
+  expect(await within(shown).findByText(/The version before that is not at the server yet/)).toBeTruthy()
+  act(() => void fake.edits.change(only().id, { sent_at: '2026-12-26T18:04:01Z' }))
+  expect(await within(shown).findByText(/The server has the version before that/)).toBeTruthy()
+})
+
 test('a save that is not at the server is never thrown away: its copy is kept in a folder, or it goes on', async () => {
   const shown = await begin()
   act(() => void fake.edits.change(only().id, { state: 'waiting', saved_at: '2026-12-26T18:04:00Z', reason: { code: 'remote_unreachable', message: '', retryable: true } }))
@@ -118,6 +128,16 @@ test('a save that is not at the server is never thrown away: its copy is kept in
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Keep it only here' }))
   await waitFor(() => expect(edits()).toHaveLength(0))
   expect(screen.getByText(/is only on this computer now: .*report\.docx/)).toBeTruthy()
+})
+
+test('a copy that nobody can delete yet is not called deleted', async () => {
+  const shown = await begin()
+  const { file: copy } = only()
+  fake.edits.isHeld = true
+  await user.click(within(shown).getByRole('button', { name: 'Stop editing report.docx' }))
+  const said = (await screen.findByText(/could not be deleted yet/)).textContent
+  expect(said).toContain(copy)
+  expect(said).not.toContain('is deleted')
 })
 
 test('the menu of a file has both ways, and that of a folder none', async () => {

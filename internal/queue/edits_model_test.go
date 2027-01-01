@@ -115,7 +115,7 @@ func (m *editModel) run() {
 	})
 	isFull, isAway := false, false
 	for range 50 {
-		switch n := m.random.IntN(30); {
+		switch n := m.random.IntN(32); {
 		case n < 9:
 			m.saves()
 		case n < 13:
@@ -161,6 +161,8 @@ func (m *editModel) run() {
 					}
 				}
 			})
+		case n < 30:
+			m.harms()
 		default:
 			m.files.set(func() { m.bad = []float64{0, 0, 0.1, 0.4}[m.luck.IntN(4)] })
 		}
@@ -272,20 +274,53 @@ func (m *editModel) arrives(path string, e wire.Edit) {
 }
 
 func (m *editModel) saves() {
-	c := m.one()
-	if c == nil {
-		return
+	if c := m.one(); c != nil {
+		m.savesIn(c)
 	}
+}
+
+func (m *editModel) savesIn(c *modelCopy) {
 	text := m.next("m")
 	if m.random.IntN(6) == 0 {
 		text = c.text // without a change
 	}
 	way := slices.Sorted(maps.Keys(editorWays))[m.random.IntN(len(editorWays))]
+	if _, err := os.Lstat(c.file); err != nil {
+		way = "in place" // most of the others begin with the file that was there
+	}
 	m.say("save %q in %s, %s", text, c.id, way)
 	if err := editorWays[way](c.file, text); err != nil {
 		m.t.Fatal(err)
 	}
 	c.text, c.at = text, time.Now()
+}
+
+// harms empties a copy whose last save is at the server, or takes it away. Nobody has saved that, so the last save still counts.
+func (m *editModel) harms() {
+	c := m.one()
+	if c == nil {
+		return
+	}
+	had := false
+	m.files.set(func() { had = m.had[c.text] })
+	if text, err := os.ReadFile(c.file); err != nil || string(text) != c.text || !had || m.view(c).State != wire.EditOpen {
+		return
+	}
+	harm, what := func() error { return os.Truncate(c.file, 0) }, "empty"
+	if m.random.IntN(2) == 0 {
+		harm, what = func() error { return os.Remove(c.file) }, "gone"
+	}
+	m.say("the copy of %s is %s", c.id, what)
+	if err := harm(); err != nil {
+		m.t.Fatal(err)
+	}
+	for began := time.Now(); m.view(c).State != wire.EditAsks && time.Since(began) < 20*time.Second; {
+		time.Sleep(time.Second)
+	}
+	if m.random.IntN(2) == 0 { // the program is faster than the person
+		m.savesIn(c)
+	}
+	m.answersOne(false)
 }
 
 // otherDoes is the other computer. What it takes away itself does not count any more.
@@ -388,7 +423,19 @@ func (m *editModel) answersOne(isLast bool) bool {
 			}
 			return true
 		}
+		if e.Question == wire.QuestionEmpty && choice == wire.ChoiceMine {
+			text, err := os.ReadFile(c.file)
+			if err != nil {
+				m.t.Error(err)
+			}
+			c.text, c.at, m.all[string(text)] = string(text), time.Now(), true
+		}
 		if next.ID != c.id {
+			m.files.set(func() {
+				if e.Question != wire.QuestionChanged && !m.had[c.text] {
+					m.t.Errorf("the copy with %q was deleted by the answer, and the server has never had it", c.text)
+				}
+			})
 			if choice == wire.ChoiceTheirs && e.Question == wire.QuestionChanged {
 				m.safe[c.text] = "it was put aside"
 			}

@@ -194,14 +194,21 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 	s.running, s.stop = context.WithCancel(context.Background())
 	s.seesWriters = sync.OnceValue(s.canSeeWriters)
 	var open []row
+	var sent []int64
 	err := s.DB.Write(ctx, func(tx *sql.Tx) (err error) {
-		if err = changes.Orphaned(tx); err == nil {
+		if sent, err = changes.SentOfEdits(tx); err == nil {
+			err = changes.Orphaned(tx)
+		}
+		if err == nil {
 			open, err = find(tx, "stage <> 'ended' ORDER BY n")
 		}
 		return err
 	})
 	if err != nil {
 		return nil, err
+	}
+	if len(sent) > 0 {
+		s.Told(changes.News{Changes: sent})
 	}
 	s.Queue.Subscribe(func(t wire.Transfer) {
 		if id, isOurs := strings.CutPrefix(t.Origin, wire.EditOrigin); isOurs {
@@ -336,16 +343,16 @@ func (s *Service) change(id string, do func(tx *sql.Tx, r *row) error) (r row, e
 
 // List returns what is open, the newest first.
 func (s *Service) List(ctx context.Context) (all wire.Edits, err error) {
-	all = wire.Edits{Edits: []wire.Edit{}, Strays: []string{}}
+	all = wire.Edits{Edits: []wire.Edit{}, Strays: []string{}, Left: []string{}}
 	var open []now
-	known := map[string]bool{}
+	known := map[string]row{}
 	err = s.DB.Read(ctx, func(tx *sql.Tx) error {
 		rows, err := find(tx, "1 ORDER BY n DESC")
 		for _, r := range rows {
 			if err != nil {
 				break
 			}
-			known[r.id] = true
+			known[r.id] = r
 			if r.stage != ended {
 				var n now
 				n, err = r.asOf(tx)
@@ -363,8 +370,17 @@ func (s *Service) List(ctx context.Context) (all wire.Edits, err error) {
 	if s.Folder != "" && s.MayUse() == nil {
 		folders, _ := os.ReadDir(s.Folder)
 		for _, entry := range folders {
-			if strings.HasPrefix(entry.Name(), s.mine) && !known[entry.Name()] {
+			r, isKnown := known[entry.Name()]
+			switch {
+			case !strings.HasPrefix(entry.Name(), s.mine):
+			case !isKnown:
 				all.Strays = append(all.Strays, filepath.Join(s.Folder, entry.Name()))
+			case r.stage == ended && r.name != "":
+				for _, file := range others(s.folderOf(r), r.name) {
+					if file != s.awayOf(r) { // the copy itself goes, or is open again in a minute
+						all.Left = append(all.Left, file)
+					}
+				}
 			}
 		}
 	}
@@ -392,6 +408,9 @@ func (s *Service) Used(ctx context.Context, id string) error {
 		r.usedAt, r.opened = time.Now(), s.Booted()
 		return nil
 	})
+	if err == nil {
+		s.nudge(id) // after an hour without a save, the next look can be some seconds away
+	}
 	return cmp.Or(err, ctx.Err())
 }
 
@@ -546,21 +565,12 @@ func (s *Service) Create(ctx context.Context, n wire.NewEdit, then func(wire.Edi
 			return wire.Edit{}, false, err
 		}
 		if !isOld {
-			if one, err := s.known(was.id); err == nil && then != nil {
-				if err := one.take(ctx); err != nil {
-					return wire.Edit{}, false, err
-				}
-				if n, err := s.read(ctx, was.id); err == nil && n.stage == fetching {
-					one.wanted, one.then = time.Now(), then
-				} else {
-					defer func() { then(e) }()
-				}
-				one.free()
+			if e, err = s.opensAgain(ctx, was.id, then); wire.CodeOf(err) != wire.CodeNotFound { // or it has just ended by itself
+				return e, false, err
 			}
-			e, err = s.Get(ctx, was.id)
-			return e, false, err
-		}
-		if _, err := s.End(ctx, was.id, nil); err != nil && wire.CodeOf(err) != wire.CodeNotFound { // somebody has just saved it
+		} else if _, err := s.End(ctx, was.id, nil); wire.CodeOf(err) == wire.CodeInUse { // and nobody may think that the old version is the newest
+			return wire.Edit{}, false, wire.Errorf(wire.CodeInUse, "“%s” was changed at the server, and a program still has the version from before open. Close it there first, and then open it again.", was.name)
+		} else if err != nil && wire.CodeOf(err) != wire.CodeNotFound { // somebody has just saved it
 			e, getErr := s.Get(ctx, was.id)
 			return e, false, getErr
 		}
@@ -572,6 +582,27 @@ func (s *Service) Create(ctx context.Context, n wire.NewEdit, then func(wire.Edi
 	s.begins(id, then)
 	e, err = s.Get(ctx, id)
 	return e, true, err
+}
+
+// opensAgain opens the copy of a file that is open already once more. That counts as a use, or the copy could go while its program shows it, see isForgotten.
+func (s *Service) opensAgain(ctx context.Context, id string, then func(wire.Edit)) (wire.Edit, error) {
+	if one, err := s.known(id); err == nil && then != nil {
+		if err := one.take(ctx); err != nil {
+			return wire.Edit{}, err
+		}
+		if n, err := s.read(ctx, id); err == nil && n.stage == fetching {
+			one.wanted, one.then, then = time.Now(), then, nil
+		}
+		one.free()
+	}
+	if err := s.Used(ctx, id); err != nil {
+		return wire.Edit{}, err
+	}
+	e, err := s.Get(ctx, id)
+	if err == nil && then != nil {
+		then(e)
+	}
+	return e, err
 }
 
 // isOutdated reports whether nothing was saved in a copy, and the server has another version by now. Without an answer, the copy is as good as any.

@@ -3,6 +3,7 @@
 package acceptance
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -218,6 +219,25 @@ func TestEditWhilePeopleMoveTheFile(t *testing.T) {
 				t.Errorf("after the answer, the server has %q", files)
 			}
 		})
+	}
+}
+
+// A save in a copy that is only to read is nowhere else. No list says that the servers have everything.
+func TestUnsentInACopyToRead(t *testing.T) {
+	t.Parallel()
+	e, dir := start(t), t.TempDir()
+	put(t, dir, map[string]string{"a.txt": "first"})
+	id := e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir}))
+	is := e.edit(wire.Location{Connection: id, Path: "a.txt"}, true)
+	if out, errOut, code := e.run("", "unsent"); code != 0 || !strings.Contains(out, "The servers have everything") {
+		t.Errorf("before the save: %d, %s%s", code, out, errOut)
+	}
+	if err := errors.Join(os.Chmod(is.File, 0o600), os.WriteFile(is.File, []byte("only here"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	e.untilEdit(is.ID, "asking", func(is wire.Edit) bool { return is.Question == wire.QuestionReadOnly })
+	if out, errOut, code := e.run("", "unsent"); code != 0 || strings.Contains(out, "The servers have everything") || !strings.Contains(out, "a.txt is open in a program") {
+		t.Errorf("after it: %d, %s%s", code, out, errOut)
 	}
 }
 

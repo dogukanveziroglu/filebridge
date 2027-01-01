@@ -345,6 +345,8 @@ type noEdits struct{ api.Edits }
 
 func (noEdits) Subscribe(func(wire.Edit), func(string)) {}
 
+func (noEdits) List(context.Context) (wire.Edits, error) { return wire.Edits{}, nil }
+
 func startFake(t *testing.T) *fakeEngine {
 	t.Helper()
 	return startWith(t, &fakeJobs{})

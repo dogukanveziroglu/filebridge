@@ -185,6 +185,12 @@ func tellsEdit(tx *sql.Tx, c Change, version int64, is Base, now time.Time) erro
 		is.SHA256, millis(now), packBase(&is), c.At.Connection, c.At.Path, version)
 }
 
+// SentOfEdits returns the changes of edits of which nothing waits any more. They go when the volumes hear of them, and hold the place of the file until
+// then. At a start the first steps of the queue can be faster than the volumes.
+func SentOfEdits(tx *sql.Tx) (all []int64, err error) {
+	return list(tx, func(row scanner) (n int64, err error) { return n, row.Scan(&n) }, "SELECT n FROM changes WHERE edit <> '' AND state = 'open' AND whole = 0 AND next = 0")
+}
+
 // Orphaned makes normal changes of those whose edits are unknown, as after a damage of the database: nobody could answer for them.
 func Orphaned(tx *sql.Tx) error {
 	return exec(tx, "UPDATE changes SET edit = '', state = iif(state = 'failed' AND error ->> '$.code' = 'changed', 'settling', state) WHERE edit <> '' AND edit NOT IN (SELECT id FROM edits WHERE stage <> 'ended')")

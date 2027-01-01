@@ -43,7 +43,10 @@ func (c *realCore) openEdits(logger *slog.Logger, unsent spool.Spool, folder, st
 		Sending: c.queue.Steps(),
 		Logger:  logger,
 		Told:    c.volumes.Told,
-		Shut: func(at wire.Location) *wire.ErrorPayload {
+		Shut: func(at wire.Location) *wire.ErrorPayload { // in the order of volume.Unsent
+			if paused := c.queue.WhyAllWaits(); paused != nil {
+				return paused
+			}
 			if locked, ok := errors.AsType[*wire.Error](c.locked()); ok {
 				return &wire.ErrorPayload{Code: locked.Code, Message: locked.Message}
 			}
@@ -275,7 +278,9 @@ func (o openedFiles) Open(ctx context.Context, id string, how wire.OpenEdit, on 
 		return err
 	}
 	switch {
-	case on == nil:
+	case how.Here && e.File != "":
+		return o.Used(ctx, id)
+	case on == nil && !how.Here:
 		return errNoDesktop()
 	case e.File == "":
 		return wire.Errorf(wire.CodeInUse, "the copy of %q is not here yet", e.Path)

@@ -27,7 +27,7 @@ func (e *fakeEdits) note(args ...any) error {
 var anEdit = wire.Edit{ID: "e_1", State: wire.EditWaiting, Choices: []wire.EditChoice{}, Reason: &wire.ErrorPayload{Code: wire.CodeRemoteUnreachable, Message: "no answer with " + password}}
 
 func (e *fakeEdits) List(context.Context) (wire.Edits, error) {
-	return wire.Edits{Edits: []wire.Edit{anEdit}, Strays: []string{}}, e.note("list")
+	return wire.Edits{Edits: []wire.Edit{anEdit}, Strays: []string{}, Left: []string{}}, e.note("list")
 }
 func (e *fakeEdits) Get(_ context.Context, id string) (wire.Edit, error) {
 	return anEdit, e.note("get", id)
@@ -39,6 +39,9 @@ func (e *fakeEdits) Create(_ context.Context, n wire.NewEdit, on desktop.Session
 }
 func (e *fakeEdits) Open(_ context.Context, id string, how wire.OpenEdit, on desktop.Session) error {
 	e.on = on
+	if how.Here {
+		return e.note("open", id, how.Folder, "here")
+	}
 	return e.note("open", id, how.Folder)
 }
 func (e *fakeEdits) Answer(_ context.Context, id string, a wire.EditAnswer, on desktop.Session) (wire.Edit, error) {
@@ -62,6 +65,7 @@ func TestEdits(t *testing.T) {
 		{"POST", "/v1/edits", `{"connection": "c_1", "path": "docs/a.txt", "start": true}`, `create {"connection":"c_1","path":"docs/a.txt","start":true}`},
 		{"POST", "/v1/edits/e_1/open", `{}`, "open e_1 false"},
 		{"POST", "/v1/edits/e_1/open", `{"folder": true}`, "open e_1 true"},
+		{"POST", "/v1/edits/e_1/open", `{"here": true}`, "open e_1 false here"},
 		{"POST", "/v1/edits/e_1/answer", `{"question": "changed", "choice": "mine", "seen": {"name": "a", "path": "a", "kind": "file", "size": 3, "mtime": null}}`, "answer e_1 changed mine true"},
 		{"DELETE", "/v1/edits/e_1", "", "end e_1"},
 		{"DELETE", "/v1/edits/e_1?connection=local&keep=home/ada", "", "end e_1 local home/ada"},

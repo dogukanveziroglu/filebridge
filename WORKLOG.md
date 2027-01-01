@@ -2454,6 +2454,30 @@
 - Let the test WebDAV server close range reads before simulating the gateway completing the rename. A delayed close reproduced a removal while the file was open. All errors, the exact count of moves and both restart paths remain checked.
 - Linux sign-in, S3, SFTP and gateway regressions passed with the race detector. Windows vet passed for transfer. The native Windows run is pending.
 
+## 2027-01-01 21:04 — No save is deleted or hidden by a question about the copy
+- **Found**  "Get the last version back" and "Open it again" deleted what a program had saved right before the answer. If the copy was gone while its last save waited or was refused, the question about the copy hid that, and no answer helped. A copy that was opened again after a start of the computer went away a week after the first time, with its window open. "Edit" did nothing at all if the server had a newer version and a program held the old copy. For some seconds a copy that had come back was said to be at the server. A screen reader heard "saved" for a save that still waited.
+- **Done**  An answer to a question that is over is refused. What becomes of a save comes before the question about the copy. Every opening counts as a use, also one by a command (`here` in `POST /v1/edits/{id}/open`). "Edit" says that the old version is still open. The screens say where the save before an empty one is.
+- **Result**  Each new test fails without its correction. The tests of edits with the race detector, the API tests, and the type check, lint and tests of this screen passed.
+- **Files**  internal/edits, internal/engine/edits.go, internal/wire/edit.go, internal/queue/edits_test.go, ui/src/screens/files, docs/design/browser.md
+
+## 2027-01-01 21:04 — The edit commands say what has happened, and replace only what was seen
+- **Found**  `filebridge edit` said "Nothing was changed." if the engine had sent the save before the editor ended. `filebridge edits answer ID mine` replaced whatever the server had at that moment, although the list had shown another version and the help promised the opposite.
+- **Done**  The command compares the copy with what it was at the start. The list shows `mine` with `--seen` and a short name of that version. Without it, or with an old one, the command shows both versions again and replaces nothing.
+- **Result**  Both tests with the built program and an SFTP server fail without the correction. The tests of the edit commands and of `open` passed.
+- **Files**  cmd/filebridge/edit.go, internal/acceptance/edits_test.go
+
+## 2027-01-01 21:04 — A name with a dollar sign reaches the program as it is
+- **Found**  If systemd has started the engine, `systemd-run` of version 259 puts the values of variables into the name of the file. `cost ${HOME}.txt` and `100$$.txt` were not opened. Tried on a private bus with a stand-in for the user manager.
+- **Done**  Pass `--expand-environment=no`, and go without it where the version does not know the option. Those before 254 never expand a scope.
+- **Result**  The test with a stand-in for both versions fails without the correction. The other tests of the desktop passed.
+- **Files**  internal/desktop/open_linux.go, internal/desktop/open_linux_test.go
+
+## 2027-01-01 21:04 — A file that goes away beside a mount is no error of the folder
+- **Found**  Since the folder above a mount is read without asking the mount, one file that was deleted between its name and its attributes failed the whole list. With a program that made and deleted lock files there, 190 of 300 lists failed, and none of an ordinary folder.
+- **Done**  Leave out what has gone, as the local backend does. The check whether the folder itself is still there stays.
+- **Result**  The new test fails without the correction. Both tests beside a mount passed.
+- **Files**  internal/rcl/listing.go, internal/rcl/beside_volumes_linux_test.go
+
 ## 2027-01-01 21:05 — An old handle of a folder works for as long as somebody can have it
 - **Done:** A folder on a Mac that loses its list gets another handle, and the old one went after two minutes without a question. So a shell that stood there was told "Stale NFS file handle" after the next outage, and a program that had copied a large file could miss the next name without an error. Now none goes because it is old: a folder keeps the first one and the last 32 others.
 - **Result:** two new tests fail on the code before, and the one for the limit too, which had 70 handles; the whole package passes with the race detector on Linux.
@@ -2477,6 +2501,12 @@
 - **Result:** the new test fails on the code before, in both places.
 - **Files:** `internal/volume/{service,mount}.go`, `service_test.go`
 - **Next / open issue:** none.
+
+## 2027-01-01 21:10 — A save that waits for the end of a pause says so
+- **Found**  During a pause for everything, the line of an open file and `filebridge edits` said that a save was on its way to the server. The list of files that were not sent named the pause already.
+- **Done**  An edit gives the pause as the reason before all others, as the volumes do. The times of the four entries above are corrected by up to four minutes.
+- **Result**  A play-through with the built program showed the wrong words for as long as the pause lasted. The new test kills the engine during the pause and passes.
+- **Files**  internal/engine/edits.go, internal/acceptance/edits_test.go
 
 ## 2027-01-01 21:14 — The screens say it too when a Mac has not mounted a folder
 - **Done:** A folder of which nobody knows whether it is mounted was "Waiting: this computer cannot show servers as folders" on the screens, beside others that work. Now they say that this computer has not mounted it as it should.
@@ -2509,8 +2539,75 @@
 - **Result**  The three tests with an NFS client, a server and the real queue fail without the change and pass with it. So do the waiting answer and the FUSE acceptance test, which takes no refusal any more on a Mac. Packages of the front, the core and the editor passed, those of the front with the race detector. The native run on a Mac is pending.
 - **Files**  internal/volume/nfsfront, internal/volume/writer.go, internal/edits/answer.go, internal/acceptance/editsmore_test.go and scripts/test.sh
 
+## 2027-01-01 21:23 — What is left of a sent save does not hold the place of the next one
+- **Found**  Right after a start the queue can send a save before the volumes and the edits listen. Its row stayed until the next start. Every later save then asked about a change at the server that nobody had made, and "Use mine" answered for ever that the file was in use in a mounted folder. The random model found it with the queue alone at work for some seconds. In the engine that gap is a few milliseconds. The same words were shown if another copy of the file had the save.
+- **Done**  The edits tell the volumes at their start of every save that was sent already. The message names the other copy too. The model also empties copies and takes them away, and answers right after another save.
+- **Result**  The new test fails without the correction. Eight of 150 random scenarios failed with the code from before the first of these corrections. 600 others passed with all of them.
+- **Files**  internal/changes/edits.go, internal/edits, internal/queue/edits_test.go, internal/queue/edits_model_test.go
+
+## 2027-01-01 21:26 — The list names what programs have left beside a copy
+- **Found**  An editor can leave a backup that can be read beside the copy of an encrypted file. "Stop editing" named it. Nobody heard of it if the edit ended by itself, or because the server had a newer version or "Use theirs" was chosen.
+- **Done**  `GET /v1/edits` has these files in `left`, and `filebridge edits` names them. Nothing of them is deleted.
+- **Result**  The new test, the API tests and the type check passed.
+- **Next**  The screens show neither these files nor the folders that no edit has.
+- **Files**  internal/edits/edits.go, internal/wire/edit.go, cmd/filebridge/edit.go, ui/src/engine/types.ts
+
+## 2027-01-01 21:30 — `filebridge edit` leaves the copy of another window alone
+- **Found**  If a file was open in a program and somebody edited it at a terminal too, the command deleted the copy at its end, and the window had nothing to save into. If a program still held the copy, the command waited without a word, and its last line said that the save was being sent.
+- **Done**  The command ends only an edit that was not there before. Otherwise it waits until the engine has looked again and the server has everything. It says what it waits for. `filebridge open` keeps an older copy too if no program starts.
+- **Result**  A run with the built program showed both. The new test and the other tests of these commands pass.
+- **Files**  cmd/filebridge/edit.go, internal/edits/edits.go, internal/acceptance/edits_test.go
+
 ## 2027-01-01 21:32 — A large write on a new connection holds up nobody else
 - **Found**  After a few seconds without an answer, the NFS client of macOS comes with a new connection and sends everything again that is still open. If the first of that was a write of more than 64 KiB, the server read nothing behind it until that write was done. The other programs heard ETIMEDOUT. That fits what three of six programs saw on a busy Mac.
 - **Done**  A right handle makes a connection known at once, and not only the first good answer. The handler says so without asking anybody. Calls with a wrong handle keep the limits of a stranger.
 - **Result**  The new test had no answer to a look and a rename behind such a write, and has both now. The packages of the server and the handle tests of the front passed with the race detector. The native run on a Mac is pending.
 - **Files**  internal/nfs3/server.go, internal/nfs3/proto.go and internal/volume/nfsfront/handles.go
+
+## 2027-01-01 21:38 — "Not sent yet" does not say that the servers have everything while an open file waits
+- **Found**  Saves of files that are open in a program are left out of the page "Not sent yet", because they are decided below the panes. If nothing else waited, the page said "The servers have everything" with a green sign. The icon in the tray and its notifications count these saves and lead to this page.
+- **Done**  The page says how many of them are not at the server, and leads to the panes.
+- **Result**  The new test fails without the correction. The tests of this page, the type check and lint passed.
+- **Files**  ui/src/screens/unsent/index.tsx, ui/src/screens/unsent/unsent.test.tsx
+
+## 2027-01-01 21:40 — A save that is only in its copy is in no list of sent files either
+- **Found**  `filebridge unsent` and the page "Not sent yet" know only what was taken for sending. They said that the servers have everything while a save was only in the copy of an open file, because this computer had no room for it or the copy was only to read.
+- **Done**  Both ask the edits too and name such files.
+- **Result**  The test with the built program fails without the correction, and the tests of the page and of these commands passed.
+- **Files**  cmd/filebridge/unsent.go, ui/src/screens/unsent/index.tsx, internal/acceptance/editsmore_test.go
+
+## 2027-01-01 21:47 — A lock for the counters of a test with two requests at once
+- **Found**  Two requests at once changed the counters of a test of sealed uploads, and the race detector stopped the tests beside it too. **Done**  A lock guards them.
+- **Files**  internal/rcl/transfer/turned_test.go
+
+## 2027-01-01 21:47 — Two tests that failed by chance
+- **Found**  On Windows, a file could not be replaced because the web server of the test had not closed it yet, although the client had its last byte. On Linux, two requests at once changed the counters of a test of sealed uploads, and the race detector stopped the tests beside it too.
+- **Done**  The test waits for its web server before it replaces the file, and a lock guards the counters.
+- **Result**  Both passed several times with the race detector. Windows vet passed, and the native run there is pending.
+- **Files**  internal/rcl/transfer/open_test.go and internal/rcl/transfer/turned_test.go
+
+## 2027-01-01 21:54 — A copy that is still there is not called deleted
+- **Found**  If nobody could delete the copy at the end of an edit, the screens and the command said that it was deleted, and named it among the other files. On Windows that is so for every program that shows the file and lets nobody delete it. A vault could be locked then, with its file still readable here.
+- **Done**  On Windows such a program counts as one that has the file open: the edit does not end, and the vault is not locked. If the copy cannot be deleted for another reason, the answer names it in `copy`, and the words say that it is tried again.
+- **Result**  The tests with a folder in which nothing can be deleted, and those of the screens, passed. `go vet` for Windows and macOS is clean.
+- **Next**  The test of a file that another program holds (`TestIsHeld`) has to run on Windows.
+- **Files**  internal/edits, internal/wire/edit.go, cmd/filebridge/edit.go, ui/src/screens/files/EditLines.tsx, scripts/test.sh
+
+## 2027-01-01 21:56 — The Windows test of a busy engine file holds the file in another way
+- **Found**  On its first native run, the test could read the file that it held for itself, so it never met the busy file that it is about. Why Windows allowed that is open. The program itself is as it was.
+- **Done**  The test opens the file for reading and writing and lets nobody else in, as an older test does that passes there. It says now whether Windows still opens the file, and whether somebody else has closed its handle.
+- **Result**  Windows vet passed. The native run is pending.
+- **Files**  internal/home/home_windows_test.go
+
+## 2027-01-01 22:07 — A program at work keeps its handle of a folder, also in a busy one
+- **Found**  While somebody reads a file in a folder, all its old handles count as in use, because the client does not say with which one it asks. After 33 times without a list, the oldest went although a program was going from name to name with it. That program would have left the next names out.
+- **Done**  The front notes when the client has last come with each handle. If all count as in use, the one goes that was used the longest time ago. There are still 32 at most, and the first one always stays.
+- **Result**  The new test fails without the change. The tests of handles, lists and folders passed with the race detector.
+- **Files**  internal/volume/nfsfront/handles.go, internal/volume/nfsfront/list.go and docs/design/volumes.md
+
+## 2027-01-01 22:11 — A Mac saves while its server wants a code, and a folder that comes back in a test
+- **Found**  In the run on a real Mac, an edit could save right after a program in the folder (14 seconds in place of more than 120), and six programs at once got all their answers. Two other tests failed. One let a program on a Mac only look at the folder while the server wanted a code, and the last list answered that, so nobody asked the server. In the other one, rclone made the folder of a file again over FTP in the moment in which its disk was away.
+- **Done**  The program on a Mac saves there now, as on Linux. The other test takes such a folder away and says so.
+- **Result**  Both passed on Linux. The native run is pending.
+- **Next**  An upload should never make the folder again in which its file is meant to go.
+- **Files**  internal/acceptance/codes_test.go and internal/queue/server_test.go

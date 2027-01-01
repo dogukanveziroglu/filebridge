@@ -352,6 +352,136 @@ func TestEditCommand(t *testing.T) {
 	}
 }
 
+// The engine sends a save while the editor is still open. At its end the command does not say that nothing was changed.
+func TestEditCommandAfterASave(t *testing.T) {
+	t.Parallel()
+	e, dir := start(t), t.TempDir()
+	put(t, dir, map[string]string{"plan.txt": "first"})
+	id := e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir}))
+	c := e.command("edit", id+":plan.txt")
+	var out bytes.Buffer
+	editor := `f() { printf second >"$1"; while [ "$(cat '` + filepath.Join(dir, "plan.txt") + `')" != second ]; do sleep 0.1; done; sleep 3; }; f`
+	c.Env, c.Stdout, c.Stderr = append(slices.Clone(e.env), "EDITOR="+editor, "VISUAL="), &out, &out
+	if err := c.Run(); err != nil || !strings.Contains(out.String(), "The server has what you have saved.") {
+		t.Errorf("%v: %s", err, out.String())
+	}
+}
+
+// During a pause for everything nobody reads that a save is on its way, also if the engine is killed meanwhile. After it, the newest one goes there.
+func TestEditWhileEverythingIsPaused(t *testing.T) {
+	t.Parallel()
+	e, dir := start(t), t.TempDir()
+	put(t, dir, map[string]string{"plan.txt": "first"})
+	id := e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir}))
+	is := e.edit(wire.Location{Connection: id, Path: "plan.txt"}, false)
+	e.pause()
+	isPaused := func(is wire.Edit) bool {
+		return is.State == wire.EditWaiting && is.Reason != nil && is.Reason.Code == wire.CodePaused && is.IsUnsent()
+	}
+	save(t, is.File, "second")
+	e.untilEdit(is.ID, "waiting for the end of the pause", isPaused)
+	e.stop(syscall.SIGKILL)
+	save(t, is.File, "third, without an engine")
+	e.launch()
+	e.untilEdit(is.ID, "waiting after the start", isPaused)
+	if out, errOut, code := e.run("", "edits"); code != 0 || !strings.Contains(out, "everything is paused") {
+		t.Errorf("edits: %d, %s%s", code, out, errOut)
+	}
+	if got := readFiles(t, dir)["plan.txt"]; got != "first" {
+		t.Errorf("during the pause, the server has %q", got)
+	}
+	e.goesOnWithAll()
+	e.untilEdit(is.ID, "sent", func(is wire.Edit) bool { return is.State == wire.EditOpen })
+	if got := readFiles(t, dir)["plan.txt"]; got != "third, without an engine" {
+		t.Errorf("after the pause, the server has %q", got)
+	}
+}
+
+// A program has the file in a window and does not hold it, as most editors do. Then somebody edits it at a terminal too. The copy of the window stays.
+func TestEditCommandBesideAWindow(t *testing.T) {
+	t.Parallel()
+	e, dir := start(t), t.TempDir()
+	put(t, dir, map[string]string{"plan.txt": "first"})
+	id := e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir}))
+	is := e.edit(wire.Location{Connection: id, Path: "plan.txt"}, false)
+	run := func(editor string) (string, int) {
+		c := e.command("edit", id+":plan.txt")
+		var out bytes.Buffer
+		c.Env, c.Stdout, c.Stderr = append(slices.Clone(e.env), "EDITOR="+editor, "VISUAL="), &out, &out
+		_ = c.Run()
+		return out.String(), c.ProcessState.ExitCode()
+	}
+	out, code := run(`f() { printf second >"$1"; }; f`)
+	if code != 0 || !strings.Contains(out, "The server has what you have saved.") || !strings.Contains(out, "its copy stays") {
+		t.Errorf("edit: %d, %s", code, out)
+	}
+	if got := readFiles(t, dir)["plan.txt"]; got != "second" {
+		t.Errorf("when the command has ended, the server has %q", got)
+	}
+	if out, code := run("false"); code != 1 {
+		t.Errorf("with an editor that fails: %d, %s", code, out)
+	}
+	e.untilSent(is.ID, save(t, is.File, "from the window"))
+	if got := readFiles(t, dir)["plan.txt"]; got != "from the window" {
+		t.Errorf("after a save in the window, the server has %q", got)
+	}
+	if _, err := e.endEdit(is.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// An editor that hands the file to another program, and that one holds it.
+	out, code = run(`f() { printf third >"$1"; exec 9>>"$1"; sleep 16 9>&9 & }; f`)
+	if code != 0 || !strings.Contains(out, "a program still has the file open") || !strings.Contains(out, "The server has what you have saved.") {
+		t.Errorf("with a program that holds the file: %d, %s", code, out)
+	}
+	if got := readFiles(t, dir)["plan.txt"]; got != "third" {
+		t.Errorf("at the end, the server has %q", got)
+	}
+}
+
+// Somebody reads the list and answers later. By then the server can have a version that nobody here has seen.
+func TestEditAnswerCommand(t *testing.T) {
+	t.Parallel()
+	e, dir := start(t), t.TempDir()
+	put(t, dir, map[string]string{"plan.txt": "first"})
+	id := e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir}))
+	is := e.edit(wire.Location{Connection: id, Path: "plan.txt"}, false)
+	answerIn := func(text string) []string { // the command for "mine", as the list shows it
+		for line := range strings.Lines(text) {
+			if _, rest, ok := strings.Cut(line, "edits answer "+is.ID+" mine --seen "); ok {
+				return []string{"edits", "answer", is.ID, "mine", "--seen", strings.Fields(rest)[0]}
+			}
+		}
+		t.Fatalf("no command for the answer in:\n%s", text)
+		return nil
+	}
+	put(t, dir, map[string]string{"plan.txt": "theirs"})
+	save(t, is.File, "mine")
+	e.untilEdit(is.ID, "asking", func(is wire.Edit) bool { return is.Question == wire.QuestionChanged && is.Theirs != nil })
+	out, _, _ := e.run("", "edits")
+	old := answerIn(out)
+	const newer = "theirs, and nobody here has seen it"
+	put(t, dir, map[string]string{"plan.txt": newer})
+	e.untilEdit(is.ID, "asking about the newer one", func(is wire.Edit) bool { return is.Theirs != nil && *is.Theirs.Size == int64(len(newer)) })
+	for _, args := range [][]string{old, old[:4]} {
+		if out, errOut, code := e.run("", args...); code == 0 || !strings.Contains(errOut, "at the server: 35 B") {
+			t.Errorf("%q: %d, %s%s", args, code, out, errOut)
+		} else {
+			old = answerIn(errOut)
+		}
+		if got := readFiles(t, dir)["plan.txt"]; got != newer {
+			t.Fatalf("a version that nobody has seen was replaced by %q", got)
+		}
+	}
+	if out, errOut, code := e.run("", old...); code != 0 {
+		t.Errorf("%q: %d, %s%s", old, code, out, errOut)
+	}
+	e.untilEdit(is.ID, "sent", func(is wire.Edit) bool { return is.State == wire.EditOpen })
+	if got := readFiles(t, dir)["plan.txt"]; got != "mine" || !slices.Contains(trashed(t, dir), newer) {
+		t.Errorf("after the answer the server has %q and in the trash %q", got, trashed(t, dir))
+	}
+}
+
 // A link is no file of its own. The edit is about the file to which it leads, and nothing takes the place of the link.
 func TestEditBehindALink(t *testing.T) {
 	t.Parallel()

@@ -49,3 +49,37 @@ func TestReplaceAfterRead(t *testing.T) {
 		t.Errorf("the save left %q, %v", got, err)
 	}
 }
+
+// Many programs that only show a file keep everybody from deleting it. The engine itself does not.
+func TestIsHeld(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.pdf")
+	writes(t, file, "text")
+	if isHeld(file) || isHeld(file+" gone") {
+		t.Error("nobody has it open")
+	}
+	ours, err := openToRead(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if isHeld(file) {
+		t.Error("it is open in a way that lets everybody delete it")
+	}
+	ours.Close()
+	name, err := windows.UTF16PtrFromString(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := windows.CreateFile(name, windows.GENERIC_READ, windows.FILE_SHARE_READ, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !isHeld(file) || isWritten(file) {
+		t.Error("a program reads it, and nobody can delete it")
+	}
+	if err := windows.CloseHandle(h); err != nil {
+		t.Fatal(err)
+	}
+	if isHeld(file) {
+		t.Error("the program has closed it")
+	}
+}

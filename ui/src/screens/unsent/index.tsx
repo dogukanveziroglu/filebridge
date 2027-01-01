@@ -1,20 +1,22 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { linkTo } from '../../app/router'
 import { Button } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Screen } from '../../components/Screen'
 import { EmptyState, Loading } from '../../components/States'
 import { toast, toastError } from '../../components/Toast'
 import { type EngineError, isUnsure, toEngineError } from '../../engine/errors'
-import { useChanges, useConnections, useEngine } from '../../engine/hooks'
+import { useChanges, useConnections, useEdits, useEngine } from '../../engine/hooks'
 import type { Change } from '../../engine/types'
-import { formatCount } from '../../lib/format'
+import { formatCount, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
+import { isUnsentEdit } from '../files/editWords'
 import { baseName } from '../transfers/words'
 import { ElsewhereDialog, FolderQuestion, GiveUpQuestion, PartQuestion, SaveDialog } from './dialogs'
 import { type Asked, Line } from './Line'
 import styles from './Unsent.module.css'
-import { deletedText, goneText, type Group, groupNotes, groupsOf, groupTitles } from './words'
+import { deletedText, goneText, type Group, groupNotes, groupsOf, groupTitles, isUnsent } from './words'
 
 /** More of them at once would make the page slow. */
 const most = 100
@@ -29,6 +31,9 @@ export function UnsentScreen() {
   const { data, error } = useChanges()
   const connections = useConnections().data ?? []
   const groups = groupsOf(data ?? [])
+  // In none of the groups. Some are not in this list either: one that found no room on this computer, or that was saved in a copy to read.
+  const edits = useEdits().data ?? []
+  const ofEdits = Math.max((data ?? []).filter((each) => each.edit && isUnsent(each)).length, edits.filter(isUnsentEdit).length)
   // Here and not in its line, because a file can get into another list while the question is open.
   const [asked, setAsked] = useState<Asked | null>(null)
   const change = asked && data?.find(({ id }) => id === asked.id)
@@ -75,7 +80,13 @@ export function UnsentScreen() {
         <ErrorPanel error={error} title={data ? 'This list may be out of date' : 'The list could not be read'} onRetry={engine.refresh} />
       )}
       {data === null && !error && <Loading>Reading the list…</Loading>}
-      {data && order.every((group) => groups[group].length === 0) && (
+      {ofEdits > 0 && (
+        <p>
+          {plural(ofEdits, 'save')} in {ofEdits === 1 ? 'a file that is' : 'files that are'} open in a program {ofEdits === 1 ? 'is' : 'are'} not at the server yet. What becomes of{' '}
+          {ofEdits === 1 ? 'it' : 'them'} is decided below the panes. <a {...linkTo('files', {})}>{ofEdits === 1 ? 'Show it' : 'Show them'}</a>
+        </p>
+      )}
+      {data && ofEdits === 0 && order.every((group) => groups[group].length === 0) && (
         <EmptyState icon="ok" title="The servers have everything">
           What a program saves in a folder of a connection is here until its server has it.
         </EmptyState>

@@ -216,7 +216,7 @@ func (s *Service) renews(ctx context.Context, e *edit, n now, to changes.New) er
 	if err != nil {
 		s.drop(snap)
 		if wire.CodeOf(err) == wire.CodeExists {
-			return wire.Errorf(wire.CodeInUse, "%q is still in use in a mounted folder. Close it there and try again once the last save has reached the server.", to.At.Path)
+			return wire.Errorf(wire.CodeInUse, "%q is still in use in a mounted folder, or another copy of it that is open here has a save on its way. Close it there and try again once the last save has reached the server.", to.At.Path)
 		}
 		return err
 	}
@@ -279,6 +279,8 @@ func (s *Service) putsAside(ctx context.Context, e *edit, n now, question wire.E
 		return errWriting
 	case err != nil:
 		return s.explain(err)
+	case question == wire.QuestionMissing || question == wire.QuestionEmpty && sum != emptySum: // a program has saved it since, and nobody else has that
+		return errOtherQuestion
 	}
 	var snap *snapshot
 	if question == wire.QuestionChanged && sum != n.atServer && (n.change == nil || n.change.Edit != n.id || sum != n.taken) {
@@ -314,9 +316,10 @@ func (s *Service) putsAside(ctx context.Context, e *edit, n now, question wire.E
 	return err
 }
 
-// isClosed returns in_use if a program has the copy open for writing: what it saves after the end could go into a file without a name.
+// isClosed returns in_use if a program has the copy open for writing: what it saves after the end could go into a file without a name. The same if nobody
+// can delete it while a program reads it: then the edit would be over, and the copy still there.
 func (s *Service) isClosed(n now) error {
-	if s.isWritten(n.row) {
+	if s.isWritten(n.row) || isHeld(s.fileOf(n.row)) {
 		return wire.Errorf(wire.CodeInUse, "A program still has “%s” open. Close it there first.", n.name)
 	}
 	return nil
@@ -478,7 +481,13 @@ func (s *Service) ends(_ context.Context, e *edit, n now, sum string) (is wire.E
 		return is, err
 	}
 	s.forgets(e.id)
-	is.Stays = append(is.Stays, s.removes(n.row, sum)...)
+	for _, file := range s.removes(n.row, sum) {
+		if file == s.fileOf(n.row) || file == s.awayOf(n.row) {
+			is.Copy = s.fileOf(n.row)
+		} else {
+			is.Stays = append(is.Stays, file)
+		}
+	}
 	return is, nil
 }
 

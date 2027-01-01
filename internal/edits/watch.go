@@ -285,7 +285,7 @@ func (s *Service) looks(ctx context.Context, e *edit, n now) (wait time.Duration
 		if e.gone.IsZero() {
 			e.gone = time.Now()
 		}
-		if time.Since(e.gone) >= missingFor && n.question == "" {
+		if time.Since(e.gone) >= missingFor && n.question == "" && n.change == nil { // what becomes of the last save comes first. The spool has it
 			return lookEvery, s.asksAbout(e, wire.QuestionMissing)
 		}
 		return lookEvery, nil
@@ -306,9 +306,7 @@ func (s *Service) looks(ctx context.Context, e *edit, n now) (wait time.Duration
 		}
 		e.looked = p
 	}
-	if e.settled != nil {
-		s.isPending(e, !e.settled.is(p))
-	}
+	s.isPending(e, e.settled == nil || !e.settled.is(p)) // also after it was gone: nobody knows what has come back
 	if e.settled != nil && e.settled.is(p) && !e.isStuck {
 		if s.isForgotten(n) {
 			_, err := s.ends(ctx, e, n, n.taken)

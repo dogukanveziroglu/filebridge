@@ -579,7 +579,7 @@ export class FakeEngine {
       case 'POST /volumes/*/unmount':
         return { status: 200, body: await this.volumes.unmount(id, fields(body, 'force').force === true) }
       case 'GET /edits':
-        return { status: 200, body: { edits: this.edits.list(), strays: [] } }
+        return { status: 200, body: { edits: this.edits.list(), strays: [], left: [] } }
       case 'POST /edits':
         return { status: 201, body: this.edits.create(fields(body, 'connection', 'path', 'read_only', 'start')) }
       case 'GET /edits/*':
