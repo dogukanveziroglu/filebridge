@@ -87,8 +87,29 @@ test('a folder with a vault says so, and its passphrase opens it', async () => {
   await user.click(within(dialog).getByRole('button', { name: 'Open' }))
   await within(pane).findByText('Passport scan.pdf')
   expect(requests('POST /v1/connections').at(-1)).toMatchObject({ type: 'cryptomator', label: 'Private vault', remember: false, options: { password: passphrase } })
-  // Everything that changes something is off, and says why.
+  await within(pane).findByText(/Files you save here are encrypted/)
   await user.click(within(pane).getByText('Passport scan.pdf'))
+  for (const name of ['New folder', 'New file', 'Rename', 'Delete']) {
+    expect(within(pane).getByRole('button', { name })).toHaveProperty('disabled', false)
+  }
+  expect(within(pane).getByRole('button', { name: /^Move to/ }).getAttribute('aria-disabled')).not.toBe('true')
+  await user.click(within(pane).getByRole('button', { name: 'New file' }))
+  await user.keyboard('note.txt{Enter}')
+  await within(pane).findByText('note.txt')
+  const raw = fake.connections.find(({ id }) => id === teamID())?.tree.children.get('Private vault')
+  if (raw?.kind !== 'folder') throw new Error('the vault is missing')
+  expect(raw.children.has('note.txt')).toBe(false)
+  expect(raw.vault?.inside.children.has('note.txt')).toBe(true)
+})
+
+test('a vault on an object store allows copying out only', async () => {
+  const server = fake.connections.find(({ id }) => id === teamID())
+  if (!server) throw new Error('the server is missing')
+  server.type = 's3'
+  const { id, can } = await added()
+  expect(can).not.toContain('vault_write')
+  const pane = await show(`${id}:`)
+  await user.click(await within(pane).findByText('Passport scan.pdf'))
   for (const name of ['New folder', 'New file', 'Rename', 'Delete']) {
     const button = within(pane).getByRole('button', { name })
     expect(button).toHaveProperty('disabled', true)
@@ -96,6 +117,9 @@ test('a folder with a vault says so, and its passphrase opens it', async () => {
   }
   expect(within(pane).getByRole('button', { name: /^Move to/ }).getAttribute('aria-disabled')).toBe('true')
   expect(within(pane).getByRole('button', { name: /^Copy to/ }).getAttribute('aria-disabled')).not.toBe('true')
+  await user.keyboard('{Delete}{Control>}d{/Control}')
+  expect(requests('POST /v1/transfers')).toEqual([])
+  await expect(store.client.createFile(id, { path: 'no.txt' })).rejects.toMatchObject({ code: 'cannot_write' })
 })
 
 test('nobody hears twice of a vault who does not want to', async () => {
@@ -104,14 +128,21 @@ test('nobody hears twice of a vault who does not want to', async () => {
   expect(within(pane).queryByText(/This is a vault of Cryptomator/)).toBeNull()
 })
 
-test('nothing can go into a vault, or into its folder at the server', async () => {
-  const { id } = await added()
+test('a copy can go into the open vault, but nothing can go into its folder at the server', async () => {
+  const { id, can } = await added()
+  expect(can).toContain('vault_write')
   const pane = await show(`${backup}:`, `${id}:`)
-  await user.click(await within(pane).findByRole('checkbox', { name: /select all/i }).catch(() => within(pane).getAllByRole('row')[1] as HTMLElement))
-  await waitFor(() => expect(within(pane).getByRole('button', { name: /^Copy to/ }).dataset['tip']).toMatch(/filebridge only reads there/))
+  await screen.findByText('Passport scan.pdf')
+  await user.click(await within(pane).findByText('daily'))
+  await user.click(within(pane).getByRole('button', { name: /^Copy to/ }))
+  await waitFor(() => expect(requests('POST /v1/transfers')).toMatchObject([{ target: { connection: id, path: '' } }]))
   act(() => navigate('files', { left: `${teamID()}:Private vault`, right: `${backup}:` }, { replace: true }))
   await within(pane).findByText(/This folder belongs to a vault of Cryptomator/)
   expect(within(pane).getByRole('button', { name: 'New folder' })).toHaveProperty('disabled', true)
+  await user.click(await within(pane).findByText('vault.cryptomator'))
+  await user.keyboard('{Delete}')
+  expect(requests('POST /v1/transfers')).toHaveLength(1)
+  await expect(store.client.createFile(teamID(), { path: 'Private vault/no.txt' })).rejects.toMatchObject({ code: 'cannot_write' })
 })
 
 test('a vault is locked and unlocked', async () => {

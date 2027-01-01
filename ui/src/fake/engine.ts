@@ -204,6 +204,7 @@ export class FakeEngine {
     connections: this.connections,
     support: this.info.volumes,
     serversOf: (connection) => this.lenses.serversOf(connection),
+    checkVault: (at) => this.lenses.checkVault(at),
     reach: (connection) => this.reach(connection),
     emit: (event, data) => this.emit(event, data),
   })
@@ -214,6 +215,7 @@ export class FakeEngine {
   })
   readonly edits = new FakeEdits({
     connections: this.connections,
+    checkVault: (at) => this.lenses.checkVault(at),
     reach: (connection) => this.reach(connection),
     emit: (event, data) => this.emit(event, data),
   })
@@ -658,8 +660,8 @@ export class FakeEngine {
   private lock(connection: FakeConnection, anyway: boolean): Connection {
     const { vault, label, id } = connection
     if (!vault) throw new Failure('bad_request', `“${label}” is no vault, so it cannot be locked`)
-    const isRead = this.transfers.list().some((each) => each.state === 'active' && each.sources.some((source) => source.connection === id))
-    if (isRead && !anyway) throw new Failure('in_use', `A transfer still reads in “${label}”. Wait for its end, or lock the vault anyway: then it waits until you unlock it.`)
+    const inUse = this.transfers.list().some((each) => each.state === 'active' && (each.target?.connection === id || each.sources.some((source) => source.connection === id)))
+    if (inUse && !anyway) throw new Failure('in_use', `A transfer still uses “${label}”. Wait for its end, or lock the vault anyway: then it waits until you unlock it.`)
     connection.vault = { ...vault, locked: true }
     return this.shown(connection)
   }
@@ -682,7 +684,9 @@ export class FakeEngine {
   }
 
   private saveBuilt(made: Pick<FakeConnection, 'label' | 'type' | 'options' | 'builds_on' | 'secret' | 'vault'> & { note?: string }): Connection {
-    const more = { id: this.newID(), ...noDetails, root: '', built_in: false, counts: false, can: [], created_at: new Date().toISOString() }
+    const [base] = made.builds_on
+    const can = made.vault && base && this.lenses.canWriteVault(base) ? ['vault_write'] : []
+    const more = { id: this.newID(), ...noDetails, root: '', built_in: false, counts: false, can, created_at: new Date().toISOString() }
     const connection = this.lenses.withFiles({ ...more, ...made })
     this.connections.push(connection)
     return this.shown(connection)
@@ -1098,7 +1102,7 @@ export class FakeEngine {
     const { id, label, type, root, options, note, groups, start, download_to, where, built_in, can, home, created_at, builds_on, used_at } = connection
     const servers = this.lenses.serversOf(connection)
     const address = addressOf(connection)
-    const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: !connection.vault && servers.some((each) => each.counts), can, address }
+    const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: !connection.vault && servers.some((each) => each.counts), can: connection.vault?.locked ? [] : can, address }
     const users = dependentsOf(id, this.connections).map((each) => each.id)
     return { ...seen, ...(home !== undefined && { home }), ...(connection.vault && { vault: connection.vault }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), certificates: connection.certificates, asks_person: connection.asks !== undefined, used_at, contact: { ...connection.contact, connection: id } }
   }

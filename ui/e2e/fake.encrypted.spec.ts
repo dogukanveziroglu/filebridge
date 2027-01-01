@@ -47,6 +47,32 @@ async function make(page: Page, side: 'Left' | 'Right' = 'Right', name = 'Vault'
   return password
 }
 
+test('an open vault of Cryptomator accepts files and puts one back, and its raw folder stays untouched', async ({ page }) => {
+  await page.goto(files('c_7yq4d2xj5mce:Private vault'))
+  const right = pane(page, 'Right')
+  await right.getByRole('button', { name: 'Open it…' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Open the vault “Private vault”' })
+  await dialog.getByLabel('Passphrase', { exact: true }).fill('open sesame')
+  await dialog.getByRole('button', { name: 'Open' }).click()
+  await expect(row(page, 'Passport scan.pdf')).toBeVisible()
+  await row(page, 'empty.txt', 'Left').click()
+  await page.keyboard.press('ControlOrMeta+Enter')
+  await row(page, 'empty.txt').click()
+  await page.keyboard.press('F2')
+  await page.getByRole('dialog').getByRole('textbox').fill('memo.txt')
+  await page.keyboard.press('Enter')
+  await row(page, 'memo.txt').click()
+  await page.keyboard.press('Delete')
+  await expect(row(page, 'memo.txt')).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(row(page, 'memo.txt')).toBeVisible()
+  await page.goBack()
+  await row(page, 'vault.cryptomator').click()
+  await expect(right.getByRole('button', { name: 'Delete' })).toBeDisabled()
+  await expect(row(page, 'memo.txt')).toHaveCount(0)
+  await expect(row(page, 'empty.txt', 'Left')).toBeVisible()
+})
+
 test('with the keys alone: a new encrypted folder, its sheet, and a file in it', async ({ page }) => {
   await page.goto(files(`${backup}:`))
   await row(page, 'photos').click()

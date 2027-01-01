@@ -41,7 +41,8 @@ for (const [colorScheme, width] of [['light', 1280], ['light', 400], ['dark', 12
     await shot('open')
 
     await row(left(page), 'one byte').click()
-    await expect(left(page).getByRole('button', { name: 'Delete' })).toBeDisabled()
+    await expect(left(page).getByRole('button', { name: 'Delete' })).toBeEnabled()
+    await expect(left(page)).toContainText('Files you save here are encrypted.')
     await left(page).getByRole('button', { name: /^Copy to/ }).click()
     await expect(lastCopy(page)).toContainText('1 file copied')
     await row(left(page), 'one byte').dblclick()
@@ -60,6 +61,11 @@ for (const [colorScheme, width] of [['light', 1280], ['light', 400], ['dark', 12
     await expect(unlock).toHaveCount(0)
     await expect(page.getByRole('listitem', { name })).toContainText('Works')
     await shot('connections')
+    await show(`${server}:${folder}`)
+    // The backup beside it has the same prefix followed by a dot.
+    await left(page).getByRole('row', { name: /^vault\.cryptomator(?:\s|$)/ }).click()
+    await expect(left(page).getByRole('button', { name: 'Delete' })).toBeDisabled()
+    await expect(left(page).getByRole('button', { name: 'New file' })).toBeDisabled()
     const kept = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), history.state, location.href, document.cookie]))
     expect(kept).not.toContain(passphrase)
     expect(problems).toEqual([])

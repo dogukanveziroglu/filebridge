@@ -7,8 +7,8 @@ import { SplitPane } from '../../components/SplitPane'
 import { panelProps, TabList } from '../../components/Tabs'
 import { toast } from '../../components/Toast'
 import { useConnections, useEngine, useEngineState } from '../../engine/hooks'
-import { canBeRenamed, vaultAt } from '../../engine/lens'
-import type { Connection, Entry, Location } from '../../engine/types'
+import { canBeRenamed } from '../../engine/lens'
+import type { Entry, Location } from '../../engine/types'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatCount } from '../../lib/format'
@@ -37,12 +37,6 @@ import { useUploads } from './useUploads'
 
 /** Why nothing can be copied or moved. */
 const noTarget = 'The other pane has no folder that could be read. Open one there first'
-
-/** Why nothing can go to a place, whatever is in the way there. */
-function noWayTo(target: Location | null, all: readonly Connection[] | null): string | undefined {
-  const vault = target && all ? vaultAt(target, all) : undefined
-  return vault && readsOnly(vault)
-}
 
 const other = (side: Side): Side => (side === 'left' ? 'right' : 'left')
 /** Why nothing can be pasted among hits. */
@@ -342,7 +336,7 @@ export function FilesScreen() {
         moveNote={picked && across.place ? moveNote(picked, across.place) : undefined}
         isBusy={(operation) => picked !== null && tasks.isAsked(picked, { operation, target: operation === 'delete' ? null : across.place })}
         copyNote={copyNote}
-        off={noWayTo(across.place, connections) ?? (across.view.folder === null && across.view.error !== null ? noTarget : undefined)}
+        off={readsOnly(across.place, connections) ?? (across.view.folder === null && across.view.error !== null ? noTarget : undefined)}
         onCopy={() => bring('copy')}
         onMove={() => bring('move')}
         onDelete={() => {

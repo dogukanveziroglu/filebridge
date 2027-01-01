@@ -16,7 +16,7 @@ export function isEncrypted({ type, builds_on: bases }: Pick<Connection, 'type' 
   return type === 'crypt' && bases.length > 0
 }
 
-/** Whether a connection is a vault of Cryptomator. filebridge only reads there. */
+/** Whether a connection is a vault of Cryptomator. */
 export function isVault({ type, builds_on: bases }: Pick<Connection, 'type' | 'builds_on'>): boolean {
   return type === 'cryptomator' && bases.length > 0
 }
@@ -33,11 +33,27 @@ export function looksLikeVault(names: Iterable<string>): boolean {
   return false
 }
 
-/** The vault in which a place is, through its connection or past it. Nothing can be changed there. */
+/** The vault in which a place is, through its connection or past it. */
 export function vaultAt(at: Location, all: readonly Connection[]): Connection | undefined {
-  const inside = stepsBelow(at, all).flatMap(({ connection }) => all.find((each) => each.id === connection && isVault(each)) ?? [])[0]
-  const around = inside ?? encryptedAround(at, all)
-  return around && isVault(around) ? around : undefined
+  return vaultsOnTheWay(at, all)[0] ?? encryptedAround(at, all, true)
+}
+
+const vaultsOnTheWay = (at: Location, all: readonly Connection[]) =>
+  stepsBelow(at, all).flatMap(({ connection }) => all.find((each) => each.id === connection && isVault(each)) ?? [])
+
+/** Only the engine knows whether the server can rename an entry in one step. Earlier engines never give this right. */
+export const canWriteVault = (connection: Connection) => isVault(connection) && connection.can.includes('vault_write')
+
+/** The encrypted files themselves stay protected even if the vault that shows their contents can be changed. */
+export function vaultBarrier(at: Location, all: readonly Connection[]): { vault: Connection; why: 'past' | 'locked' | 'read_only' } | undefined {
+  if (!all.some(isVault)) return undefined
+  const around = encryptedAround(at, all, true)
+  if (around) return { vault: around, why: 'past' }
+  const [vault, outer] = vaultsOnTheWay(at, all)
+  if (!vault) return undefined
+  if (vault.vault?.locked) return { vault, why: 'locked' }
+  if (!vault.vault || !canWriteVault(vault) || outer || isInObjectStore(at, all)) return { vault, why: 'read_only' }
+  return undefined
 }
 
 /** Whether an encrypted folder leaves what is in the files as it is. Somebody can have set it up like that in rclone. */
@@ -218,11 +234,11 @@ export function encryptedIn(folder: Location, all: readonly Connection[]): Reado
  * The encrypted folder that a place is in without leading through it. The engine writes nothing there, and has the same rule, see Past in
  * internal/rcl/lens/lens.go: another connection to exactly the same folder counts as the same one, but not one to a folder in it.
  */
-export function encryptedAround(at: Location, all: readonly Connection[]): Connection | undefined {
+export function encryptedAround(at: Location, all: readonly Connection[], onlyVaults = false): Connection | undefined {
   const here = stepsBelow(at, all)
   const through = all.filter((each) => hidesNames(each) && here.some(({ connection }) => connection === each.id)).flatMap((each) => foldersOf(each, all))
   const isOnTheWay = ({ connection, path }: Location) => through.some((folder) => folder.connection === connection && folder.path === path)
-  return all.filter(encrypts).find((each) =>
+  return all.filter(onlyVaults ? isVault : encrypts).find((each) =>
     foldersOf(each, all).some(
       (folder) => !folder.isInside && !isOnTheWay(folder) && here.some(({ connection, path }) => connection === folder.connection && isIn(folder.path, path)),
     ),

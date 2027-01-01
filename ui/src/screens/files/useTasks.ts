@@ -11,6 +11,7 @@ import type { Connection, Entry, Location, NewTransfer, Transfer } from '../../e
 import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { pastOf, usePastQuestion } from '../encrypted/PastQuestion'
+import { readsOnly } from '../encrypted/words'
 import { hasEnded, isAtOriginals, isBeingFinished, isReplacing, isTooEarly, oldVersionsOf, unsettledOf } from '../transfers/words'
 import { mustBeSame } from './moved'
 import { pathIn, placeText, stepsTo } from './place'
@@ -121,7 +122,11 @@ export function useTasks(onOpen: (encrypted: Connection, target: Location) => vo
 
   /** Starts a copy, a move or a delete. The result says whether all of it has started, and with which rows. */
   const run = async (picked: Picked, task: Task): Promise<Begun> => {
-    const refused = refusal(picked, task)
+    const all = engine.getState().connections.data
+    // Keys, a paste or a drop can start the same thing without touching a button.
+    const from = task.operation === 'copy' && task.target ? undefined : readsOnly(picked.from, all)
+    const to = task.operation === 'delete' ? undefined : readsOnly(task.target, all)
+    const refused = from ?? to ?? refusal(picked, task)
     if (refused !== null) {
       toast({ text: refused, tone: 'danger' })
       return nothingBegun

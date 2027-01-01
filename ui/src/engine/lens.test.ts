@@ -17,6 +17,7 @@ import {
   shareAServer,
   showsFolderNames,
   stepsBelow,
+  vaultBarrier,
   wrongPasswordOf,
 } from './lens'
 import type { Connection, Location, Reference } from './types'
@@ -64,6 +65,27 @@ test('a place is followed down to its server, and the names in an encrypted fold
   // What is in several places at once is not followed.
   expect(steps('union:a')).toEqual(['union:a'])
   expect(steps('gone:a')).toEqual(['gone:a'])
+})
+
+test('writing needs an open vault with the right from the engine, including through another connection', () => {
+  const open = { locked: false, remembered: false }
+  const rights = { vault: open, can: ['vault_write'] }
+  const papers = make('papers', 'cryptomator', [on('nas', 'private')], ['nas'], rights)
+  const alias = make('alias', 'alias', [on('papers', 'folder')], ['nas'])
+  const both = make('joined', 'combine', [on('nas', 'private', 'raw'), on('papers', 'folder', 'open')], ['nas'])
+  const bucket = make('bucket', 's3')
+  const nested = make('nested', 'cryptomator', [on('alias', 'more')], ['nas'], rights)
+  const check = (place: string, more: Partial<Connection> = {}) =>
+    vaultBarrier(at(place), [...all, { ...papers, ...more }, alias, both, bucket, nested])?.why
+  for (const path of ['papers:', 'papers:folder/file', 'alias:', 'joined:open/file']) {
+    expect(check(path)).toBeUndefined()
+    expect(check(path, { can: [] })).toBe('read_only')
+    expect(check(path, { vault: { ...open, locked: true } })).toBe('locked')
+    expect(check(path, { builds_on: [on('bucket', 'private')] })).toBe('read_only')
+  }
+  expect(check('nested:')).toBe('read_only')
+  for (const path of ['nas:private', 'nas:private/d', 'joined:raw/file', 'papers:folder/more/d']) expect(check(path)).toBe('past')
+  expect(check('nas:private2')).toBeUndefined()
 })
 
 test('a list that looks like a circle is followed to an end', () => {

@@ -133,6 +133,8 @@ It is one for the whole vault: `.filebridge-trash/ID/` beside `d`. *Not* in the 
   2. *What has changed since the deletion stays.* An app that had the folder open goes on writing into it, and its user sees no error (*tried*). The row in `trash` has the count and the size, and something newer than the row is `changed`.
   3. *Foreign files* in a place keep it, with `cannot_erase`, as in an encrypted folder. The program deletes them (*tried*).
 
+On FTP, a list can omit entries even when the server reports success. The engine cannot prove that no other entry still needs a folder's files, so it refuses to empty that folder from the vault's trash (`cannot_erase`). The folder and earlier versions can be put back. A file stored as a single file can still be deleted for good on [supported FTP servers](erase.md#ftp). An operation's encrypted folder id stays on the server when the engine cannot prove that the operation folder is empty.
+
 ## Others at the same time
 
 | What happens | What we do |
@@ -185,6 +187,8 @@ Reading needs only the gates below. Writing needs no change for a vault, but for
 - *Hub:* a vault whose key is at a Cryptomator Hub says so: "Its key is at a Cryptomator Hub, and filebridge cannot ask one yet".
 
 ## What people see
+
+The engine advertises `vault_write` in the vault connection's `can` list only while it is unlocked and the underlying storage supports the rename operations. Clients without that flag offer read-only access. This never permits a change directly in the underlying vault folder, and the engine checks each operation again.
 
 - *A folder with `vault.cryptomator` in its list* has a line above the names: "This is a vault of Cryptomator. Open it…". It costs nothing, because the name is in the list already. "Do not ask again" is a setting of this browser (M126); "Open as encrypted folder…" in the menu finds the vault all the same. On the command line, `filebridge encrypt ID:PATH` finds it and asks for the passphrase.
 - *Open:* one field, the box "Remember the passphrase", and then the connection stands below its server with a lock, which is open or closed (M175, M127). Several vaults on one server are several connections (M129).

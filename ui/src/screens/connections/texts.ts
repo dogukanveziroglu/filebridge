@@ -20,7 +20,7 @@ export const common: readonly { type: string; name: string; about: string }[] = 
 /** Connections that are built on folders of others. rclone calls them remotes. */
 export const special: readonly { type: string; name: string; about: string }[] = [
   { type: 'crypt', name: 'Encrypted folder', about: 'A folder on any server in which others see only noise' },
-  { type: 'cryptomator', name: 'Vault of Cryptomator', about: 'One that is there, to read and to copy out of it' },
+  { type: 'cryptomator', name: 'Vault of Cryptomator', about: 'Open an existing vault with its passphrase' },
   { type: 'combine', name: 'Several folders side by side', about: 'Folders of one or more connections, together in one' },
   { type: 'alias', name: 'Folder of a connection', about: 'A folder that you need often, under a name of its own' },
 ]

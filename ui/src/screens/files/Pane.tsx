@@ -345,10 +345,8 @@ export function Pane({
 
   const [first] = chosen
   const only = chosen.length === 1 && !growing && first?.problem === null ? first : null
-  // The one row that can get another name.
-  const vault = (place && connections && vaultAt(place, connections)) ?? undefined
   /** Why nothing can be changed here, if that is so. */
-  const fixed = vault && readsOnly(vault)
+  const fixed = readsOnly(place, connections)
   const named = search || fixed !== undefined ? null : only
   const canAdd = place !== null && view.folder !== null && !search && fixed === undefined
   const rename = () => {
@@ -428,7 +426,9 @@ export function Pane({
     if (!place) return null
     if (fixed !== undefined) return null
     if (!row) return search ? null : view.folder && place
-    return row.entry.kind === 'folder' && row.problem === null && row.leaving === undefined ? { ...place, path: row.entry.path } : null
+    if (row.entry.kind !== 'folder' || row.problem !== null || row.leaving !== undefined) return null
+    const target = { ...place, path: row.entry.path }
+    return readsOnly(target, connections) ? null : target
   }
   // First the row gets the event, and then the pane, if the row has not taken it. A folder that cannot take it is meant all the same, also
   // one that is just being moved. The event still has to get to the window, or the browser would open a dropped file in place of the page.
@@ -815,7 +815,7 @@ function Noise({ pane: { place, view }, onOpen, onVault }: { pane: PaneState; on
       <>
         <div role="note" className={styles['found']}>
           <Icon name="unlock" />
-          <p>This vault of Cryptomator is unlocked. You can see and copy what is in it. filebridge changes nothing there.</p>
+          <p>This vault of Cryptomator is unlocked. {readsOnly(place, connections) ? 'You can read and copy files out of it.' : 'Files you save here are encrypted.'}</p>
           <Button onClick={() => void lock(own)}>Lock</Button>
         </div>
         {question}

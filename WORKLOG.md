@@ -2441,3 +2441,8 @@
 - **Checks**  Six real-server and local acceptance cases passed, including ProFTPD, vsftpd, Samba and WebDAV. SFTP, capability, lock, queue and race checks passed. A deterministic concurrent tidy test covers eight cases. The recovery suite exercises 58 interruption points.
 - **Files**  internal/engine, internal/rcl/vaults, internal/connection, internal/queue, internal/acceptance and related packages
 - **Open**  New vault creation, key-file backup, full scheduled job coverage and interoperability against the external Cryptomator program still need work.
+
+## 2027-01-01 18:19 — Show vault write access in the browser
+- **Done**  Gate file actions, uploads, clipboard and volume controls on the capability reported by the engine. Keep the underlying encrypted folder protected. A missing capability keeps the earlier read-only behavior.
+- **Checks**  Type checks, lint and the UI build passed. The focused UI cases and Chromium fake-server flow passed. The real SFTP-backed vault flow passed at both widths and color schemes after distinguishing the configuration file from its backup. Editing and opening through disk, alias, combine and SFTP were checked separately.
+- **Files**  ui/src, ui/e2e, README.md, docs/design/cryptomator.md

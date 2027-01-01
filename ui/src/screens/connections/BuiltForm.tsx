@@ -65,7 +65,7 @@ export function BuiltForm({ form, bases, ...ends }: { form: Provider; bases: Bas
         onCancel={onCancel}
       >
         Open the folder of the vault under Files, which has vault.cryptomator in it. filebridge says there that it is a vault, and asks for its passphrase.
-        It reads in it, and changes nothing. It makes no new vaults yet: the app of Cryptomator does that.
+        To make a new vault, use the app of Cryptomator.
       </Elsewhere>
     )
   }

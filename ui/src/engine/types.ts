@@ -282,7 +282,7 @@ export interface Connection {
   built_in: boolean
   /** For an object store: before something there is moved or deleted, ask for its Size. */
   counts: boolean
-  /** What else is possible there: `links`. What is not in it has no place in a menu. */
+  /** What else is possible there: `links` and `vault_write`. What is not in it has no place in a menu. */
   can: string[]
   /** That of the folder in `start`, without a password. It is empty if no address can say where the connection leads. */
   address: string
