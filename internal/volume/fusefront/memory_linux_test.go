@@ -4,17 +4,21 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
@@ -269,9 +273,40 @@ func mountAt(t *testing.T, f *front, v volume.View, m volume.Mount) *server {
 	t.Cleanup(func() {
 		mounted.Unmount(true)
 		os.Chmod(m.Place, 0o700) // so that it can be deleted
-		soon(t, "the front has ended", func() bool { return isClosed(mounted.Ended()) })
+		for end := time.Now().Add(20 * time.Second); !isClosed(mounted.Ended()); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("this has never happened: the front has ended\n%s", whatHolds(mounted.Number()))
+			}
+		}
 	})
 	return &server{t, f, m.Place, mounted}
+}
+
+// whatHolds says what is known of a mount that does not end: how many requests have no answer, which program has the mount in a table of its own or uses something of
+// it, and what everybody does here.
+func whatHolds(number uint32) string {
+	var all strings.Builder
+	waiting, err := os.ReadFile(fmt.Sprintf("/sys/fs/fuse/connections/%d/waiting", number))
+	fmt.Fprintf(&all, "requests without an answer: %s %v\n", strings.TrimSpace(string(waiting)), err)
+	tables, _ := filepath.Glob("/proc/[0-9]*/mountinfo")
+	for _, table := range tables {
+		if text, err := os.ReadFile(table); err == nil && strings.Contains(string(text), fmt.Sprintf(" 0:%d ", number)) {
+			name, _ := os.ReadFile(filepath.Join(filepath.Dir(table), "comm"))
+			fmt.Fprintf(&all, "%s, %s, has it in its table\n", table, strings.TrimSpace(string(name)))
+		}
+	}
+	for _, pattern := range []string{"cwd", "root", "exe", "fd/*"} {
+		used, _ := filepath.Glob("/proc/[0-9]*/" + pattern)
+		for _, one := range used {
+			var is unix.Statx_t // which asks nobody, or this would wait for the mount itself
+			if unix.Statx(unix.AT_FDCWD, one, unix.AT_STATX_DONT_SYNC, unix.STATX_TYPE, &is) == nil && is.Dev_major == 0 && is.Dev_minor == number {
+				name, _ := os.ReadFile(filepath.Join("/proc", strings.Split(one, "/")[2], "comm"))
+				fmt.Fprintf(&all, "%s, %s, is something of it\n", one, strings.TrimSpace(string(name)))
+			}
+		}
+	}
+	stacks := make([]byte, 1<<20)
+	return all.String() + string(stacks[:runtime.Stack(stacks, true)])
 }
 
 func isClosed(c <-chan struct{}) bool {

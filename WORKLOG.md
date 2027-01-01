@@ -2623,3 +2623,18 @@
 - **Result**  The new tests fail on the code before, and the three for a free name hold as they were. All of the core and of the front passed with the race detector. Four tests show what becomes of an answer that waits for a folder: given twice, given up, and with a save on either side meanwhile. They needed no change.
 - **Files**  internal/volume/{writing,writable,writer}.go, internal/volume/nfsfront/{read,write}.go and docs/design/volumes.md
 - **Next**  The mounts of the Mac job have to run on a Mac.
+
+## 2027-01-01 22:46 — A test says what holds a mount that does not end
+- **Found**  At GitHub, a mount was not over 20 seconds after it had been unmounted, once, after 200 programs had waited in it. Here it ended in 24 of 24 runs, so the cause is open.
+- **Done**  If that happens again, the test names the requests without an answer, the programs that still use something of the mount or have it in a table of their own, and what every part of the program does.
+- **Files**  internal/volume/fusefront/memory_linux_test.go
+
+## 2027-01-01 22:48 — The test of the icon gives Windows time for the next engine
+- **Found**  The test let the icon wait 0.15 seconds for the next engine. On Windows, the file of that engine took longer once, and the icon went, as it should. With a pause of 0.2 seconds the same failure comes here too. The program itself waits two seconds there, and ten elsewhere.
+- **Done**  On Windows the test waits a second. **Result**  The package passed with the race detector on Linux, and Windows vet passed. The busy file of the engine is held now in its native run.
+- **Files**  internal/tray/core_test.go
+
+## 2027-01-01 22:51 — A test waits until the queue has tried to delete the parts of a cancelled copy
+- **Found**  The test looked for a warning right after the cancel, and the queue had sometimes not tried yet. It failed once on a Mac, and 6 times in some 160 runs here.
+- **Done**  It waits for the first try. **Result**  No failure in 161 runs.
+- **Files**  internal/queue/half_test.go

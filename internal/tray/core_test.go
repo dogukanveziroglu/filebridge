@@ -19,6 +19,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -163,6 +164,9 @@ func hurry(t *testing.T) {
 	old := []time.Duration{lookSlowly, lookQuickly, quickFor, startsFor, staysFor, drawEvery, readsFor, oneClick, askAgain}
 	lookSlowly, lookQuickly, quickFor, startsFor, staysFor, drawEvery, readsFor, oneClick, askAgain =
 		20*time.Millisecond, 5*time.Millisecond, 50*time.Millisecond, 300*time.Millisecond, 150*time.Millisecond, 5*time.Millisecond, 20*time.Millisecond, 50*time.Millisecond, 0
+	if names.HasDrives { // a disk of Windows can need longer than that for the file of the next engine, and the icon goes then, as it should
+		staysFor = time.Second
+	}
 	t.Cleanup(func() {
 		lookSlowly, lookQuickly, quickFor, startsFor, staysFor, drawEvery, readsFor, oneClick, askAgain = old[0], old[1], old[2], old[3], old[4], old[5], old[6], old[7], old[8]
 	})

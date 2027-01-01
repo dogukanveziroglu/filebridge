@@ -479,7 +479,8 @@ func TestPartsThatStayAreTold(t *testing.T) {
 		if _, err := b.Cancel(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
-		for range 2 { // as long as it tries to delete them, and after that
+		synctest.Wait() // until it has tried to delete them for the first time
+		for range 2 {   // as long as it tries that, and afterwards
 			if tr := b.get(id); len(tr.Warnings) != 1 || !strings.Contains(tr.Warnings[0], "in the bucket") || strings.Contains(tr.Warnings[0], "in its name") {
 				t.Errorf("the warnings are %q", tr.Warnings)
 			}
