@@ -433,14 +433,18 @@ engine() {
 }
 
 # icon shows the icon on the desktop of this computer and clicks there, so on Windows and on a Mac it is only for the CI. On Linux the desktop is one of our
-# own on a bus of its own, and the folders of servers are in a world of their own.
+# own on a bus of its own, and the folders of servers are in a world of their own. At GitHub, that world begins right now, see mounts: a test of people has waited
+# in vain for the end of its mount, because this one had begun in the two seconds in which it was there, and had a copy of it for minutes.
 icon() {
-	local pictures=$LOGS/pictures alone=
+	local pictures=$LOGS/pictures alone= world=
 	linux || [ -n "${GITHUB_ACTIONS:-}" ] || { echo "the part icon clicks on the desktop of this computer, so it is only for the CI" >&2 && exit 2; }
 	mkdir -p "$pictures"
 	if windows; then pictures=$(cygpath -w "$pictures"); fi
-	if linux; then alone="unshare -Urm"; fi
-	if linux && [ -z "${GITHUB_ACTIONS:-}" ]; then alone="${wrapper:+$wrapper }$alone"; fi # there, nothing may be mounted below TEST_TMPDIR, see people
+	if linux && [ -n "${GITHUB_ACTIONS:-}" ]; then
+		world="unshare -Urm" # and no wrapper: nothing may be mounted below TEST_TMPDIR, see people
+	elif linux; then
+		alone="${wrapper:+$wrapper }unshare -Urm"
+	fi
 	RACE='' FILEBRIDGE_TEST_DESKTOP=$pictures wrapper=$alone start icon packages -run '^(TestIconOnTheDesktop|TestNoticeOnTheDesktop)$' ./internal/tray
 	need icon TestIconOnTheDesktop
 	if windows; then need icon TestNoticeOnTheDesktop; fi

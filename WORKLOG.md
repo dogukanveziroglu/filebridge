@@ -2644,3 +2644,9 @@
 - **Done**  `scripts/repeat.sh` repeats the tests of packages for some minutes, in another order and on another number of processors each time, and lists what has failed, how often and with what words. In the CI the same runs by hand for 14 groups on the three systems (`-f repeat=35`), and nothing else runs then.
 - **Result**  A test that fails one time in four was named with its words after 70 rounds. The first run at GitHub is pending.
 - **Files**  scripts/repeat.sh, .github/workflows/ci.yml and README.md
+
+## 2027-01-01 23:03 — Why a folder of a test did not go away at GitHub
+- **Found**  "The front has ended" was not true within 20 seconds, once, in the part for people. The test of the icon runs beside it in a world of its own, and that began only when Go had built the test: by the times in the logs within the two seconds in which the other test had its folder mounted. A new world begins with copies of all mounts, and a mount ends only when its last copy does, here 153 seconds later.
+- **Result**  Shown here: with another world that begins at that moment, the same test fails with the same words, and the list of whoever holds the mount names it. It is no fault of the program.
+- **Done**  At GitHub, the world of the icon begins at once now, before anybody has mounted anything, as that of the part mounts does. The repeated tests have a group with mounts as people have them.
+- **Files**  scripts/test.sh and .github/workflows/ci.yml

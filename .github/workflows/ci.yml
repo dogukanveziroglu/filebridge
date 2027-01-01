@@ -384,6 +384,7 @@ jobs:
           - { os: ubuntu-latest, name: volumes, packages: ./internal/volume }
           - { os: ubuntu-latest, name: front for macOS, packages: ./internal/volume/nfsfront ./internal/nfs3/... }
           - { os: ubuntu-latest, name: front for Linux, packages: ./internal/volume/fusefront, mounts: 1 }
+          - { os: ubuntu-latest, name: front for Linux as people have it, packages: ./internal/volume/fusefront, people: 1 }
           - { os: ubuntu-latest, name: programs, packages: ./internal/acceptance }
           - { os: ubuntu-latest, name: programs in folders, packages: ./internal/acceptance, run: ^TestVolume, mounts: 1 }
           - { os: ubuntu-latest, name: all others, packages: ./internal/changes ./internal/edits ./internal/tray ./internal/home ./internal/spool ./internal/state ./internal/store ./internal/vault ./internal/jobs ./internal/compare ./internal/desktop ./internal/drops ./internal/imports/... ./internal/testssh ./internal/s3test ./cmd/filebridge }
@@ -428,10 +429,12 @@ jobs:
           LOGS: ${{ runner.temp }}/logs
           RUN: ${{ matrix.run }}
           MOUNTS: ${{ runner.os == 'Linux' && matrix.mounts || '' }}
-          FILEBRIDGE_TEST_MOUNTS: ${{ runner.os == 'macOS' && matrix.mounts || '' }}
+          FILEBRIDGE_TEST_MOUNTS: ${{ runner.os == 'macOS' && matrix.mounts || matrix.people || '' }}
           # Windows has no compiler for it, and with it SQLite is too slow on a Mac.
           RACE: ${{ runner.os == 'Linux' && '-race' || '' }}
-        run: scripts/repeat.sh "$MINUTES" ${{ matrix.packages }}
+        run: |
+          [ -z "$FILEBRIDGE_TEST_MOUNTS" ] || unset TEST_TMPDIR # see people in scripts/test.sh
+          scripts/repeat.sh "$MINUTES" ${{ matrix.packages }}
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
