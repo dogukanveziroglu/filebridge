@@ -2666,3 +2666,10 @@
 ## 2027-01-01 23:19 — A new package is tried on all three systems in minutes
 - **Done**  The repeated tests at GitHub take the names of packages, a pattern and whether something is mounted (`-f packages=`, `-f run=`, `-f mounts=true`), and run only these, on Linux, macOS and Windows. Until now, a whole run of two hours was the only way to hear whether something new works on a Mac or on Windows.
 - **Files**  .github/workflows/ci.yml and scripts/repeat.sh
+
+## 2027-01-01 23:38 — What half an hour of repeated tests has shown
+- **Result**  15 groups on three systems ran again and again for 35 minutes. Five tests have failed, each for a reason in the test itself, and nothing in the program. The queue, the volumes, 21 smaller packages, the files on Windows and the queue there had none.
+- **Found**  1. A wrong handle of a folder on a Mac was made with an "x" in front, and one in 256 true ones begins with that. 2. The log of the tests of the engine was read without its lock. 3. Two helpers took the strict transport that all share and left none, so the next test made one of its own. The program makes it at its start. 4. With one processor, all was deleted before the test had mounted a disk; the next part then said "a disk was emptied", and none was. 5. With one processor, the engine was done before the test had seen that it had begun, so nothing was ever paused.
+- **Done**  All five, tried under what had made them fail: 300 times, in another order, or with one processor.
+- **Also**  The tools for that put the tests onto the wrong disk twice: where something is mounted, and on Windows, where only the queue may have the second disk, because everybody may rename and delete there.
+- **Files**  tests in internal/acceptance, internal/engine, internal/rcl, internal/rcl/transfer and internal/volume/nfsfront, scripts/repeat.sh and .github/workflows/ci.yml

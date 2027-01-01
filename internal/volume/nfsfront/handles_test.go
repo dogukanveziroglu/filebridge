@@ -102,7 +102,9 @@ func TestForgottenHandles(t *testing.T) {
 		t.Error("the handles of the client count as those of a stranger")
 	}
 	v.fail("list docs", nil)
-	for _, wrong := range []nfs3.Handle{"", "x", nfs3.Handle(make([]byte, handleSize)), "x" + handles[0][1:], handles[0][1:]} {
+	oneBit := []byte(handles[0])
+	oneBit[0] ^= 1
+	for _, wrong := range []nfs3.Handle{"", "x", nfs3.Handle(make([]byte, handleSize)), nfs3.Handle(oneBit), handles[0][1:]} {
 		if m.handler.Knows(wrong) {
 			t.Errorf("%q counts as a handle of the client", wrong)
 		}

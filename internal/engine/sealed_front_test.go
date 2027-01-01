@@ -75,7 +75,7 @@ func TestProgramsInAVault(t *testing.T) {
 				return
 			}
 			if time.Now().After(end) {
-				t.Fatalf("%s has %d bytes at the server (%v), want %d; %s", path, len(got), isThere, len(want), n.log.text.String())
+				t.Fatalf("%s has %d bytes at the server (%v), want %d; %s", path, len(got), isThere, len(want), n.log.String())
 			}
 		}
 	}

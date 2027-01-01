@@ -204,12 +204,12 @@ func TestLifeOfAnEncryptedFolder(t *testing.T) {
 			secrets = append(secrets, one.Options["password"])
 		}
 	}
-	for what, text := range map[string]string{"an answer": c.answers.String(), "the log": c.log.text.String()} {
+	for what, text := range map[string]string{"an answer": c.answers.String(), "the log": c.log.String()} {
 		if i := slices.IndexFunc(secrets, func(secret string) bool { return strings.Contains(text, secret) }); i >= 0 {
 			t.Errorf("%s has secret %d", what, i)
 		}
 	}
-	if !strings.Contains(c.log.text.String(), "level=DEBUG") {
+	if !strings.Contains(c.log.String(), "level=DEBUG") {
 		t.Error("the test does not look at the debug log")
 	}
 }

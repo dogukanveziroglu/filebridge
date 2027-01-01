@@ -275,7 +275,9 @@ func TestPausedErase(t *testing.T) {
 			id := p.erase(l.chosen...)
 			inBetween := false
 			for range 3 {
-				p.awaitLeft(id, l, int(random.Float64()*float64(p.left(l))))
+				if random.IntN(3) > 0 { // otherwise at once: with one processor, the engine is done before anybody sees that it has begun
+					p.awaitLeft(id, l, int(random.Float64()*float64(p.left(l))))
+				}
 				if tr := p.transfer(http.MethodPost, id, "/pause"); tr.State != wire.TransferPaused {
 					break
 				}

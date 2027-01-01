@@ -314,7 +314,7 @@ func (c *clientOf) keepsSecrets(passphrase string) {
 			secrets = append(secrets, string(one.Vault.Key))
 		}
 	}
-	for what, text := range map[string]string{"an answer": c.answers.String(), "the log": c.log.text.String()} {
+	for what, text := range map[string]string{"an answer": c.answers.String(), "the log": c.log.String()} {
 		if i := slices.IndexFunc(secrets, func(secret string) bool { return strings.Contains(text, secret) }); i >= 0 {
 			c.t.Errorf("%s has secret %d", what, i)
 		}

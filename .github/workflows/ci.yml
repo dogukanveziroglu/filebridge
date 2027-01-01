@@ -24,7 +24,7 @@ permissions:
 
 # A new push to a pull request ends the tests of the one before.
 concurrency:
-  group: ci-${{ github.ref }}${{ inputs.repeat && '-repeat' || '' }}
+  group: ci-${{ github.ref }}${{ inputs.repeat && '-repeat' || '' }}${{ inputs.packages && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Actions are pinned by commit, because a tag can be moved to other code.
@@ -432,7 +432,7 @@ jobs:
       - if: runner.os == 'Windows'
         run: |
           netsh int ipv4 set dynamicport tcp start=10000 num=55000
-          printf '%s\n' "TEMP=$RUNNER_TEMP" "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "FAST_TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - env:
           MINUTES: ${{ inputs.repeat }}
           LOGS: ${{ runner.temp }}/logs
@@ -443,7 +443,7 @@ jobs:
           # Windows has no compiler for it, and with it SQLite is too slow on a Mac.
           RACE: ${{ runner.os == 'Linux' && '-race' || '' }}
         run: |
-          [ -z "$FILEBRIDGE_TEST_MOUNTS" ] || unset TEST_TMPDIR # see people in scripts/test.sh
+          [ -z "$MOUNTS$FILEBRIDGE_TEST_MOUNTS" ] || unset TEST_TMPDIR # see people in scripts/test.sh
           scripts/repeat.sh "$MINUTES" $PACKAGES
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

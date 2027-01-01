@@ -51,11 +51,13 @@ end=$((SECONDS + 60 * minutes)) round=0
 while [ $SECONDS -lt $end ]; do
 	round=$((round + 1)) number=0
 	for folder in "${folders[@]}"; do
-		number=$((number + 1)) left=$((end - SECONDS))
+		number=$((number + 1)) left=$((end - SECONDS)) place=()
 		[ $left -gt 0 ] || break
 		name=$(basename "$folder")-$number skip='^$'
+		# The disk of the system is slow on a Windows at GitHub, and the queue waits for it all the time. On the other one, everybody may rename and delete.
+		if [ -n "${FAST_TMPDIR:-}" ] && [[ $folder == */internal/queue ]]; then place=("TEMP=$FAST_TMPDIR" "TMP=$FAST_TMPDIR"); fi
 		[ -n "${RUN:-}" ] || skip=$(long "internal/${folder##*/internal/}")
-		(cd "$folder" && GOMAXPROCS=$((round % 3 ? round % 3 : 4)) "${wrapper[@]}" "$LOGS/$name.test$exe" -test.v -test.shuffle=on -test.run "${RUN:-.}" -test.skip "$skip" \
+		(cd "$folder" && GOMAXPROCS=$((round % 3 ? round % 3 : 4)) "${wrapper[@]}" ${place[@]+"${place[@]}"} "$LOGS/$name.test$exe" -test.v -test.shuffle=on -test.run "${RUN:-.}" -test.skip "$skip" \
 			-test.timeout "$((left + 30))s") >"$LOGS/$name.$round.out" 2>&1
 	done
 done

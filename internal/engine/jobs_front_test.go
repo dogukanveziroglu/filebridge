@@ -65,7 +65,7 @@ func TestSidesInVolumes(t *testing.T) {
 	}
 	keepsOut("not mounted")
 	asSide{place, "which is not mounted", "which is not mounted"}.check(t, c)
-	if text := n.log.text.String(); strings.Contains(text, "trap") {
+	if text := n.log.String(); strings.Contains(text, "trap") {
 		t.Errorf("somebody has looked into the volume: %s", text)
 	}
 }
