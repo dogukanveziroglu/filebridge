@@ -819,6 +819,9 @@ func (w *writes) attaches(e *edit) {
 		delete(w.readers[e.file], h)
 		h.edit, e.handles[h] = e, true
 		go h.reader.Close()
+		if h.how.Here != nil {
+			go h.how.Here()
+		}
 	}
 	if len(w.readers[e.file]) == 0 {
 		delete(w.readers, e.file)

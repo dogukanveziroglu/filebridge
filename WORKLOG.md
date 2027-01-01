@@ -2447,3 +2447,10 @@
 - Break a multipart upload on parts 2 and 5 so the stored bytes exceed the old read-ahead boundary. Require one restart from the beginning, the whole new content and no abandoned uploads.
 - Let the test WebDAV server close range reads before simulating the gateway completing the rename. A delayed close reproduced a removal while the file was open. All errors, the exact count of moves and both restart paths remain checked.
 - Linux sign-in, S3, SFTP and gateway regressions passed with the race detector. Windows vet passed for transfer. The native Windows run is pending.
+
+## 2027-01-01 21:20 — A name on a Mac is free two seconds after its last program
+- **Found**  NFS has no close, and the front kept each reader for ten minutes. For the core that was a program which still had the file open, so an edit could not send its next save there although everything had been sent. That happened after a read before the save, after a read in another folder of the same server, and after a read of what was just on its way.
+- **Done**  The core tells the front when the content of an open file has come to this computer (`Access.Here`), and then an unused reader is closed after two seconds. Readers are closed beside the lock of the front, because that can have to wait for whoever writes the file, and the end of a mount waits for them. An answer about an edit waits up to five seconds for the folder.
+- **Done**  The log says how long a program had to wait for an answer. Three programs on a busy Mac got none within 24 seconds while 32 groups of tests with real mounts ran side by side. Now it is eight, with the same cases and time limits.
+- **Result**  The three tests with an NFS client, a server and the real queue fail without the change and pass with it. So do the waiting answer and the FUSE acceptance test, which takes no refusal any more on a Mac. Packages of the front, the core and the editor passed, those of the front with the race detector. The native run on a Mac is pending.
+- **Files**  internal/volume/nfsfront, internal/volume/writer.go, internal/edits/answer.go, internal/acceptance/editsmore_test.go and scripts/test.sh

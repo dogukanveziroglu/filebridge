@@ -46,9 +46,9 @@ import (
 var program string
 
 func TestMain(m *testing.M) {
-	flag.Parse()
-	// The slow tests only wait for time limits, so they need no processor of their own.
+	// Many tests spend most of their time waiting. Let a caller running real mounts set a lower limit.
 	flag.Set("test.parallel", "32")
+	flag.Parse()
 	os.Exit(buildAndRun(m))
 }
 

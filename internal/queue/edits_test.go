@@ -907,27 +907,46 @@ func TestEditBesideAVolume(t *testing.T) {
 	})
 }
 
-// The save is at the server, but a program still has the file open in the mounted folder. After it closes the file,
-// the same answer sends the newest save of the edit and the version that the person saw goes to the trash.
+// asksWhileOpen is for an edit that asks about a save in the mounted folder. That is at the server, but a program there still has the file open.
+func (b *editBench) asksWhileOpen() (e wire.Edit, answer wire.EditAnswer) {
+	b.t.Helper()
+	b.put(there, "a", "first")
+	e = b.opensFile("a", false)
+	b.savesInFolder("from the folder", true)
+	b.writes(e.File, "from the edit")
+	e = b.waits(e.ID, "asking about the sent file", func(e wire.Edit) bool {
+		return e.Question == wire.QuestionChanged && e.Theirs != nil && e.Theirs.Size != nil && *e.Theirs.Size == int64(len("from the folder"))
+	})
+	if err := b.db.Read(b.t.Context(), func(tx *sql.Tx) error {
+		c, err := changes.Get(tx, b.inUse.Load())
+		if err == nil && (c.State != wire.ChangeOpen || c.Whole != 0 || c.Next != 0 || c.Fetched == 0) {
+			return fmt.Errorf("the file was not sent and left open: %+v", c)
+		}
+		return err
+	}); err != nil {
+		b.t.Fatal(err)
+	}
+	return e, wire.EditAnswer{Question: wire.QuestionChanged, Choice: wire.ChoiceMine, Seen: e.Theirs}
+}
+
+// closesInFolder is for the program that has gone on with the file.
+func (b *editBench) closesInFolder() { b.edits.Told(changes.News{Changes: []int64{b.inUse.Swap(0)}}) }
+
+// A Mac does not say when a program closes a file, and so the folder lets go of it a moment later. An answer waits for that.
+func TestEditAnswerWaitsForTheFolder(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		e, answer := b.asksWhileOpen()
+		time.AfterFunc(3*time.Second, b.closesInFolder)
+		b.answers(e.ID, answer)
+		b.is(e.ID, wire.EditOpen, "")
+		b.wants("after the answer", map[string]string{"a": "from the edit"}, "first", "from the folder")
+	})
+}
+
+// After the program in the folder closes the file, the same answer sends the newest save of the edit, and the version that the person saw goes to the trash.
 func TestEditAnswerWhileTheFolderHasTheFileOpen(t *testing.T) {
 	inEditBench(t, func(t *testing.T, b *editBench) {
-		b.put(there, "a", "first")
-		e := b.opensFile("a", false)
-		b.savesInFolder("from the folder", true)
-		b.writes(e.File, "from the edit")
-		e = b.waits(e.ID, "asking about the sent file", func(e wire.Edit) bool {
-			return e.Question == wire.QuestionChanged && e.Theirs != nil && e.Theirs.Size != nil && *e.Theirs.Size == int64(len("from the folder"))
-		})
-		if err := b.db.Read(t.Context(), func(tx *sql.Tx) error {
-			c, err := changes.Get(tx, b.inUse.Load())
-			if err == nil && (c.State != wire.ChangeOpen || c.Whole != 0 || c.Next != 0 || c.Fetched == 0) {
-				return fmt.Errorf("the file was not sent and left open: %+v", c)
-			}
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		answer := wire.EditAnswer{Question: wire.QuestionChanged, Choice: wire.ChoiceMine, Seen: e.Theirs}
+		e, answer := b.asksWhileOpen()
 		_, err := b.edits.Answer(t.Context(), e.ID, answer, nil)
 		if wire.CodeOf(err) != wire.CodeInUse || !strings.Contains(err.Error(), "Close") || !strings.Contains(err.Error(), "last save") {
 			t.Errorf("while the file is open: %v", err)
@@ -938,7 +957,7 @@ func TestEditAnswerWhileTheFolderHasTheFileOpen(t *testing.T) {
 			return now.Question == wire.QuestionChanged && now.Theirs != nil && now.SavedAt != nil && now.SavedAt.After(before)
 		})
 		b.wants("while open", map[string]string{"a": "from the folder"}, "first")
-		b.edits.Told(changes.News{Changes: []int64{b.inUse.Swap(0)}})
+		b.closesInFolder()
 		b.answers(e.ID, answer)
 		b.is(e.ID, wire.EditOpen, "")
 		b.wants("after the close", map[string]string{"a": "the newest save"}, "first", "from the folder")

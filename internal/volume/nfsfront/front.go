@@ -221,6 +221,9 @@ func (f *front) mount(v volume.View, m volume.Mount) (*macMount, error) {
 		return nil, wire.Errorf(wire.CodeMountUnavailable, "This Mac cannot show a server at %s, because filebridge can make no socket for it: %w", m.Place, err)
 	}
 	handler, path := f.Handler(v, m)
+	if h, ok := handler.(interface{ logsTo(log *slog.Logger) }); ok {
+		h.logsTo(f.log)
+	}
 	now := &macMount{front: f, volume: m.Volume, from: "<" + at.path + ">:" + path, below: below, handler: handler, server: f.Serve(at, handler, f.log),
 		gone: make(chan struct{}), ended: make(chan struct{})}
 	if w, ok := handler.(writing); ok {

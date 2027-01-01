@@ -189,19 +189,30 @@ func (s *Service) renews(ctx context.Context, e *edit, n now, to changes.New) er
 	}
 	var c changes.Change
 	var gone []int64
-	err = s.unlessSending(ctx, n, func() error {
-		_, err := s.change(e.id, func(tx *sql.Tx, r *row) (err error) {
-			now := time.Now()
-			if c, gone, err = changes.Renewed(tx, r.version, to, snap.Version, now); err != nil {
-				return err
-			}
-			r.file = to.File
-			r.at, r.base, r.taken, r.version, r.savedAt, r.usedAt = to.At, to.Base, snap.SHA256, snap.N, now, now
-			r.question, r.theirs, r.reason, r.isReadOnly = "", nil, nil, false
-			return nil
+	for began := time.Now(); ; {
+		err = s.unlessSending(ctx, n, func() error {
+			_, err := s.change(e.id, func(tx *sql.Tx, r *row) (err error) {
+				now := time.Now()
+				if c, gone, err = changes.Renewed(tx, r.version, to, snap.Version, now); err != nil {
+					return err
+				}
+				r.file = to.File
+				r.at, r.base, r.taken, r.version, r.savedAt, r.usedAt = to.At, to.Base, snap.SHA256, snap.N, now, now
+				r.question, r.theirs, r.reason, r.isReadOnly = "", nil, nil, false
+				return nil
+			})
+			return err
 		})
-		return err
-	})
+		if wire.CodeOf(err) != wire.CodeExists || time.Since(began) >= freeIn {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			s.drop(snap)
+			return ctx.Err()
+		case <-time.After(lookEvery / 4):
+		}
+	}
 	if err != nil {
 		s.drop(snap)
 		if wire.CodeOf(err) == wire.CodeExists {

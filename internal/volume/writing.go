@@ -42,6 +42,9 @@ type Access struct {
 	// Size is for a program that only gives a file another size: it has that from the moment on in which it is open, which counts as a write.
 	// The kernel locks the file for that, so it has 30 seconds, and only what stays is fetched. 0 is the same as Empty.
 	Size *int64
+	// Here is told when the content of the open file comes to this computer, because a program has begun to write the file. It is for a front that keeps a file open
+	// although its program can have closed it long ago: as long as it does, nobody else on this computer can save there, also after all was sent. Or it is nil.
+	Here func()
 }
 
 // LongestName is how many bytes a name can have on most disks. Those of a server can be longer, but a new one is mostly refused.

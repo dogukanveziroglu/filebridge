@@ -44,6 +44,8 @@ const (
 	missingFor = 10 * time.Second
 	// askAgain is how often the server is asked what it has, as long as a person has to choose.
 	askAgain = 30 * time.Second
+	// freeIn is how long an answer waits for a mounted folder in which a program has had the file open just now. On a Mac nobody is told that it has closed it.
+	freeIn = 5 * time.Second
 	// tryAgain is after how long something is tried again that has failed on this computer, such as a full disk.
 	tryAgain = 10 * time.Second
 	// unwaited is how long a fetch can take until nobody expects a window any more.

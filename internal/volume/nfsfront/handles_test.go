@@ -271,6 +271,7 @@ func testFilesThatSeemToBeEmpty(t *testing.T) {
 		m.want("a read of a file that cannot be measured", err, nfs3.ErrIO)
 		v.fail("open docs/letter", nil)
 	}
+	m.files.closing.Wait()
 	if v.openFiles() != 0 && v.openFiles() != len(m.files.by) {
 		t.Errorf("%d files are open", v.openFiles())
 	}

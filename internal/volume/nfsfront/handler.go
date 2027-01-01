@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"hash/maphash"
+	"log/slog"
 	"math"
 	"os"
 	"slices"
@@ -52,6 +53,7 @@ type handler struct {
 	notes  volume.Noter    // hears what programs open where they can only read, or nil
 	mac    volume.Program  // whoever reads or writes, see volume.Everybody
 	volume string
+	log    *slog.Logger
 	uid    uint32
 	gid    uint32
 	system uint64 // the number of the file system
@@ -114,7 +116,7 @@ func NewHandler(v volume.View, m volume.Mount) (nfs3.Handler, string) {
 
 func newHandler(v volume.View, m volume.Mount) *handler {
 	h := &handler{
-		view: v, volume: m.Volume, uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), key: make([]byte, 32), seed: maphash.MakeSeed(),
+		view: v, volume: m.Volume, log: slog.Default(), uid: uint32(os.Getuid()), gid: uint32(os.Getgid()), key: make([]byte, 32), seed: maphash.MakeSeed(),
 		path: exportPath(rand.Text(), m.Name), works: map[task]*work{}, told: map[question][]time.Time{},
 		things: newThings(), lists: newLists(), files: newFiles(),
 		programs: thesePrograms(), pens: map[*pen]bool{}, coming: map[nfs3.Handle]int{}, missed: map[nfs3.Handle]*missed{}, seen: map[int]bool{}, silly: map[silly]*thing{}, warned: map[nfs3.Handle]warning{},
@@ -133,6 +135,9 @@ func newHandler(v volume.View, m volume.Mount) *handler {
 	h.root = h.knows(nil, "", v.Root())
 	return h
 }
+
+// logsTo says where it goes what somebody can want to know later. It is for before the first call.
+func (h *handler) logsTo(log *slog.Logger) { h.log = log }
 
 // Close gives everything back. Whoever still asks gets an error.
 func (h *handler) Close() error {
@@ -153,6 +158,7 @@ func (h *handler) Close() error {
 	}
 	h.mu.Unlock()
 	h.abandons()
+	h.files.closing.Wait()
 	return nil
 }
 
@@ -223,7 +229,11 @@ func (h *handler) begins(ctx context.Context, q question) (limited context.Conte
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		i := slices.IndexFunc(h.told[q], func(at time.Time) bool { return began.Sub(at) > askedAgain && began.Sub(at) < askedLast })
-		switch isAgain := *err == nfs3.ErrJukebox; {
+		isAgain := *err == nfs3.ErrJukebox
+		if isAgain { // this is why a program stands still, and nobody else says so
+			h.log.Debug("a program waits for an answer about a folder", "volume", h.volume, "call", q.call, "for", time.Since(began).Round(time.Millisecond), "again", i >= 0)
+		}
+		switch {
 		case isAgain && i >= 0: // or it is somebody else, but nobody has got an answer to this for as long
 			*err = hostDown
 		case isAgain:

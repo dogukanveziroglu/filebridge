@@ -61,21 +61,10 @@ func TestVolumeBesideAnEdit(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(dir, "plan.txt")); err != nil || string(got) != "by a program in the folder" {
 		t.Errorf("without a question, the server has %q, %v", got, err)
 	}
-	// On a Mac the NFS writer may still own the file even after the queue has sent every byte. The answer must not
-	// replace anything then. Keep the original Seen so that a further change at the server would still fail the test.
+	// The programs in the folder have closed the file, and so nothing keeps the answer up, also on a Mac, where nobody is told of that.
 	answer := wire.EditAnswer{Question: wire.QuestionChanged, Choice: wire.ChoiceMine, Seen: asks.Theirs}
-	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(250 * time.Millisecond) {
-		var result wire.Edit
-		err := e.do(http.MethodPost, "/v1/edits/"+is.ID+"/answer", answer, &result)
-		if err == nil {
-			break
-		}
-		if !isMac || wire.CodeOf(err) != wire.CodeInUse || !strings.Contains(err.Error(), "mounted folder") || time.Now().After(deadline) {
-			t.Fatalf("the answer %q: %v", answer.Choice, err)
-		}
-		if readFile(t, is.File) != mine || readFile(t, filepath.Join(dir, "plan.txt")) != "by a program in the folder" {
-			t.Fatal("a refused answer changed one of the copies")
-		}
+	if err := e.do(http.MethodPost, "/v1/edits/"+is.ID+"/answer", answer, nil); err != nil {
+		t.Fatalf("the answer %q: %v", answer.Choice, err)
 	}
 	e.untilSent(is.ID, saved)
 	reads(mine)

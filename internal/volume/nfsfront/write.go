@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"log/slog"
 	"os"
 	"strings"
 	"time"
@@ -144,7 +143,7 @@ func (h *handler) Write(ctx context.Context, handle nfs3.Handle, offset uint64, 
 	if err != nil {
 		if h.isRefusing() { // the unmount has asked the client for this, and it tells the error nobody else (read: nfs_sync_callout)
 			_, name := h.place(t)
-			slog.Warn("what a program has written is lost, because the folder was unmounted with force and its server says nothing", "volume", h.volume, "name", name)
+			h.log.Warn("what a program has written is lost, because the folder was unmounted with force and its server says nothing", "volume", h.volume, "name", name)
 		}
 		return nfs3.Write{Change: change}, forHandle(err)
 	}
@@ -883,7 +882,7 @@ func (h *handler) leavesAside(t *thing, by silly) {
 		err = h.removes(h.ctx, at.folder, at.name)
 	}
 	if err != nil && h.ctx.Err() == nil { // the client believes that it is gone, and sees it again with the next look
-		slog.Warn("a file that a program has deleted is still there", "volume", h.volume, "error", err)
+		h.log.Warn("a file that a program has deleted is still there", "volume", h.volume, "error", err)
 	}
 }
 

@@ -328,7 +328,9 @@ halves_on_a_mac() { # 1 | 2 | 1 2
 			packages -skip '^(TestMacEngineThatStandsStill|TestMacManyWaitForASilentServer|TestMacSaveWhileAProgramHasNoAnswer)$' ./internal/volume/nfsfront ./internal/volume/fusefront ./internal/nfs3/... || result=1
 			packages -run '^(TestMacEngineThatStandsStill|TestMacManyWaitForASilentServer|TestMacSaveWhileAProgramHasNoAnswer)$' ./internal/volume/nfsfront || result=1
 		else
-			packages -run '^TestVolume' ./internal/acceptance || result=1
+			# Each writable mount asks the system about open files in other processes. With 32 groups on a Mac
+			# even the next engine can miss its startup deadline. Keep all the cases and the same time limits.
+			packages -parallel 8 -run '^TestVolume' ./internal/acceptance || result=1
 		fi
 	done
 	return $result

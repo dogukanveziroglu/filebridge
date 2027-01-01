@@ -129,6 +129,7 @@ func TestFileChangesWhileItIsRead(t *testing.T) {
 	m.want("the next part once more", err, nfs3.ErrStale)
 	_, err = m.handler.GetAttr(t.Context(), film)
 	m.want("the attributes", err, nfs3.ErrStale)
+	m.files.closing.Wait()
 	if v.openFiles() != 0 {
 		t.Errorf("%d files are open", v.openFiles())
 	}
@@ -145,6 +146,7 @@ func TestFilesAreClosed(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
+		m.files.closing.Wait()
 		if v.openFiles() != mostFiles {
 			t.Errorf("%d files are open", v.openFiles())
 		}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/nfs3"
@@ -27,6 +28,9 @@ const (
 	// idleFor is how long a file stays open when nobody reads it any more, and mostFiles how many. That costs no connection. But the reader knows more about its
 	// version than many lists, and so a program that reads on after a pause gets nothing of another one.
 	idleFor, mostFiles = 10 * time.Minute, 1000
+	// hereFor is the same for a file whose content is on this computer, because a program writes it or has done it. For the core, a reader of ours is a program that
+	// still has the file open, and as long as one does, nobody else on this computer can save there, also after all was sent. To open it again costs little.
+	hereFor = 2 * time.Second
 	// readFor is how long after a read nobody asks whether the file is still the same. The reader looks after that itself.
 	readFor = 10 * time.Second
 	// mostOwed is how much is kept for those who were told to ask again. Tests change it.
@@ -72,6 +76,7 @@ type file struct {
 	node     volume.Node
 	reader   volume.Reader // nil until it is open
 	isClosed bool
+	isHere   bool     // see hereFor
 	line     []*piece // in the order of the file
 	lanes    [mostLanes]lane
 	used     time.Time
@@ -80,10 +85,11 @@ type file struct {
 }
 
 type files struct {
-	by     map[nfs3.Handle]*file
-	pieces map[span]*piece
-	owed   int // bytes
-	atMost int
+	by      map[nfs3.Handle]*file
+	pieces  map[span]*piece
+	owed    int // bytes
+	atMost  int
+	closing sync.WaitGroup // the readers that are not closed yet
 }
 
 func newFiles() files {
@@ -253,9 +259,13 @@ func (h *handler) opens(t *thing) *file {
 	h.files.by[t.handle] = f
 	go func() {
 		var r volume.Reader
+		var isHere bool
 		var err error
 		if h.writes != nil {
-			r, err = h.writes.OpenFor(h.ctx, f.node, volume.Access{}, h.mac)
+			var open volume.File
+			if open, err = h.writes.OpenFor(h.ctx, f.node, volume.Access{Here: f.comesHere}, h.mac); err == nil {
+				r, isHere = open, open.Node().IsHere
+			}
 		} else {
 			r, err = h.view.Open(h.ctx, f.node)
 			if err == nil && h.notes != nil {
@@ -272,10 +282,27 @@ func (h *handler) opens(t *thing) *file {
 			f.close(err)
 		default:
 			f.reader = r
+			if isHere {
+				f.restsSoon()
+			}
 			f.next()
 		}
 	}()
 	return f
+}
+
+// comesHere is told when a program writes the file that is open.
+func (f *file) comesHere() {
+	f.h.mu.Lock()
+	defer f.h.mu.Unlock()
+	f.restsSoon()
+}
+
+// restsSoon is for a file whose content is on this computer. The caller holds the lock.
+func (f *file) restsSoon() {
+	if f.isHere = true; !f.isClosed {
+		f.idle.Reset(hereFor)
+	}
 }
 
 func (f *file) isBusy() bool {
@@ -286,9 +313,13 @@ func (f *file) isBusy() bool {
 func (f *file) rests() {
 	f.h.mu.Lock()
 	defer f.h.mu.Unlock()
-	if left := idleFor - time.Since(f.used); f.isClosed {
+	after := idleFor
+	if f.isHere {
+		after = hereFor
+	}
+	if left := after - time.Since(f.used); f.isClosed {
 	} else if f.isBusy() || left > 0 {
-		f.idle.Reset(max(left, time.Minute))
+		f.idle.Reset(max(left, min(after, time.Minute)))
 	} else {
 		f.close(errGone)
 	}
@@ -311,8 +342,8 @@ func (f *file) close(err error) {
 		f.ends(p, nil, err)
 	}
 	f.line = nil
-	if f.reader != nil {
-		_ = f.reader.Close()
+	if r := f.reader; r != nil {
+		f.h.files.closing.Go(func() { _ = r.Close() }) // that waits for whoever writes the file just now, and everybody waits for the lock
 	}
 	if f.node.IsWeak { // the next reader can get another version, and nobody would notice it: what this one has read for somebody who does not come goes along
 		for _, p := range f.h.files.pieces {

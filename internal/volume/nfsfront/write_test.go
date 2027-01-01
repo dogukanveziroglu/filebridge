@@ -2,6 +2,7 @@ package nfsfront
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -148,6 +149,88 @@ func (s *saving) wantError(what string, err, want error) {
 	if err != want {
 		s.Errorf("%s: got %v, want %v", what, err, want)
 	}
+}
+
+// isFree waits until nobody in a volume holds the name of a file any more, so that an editor of filebridge can send its next save. NFS has no close: the front
+// keeps a reader for a while after the last program has gone.
+func (s *saving) isFree(name string) {
+	s.Helper()
+	at := wire.Location{Connection: s.to.id, Path: name}
+	for end := time.Now().Add(hereFor + 5*time.Second); ; time.Sleep(20 * time.Millisecond) {
+		var c changes.Change
+		var isHeld bool
+		if err := servers.db.Read(s.Context(), func(tx *sql.Tx) (err error) {
+			c, isHeld, err = changes.At(tx, at)
+			return err
+		}); err != nil {
+			s.Fatal(err)
+		}
+		if !isHeld {
+			return
+		}
+		if time.Now().After(end) {
+			s.Fatalf("%s is still in use: %+v", name, c)
+		}
+	}
+}
+
+// forgets lets the client forget all that it has read, as macOS does when something else needs the memory.
+func (s *saving) forgets() {
+	now := newClient(s.h, s.h.root.id)
+	now.size, now.programs = s.client.size, s.client.programs
+	s.client = now
+}
+
+// A program reads a file, and another one saves it. Nobody has it open any more, and so its name is free once it was sent.
+func TestNameIsFreeAfterASave(t *testing.T) {
+	t.Parallel()
+	s := newSaving(t, testssh.Config{}, map[string]string{"plan.txt": "by the edit"})
+	s.wants("plan.txt", "by the edit")
+	s.saves("plan.txt", "by a program in the folder")
+	s.wantServer(map[string]string{"plan.txt": "by a program in the folder"})
+	s.isFree("plan.txt")
+	s.wants("plan.txt", "by a program in the folder")
+}
+
+// The reader that is left can be that of another folder of the same server, in which nobody has written.
+func TestNameIsFreeAfterASaveInAnotherFolder(t *testing.T) {
+	t.Parallel()
+	s := newSaving(t, testssh.Config{}, map[string]string{"plan.txt": "by the edit"})
+	other := &saving{T: t, root: s.root, to: s.to, server: s.server}
+	other.mount(s.to.writesBeside(t, nil, ""))
+	other.wants("plan.txt", "by the edit")
+	s.saves("plan.txt", "by a program in the folder")
+	s.wantServer(map[string]string{"plan.txt": "by a program in the folder"})
+	s.isFree("plan.txt")
+	other.wants("plan.txt", "by a program in the folder")
+}
+
+// The same if a program reads the new version while that is on its way to the server. It can take its time between two parts of it.
+func TestNameIsFreeAfterAReadOfWhatIsSent(t *testing.T) {
+	t.Parallel()
+	hasCome, goes := make(chan struct{}, 100), make(chan struct{})
+	s := newSaving(t, testssh.Config{Links: testssh.Honest, OnWrite: func(string, int64, []byte) error {
+		hasCome <- struct{}{}
+		<-goes
+		return nil
+	}}, map[string]string{"plan.txt": "by the edit"})
+	text := strings.Repeat("by a program in the folder\n", 2000)
+	s.saves("plan.txt", text)
+	<-hasCome // so for the front, no program has the file open any more
+	s.forgets()
+	f := s.opens(2, "plan.txt", "r")
+	begin, err := f.read(len(text)/2, 0)
+	if s.must(err); s.atServer("plan.txt") != "by the edit" {
+		t.Fatal("the server has the new version already")
+	}
+	close(goes)
+	s.wantServer(map[string]string{"plan.txt": text})
+	s.isFree("plan.txt")
+	rest, err := f.read(len(text), uint64(len(begin)))
+	if s.must(err); begin+rest != text {
+		t.Errorf("the program has %d and %d bytes of %d", len(begin), len(rest), len(text))
+	}
+	s.must(f.close())
 }
 
 func TestSave(t *testing.T) {
