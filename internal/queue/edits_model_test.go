@@ -249,6 +249,10 @@ func (m *editModel) arrives(path string, e wire.Edit) {
 			m.t.Fatal(err)
 		}
 		if e.State == wire.EditAsks || time.Since(began) > time.Minute {
+			// The model can fail a server call or fill the spool, but the folder for copies must work.
+			if e.Reason != nil && e.Reason.Code == wire.CodeCannotWrite {
+				m.t.Fatalf("cannot fetch %s into the edit folder: %+v", path, e.Reason)
+			}
 			m.say("open %s: not fetched: %+v", path, e.Reason)
 			if _, err := m.edits.End(m.t.Context(), e.ID, nil); err != nil && e.File == "" {
 				if now, getErr := m.edits.Get(m.t.Context(), e.ID); getErr != nil || now.File == "" { // or it has come in this moment

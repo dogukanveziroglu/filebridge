@@ -36,6 +36,7 @@ const (
 	fileSize = 176      // struct vnode_fdinfo
 	mountAt  = 24 + 144 // pvi.vi_fsid
 	flagsAt  = 0        // pfi.fi_openflags
+	deviceAt = 24       // pvi.vi_stat.vst_dev
 	numberAt = 24 + 8   // pvi.vi_stat.vst_ino
 
 	partSize     = 1272     // struct proc_regionwithpathinfo
@@ -95,6 +96,7 @@ func ofThisUser() (pids []int) {
 	if err != nil {
 		return nil
 	}
+	pids = make([]int, 0, n/4) // an empty list is an answer too
 	for ; n >= 4; n -= 4 {
 		if pid := int(binary.NativeEndian.Uint32(list[n-4:])); pid != 0 && pid != os.Getpid() {
 			pids = append(pids, pid)
@@ -182,13 +184,33 @@ func usersOf(mount uint32, limit time.Duration) (all []wire.Program) {
 
 // isWrittenAt reports whether a program has a file of a mount open for writing, or whether nobody can say it in time.
 func isWrittenAt(mount uint32) bool {
+	return hasWriter(ofThisUser(), func(info []byte) bool {
+		return binary.NativeEndian.Uint32(info[mountAt:]) == mount
+	})
+}
+
+var writerLists looks
+
+// HasWriter reports whether a program of this user, including this one, has the given file open for writing.
+// The kernel can withhold the files of a protected program. A look that times out counts as a writer.
+func HasWriter(device uint32, number uint64) bool {
+	pids, ok := answerAbout(&writerLists, 0, ofThisUser)
+	if !ok || pids == nil {
+		return true
+	}
+	return hasWriter(append(pids, os.Getpid()), func(info []byte) bool {
+		return binary.NativeEndian.Uint32(info[deviceAt:]) == device && binary.NativeEndian.Uint64(info[numberAt:]) == number
+	})
+}
+
+func hasWriter(pids []int, matches func([]byte) bool) bool {
 	var is atomic.Bool
-	isAll := eachProgram(looksLimit, func(pid int) {
+	isAll := questions.each(pids, looksLimit, func(pid int) {
 		files, _ := filesOf(pid)
 		info := make([]byte, fileSize)
 		for _, fd := range files {
 			if n, err := procInfo(aboutFile, pid, whichFile, uint64(fd), info); err == nil && n == fileSize &&
-				binary.NativeEndian.Uint32(info[mountAt:]) == mount && binary.NativeEndian.Uint32(info[flagsAt:])&forWriting != 0 {
+				binary.NativeEndian.Uint32(info[flagsAt:])&forWriting != 0 && matches(info) {
 				is.Store(true)
 				return
 			}

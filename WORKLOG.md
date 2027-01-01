@@ -2388,3 +2388,9 @@
 - **Done**  Check that two paused nights keep one transfer, wait for its completion, and compare the contents before the next copy. Give the Mac test binary a private opener in the build overlay. Check the arguments, the refusal of HTML on a Mac and the absence of a desktop over SSH.
 - **Result**  TestCopyEveryNight and TestOpenCommand passed on Linux with the policy and import checks. The real Mac behavior still needs CI.
 - **Files**  internal/acceptance/nights_test.go, engine_test.go and editsmore_test.go
+
+## 2027-01-01 18:49 — Keep edits private and wait for a writer on the Mac
+- **Found**  An editor could pause in the middle of a save for longer than the two second wait on a Mac. The Windows runner stored test copies in a directory another account could replace.
+- **Done**  Match the device and inode against files open for writing by the current user, with bounded kernel calls. Keep the ten second wait for programs that hold the file open. Test a writer in another process, writable and read-only copies in a private directory, and real saves with both versions of sed.
+- **Result**  Linux passed the editor tests and focused race checks including the four failing model seeds. Vet passed for the relevant Darwin and Windows packages. A protected Mac program can still be invisible. Native checks remain in CI.
+- **Files**  internal/edits, internal/volume/nfsfront/programs_darwin.go, internal/queue/edits*_test.go, README.md and docs/design/browser.md

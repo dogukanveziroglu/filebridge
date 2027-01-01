@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -215,6 +216,9 @@ func Open(ctx context.Context, cfg Config) (*Service, error) {
 // canSeeWriters asks about a file that nobody has open. Some disks that are on a server say of each one that it is: then every save would wait for longer, and
 // no edit could ever end.
 func (s *Service) canSeeWriters() bool {
+	if runtime.GOOS == "darwin" { // the answer comes from the kernel's list of open files, not the disk. One slow look must not disable all later ones.
+		return true
+	}
 	f, err := os.CreateTemp(s.Folder, ".fb-*.partial")
 	if err != nil {
 		return false

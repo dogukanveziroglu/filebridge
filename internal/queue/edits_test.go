@@ -10,6 +10,7 @@ import (
 	"os"
 	system "os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
 	"github.com/dogukanveziroglu/filebridge/internal/edits"
+	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/spool"
 	"github.com/dogukanveziroglu/filebridge/internal/testspool"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -39,9 +41,32 @@ type editBench struct {
 	opened []string
 }
 
+// On Windows the temporary disk used for the queue database in CI can be changed by another account.
+// Keep just the editor copies under the user's private profile, where home.MakeFolder can protect them.
+func editTempDir(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return t.TempDir()
+	}
+	base, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(base, "filebridge-edit-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Error(err)
+		}
+	})
+	return dir
+}
+
 func newEditBench(t *testing.T) *editBench {
 	t.Helper()
-	b := &editBench{bench: newBench(t, here, there, wire.SpoolID), spool: testspool.New(), folder: filepath.Join(t.TempDir(), "Open files"), kept: t.TempDir(), boot: "first"}
+	b := &editBench{bench: newBench(t, here, there, wire.SpoolID), spool: testspool.New(), folder: filepath.Join(editTempDir(t), "Open files"), kept: t.TempDir(), boot: "first"}
 	b.files.set(func() {
 		b.files.hashes = true
 		b.files.servers[there].timeStep = time.Nanosecond
@@ -210,7 +235,11 @@ func (b *editBench) opensFile(path string, isReadOnly bool) wire.Edit {
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	return b.waits(e.ID, "here", func(e wire.Edit) bool { return e.State != wire.EditFetching })
+	e = b.waits(e.ID, "here", func(e wire.Edit) bool { return e.State != wire.EditFetching })
+	if e.File == "" {
+		b.t.Fatalf("no copy of %q: %+v, %+v", path, e, e.Reason)
+	}
+	return e
 }
 
 // waits waits until an edit is as it has to be.
@@ -357,6 +386,39 @@ var editorWays = map[string]func(file, text string) error{
 	},
 }
 
+// Windows reports only whether the file is read-only. Its access list says who can use it.
+func checkEditMode(t *testing.T, file string, want os.FileMode) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		want = map[os.FileMode]os.FileMode{0o600: 0o666, 0o400: 0o444}[want]
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("%s has mode %v, want %v", file, got, want)
+	}
+}
+
+// The copies have to be private even on a computer whose temporary disk is shared.
+func TestEditPrivateCopy(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		b.put(there, "a.txt", "first")
+		for _, readOnly := range []bool{false, true} {
+			e := b.opensFile("a.txt", readOnly)
+			if e.State != wire.EditOpen || !fileHas(e.File, "first") {
+				t.Fatalf("the copy is not here: %+v, %+v", e, e.Reason)
+			}
+			for _, name := range []string{b.folder, filepath.Dir(e.File), e.File} {
+				if !home.IsClosed(name) {
+					t.Errorf("others can use %s", name)
+				}
+			}
+		}
+	})
+}
+
 func TestEditSaves(t *testing.T) {
 	for name, save := range editorWays {
 		t.Run(name, func(t *testing.T) {
@@ -366,9 +428,7 @@ func TestEditSaves(t *testing.T) {
 				if text, err := os.ReadFile(e.File); err != nil || string(text) != "first" || filepath.Base(e.File) != "report.txt" || e.State != wire.EditOpen {
 					t.Fatalf("the copy is %q, %v: %+v", text, err, e)
 				}
-				if info, err := os.Stat(e.File); err != nil || info.Mode().Perm() != 0o600 {
-					t.Errorf("the copy has the mode %v, %v", info.Mode(), err)
-				}
+				checkEditMode(t, e.File, 0o600)
 				if !slices.Equal(b.opened, []string{e.File}) {
 					t.Errorf("opened %q", b.opened)
 				}
@@ -422,8 +482,8 @@ func TestEditSendsNothingNew(t *testing.T) {
 // With sed, vim and Python, as far as this computer has them.
 func TestEditByRealPrograms(t *testing.T) {
 	for name, line := range map[string][]string{
-		"sed":    {"sed", "-i", "s/first/second/", "FILE"},
-		"vim":    {"vim", "-u", "NONE", "-es", "-c", "%s/first/second/", "-c", "wq", "FILE"},
+		"sed":    {"sed", "-i.bak", "s/first/second/", "FILE"}, // a suffix works with both BSD and GNU sed
+		"vim":    {"vim", "-u", "NONE", "-i", "NONE", "-es", "-c", "%s/first/second/", "-c", "wq", "FILE"},
 		"python": {"python3", "-c", "import sys; f = open(sys.argv[1], 'r+'); text = f.read().replace('first', 'second'); f.seek(0); f.truncate(); f.write(text); f.close()", "FILE"},
 		"cp":     {"sh", "-c", `sed s/first/second/ "$1" >"$1.new" && cp "$1.new" "$1"`, "sh", "FILE"},
 		"append": {"sh", "-c", `echo more >>"$1"`, "sh", "FILE"},
@@ -439,6 +499,9 @@ func TestEditByRealPrograms(t *testing.T) {
 				args[len(args)-1] = e.File
 				if out, err := system.Command(line[0], args...).CombinedOutput(); err != nil {
 					t.Fatalf("%v: %s", err, out)
+				}
+				if name == "sed" && !fileHas(e.File+".bak", "the first line\n") {
+					t.Error("the backup made by sed does not contain the original")
 				}
 				want, err := os.ReadFile(e.File)
 				if err != nil || string(want) == "the first line\n" {
@@ -592,6 +655,20 @@ func TestEditAsksForGone(t *testing.T) {
 	})
 }
 
+// On Windows an editor must clear the read-only attribute before replacing the file.
+func saveOverReadOnly(t *testing.T, file, text string) {
+	t.Helper()
+	checkEditMode(t, file, 0o400)
+	if runtime.GOOS == "windows" {
+		if err := os.Chmod(file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := editorWays["by a rename"](file, text); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // An empty file, a missing one, and one that was only to read.
 func TestEditAsksAboutItsCopy(t *testing.T) {
 	inEditBench(t, func(t *testing.T, b *editBench) {
@@ -628,12 +705,7 @@ func TestEditAsksAboutItsCopy(t *testing.T) {
 		if r.ID == e.ID {
 			t.Error("the copy to read is the one to edit")
 		}
-		if info, err := os.Stat(r.File); err != nil || info.Mode().Perm() != 0o400 {
-			t.Errorf("the copy to read: %v, %v", info.Mode(), err)
-		}
-		if err := editorWays["by a rename"](r.File, "from a copy to read"); err != nil {
-			t.Fatal(err)
-		}
+		saveOverReadOnly(t, r.File, "from a copy to read")
 		b.is(r.ID, wire.EditAsks, wire.QuestionReadOnly)
 		time.Sleep(time.Minute)
 		if files, _ := b.server(); files["a"] != "third" {
@@ -918,9 +990,7 @@ func TestEditSendsACopyToReadBehindALink(t *testing.T) {
 		b.files.set(func() { b.files.servers[there].files["file"].mtime = b.files.servers[there].files["link"].mtime })
 		b.leads = map[string]string{"link": "file"}
 		e := b.opensFile("link", true)
-		if err := editorWays["by a rename"](e.File, "second"); err != nil {
-			t.Fatal(err)
-		}
+		saveOverReadOnly(t, e.File, "second")
 		b.is(e.ID, wire.EditAsks, wire.QuestionReadOnly)
 		b.answers(e.ID, wire.EditAnswer{Question: wire.QuestionReadOnly, Choice: wire.ChoiceMine})
 		b.is(e.ID, wire.EditOpen, "")

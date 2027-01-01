@@ -229,10 +229,9 @@ the connection. *Open to read* opens a copy that is never sent. What a double-cl
   file is not there any more, if it is suddenly empty, or if the server refuses it.
 - **While the server is away,** you can go on working and saving. What was saved waits, also after a restart of the
   computer, and is sent when the server is back. *Keep it only here…* puts the copy into a folder of yours instead.
-- **What is saved without a change is not sent,** and a file is sent only when its program has not touched it for two seconds. As
-  long as the program has it open for writing, that are ten seconds, so that no half of a file gets there. macOS does not say
-  whether a program has a file open, so there it is always two: a program that stops for longer in the middle of a save can send a half first,
-  and the whole one right after it.
+- **What is saved without a change is not sent.** Filebridge waits for two seconds without a change, or ten seconds if it sees that
+  a program still has the file open for writing. On a Mac it can see only programs of your account that the system lets it inspect.
+  If a program pauses longer than the wait in the middle of a save, the first part can reach the server before the whole file.
 - **When you are done,** close the file in its program and press the cross in its line. That deletes the copy. If the last save is
   not at the server, nothing is deleted. The copies are in `~/filebridge/Open files`, where only you can read them, and they are
   as readable as every file on your disk, also if the server has the file only in an encrypted form. If you forget to end one, it

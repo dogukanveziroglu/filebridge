@@ -40,8 +40,8 @@ func TestIsWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if is, want := isWritten(file), runtime.GOOS != "darwin"; is != want {
-		t.Errorf("open for writing: %v, want %v", is, want)
+	if !isWritten(file) {
+		t.Error("the file is open for writing")
 	}
 	if _, err := f.WriteString(" more"); err != nil { // and nobody was in the way of the program
 		t.Error(err)
@@ -125,7 +125,7 @@ func TestSaveWhileACopyIsDeleted(t *testing.T) {
 				}
 			}
 			sum := sha256.Sum256([]byte(safe))
-			if runtime.GOOS == "linux" && name != "another file with the name" {
+			if runtime.GOOS != "windows" && name != "another file with the name" {
 				s.deletes(r, hex.EncodeToString(sum[:])) // while it is open, its content does not count
 				if err := os.Rename(s.fileOf(r), s.awayOf(r)); err != nil {
 					t.Fatalf("it was deleted while a program had it open: %v", err)
