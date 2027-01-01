@@ -75,7 +75,9 @@ type handle struct {
 	node     Node
 	timed    *time.Time    // the time that the server has for its file since a program has set that, or nil
 	read     *changes.Base // what this one has read last, if it has not written since: the version of the server, or of a program here
-	isClosed bool
+	// isResting says that nobody has read for a while, see File.Rests.
+	isResting bool
+	isClosed  bool
 }
 
 // Node implements File.
@@ -102,6 +104,7 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	c := h.volume.writes
 	c.mu.Lock()
 	e, r := h.edit, h.reader
+	h.isResting = false
 	c.mu.Unlock()
 	if e == nil {
 		n, err := r.ReadAt(ctx, p, off)
@@ -319,6 +322,18 @@ func (h *handle) closes(isClose bool) error {
 		return nil
 	}
 	return c.waitsForDisk(func() error { return e.closes(h, isClose) })
+}
+
+// Rests implements File.
+func (h *handle) Rests() {
+	c := h.volume.writes
+	c.mu.Lock()
+	e := h.edit
+	h.isResting = !h.how.Write
+	c.mu.Unlock()
+	if e != nil {
+		c.whenFree(e, e.ends)
+	}
 }
 
 // Close implements Reader.

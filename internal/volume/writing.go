@@ -42,9 +42,6 @@ type Access struct {
 	// Size is for a program that only gives a file another size: it has that from the moment on in which it is open, which counts as a write.
 	// The kernel locks the file for that, so it has 30 seconds, and only what stays is fetched. 0 is the same as Empty.
 	Size *int64
-	// Here is told when the content of the open file comes to this computer, because a program has begun to write the file. It is for a front that keeps a file open
-	// although its program can have closed it long ago: as long as it does, nobody else on this computer can save there, also after all was sent. Or it is nil.
-	Here func()
 }
 
 // LongestName is how many bytes a name can have on most disks. Those of a server can be longer, but a new one is mostly refused.
@@ -139,6 +136,10 @@ type File interface {
 	// mapping comes through any open file.
 	Flush() error
 	Sync() error
+	// Rests says that nobody has read for a while. It is for a front that hears of no close, and only for an open file that is not for writing. As long as a program
+	// has a file open that another one has written here, nobody else on this computer can save there, also after all was sent. One that rests does not count for
+	// that until somebody reads on, and that one gets the same version, whatever has come there since.
+	Rests()
 	// Abandon is Close if the kernel has gone away, or if a program was ended while it wrote. Nobody knows whether it was done, so its version is
 	// interrupted. If isLeft is not nil, it is asked last, after the wait for the disk: another program can have gone on with the file by then, and
 	// says itself when all of it is whole.

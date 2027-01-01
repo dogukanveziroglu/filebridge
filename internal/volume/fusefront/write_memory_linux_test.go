@@ -375,6 +375,7 @@ func (f *writableFile) SetTime(ctx context.Context, at time.Time) error {
 
 func (f *writableFile) Flush() error { return f.does(context.Background(), "flush") }
 func (f *writableFile) Sync() error  { return f.does(context.Background(), "sync") }
+func (*writableFile) Rests()         {}
 
 func (f *writableFile) Close() error {
 	f.ends("close")

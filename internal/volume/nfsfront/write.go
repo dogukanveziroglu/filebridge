@@ -738,11 +738,32 @@ func (h *handler) loses(t *thing) {
 
 // letsGo closes what holds has opened. The caller holds the lock.
 func (h *handler) letsGo(t *thing) {
-	if t.held != nil {
-		go t.held.Close()
-		t.held = nil
-		h.unpins(t)
+	if t.held == nil {
+		return
 	}
+	if f := h.files.by[t.handle]; f != nil && f.isHeld {
+		f.isHeld = false
+	} else {
+		go t.held.Close()
+	}
+	t.held = nil
+	h.unpins(t)
+}
+
+// holdsReader is holds for a file with a reader that has its content on this computer. Nobody else gets that any more, if all was sent and the name is free. The
+// caller holds the lock.
+func (h *handler) holdsReader(t *thing) bool {
+	f := h.files.by[t.handle]
+	if f == nil || t.held != nil || h.hasLeft || f.node.File != t.node.File || f.node.Version != t.node.Version {
+		return false
+	}
+	file, ok := f.reader.(volume.File)
+	if !ok || !file.Node().IsHere {
+		return false
+	}
+	t.held, f.isHeld = file, true
+	h.pins(t)
+	return true
 }
 
 // RmDir implements nfs3.Handler.
@@ -900,6 +921,12 @@ func (h *handler) holds(ctx context.Context, t *thing) error {
 				return err
 			}
 		}
+	}
+	h.mu.Lock()
+	isHeld = h.holdsReader(t)
+	h.mu.Unlock()
+	if isHeld {
+		return nil
 	}
 	_, err := patiently(ctx, h, task{what: opening, handle: t.id, name: "to hold"}, func(ctx context.Context) (bool, error) {
 		file, err := h.writes.OpenFor(ctx, n, volume.Access{}, h.mac)

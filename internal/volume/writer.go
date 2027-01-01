@@ -690,7 +690,7 @@ func (w *writes) told(news changes.News) {
 	w.mu.Lock()
 	var idle []*edit
 	for _, n := range news.Changes {
-		if e := w.edits[n]; e != nil && len(e.handles) == 0 && !e.isShown() {
+		if e := w.edits[n]; e != nil && e.isUnused() && !e.isShown() {
 			idle = append(idle, e)
 		}
 	}
@@ -819,9 +819,6 @@ func (w *writes) attaches(e *edit) {
 		delete(w.readers[e.file], h)
 		h.edit, e.handles[h] = e, true
 		go h.reader.Close()
-		if h.how.Here != nil {
-			go h.how.Here()
-		}
 	}
 	if len(w.readers[e.file]) == 0 {
 		delete(w.readers, e.file)
@@ -1326,7 +1323,17 @@ func (e *edit) finish() error {
 	return nil
 }
 
-// ends is for an edit that no program has open any more. The caller has the turn.
+// isUnused reports whether no program seems to have an edit open any more, see File.Rests. The caller holds the lock.
+func (e *edit) isUnused() bool {
+	for h := range e.handles {
+		if !h.isResting {
+			return false
+		}
+	}
+	return true
+}
+
+// ends is for an edit that no program has open any more, or only some that rest. Those keep the content, and not the place. The caller has the turn.
 func (e *edit) ends() { e.writes.untilDone(e, e.end) }
 
 func (e *edit) end() error {
@@ -1335,12 +1342,15 @@ func (e *edit) end() error {
 	defer w.stepping.Unlock()
 	w.mu.Lock()
 	n, isPlaced, row := e.row.N, e.isPlaced, e.row
-	isOpen := len(e.handles) > 0
+	isOpen, isUnused := len(e.handles) > 0, e.isUnused()
+	isKept := isOpen && (e.isShown() || e.fetch != nil) // those that rest read what is not sent yet, as everybody does
 	w.mu.Unlock()
-	if isOpen || isPlaced && row.Next != 0 && row.Next == e.n { // finish still tries
+	if !isUnused || isKept || isPlaced && row.Next != 0 && row.Next == e.n { // finish still tries
 		return nil
 	}
-	e.puts(nil, 0)
+	if !isOpen {
+		e.puts(nil, 0)
+	}
 	if isPlaced && (row.Fetched != 0 || row.Whole == 0 || row.Next != 0) {
 		err := w.steps(func(tx *sql.Tx) (_, gone []int64, err error) {
 			never, err := changes.NotBegun(tx, n, row.Next) // its file was never made
@@ -1353,6 +1363,9 @@ func (e *edit) end() error {
 		if err != nil {
 			return err
 		}
+	}
+	if isOpen {
+		return nil
 	}
 	w.mu.Lock()
 	gone := e.mine

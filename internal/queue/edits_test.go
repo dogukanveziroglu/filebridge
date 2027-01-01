@@ -1091,6 +1091,82 @@ func TestEditAnswerWaitsForTheFolder(t *testing.T) {
 	})
 }
 
+// While an answer waits for the folder, the person can give it once more or go away, a program can save the copy, and somebody else can save at the server.
+func TestEditWhileAnAnswerWaits(t *testing.T) {
+	begins := func(ctx context.Context, b *editBench, id string, answer wire.EditAnswer) (heard chan error) {
+		heard = make(chan error, 1)
+		go func() { _, err := b.edits.Answer(ctx, id, answer, nil); heard <- err }()
+		time.Sleep(time.Second)
+		return heard
+	}
+	t.Run("twice", func(t *testing.T) {
+		inEditBench(t, func(t *testing.T, b *editBench) {
+			e, answer := b.asksWhileOpen()
+			one, other := begins(t.Context(), b, e.ID, answer), begins(t.Context(), b, e.ID, answer)
+			b.closesInFolder()
+			if first, second := <-one, <-other; first != nil || wire.CodeOf(second) != wire.CodeChanged {
+				t.Errorf("the two answers: %v, and then %v", first, second)
+			}
+			b.is(e.ID, wire.EditOpen, "")
+			b.wants("after both", map[string]string{"a": "from the edit"}, "first", "from the folder")
+		})
+	})
+	t.Run("given up", func(t *testing.T) {
+		inEditBench(t, func(t *testing.T, b *editBench) {
+			e, answer := b.asksWhileOpen()
+			files := len(b.spool.Files())
+			ctx, cancel := context.WithCancel(t.Context())
+			heard := begins(ctx, b, e.ID, answer)
+			began := time.Now()
+			cancel()
+			if err := <-heard; !errors.Is(err, context.Canceled) || time.Since(began) > time.Second {
+				t.Errorf("whoever goes away hears %v after %v", err, time.Since(began))
+			}
+			b.closesInFolder()
+			time.Sleep(time.Minute)
+			b.is(e.ID, wire.EditAsks, wire.QuestionChanged)
+			b.wants("without an answer", map[string]string{"a": "from the folder"}, "first")
+			if n := len(b.spool.Files()); n > files {
+				t.Errorf("%d files of the spool, and %d before the answer", n, files)
+			}
+			b.answers(e.ID, answer)
+			b.is(e.ID, wire.EditOpen, "")
+			b.wants("after the next one", map[string]string{"a": "from the edit"}, "first", "from the folder")
+		})
+	})
+	t.Run("saved meanwhile", func(t *testing.T) {
+		inEditBench(t, func(t *testing.T, b *editBench) {
+			e, answer := b.asksWhileOpen()
+			heard := begins(t.Context(), b, e.ID, answer)
+			b.writes(e.File, "the newest save")
+			time.Sleep(time.Second)
+			b.closesInFolder()
+			if err := <-heard; err != nil {
+				t.Error(err)
+			}
+			time.Sleep(time.Minute)
+			b.is(e.ID, wire.EditOpen, "")
+			if files, _ := b.server(); files["a"] != "the newest save" {
+				t.Errorf("the server has %q", files)
+			}
+		})
+	})
+	t.Run("saved by somebody else", func(t *testing.T) {
+		inEditBench(t, func(t *testing.T, b *editBench) {
+			e, answer := b.asksWhileOpen()
+			heard := begins(t.Context(), b, e.ID, answer)
+			b.somebodySaves("a", "by somebody else, and longer")
+			b.closesInFolder()
+			if err := <-heard; err != nil {
+				t.Error(err)
+			}
+			time.Sleep(time.Minute)
+			b.is(e.ID, wire.EditAsks, wire.QuestionChanged)
+			b.wants("after the answer", map[string]string{"a": "by somebody else, and longer"}, "first")
+		})
+	})
+}
+
 // After the program in the folder closes the file, the same answer sends the newest save of the edit, and the version that the person saw goes to the trash.
 func TestEditAnswerWhileTheFolderHasTheFileOpen(t *testing.T) {
 	inEditBench(t, func(t *testing.T, b *editBench) {

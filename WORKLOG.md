@@ -2615,3 +2615,11 @@
 ## 2027-01-01 22:17 — A test waits through the moment in which the server replaces a file
 - **Found**  A program of a test looked whether a file is at the server and then read it. In between, the server had taken the old one away, and the new one had not its name yet. **Done**  It asks again then.
 - **Files**  internal/acceptance/volumeopen_test.go
+
+## 2027-01-01 22:22 — A reader that rests gives up the name of a file, and not its content
+- **Found**  Since a name on a Mac is free two seconds after its last program, a reader was closed then, and its content went. A program that had read the first part of a file which had just been saved, and made a pause, got the rest from the server. If somebody else had saved as many bytes in the same second, it had a mix of two versions without an error: 12 KB of the one and 52 KB of the other. Without the server it got an error, and so it did when the file was deleted in the folder or replaced at the server. Before, the reader stayed for ten minutes.
+- **Done**  The front tells the core that nobody has read for two seconds (`File.Rests`, in place of `Access.Here`). If all who read a file rest, and nothing of it is left to send, its row goes, and with that the name. The open files keep the content until they are closed. When a file is deleted, whoever has it open goes on with the same reader.
+- **Done**  A reader that the client had given up before it was open was closed with the lock of the front. That can have to wait for whoever writes the file, and the whole folder waited with it. After the end of a mount, a late read opens nothing any more.
+- **Result**  The new tests fail on the code before, and the three for a free name hold as they were. All of the core and of the front passed with the race detector. Four tests show what becomes of an answer that waits for a folder: given twice, given up, and with a save on either side meanwhile. They needed no change.
+- **Files**  internal/volume/{writing,writable,writer}.go, internal/volume/nfsfront/{read,write}.go and docs/design/volumes.md
+- **Next**  The mounts of the Mac job have to run on a Mac.

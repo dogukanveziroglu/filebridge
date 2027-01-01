@@ -28,8 +28,8 @@ const (
 	// idleFor is how long a file stays open when nobody reads it any more, and mostFiles how many. That costs no connection. But the reader knows more about its
 	// version than many lists, and so a program that reads on after a pause gets nothing of another one.
 	idleFor, mostFiles = 10 * time.Minute, 1000
-	// hereFor is the same for a file whose content is on this computer, because a program writes it or has done it. For the core, a reader of ours is a program that
-	// still has the file open, and as long as one does, nobody else on this computer can save there, also after all was sent. To open it again costs little.
+	// hereFor is how long after a read the core goes by that a program still has the file open, see volume.File.Rests. The reader stays for longer all the same: if it
+	// was closed, a program that reads on could get the rest of what somebody else has saved meanwhile, as many bytes in the same second.
 	hereFor = 2 * time.Second
 	// readFor is how long after a read nobody asks whether the file is still the same. The reader looks after that itself.
 	readFor = 10 * time.Second
@@ -76,7 +76,9 @@ type file struct {
 	node     volume.Node
 	reader   volume.Reader // nil until it is open
 	isClosed bool
-	isHere   bool     // see hereFor
+	rest     func()   // tells the core that nobody reads, or nil if no program can write
+	isAtRest bool     // it was told, and nobody has read since
+	isHeld   bool     // the reader is also what thing.held has, and goes with that
 	line     []*piece // in the order of the file
 	lanes    [mostLanes]lane
 	used     time.Time
@@ -89,7 +91,7 @@ type files struct {
 	pieces  map[span]*piece
 	owed    int // bytes
 	atMost  int
-	closing sync.WaitGroup // the readers that are not closed yet
+	closing sync.WaitGroup // whoever closes a reader just now, or lets it rest
 }
 
 func newFiles() files {
@@ -255,16 +257,20 @@ func (h *handler) opens(t *thing) *file {
 		oldest.close(errGone)
 	}
 	f := &file{h: h, handle: t.handle, node: t.node, used: time.Now()}
-	f.idle = time.AfterFunc(idleFor, f.rests)
+	if h.ctx.Err() != nil { // the mount has just gone, and nobody would close it
+		f.isClosed = true
+		return f
+	}
+	f.idle = time.AfterFunc(hereFor, f.rests)
 	h.files.by[t.handle] = f
 	go func() {
 		var r volume.Reader
-		var isHere bool
+		var rest func()
 		var err error
 		if h.writes != nil {
 			var open volume.File
-			if open, err = h.writes.OpenFor(h.ctx, f.node, volume.Access{Here: f.comesHere}, h.mac); err == nil {
-				r, isHere = open, open.Node().IsHere
+			if open, err = h.writes.OpenFor(h.ctx, f.node, volume.Access{}, h.mac); err == nil {
+				r, rest = open, open.Rests
 			}
 		} else {
 			r, err = h.view.Open(h.ctx, f.node)
@@ -273,55 +279,45 @@ func (h *handler) opens(t *thing) *file {
 			}
 		}
 		h.mu.Lock()
-		defer h.mu.Unlock()
+		isLate := f.isClosed
 		switch {
-		case f.isClosed && err == nil:
-			_ = r.Close()
-		case f.isClosed:
+		case isLate:
 		case err != nil:
 			f.close(err)
 		default:
-			f.reader = r
-			if isHere {
-				f.restsSoon()
-			}
+			f.reader, f.rest = r, rest
 			f.next()
+		}
+		h.mu.Unlock()
+		if isLate && err == nil {
+			_ = r.Close() // beside the lock, see close
 		}
 	}()
 	return f
-}
-
-// comesHere is told when a program writes the file that is open.
-func (f *file) comesHere() {
-	f.h.mu.Lock()
-	defer f.h.mu.Unlock()
-	f.restsSoon()
-}
-
-// restsSoon is for a file whose content is on this computer. The caller holds the lock.
-func (f *file) restsSoon() {
-	if f.isHere = true; !f.isClosed {
-		f.idle.Reset(hereFor)
-	}
 }
 
 func (f *file) isBusy() bool {
 	return f.reader == nil || len(f.line) > 0 || slices.ContainsFunc(f.lanes[:], func(l lane) bool { return l.piece != nil })
 }
 
-// rests closes a file that nobody has read for a while.
+// rests lets the core know that nobody has read a file for a moment, and closes it after a while.
 func (f *file) rests() {
 	f.h.mu.Lock()
 	defer f.h.mu.Unlock()
-	after := idleFor
-	if f.isHere {
-		after = hereFor
-	}
-	if left := after - time.Since(f.used); f.isClosed {
-	} else if f.isBusy() || left > 0 {
-		f.idle.Reset(max(left, min(after, time.Minute)))
-	} else {
+	switch idle := time.Since(f.used); {
+	case f.isClosed:
+	case f.isBusy():
+		f.idle.Reset(hereFor)
+	case idle >= idleFor:
 		f.close(errGone)
+	case idle < hereFor:
+		f.idle.Reset(hereFor - idle)
+	default:
+		f.idle.Reset(idleFor - idle)
+		if rest := f.rest; rest != nil && !f.isAtRest {
+			f.isAtRest = true
+			f.h.files.closing.Go(rest) // that writes to the disk
+		}
 	}
 }
 
@@ -342,7 +338,7 @@ func (f *file) close(err error) {
 		f.ends(p, nil, err)
 	}
 	f.line = nil
-	if r := f.reader; r != nil {
+	if r := f.reader; r != nil && !f.isHeld {
 		f.h.files.closing.Go(func() { _ = r.Close() }) // that waits for whoever writes the file just now, and everybody waits for the lock
 	}
 	if f.node.IsWeak { // the next reader can get another version, and nobody would notice it: what this one has read for somebody who does not come goes along
@@ -355,6 +351,10 @@ func (f *file) close(err error) {
 }
 
 func (f *file) adds(p *piece) {
+	if f.isClosed {
+		f.ends(p, nil, notConnected)
+		return
+	}
 	i, _ := slices.BinarySearchFunc(f.line, p, func(a, b *piece) int { return cmp.Compare(a.off, b.off) })
 	f.line = slices.Insert(f.line, i, p)
 	f.next()
@@ -437,7 +437,10 @@ func (f *file) read(p *piece, l *lane) {
 	}
 	f.h.mu.Lock()
 	defer f.h.mu.Unlock()
-	f.used = time.Now()
+	if f.used = time.Now(); f.isAtRest && !f.isClosed {
+		f.isAtRest = false
+		f.idle.Reset(hereFor)
+	}
 	l.piece, l.end, l.used = nil, p.end(), f.used
 	f.ends(p, data, err)
 	if errors.Is(gone(err), nfs3.ErrStale) {
