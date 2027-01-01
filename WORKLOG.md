@@ -2371,3 +2371,9 @@
 - **Checked**  The fake pause flows passed at two widths and the single-transfer action passed. Both real Chromium copy and multi-tab tests passed. NFS passed 40 repetitions and race checks. The HTTP case passed 15 repetitions and the folder identity tests passed all 14 cases. One additional Pure-FTPd variant was skipped.
 - **Open**  Windows desktop and WebKit need a new CI run. The earlier Windows trace identified an unexpected menu action, without a conclusive application stack.
 - **Files**  internal/nfs3, internal/testdesktop, internal/tray, internal/rcl/transfer and ui/e2e
+
+## 2027-01-01 18:23 — Keep the SFTP handle until the last read
+- **Found**  The asynchronous close could win the race against ReadAt on a small file. A test controlled that ordering and reproduced the closed-file error from Windows.
+- **Done**  Start the asynchronous close after ReadAt returns, preserving both the size limit and broken-connection errors.
+- **Result**  Three focused small-file tests passed on Linux with and without the race detector. Windows go vet passed.
+- **Files**  internal/rcl/small.go and small_test.go

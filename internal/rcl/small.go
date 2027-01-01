@@ -39,14 +39,9 @@ func (b *Backend) SmallFiles(ctx context.Context, paths []string, most int64) (c
 				if err != nil {
 					return unlessAnswer(err)
 				}
-				closing.Go(func() { _ = f.Close() }) // nobody has to wait for the answer to that before the next question
-				content := make([]byte, most+1)
-				n, err := f.ReadAt(content, 0)
-				switch {
-				case err != nil && err != io.EOF: // a connection that breaks has io.EOF in its error too, and is no end of a file
+				contents[i], err = readSmallOnSFTP(f, most, &closing)
+				if err != nil {
 					return unlessAnswer(err)
-				case int64(n) <= most:
-					contents[i] = content[:n:n]
 				}
 				progress(ctx)
 				return nil
@@ -78,6 +73,23 @@ func (b *Backend) SmallFiles(ctx context.Context, paths []string, most int64) (c
 		return nil, err
 	}
 	return contents, nil
+}
+
+func readSmallOnSFTP(f interface {
+	io.ReaderAt
+	io.Closer
+}, most int64, closing *sync.WaitGroup) ([]byte, error) {
+	content := make([]byte, most+1)
+	n, err := f.ReadAt(content, 0)
+	// Close invalidates the handle. Only after the read may it run alongside the next request.
+	closing.Go(func() { _ = f.Close() })
+	if err != nil && err != io.EOF { // a connection that breaks has io.EOF in its error too, and is no end of a file
+		return nil, err
+	}
+	if int64(n) > most {
+		return nil, nil
+	}
+	return content[:n:n], nil
 }
 
 // unlessAnswer returns an error that says something about the connection, and nil for one about a file.

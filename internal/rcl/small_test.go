@@ -4,13 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
@@ -18,6 +21,42 @@ import (
 
 	"golang.org/x/net/webdav"
 )
+
+type smallSFTPFile struct {
+	closed bool
+	err    error
+}
+
+func (f *smallSFTPFile) ReadAt(p []byte, _ int64) (int, error) {
+	synctest.Wait() // let any close that has already begun get the handle first
+	if f.closed {
+		return 0, os.ErrClosed
+	}
+	return copy(p, "ok"), f.err
+}
+
+func (f *smallSFTPFile) Close() error { f.closed = true; return nil }
+
+func TestSmallFilesCloseAfterReading(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var closing sync.WaitGroup
+		for _, end := range []error{io.EOF, fmt.Errorf("connection lost: %w", io.EOF)} {
+			f := &smallSFTPFile{err: end}
+			got, err := readSmallOnSFTP(f, 10, &closing)
+			closing.Wait()
+			if !f.closed {
+				t.Errorf("the file stayed open after %v", end)
+			}
+			if end == io.EOF {
+				if err != nil || string(got) != "ok" {
+					t.Errorf("at the end of the file: got %q, %v", got, err)
+				}
+			} else if err != end || got != nil {
+				t.Errorf("on a lost connection: got %q, %v", got, err)
+			}
+		}
+	})
+}
 
 // TestSmallFilesOverABrokenLine breaks the connection while a file is read, alone or as the last of many. Nobody may take that for a file without content.
 func TestSmallFilesOverABrokenLine(t *testing.T) {
