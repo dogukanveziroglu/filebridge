@@ -1265,6 +1265,18 @@ test('a connection that is a folder is not deleted, and one whose folder is off 
   expect(store.getState().volumes.data).toEqual([])
 })
 
+test('a connection is not deleted while one of its files is open in a program, and the way leads to that', async () => {
+  await show()
+  await screen.findByRole('listitem', { name: 'Backup server' })
+  const edit = fake.edits.create({ connection: 'c_k3v7m2q9ab4x', path: 'links/dataset-1.csv' })
+  await askToDelete('Backup server')
+  const still = await screen.findByRole('dialog', { name: '“Backup server” is still needed' })
+  expect(still.textContent).toContain('1 file of it is open in a program. Stop editing it first.')
+  await user.click(within(still).getByRole('link', { name: 'Stop editing it' }))
+  expect(window.location.pathname).toBe('/files')
+  await expect(store.deleteConnection(edit.connection, true)).rejects.toMatchObject({ code: 'in_use', details: { edits: [edit.id] } })
+})
+
 test('a connection that was deleted without its folders goes off the list, and they stand above it', async () => {
   const { id, place } = await mounted('Backup server')
   await fake.volumes.unmount(id, false)

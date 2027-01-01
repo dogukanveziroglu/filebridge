@@ -108,7 +108,7 @@ func TestOnlyKnownFunctionsOfRclone(t *testing.T) {
 var deleting = []string{
 	"CleanUp", "Delete", "DeleteObject", "DeleteObjects", "DirMove", "Move", "PosixRename", "Purge", "Remove", "RemoveAll", "RemoveDirectory", "Rename",
 	"RenamexNp", "Renameat", "Renameat2", "MoveFileEx", "NtSetInformationFile", "SetFileInformationByHandle", "Rmdir", "Unlink", "Unlinkat",
-	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "RenameOnSFTP", "RenameOnSMB", "remove", "removeFile", "removeIf", "removeMany", "removeOnce", "removeTouched", "setInfo", "unlinkAt",
+	"DeleteOnDAV", "MethodDelete", "RemoveOnSFTP", "RenameOnFTP", "RenameOnSFTP", "RenameOnSMB", "remove", "removeFile", "removeIf", "removeMany", "removeOnce", "removeTouched", "setInfo", "unlinkAt",
 }
 
 // deletingFTP are the commands of FTP that do the same. They are sent as texts.
@@ -131,6 +131,7 @@ var whereItIsSafe = map[string]string{
 	"erase_windows.go remove":                "what is open, after a look at it: a file, a link itself or an empty folder; the system refuses a full one",
 	"erase_windows.go visit":                 "what is open and was looked at, in an open folder that the walk has come to from the trash",
 	"half.go putOnSMB":                       "the file of an upload that has failed, which it has made itself",
+	"infolder.go RenameOnFTP":                "one rename as rclone sends it; see rename, send and discardHidden in transfer for the look before",
 	"kept_parts.go Again":                    "only takes an id out of a list in memory",
 	"kept_parts.go begin":                    "the same",
 	"kept_parts.go Done":                     "the same",

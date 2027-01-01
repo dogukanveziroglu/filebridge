@@ -7,11 +7,11 @@ import { Screen } from '../../components/Screen'
 import { EmptyState, Loading } from '../../components/States'
 import { toast, toastError } from '../../components/Toast'
 import { type EngineError, isUnsure, toEngineError } from '../../engine/errors'
-import { useChanges, useConnections, useEdits, useEngine } from '../../engine/hooks'
+import { useChanges, useConnections, useEdits, useEngine, useLeftovers } from '../../engine/hooks'
 import type { Change } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
-import { isUnsentEdit } from '../files/editWords'
+import { isUnsentEdit, straysText } from '../files/editWords'
 import { baseName } from '../transfers/words'
 import { ElsewhereDialog, FolderQuestion, GiveUpQuestion, PartQuestion, SaveDialog } from './dialogs'
 import { type Asked, Line } from './Line'
@@ -32,8 +32,9 @@ export function UnsentScreen() {
   const connections = useConnections().data ?? []
   const groups = groupsOf(data ?? [])
   // In none of the groups. Some are not in this list either: one that found no room on this computer, or that was saved in a copy to read.
-  const edits = useEdits().data ?? []
-  const ofEdits = Math.max((data ?? []).filter((each) => each.edit && isUnsent(each)).length, edits.filter(isUnsentEdit).length)
+  const edits = useEdits()
+  const { strays } = useLeftovers()
+  const ofEdits = Math.max((data ?? []).filter((each) => each.edit && isUnsent(each)).length, (edits.data ?? []).filter(isUnsentEdit).length)
   // Here and not in its line, because a file can get into another list while the question is open.
   const [asked, setAsked] = useState<Asked | null>(null)
   const change = asked && data?.find(({ id }) => id === asked.id)
@@ -79,14 +80,23 @@ export function UnsentScreen() {
       {error && (
         <ErrorPanel error={error} title={data ? 'This list may be out of date' : 'The list could not be read'} onRetry={engine.refresh} />
       )}
-      {data === null && !error && <Loading>Reading the list…</Loading>}
+      {/* Not beside the other one, which mostly has the same reason. */}
+      {!error && edits.error && (
+        <ErrorPanel error={edits.error} title={edits.data ? 'The list of the open files may be out of date' : 'The list of the open files could not be read'} onRetry={engine.refresh} />
+      )}
+      {((data === null && !error) || (edits.data === null && !edits.error)) && <Loading>Reading the list…</Loading>}
       {ofEdits > 0 && (
         <p>
           {plural(ofEdits, 'save')} in {ofEdits === 1 ? 'a file that is' : 'files that are'} open in a program {ofEdits === 1 ? 'is' : 'are'} not at the server yet. What becomes of{' '}
           {ofEdits === 1 ? 'it' : 'them'} is decided below the panes. <a {...linkTo('files', {})}>{ofEdits === 1 ? 'Show it' : 'Show them'}</a>
         </p>
       )}
-      {data && ofEdits === 0 && order.every((group) => groups[group].length === 0) && (
+      {strays.length > 0 && (
+        <p>
+          {straysText(strays.length)} <a {...linkTo('files', {})}>Show the {strays.length === 1 ? 'folder' : 'folders'}</a>
+        </p>
+      )}
+      {data && !error && edits.data && !edits.error && ofEdits === 0 && strays.length === 0 && order.every((group) => groups[group].length === 0) && (
         <EmptyState icon="ok" title="The servers have everything">
           What a program saves in a folder of a connection is here until its server has it.
         </EmptyState>

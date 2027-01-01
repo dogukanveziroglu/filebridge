@@ -32,8 +32,9 @@ type State struct {
 	Volumes     map[string]wire.Volume
 	transfers   map[string]transfer
 	changes     map[string]change
-	jobs        map[string]wire.Job // without a name if nobody has saved it
-	unread      []string            // which of the lists the engine could not give
+	edits       map[string]wire.Edit // files that are open in programs, if their last save was not sent
+	jobs        map[string]wire.Job  // without a name if nobody has saved it
+	unread      []string             // which of the lists the engine could not give
 	// Pause is that for everything, or nil if the engine has none, and Room that for the files that wait.
 	Pause *wire.Pause
 	Room  wire.UnsentRoom
@@ -66,7 +67,10 @@ type transfer struct {
 	speed       int64
 }
 
-type change struct{ needsPerson, isHeld bool }
+type change struct {
+	needsPerson, isHeld bool
+	edit                string // the file that is open in a program, or ""
+}
 
 // isHeld reports whether something waits only because everything is paused.
 func isHeld(reason *wire.ErrorPayload) bool { return reason != nil && reason.Code == wire.CodePaused }
@@ -74,10 +78,10 @@ func isHeld(reason *wire.ErrorPayload) bool { return reason != nil && reason.Cod
 // clear forgets everything about an engine that has ended, but for the files that wait on this computer.
 func (s *State) clear() {
 	if s.changes != nil {
-		s.Unsent, s.IsStuck = int64(len(s.changes)), s.work().stuck > 0
+		s.Unsent, s.IsStuck = int64(len(s.unsent())), s.work().stuck > 0
 	}
 	s.Store, s.CanMount, s.Connections = "", false, nil
-	s.Volumes, s.transfers, s.changes, s.jobs, s.unread, s.Pause, s.Room = nil, nil, nil, nil, nil, nil, wire.UnsentRoom{}
+	s.Volumes, s.transfers, s.changes, s.edits, s.jobs, s.unread, s.Pause, s.Room = nil, nil, nil, nil, nil, nil, nil, wire.UnsentRoom{}
 }
 
 // answers are those of the engine to the questions with which the icon begins.
@@ -87,6 +91,7 @@ type answers struct {
 	volumes     []wire.Volume
 	transfers   []wire.Transfer
 	changes     []wire.Change
+	edits       wire.Edits
 	jobs        []wire.Job
 	pause       *wire.Pause
 	room        wire.UnsentRoom
@@ -98,7 +103,7 @@ func (s *State) begin(a answers) {
 	s.Engine, s.Store, s.CanMount = Running, a.engine.Store, a.engine.Volumes.Problem == nil
 	s.Connections, s.unread, s.Pause, s.Room, s.Notices = a.connections, a.unread, a.pause, a.room, a.notices
 	transfers, jobs := s.transfers, s.jobs // from before a break of the stream, or nil
-	s.Volumes, s.transfers, s.changes, s.jobs = map[string]wire.Volume{}, map[string]transfer{}, map[string]change{}, map[string]wire.Job{}
+	s.Volumes, s.transfers, s.changes, s.edits, s.jobs = map[string]wire.Volume{}, map[string]transfer{}, map[string]change{}, map[string]wire.Edit{}, map[string]wire.Job{}
 	for _, v := range a.volumes {
 		s.Volumes[v.ID] = v
 	}
@@ -108,6 +113,9 @@ func (s *State) begin(a answers) {
 	}
 	for _, c := range a.changes {
 		s.setChange(c)
+	}
+	for _, e := range a.edits.Edits {
+		s.setEdit(e)
 	}
 	for _, j := range a.jobs {
 		if before, isThere := jobs[j.ID]; isThere && j.LastRun != nil {
@@ -159,6 +167,12 @@ func (s *State) hear(name string, data []byte) (isKnown bool) {
 			return false
 		}
 		s.setChange(c)
+	case wire.EventEdit:
+		var e wire.Edit
+		if json.Unmarshal(data, &e) != nil {
+			return false
+		}
+		s.setEdit(e)
 	case wire.EventVolume:
 		var v wire.Volume
 		if json.Unmarshal(data, &v) != nil {
@@ -200,7 +214,7 @@ func (s *State) hear(name string, data []byte) (isKnown bool) {
 			j.LastRun = &r
 			s.jobs[r.Job] = j
 		}
-	case wire.EventRemoved, wire.EventChangeRemoved, wire.EventVolumeRemoved, wire.EventJobRemoved:
+	case wire.EventRemoved, wire.EventChangeRemoved, wire.EventEditRemoved, wire.EventVolumeRemoved, wire.EventJobRemoved:
 		if json.Unmarshal(data, &gone) != nil {
 			return false
 		}
@@ -209,6 +223,8 @@ func (s *State) hear(name string, data []byte) (isKnown bool) {
 			delete(s.transfers, gone.ID)
 		case wire.EventChangeRemoved:
 			delete(s.changes, gone.ID)
+		case wire.EventEditRemoved:
+			delete(s.edits, gone.ID)
 		case wire.EventVolumeRemoved:
 			delete(s.Volumes, gone.ID)
 		default:
@@ -269,7 +285,32 @@ func (s *State) setChange(c wire.Change) {
 		delete(s.changes, c.ID)
 		return
 	}
-	s.changes[c.ID] = change{needsPerson: changeNeedsPerson(c), isHeld: isHeld(c.Reason)}
+	s.changes[c.ID] = change{needsPerson: changeNeedsPerson(c), isHeld: isHeld(c.Reason), edit: c.Edit}
+}
+
+func (s *State) setEdit(e wire.Edit) {
+	if !e.IsUnsent() {
+		delete(s.edits, e.ID)
+		return
+	}
+	s.edits[e.ID] = e
+}
+
+// unsent are the files that were not sent. Of those that are open in programs, the queue has most saves. The others are only in the copy: in one to read, or if this
+// computer has no room for them.
+func (s *State) unsent() (all []change) {
+	isQueued := map[string]bool{}
+	for _, c := range s.changes {
+		isQueued[c.edit] = true
+		c.needsPerson = c.needsPerson || s.edits[c.edit].State == wire.EditAsks
+		all = append(all, c)
+	}
+	for id, e := range s.edits {
+		if !isQueued[id] { // if it waits for no server, nothing becomes of it before somebody makes room
+			all = append(all, change{needsPerson: e.State == wire.EditAsks || e.State == wire.EditWaiting && e.Reason != nil && !e.Reason.Retryable, isHeld: isHeld(e.Reason)})
+		}
+	}
+	return all
 }
 
 // changeNeedsPerson is needsYou in ui/src/screens/unsent/words.ts: nothing becomes of the file by itself.
@@ -326,7 +367,7 @@ func (s *State) work() work {
 			w.waiting++
 		}
 	}
-	for _, c := range s.changes {
+	for _, c := range s.unsent() {
 		if c.needsPerson {
 			w.stuck++
 		} else if c.isHeld {

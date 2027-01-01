@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,6 +94,40 @@ func TestIconFollowsTheEngine(t *testing.T) {
 	d.must(exitOK, "engine", "stop")
 	d.Wait("the end of the icons", func() bool { return len(d.Icons()) == 0 })
 	<-late.done
+}
+
+// A program has changed a copy that was only to read, so nobody sends that before somebody has chosen. Only the copy has it, and the icon counts it.
+func TestIconCountsWhatOnlyACopyHas(t *testing.T) {
+	d := newDesk(t)
+	d.Begin()
+	disk := t.TempDir()
+	if err := os.WriteFile(filepath.Join(disk, "a.txt"), []byte("first"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.must(exitOK, "engine", "start")
+	d.must(exitOK, "connections", "add", "local", "--label", "Disk", "--root", disk)
+	d.must(exitOK, "connections", "add", "alias", "--label", "Docs", "--on", "Disk:") // a file of a disk itself is opened where it is
+	d.says(isCalm)
+	a := &app{in: os.Stdin, out: io.Discard, errOut: io.Discard, home: d.folder}
+	e, _, err := a.fetchCopy(t.Context(), "Docs:a.txt", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Chmod(e.File, 0o600), os.WriteFile(e.File, []byte("second"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	d.says("filebridge: 1 thing needs you")
+	contains(t, "the menu", d.Text(), "1 file could not be sent\n")
+	d.Click("1 file could not be sent")
+	d.Wait("a word about the browser", func() bool {
+		text := d.Text()
+		return strings.Contains(text, "built without the web screens") || strings.HasPrefix(text, "The browser has not opened filebridge\n")
+	})
+	if text, _ := os.ReadFile(d.opened); len(text) > 0 { // with the screens
+		contains(t, "what was opened", string(text), "/unsent#")
+	}
+	d.must(exitOK, "edits", "keep", e.ID, t.TempDir())
+	d.Wait("the end of that", func() bool { return !strings.Contains(d.Text(), "could not be sent") })
 }
 
 func TestIconIsHiddenAndQuits(t *testing.T) {

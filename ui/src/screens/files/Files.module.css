@@ -542,6 +542,30 @@
   color: var(--warn);
 }
 
+/* Each of them has its whole path, because that is the only way to it where the engine has no desktop. */
+.leftovers {
+  flex: none;
+}
+
+.leftovers ul {
+  margin: 0;
+  padding: 0 var(--s2) var(--s1) calc(var(--s2) + 24px);
+  list-style: none;
+}
+
+.leftovers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--s2);
+  overflow-wrap: anywhere;
+}
+
+.leftovers li span {
+  min-width: 0;
+  user-select: text;
+}
+
 .progress {
   flex: none;
   width: 96px;

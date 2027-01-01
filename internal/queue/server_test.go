@@ -678,13 +678,9 @@ func copyAndUnmount(t *testing.T, runtime *rcl.Runtime, connection, disk string,
 	rename := func(from, to string) {
 		t.Helper()
 		err := os.Rename(from, to)
-		// Windows refuses it as long as the server has a file open there. And in the moment in which there is no disk at all, a file that is just being sent can
-		// make its folders again: rclone does so before each file. What it has put there is on no disk that counts here.
-		for begin := time.Now(); err != nil && (os.PathSeparator == '\\' || errors.Is(err, fs.ErrExist)) && time.Since(begin) < 20*time.Second; err = os.Rename(from, to) {
-			if time.Sleep(time.Millisecond); to == disk && errors.Is(err, fs.ErrExist) && time.Since(begin) > time.Second {
-				t.Logf("without a disk, the folder was made again, with %q in it", filesIn(t, to))
-				_ = os.RemoveAll(to)
-			}
+		// Windows refuses it as long as the server has a file open there.
+		for begin := time.Now(); err != nil && os.PathSeparator == '\\' && time.Since(begin) < 20*time.Second; err = os.Rename(from, to) {
+			time.Sleep(time.Millisecond)
 		}
 		if err != nil {
 			t.Fatalf("%v; there are %q", err, filesIn(t, to))

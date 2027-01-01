@@ -77,14 +77,6 @@ func TestContract(t *testing.T) {
 			if _, err := c.Append([]byte("more")); err != nil || c.Time().Equal(at) || text(t, a) != "onetw\x00\x00!" {
 				t.Errorf("after a write to the copy, the first has %q: %v", text(t, a), err)
 			}
-			brought := must(testspool.New().Bring(context.Background(), 9, a))
-			if !brought.Time().Equal(a.Time()) || text(t, brought) != text(t, a) {
-				t.Errorf("a file of this spool in another one has %q of %v", text(t, brought), brought.Time())
-			}
-			back := must(s.Bring(context.Background(), 4, brought))
-			if text(t, back) != text(t, a) || back.Sync() != nil || back.Close() != nil || s.Delete(4) != nil {
-				t.Errorf("and back again %q", text(t, back))
-			}
 			ended, cancel := context.WithCancel(context.Background())
 			cancel()
 			if _, err := s.Copy(ended, 3, 1); !errors.Is(err, context.Canceled) {

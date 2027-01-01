@@ -580,21 +580,37 @@ func TestFrontMountsAfterALateOne(t *testing.T) {
 
 type savesToo struct{ volume.Writable }
 
+// One that is only late is no reason to give up: the core tries it again by itself for a volume that has to come back.
 func TestFrontCannotStartTheGuard(t *testing.T) {
-	b := newMacBench(t)
-	at := b.folder("NAS")
-	h := newHandler(newMemory(), volume.Mount{Volume: "v_1"})
-	b.Handler = func(volume.View, volume.Mount) (nfs3.Handler, string) { return h, h.path }
-	b.keeper = newKeeper(func() (*exec.Cmd, error) { return nil, errors.New("no guard") }, b.log)
-	m, err := b.Mount(savesToo{}, volume.Mount{Volume: "v_1", Place: at, IsOurs: true})
-	if m != nil || wire.CodeOf(err) != wire.CodeMountUnavailable || !strings.Contains(err.Error(), "no guard") {
-		t.Fatalf("without the guard: %v, %v", m, err)
+	for _, test := range []struct {
+		start func() (*exec.Cmd, error)
+		code  wire.Code
+		says  string
+	}{
+		{func() (*exec.Cmd, error) { return nil, errors.New("no guard") }, wire.CodeMountUnavailable, "no guard"},
+		{func() (*exec.Cmd, error) { return exec.Command("sleep", "600"), nil }, wire.CodeRemoteTimeout, "Try it again"},
+	} {
+		b := newMacBench(t)
+		at := b.folder("NAS")
+		h := newHandler(newMemory(), volume.Mount{Volume: "v_1"})
+		b.Handler = func(volume.View, volume.Mount) (nfs3.Handler, string) { return h, h.path }
+		b.keeper = newKeeper(test.start, b.log)
+		b.keeper.within = 200 * time.Millisecond
+		m, err := b.Mount(savesToo{}, volume.Mount{Volume: "v_1", Place: at, IsOurs: true})
+		if m != nil || wire.CodeOf(err) != test.code || !strings.Contains(err.Error(), test.says) {
+			t.Fatalf("without the guard: %v, %v", m, err)
+		}
+		wantModeOf(t, at, volume.Closed)
+		if b.mac.options != "" || !b.server.isClosed.Load() {
+			t.Error("the mount was tried or its server has stayed")
+		}
+		wantClosedSoon(t, "the handler", h.ctx.Done())
+		b.keeper.mu.Lock()
+		if g := b.keeper.guard; g != nil {
+			t.Errorf("nobody needs the guard %d, and it is still there", g.process.Pid)
+		}
+		b.keeper.mu.Unlock()
 	}
-	wantModeOf(t, at, volume.Closed)
-	if b.mac.options != "" || !b.server.isClosed.Load() {
-		t.Error("the mount was tried or its server has stayed")
-	}
-	wantClosedSoon(t, "the handler", h.ctx.Done())
 }
 
 // The kernel refuses every change only where programs can only read.

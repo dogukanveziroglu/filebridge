@@ -81,6 +81,7 @@ import type {
   ServerSignIn,
   Session,
   SharedLink,
+  ShowLeft,
   Shown,
   NewNotices,
   Notices,
@@ -667,6 +668,11 @@ export class EngineClient {
   /** Opens one, or returns the edit that is there. The copy comes later. */
   newEdit(body: NewEdit): Promise<Edit> {
     return this.json('POST', '/v1/edits', { body })
+  }
+
+  /** Shows the folder of something that is left in the file manager. */
+  async showLeft(body: ShowLeft): Promise<void> {
+    await this.send('POST', '/v1/edits/show', { body })
   }
 
   /** Starts the program of one again, or shows the folder of its copy. */

@@ -51,7 +51,7 @@ func TestVersionsInAVolume(t *testing.T) {
 	if _, err := s.Versions(t.Context(), wire.Location{Connection: wire.LocalID, Path: shown.Path + "/a.txt"}); wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), "not mounted") {
 		t.Errorf("in the volume that is off: %v", err)
 	}
-	if text := n.log.text.String(); strings.Contains(text, "trap") {
+	if text := n.log.String(); strings.Contains(text, "trap") {
 		t.Errorf("somebody has looked into the volume: %s", text)
 	}
 }

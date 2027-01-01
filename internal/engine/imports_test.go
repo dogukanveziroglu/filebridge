@@ -36,6 +36,12 @@ func (l *syncLog) Write(p []byte) (int, error) {
 	return l.text.Write(p)
 }
 
+func (l *syncLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
 // From the files of rclone and SSH to a list of the server. Nothing in the files is started, and no
 // secret gets into an answer or the log.
 func TestImportFromTheFilesOfRcloneAndSSH(t *testing.T) {
@@ -202,7 +208,7 @@ func TestImportFromTheFilesOfRcloneAndSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, secret := range []string{testssh.Password, hidden["pass"], "open sesame", base64.StdEncoding.EncodeToString([]byte(testssh.User + ":" + testssh.Password))} {
-		if strings.Contains(string(answers), secret) || strings.Contains(log.text.String(), secret) {
+		if strings.Contains(string(answers), secret) || strings.Contains(log.String(), secret) {
 			t.Errorf("%q is in an answer or in the log", secret)
 		}
 	}

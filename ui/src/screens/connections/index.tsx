@@ -11,7 +11,7 @@ import { toast } from '../../components/Toast'
 import { CodeDialog } from '../../components/CodeDialog'
 import { TrustDialog } from '../../components/TrustDialog'
 import { isUnsure, toEngineError } from '../../engine/errors'
-import { useChanges, useConnections, useEngine, useEngineState, useJobs, useTransfers, useVolumes } from '../../engine/hooks'
+import { useChanges, useConnections, useEdits, useEngine, useEngineState, useJobs, useTransfers, useVolumes } from '../../engine/hooks'
 import { asksTheSame, dependentsOf, type Ways, waysOf } from '../../engine/jump'
 import { isBuilt, isEncrypted, isVault, serverTypes } from '../../engine/lens'
 import { untilText } from '../../engine/links'
@@ -927,9 +927,10 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
   const [mounted, off] = [placesOf(false), placesOf(true)]
   const changes = useChanges().data?.filter((change) => change.connection === id) ?? null
   const unsent = changes?.filter(isUnsent).length ?? 0
+  const open = useEdits().data?.filter((edit) => edit.connection === id).length ?? 0
   const { saved, atWork } = jobsWith(id, useJobs().data)
   const reading = useReading()
-  if (all.length > 0 || mounted.length > 0 || unsent > 0 || saved.length > 0 || atWork) {
+  if (all.length > 0 || mounted.length > 0 || open > 0 || unsent > 0 || saved.length > 0 || atWork) {
     return (
       <Dialog
         title={`“${visibleText(label)}” is still needed`}
@@ -955,6 +956,12 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
         {mounted.length > 0 && (
           <p>
             {someOf(mounted)} {mounted.length === 1 ? `shows its files. Unmount this ${thing} first.` : `show its files. Unmount these ${thing}s first.`}
+          </p>
+        )}
+        {open > 0 && (
+          <p>
+            {plural(open, 'file')} of it {open === 1 ? 'is open in a program' : 'are open in programs'}.{' '}
+            <a {...linkTo('files', {}, onClose)}>Stop editing {open === 1 ? 'it' : 'them'}</a> first.
           </p>
         )}
         {unsent > 0 && (
@@ -991,8 +998,8 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
           const error = toEngineError(err)
           const { code, details } = error
           // Nothing gets past a transfer that has not ended, a connection that is reached through this one, a folder that shows it, a file that
-          // was not sent, or files that a page is still handing over.
-          if (code === 'in_use' && (details?.connections || details?.volumes || details?.changes || details?.jobs || details?.run)) engine.refresh()
+          // is open in a program or was not sent, or files that a page is still handing over.
+          if (code === 'in_use' && (details?.connections || details?.volumes || details?.edits || details?.changes || details?.jobs || details?.run)) engine.refresh()
           else if (code === 'in_use' && details?.transfer === undefined && !details?.uses && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
           // Another program was faster, so the list is old, or nobody knows whether it is. After an error of its own, the engine can have
           // deleted the connection all the same, but not its folders.

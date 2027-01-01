@@ -443,7 +443,7 @@ jobs:
           # Windows has no compiler for it, and with it SQLite is too slow on a Mac.
           RACE: ${{ runner.os == 'Linux' && '-race' || '' }}
         run: |
-          [ -z "$FILEBRIDGE_TEST_MOUNTS" ] || unset TEST_TMPDIR # see people in scripts/test.sh
+          [ -z "$MOUNTS$FILEBRIDGE_TEST_MOUNTS" ] || unset TEST_TMPDIR # see people in scripts/test.sh
           scripts/repeat.sh "$MINUTES" $PACKAGES
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

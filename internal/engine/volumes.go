@@ -603,7 +603,7 @@ func (c *realCore) alone(id string, save func(volumes []string) error) error {
 }
 
 // Delete refuses while a transfer uses the connection. Also with force, it refuses while a volume of it is not off, because programs can have
-// files open there, while something that they have written was not sent yet, while a page hands files over for it, and while a job has a side there.
+// files open there, while one of its files is open in a program, while something that they have written was not sent yet, while a page hands files over for it, and while a job has a side there.
 func (c *realCore) Delete(id string, force bool) error {
 	c.lockUsing()
 	defer c.using.Unlock()
@@ -629,6 +629,11 @@ func (c *realCore) Delete(id string, force bool) error {
 	label := id
 	if known, err := c.Get(id); err == nil {
 		label = known.Label
+	}
+	if c.edits != nil { // before what was not sent: whoever ends an edit decides about its save too
+		if err := c.edits.ConnectionMayGo(context.Background(), label, id); err != nil {
+			return err
+		}
 	}
 	if err := c.volumes.Unsent().ConnectionMayGo(context.Background(), label, id); err != nil {
 		return err

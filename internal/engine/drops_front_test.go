@@ -207,7 +207,7 @@ func TestTargetsBesideTheDrops(t *testing.T) {
 			t.Errorf("%v: %t", at, got)
 		}
 	}
-	if text := n.log.text.String(); strings.Contains(text, "trap") {
+	if text := n.log.String(); strings.Contains(text, "trap") {
 		t.Errorf("somebody has looked into the volume: %s", text)
 	}
 }
@@ -312,7 +312,7 @@ func TestNoDropsInAVolume(t *testing.T) {
 	if err := n.start(); err != nil {
 		t.Fatal(err)
 	}
-	if text := n.log.text.String(); strings.Contains(text, "trap") {
+	if text := n.log.String(); strings.Contains(text, "trap") {
 		t.Errorf("somebody has looked into the volume: %s", text)
 	}
 }

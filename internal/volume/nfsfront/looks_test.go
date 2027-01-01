@@ -52,6 +52,38 @@ func TestLooksBesideASilentServer(t *testing.T) {
 	})
 }
 
+// Somebody asks whether any program has a file. One that does not answer is no yes, and never hides that of another one.
+func TestFindsBesideASilentProgram(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var l looks
+		answers := make(chan struct{})
+		finds := func(who int) (is, isUnsure bool) {
+			return l.finds([]int{1, 2, 3}, 3*time.Second, func(pid int) bool {
+				if pid == 1 {
+					<-answers
+				}
+				return pid == who
+			})
+		}
+		for range 2 {
+			if is, isUnsure := finds(3); !is || isUnsure {
+				t.Errorf("the third one has it: %v, unsure %v", is, isUnsure)
+			}
+			if is, isUnsure := finds(0); is || !isUnsure {
+				t.Errorf("none of the others has it: %v, unsure %v", is, isUnsure)
+			}
+		}
+		close(answers)
+		synctest.Wait()
+		if is, isUnsure := finds(0); is || isUnsure {
+			t.Errorf("all have answered: %v, unsure %v", is, isUnsure)
+		}
+		if is, isUnsure := finds(1); !is || isUnsure {
+			t.Errorf("the first one has it: %v, unsure %v", is, isUnsure)
+		}
+	})
+}
+
 func TestLooksAtNobody(t *testing.T) {
 	var l looks
 	if l.each(nil, time.Second, func(int) {}) {

@@ -405,7 +405,8 @@ func (s *State) needs(w work) (all []need) {
 		all = append(all, n)
 	}
 	for _, one := range []struct{ list, text, leadsTo string }{
-		{"changes", "Nobody can say now whether files are not sent yet", "unsent"}, {"transfers", "The transfers could not be read", "transfers"},
+		{"changes", "Nobody can say now whether files are not sent yet", "unsent"}, {"edits", "Nobody can say now whether open files are not sent yet", "unsent"},
+		{"transfers", "The transfers could not be read", "transfers"},
 		{"jobs", "The jobs could not be read", "jobs"}, {"volumes", "The " + thing + "s could not be read", "connections"},
 		{"connections", "The connections could not be read", "connections"},
 	} {

@@ -99,8 +99,11 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if answer == nil {
 		answer = []int{}
-		if name == "engine" {
+		switch name {
+		case "engine":
 			answer = wire.Engine{Store: "ready"}
+		case "edits":
+			answer = wire.Edits{}
 		}
 	}
 	_ = json.NewEncoder(w).Encode(answer)

@@ -52,11 +52,11 @@ const (
 	EditAsks     EditState = "asks"    // see Question. Nothing is sent before the answer
 )
 
-// IsUnsent reports whether the last save is not at the server.
+// IsUnsent reports whether the last save is not at the server. Without a copy, nobody can have saved anything yet.
 func (e Edit) IsUnsent() bool {
 	switch e.State {
 	case EditSaved, EditSending, EditWaiting:
-		return true
+		return e.File != ""
 	case EditAsks:
 		return e.Question != QuestionMissing && e.File != ""
 	}
@@ -109,8 +109,15 @@ type Edits struct {
 	Edits  []Edit   `json:"edits"`  // the newest first
 	Strays []string `json:"strays"` // folders with copies that no edit names, as after a lost database. Nobody deletes them
 	// Left are files that programs have put beside copies that are not open any more, such as a backup. They can have what the server only has encrypted.
-	// Nobody deletes them, and an edit that has ended by itself had nobody to tell of them.
+	// Nobody deletes them, and an edit that has ended by itself had nobody to tell of them. A copy that nobody could delete yet is one of them too.
 	Left []string `json:"left"`
+	// HasDesktop says that whoever asks sits in front of the desktop of this engine, which can show a folder there, see ShowLeft.
+	HasDesktop bool `json:"has_desktop"`
+}
+
+// ShowLeft is the body of POST /v1/edits/show: one of Edits.Left or Edits.Strays, whose folder the file manager shows.
+type ShowLeft struct {
+	File string `json:"file"`
 }
 
 // EndedEdit answers DELETE /v1/edits/{id}.

@@ -175,7 +175,7 @@ function KeepForm({ edit, here, from, onClose }: { edit: Edit; here: Connection;
     >
       <p>
         {isUnsent
-          ? 'The last save is not at the server. If you keep it only here, it is not sent any more. Otherwise it goes there as soon as it can.'
+          ? `The last save is not at the server. If you keep it only here, it is not sent any more.${edit.question === '' && from ? ' Otherwise it goes there as soon as it can.' : ''}`
           : 'The server has the last save by now. This puts a copy of it here, too.'}{' '}
         Choose a folder. Nothing there is replaced.
       </p>

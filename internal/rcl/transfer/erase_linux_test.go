@@ -3,8 +3,10 @@ package transfer
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -173,6 +175,7 @@ func TestEraseWhileDisksAreMounted(t *testing.T) {
 	if !withDisks(t) {
 		return
 	}
+	defer goruntime.GOMAXPROCS(goruntime.GOMAXPROCS(max(4, goruntime.GOMAXPROCS(0)))) // with one, nothing is mounted before all is deleted
 	for _, name := range []string{"local", "openssh"} {
 		to := localDisk(t)
 		if name == "openssh" {
@@ -223,9 +226,8 @@ func TestEraseWhileDisksAreMounted(t *testing.T) {
 			n, err := to.erase(t, to.things(t, "big"))
 			close(stop)
 			mounted := <-done
-			wantTree(t, filepath.Join(to.root, "films"), films)
-			if t.Failed() {
-				t.Fatalf("%s: a disk was emptied: %v, %v", name, err, n.ended)
+			if left := tree(t, filepath.Join(to.root, "films")); !maps.Equal(left, films) {
+				t.Fatalf("%s: a disk was emptied: %v, %v, it has %v", name, err, n.ended, left)
 			}
 			if mounted > 0 && n.ended["big"] != nil {
 				good++

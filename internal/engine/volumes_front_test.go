@@ -255,7 +255,7 @@ func TestFilesOfAVolume(t *testing.T) {
 	if listing, err := n.Files(t.Context(), wire.LocalID, place); err == nil {
 		t.Errorf("without the server: %+v", listing)
 	}
-	if text := n.log.text.String(); strings.Contains(text, "trap") {
+	if text := n.log.String(); strings.Contains(text, "trap") {
 		t.Errorf("somebody has looked into the volume: %s", text)
 	}
 }

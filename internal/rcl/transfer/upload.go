@@ -21,6 +21,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/crypt"
+	"github.com/rclone/rclone/backend/ftp"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/sftp"
 	"github.com/rclone/rclone/backend/smb"
@@ -926,9 +927,9 @@ func canBePart(ctx context.Context, file, whole fs.Object) (bool, error) {
 
 // rename gives a file another name in its folder, and must not replace what has that name.
 // Nearly every server replaces it, and for some rclone deletes it first, so all callers have
-// looked before. Where rclone has a way that is safe in the last moment too, it is used.
+// looked before. Where rclone has a way that is safe in the last moment too, it is used. And where rclone would make the folder again if that has just
+// gone with its disk, see rcl.InItsFolder, it is not asked.
 func rename(ctx context.Context, b *rcl.Backend, o fs.Object, from, to string) error {
-	features := b.Fs.Features()
 	switch b.Fs.(type) {
 	case *local.Fs:
 		err := b.RenameOnDisk(from, to)
@@ -943,18 +944,22 @@ func rename(ctx context.Context, b *rcl.Backend, o fs.Object, from, to string) e
 		}
 		return err
 	case *sftp.Fs:
-		// DirMove also renames files. It sends the simple rename, which the protocol does not allow
-		// to replace a file, although some servers do it. Move would delete that file, or ask the
-		// server to replace it (backend/sftp/sftp.go:1977).
-		err := features.DirMove(ctx, b.Fs, from, to)
-		if errors.Is(err, fs.ErrorDirExists) || errors.Is(err, fs.ErrorIsFile) {
+		// The simple rename, which the protocol does not allow to replace a file, although some servers do it. Move would delete that file, or ask the server
+		// to replace it (backend/sftp/sftp.go:1977).
+		if isTaken, err := b.Has(ctx, to); err != nil {
+			return err
+		} else if isTaken {
 			return queue.ErrExists
 		}
+		_, err := b.RenameOnSFTP(ctx, from, to)
+		return err
+	case *ftp.Fs:
+		_, err := b.RenameOnFTP(ctx, from, to)
 		return err
 	}
 	// Not operations.Move: it would copy the file if it cannot be renamed. For webdav,
 	// internal/rcl changes the request so that the server refuses to replace a file.
-	_, err := features.Move(ctx, o, to)
+	_, err := b.Fs.Features().Move(rcl.InItsFolder(ctx, b.Fs, to), o, to)
 	return err
 }
 
@@ -1080,7 +1085,12 @@ func discardHidden(ctx context.Context, b *rcl.Backend, name, shown string) erro
 	// does not see the file; the rename shows the truth.
 	info := object.NewStaticObjectInfo(name, time.Now(), 0, true, nil, nil)
 	_, _ = toFTP(b.Fs).Put(ctx, strings.NewReader(""), info)
-	if err := b.Fs.Features().DirMove(ctx, b.Fs, name, shown); err != nil {
+	// Nothing else has such a name, and it was free a moment ago.
+	_, err := b.RenameOnFTP(ctx, name, shown)
+	if errors.Is(err, errors.ErrUnsupported) { // another connection, such as crypt, is between the server and us
+		err = b.Fs.Features().DirMove(ctx, b.Fs, name, shown)
+	}
+	if err != nil {
 		return err
 	}
 	o, err := lookAt(ctx, b, shown)

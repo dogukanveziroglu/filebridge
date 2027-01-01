@@ -37,6 +37,10 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 			time.Now().Add(time.Hour).UnixMilli()); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`INSERT INTO edits (id, connection, path, stage, read_only, file, encrypted, created_at, used_at)
+			VALUES ('e_1', 'c_nas', 'docs/a.txt', 'open', 0, 'a', 0, 0, 0), ('e_2', 'c_nas', 'docs/b.txt', 'ended', 0, 'b', 0, 0, 0)`); err != nil {
+			return err
+		}
 		for _, name := range []string{"new.txt", "deleted.txt"} {
 			c, err := changes.Begin(tx, changes.New{Volume: "v_gone", At: wire.Location{Connection: "c_nas", Path: "docs/" + name}, File: name, Empty: true})
 			if err != nil {
@@ -60,7 +64,7 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 	change := wire.ConnectionChange{Root: new("/")}
 	_, err = n.Update(t.Context(), "c_nas", change)
 	e, _ := err.(*wire.Error)
-	if e == nil || e.Code != wire.CodeInUse || !e.Details.SameFiles || *e.Details.Uses != (wire.Uses{InTrash: 1, Links: 1, Unsent: 2}) ||
+	if e == nil || e.Code != wire.CodeInUse || !e.Details.SameFiles || *e.Details.Uses != (wire.Uses{InTrash: 1, Links: 1, Edits: 1, Unsent: 2}) ||
 		len(e.Details.Volumes) != 1 || e.Details.Volumes[0] != n.volume.ID || len(e.Details.Connections) != 1 || e.Details.Connections[0] != "c_behind" {
 		t.Fatalf("got %v, %+v", err, e)
 	}

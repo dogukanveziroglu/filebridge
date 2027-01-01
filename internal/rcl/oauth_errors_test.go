@@ -56,6 +56,7 @@ func useCloud(t *testing.T) *testcloud.Cloud {
 	t.Cleanup(func() {
 		ci.HTTPProxy, ci.CaCert = "", nil
 		fshttp.ResetTransport()
+		fshttp.NewTransport(context.Background()) // the strict one that the start has made for everybody, see start
 	})
 	return cloud
 }
@@ -92,6 +93,7 @@ func serveAll(t *testing.T, answer http.HandlerFunc) {
 	t.Cleanup(func() {
 		ci.HTTPProxy, ci.InsecureSkipVerify, ci.LowLevelRetries = "", false, old
 		fshttp.ResetTransport()
+		fshttp.NewTransport(context.Background())
 	})
 }
 

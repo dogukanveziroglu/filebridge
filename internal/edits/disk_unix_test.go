@@ -33,14 +33,14 @@ func TestWriterInAnotherProgram(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Error(err)
 	}
-	if !isWritten(file) || isWritten(file+".other") {
+	if !hasWriterNow(file) || hasWriterNow(file+".other") {
 		t.Error("only a.txt is open for writing")
 	}
 	_, err = io.WriteString(in, " second")
 	if err := errors.Join(err, in.Close(), c.Wait()); err != nil {
 		t.Fatal(err)
 	}
-	if text, err := os.ReadFile(file); err != nil || string(text) != "first second" || isWritten(file) {
+	if text, err := os.ReadFile(file); err != nil || string(text) != "first second" || hasWriterNow(file) {
 		t.Errorf("the program has closed the file with %q, %v", text, err)
 	}
 }

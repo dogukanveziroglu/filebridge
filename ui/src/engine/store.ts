@@ -18,6 +18,7 @@ import type {
   DoubleClick,
   Edit,
   EditAnswer,
+  Edits,
   EndedEdit,
   Engine,
   EraseTrash,
@@ -84,6 +85,8 @@ export interface State {
   changes: Loaded<Change[]>
   /** The files of servers that are open in programs, the newest first. */
   edits: Loaded<Edit[]>
+  /** What is still on this computer from files that are not open any more. */
+  leftovers: Omit<Edits, 'edits'>
   /** The limits for the speed. */
   speed: Loaded<Speed>
   /** Whether everything is paused. */
@@ -125,6 +128,7 @@ const signedOut: State = {
   gone: new Set(),
   changes: nothing,
   edits: nothing,
+  leftovers: { left: [], strays: [], has_desktop: false },
   speed: nothing,
   pause: nothing,
   room: nothing,
@@ -648,6 +652,7 @@ export class EngineStore {
       } else if (event.name === 'edit_removed') {
         const removed: RemovedEdit = JSON.parse(event.data)
         this.dropEdit(removed.id)
+        this.lookForLeftovers()
       } else if (event.name === 'contact') {
         const contact: Contact = JSON.parse(event.data)
         this.putContact(contact)
@@ -735,8 +740,13 @@ export class EngineStore {
   private async loadEdits(signal: AbortSignal): Promise<void> {
     await this.replaying(
       () => this.client.edits(signal),
-      ({ edits }) => this.set({ edits: { data: edits, error: null } }),
+      ({ edits, ...leftovers }) => this.set({ edits: { data: edits, error: null }, leftovers }),
     ).catch((err: unknown) => this.failed('edits', err))
+  }
+
+  /** No event tells of them, but they only come with the end of an edit, and go when one is back. */
+  lookForLeftovers(): void {
+    if (this.running) void this.loadEdits(this.running.signal)
   }
 
   private async loadSpeed(signal: AbortSignal): Promise<void> {
@@ -898,6 +908,7 @@ export class EngineStore {
     const { data, error } = this.state.edits
     if (data === null || edit.id === '') return // the list is on its way, or it is a file of this computer
     const isKnown = data.some(({ id }) => id === edit.id)
+    if (!isKnown && this.state.leftovers.left.length > 0) this.lookForLeftovers() // a program has saved one of them
     this.set({ edits: { data: isKnown ? data.map((each) => (each.id === edit.id ? edit : each)) : [edit, ...data], error } })
   }
 

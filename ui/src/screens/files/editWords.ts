@@ -1,5 +1,5 @@
 import type { Connection, Edit, EditChoice, EditQuestion, Entry, ErrorPayload } from '../../engine/types'
-import { formatBytes, formatPercent, formatTime } from '../../lib/format'
+import { formatBytes, formatPercent, formatTime, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { waitsFor } from '../connections/volumeWords'
 
@@ -13,6 +13,10 @@ export function isUnsentEdit({ state, question, file }: Edit): boolean {
   if (state === 'asks') return question !== 'missing' && file !== ''
   return file !== '' && (state === 'saved' || state === 'sending' || state === 'waiting')
 }
+
+/** About folders with copies that no edit has. */
+export const straysText = (count: number): string =>
+  `${plural(count, 'folder')} ${count === 1 ? 'has a copy' : 'have copies'} of which nobody knows any more where ${count === 1 ? 'it belongs' : 'they belong'}. A save can be in there that no server has.`
 
 /** How an edit is, if it asks nothing. */
 export function editText(edit: Edit, connections: readonly Connection[]): string {

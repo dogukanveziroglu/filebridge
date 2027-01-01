@@ -303,7 +303,7 @@ export class FakeEngine {
 
   private async answer(headers: Headers, request: Request): Promise<{ status: number; body?: unknown }> {
     const { method, path, query, body, length, signal } = request
-    const route = `${method} /${path.map((part, n) => (n === 1 && path[0] !== 'ui' && path[0] !== 'speed' && !(path[0] === 'changes' && part === 'room') ? '*' : part)).join('/')}`
+    const route = `${method} /${path.map((part, n) => (n === 1 && path[0] !== 'ui' && path[0] !== 'speed' && !(path[0] === 'changes' && part === 'room') && !(path[0] === 'edits' && part === 'show') ? '*' : part)).join('/')}`
     const id = path[1] ?? ''
     if (route === 'POST /ui/session') return { status: 201, body: this.signIn(fields(body, 'ticket').ticket) }
     if (route === 'GET /hello') return { status: 200, body: await this.hello(query.get('client'), query.get('nonce')) }
@@ -579,9 +579,12 @@ export class FakeEngine {
       case 'POST /volumes/*/unmount':
         return { status: 200, body: await this.volumes.unmount(id, fields(body, 'force').force === true) }
       case 'GET /edits':
-        return { status: 200, body: { edits: this.edits.list(), strays: [], left: [] } }
+        return { status: 200, body: this.edits.all() }
       case 'POST /edits':
         return { status: 201, body: this.edits.create(fields(body, 'connection', 'path', 'read_only', 'start')) }
+      case 'POST /edits/show':
+        this.edits.show(fields(body, 'file')['file'])
+        return { status: 204, body: null }
       case 'GET /edits/*':
         return { status: 200, body: this.edits.get(id) }
       case 'POST /edits/*/open':
@@ -890,6 +893,7 @@ export class FakeEngine {
     const { jobs, runs: [run] } = this.jobs.uses(id)
     if (jobs.length > 0) throw new Failure('in_use', `${jobs.length === 1 ? 'a job compares' : `${jobs.length} jobs compare`} a folder of this connection; remove ${jobs.length === 1 ? 'it' : 'them'} first`, { jobs })
     if (run) throw new Failure('in_use', 'a comparison with a folder of this connection has not ended yet; cancel it first', { run })
+    this.edits.mustBeNone(this.connection(id))
     this.changes.mustBeNone(this.connection(id).label, ({ connection }) => connection === id)
     const transfers = this.drops.for(id)
     if (transfers > 0) {

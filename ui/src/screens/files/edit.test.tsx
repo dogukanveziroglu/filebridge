@@ -130,6 +130,16 @@ test('a save that is not at the server is never thrown away: its copy is kept in
   expect(screen.getByText(/is only on this computer now: .*report\.docx/)).toBeTruthy()
 })
 
+test('nobody reads that a save goes to the server by itself if it waits for an answer', async () => {
+  const shown = await begin()
+  const otherwise = 'Otherwise it goes there as soon as it can'
+  act(() => void fake.edits.change(only().id, { state: 'waiting', reason: { code: 'remote_unreachable', message: '', retryable: true } }))
+  await user.click(within(shown).getByRole('button', { name: 'Stop editing report.docx' }))
+  expect((await screen.findByRole('dialog')).textContent).toContain(otherwise)
+  act(() => void fake.edits.change(only().id, { question: 'refused', choices: ['keep'], reason: { code: 'not_found', message: 'Its connection was deleted.', retryable: false } }))
+  await waitFor(() => expect(screen.getByRole('dialog').textContent).not.toContain(otherwise))
+})
+
 test('a copy that nobody can delete yet is not called deleted', async () => {
   const shown = await begin()
   const { file: copy } = only()
@@ -183,4 +193,40 @@ test('a page that is loaded again shows what is open, and why no program was sta
   await line()
   expect(await screen.findByText('No program is there for this kind of file.')).toBeTruthy()
   expect(screen.getByText(/A copy that can be read is on this computer until you stop editing/)).toBeTruthy()
+})
+
+test('what is still here from files that are not open any more has its path, and can be shown but not deleted', async () => {
+  const beside = '/home/ada/filebridge/Open files/e_0/report.docx.bak'
+  const stray = '/home/ada/filebridge/Open files/e_lost'
+  expect(screen.queryByText(/still on this computer/)).toBeNull()
+  fake.edits.left = [beside]
+  fake.edits.strays = [stray]
+  act(() => store.refresh())
+  const left = await screen.findByRole('list', { name: /1 file is still on this computer from files that are not open any more/ })
+  expect(left.textContent).toContain(beside)
+  const lost = screen.getByRole('list', { name: /1 folder has a copy of which nobody knows any more where it belongs/ })
+  expect(within(lost).getAllByRole('button').map(({ textContent }) => textContent)).toEqual(['Show in folder'])
+  await user.click(within(lost).getByRole('button', { name: 'Show in folder' }))
+  await user.click(within(left).getByRole('button', { name: 'Show in folder' }))
+  expect(fake.edits.shown).toEqual([stray, beside])
+
+  // Somebody has tidied up in the file manager, and comes back.
+  fake.edits.left = []
+  await user.click(within(left).getByRole('button', { name: 'Show in folder' }))
+  expect(await screen.findByText(/this file is not there any more/i)).toBeTruthy()
+  await waitFor(() => expect(left.isConnected).toBe(false))
+  fake.edits.strays = []
+  act(() => void window.dispatchEvent(new Event('focus')))
+  await waitFor(() => expect(lost.isConnected).toBe(false))
+})
+
+test('a copy that could not be deleted at the end is there too, and without a desktop it has only its path', async () => {
+  await begin()
+  fake.edits.hasDesktop = false
+  fake.edits.isHeld = true
+  const copy = only().file
+  await user.click(screen.getByRole('button', { name: 'Stop editing report.docx' }))
+  const left = await screen.findByRole('list', { name: /1 file is still on this computer/ })
+  expect(left.textContent).toBe(copy)
+  expect(within(left).queryByRole('button')).toBeNull()
 })

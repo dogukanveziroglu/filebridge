@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
@@ -54,6 +56,10 @@ func (c *realCore) openEdits(logger *slog.Logger, unsent spool.Spool, folder, st
 		},
 		At:    c.onThisComputer,
 		Check: c.mayEdit,
+		Knows: func(connection string) bool {
+			_, err := c.files.own.store.Connection(connection)
+			return connection == wire.LocalID || wire.CodeOf(err) != wire.CodeNotFound
+		},
 		MayUse: func() error {
 			if behind := c.files.own.shown.behind(); behind != nil {
 				if v, _, ok := behind(folder); ok {
@@ -295,6 +301,29 @@ func (o openedFiles) Open(ctx context.Context, id string, how wire.OpenEdit, on 
 		o.Notice(id, nil)
 	}
 	return err
+}
+
+// Show implements api.Edits. Nobody can name any other place of this computer here.
+func (o openedFiles) Show(ctx context.Context, file string, on desktop.Session) error {
+	all, err := o.List(ctx)
+	if err != nil {
+		return err
+	}
+	places := slices.Concat(all.Strays, all.Left)
+	n := slices.IndexFunc(places, func(place string) bool { return string([]rune(place)) == file }) // as JSON has given it to the page, also if it is no UTF-8
+	switch {
+	case n < 0:
+		return wire.Errorf(wire.CodeNotFound, "this file is not there any more")
+	case on == nil:
+		return errNoDesktop()
+	}
+	file = places[n]
+	if n < len(all.Strays) { // the file manager shows the folder in which something is
+		if inside, err := os.ReadDir(file); err == nil && len(inside) > 0 {
+			file = filepath.Join(file, inside[0].Name())
+		}
+	}
+	return desktop.Show(on, file)
 }
 
 // Answer implements api.Edits.

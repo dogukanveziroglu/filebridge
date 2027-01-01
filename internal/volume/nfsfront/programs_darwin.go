@@ -7,7 +7,6 @@ import (
 	"os"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -184,39 +183,39 @@ func usersOf(mount uint32, limit time.Duration) (all []wire.Program) {
 
 // isWrittenAt reports whether a program has a file of a mount open for writing, or whether nobody can say it in time.
 func isWrittenAt(mount uint32) bool {
-	return hasWriter(ofThisUser(), func(info []byte) bool {
+	is, isUnsure := hasWriter(ofThisUser(), func(info []byte) bool {
 		return binary.NativeEndian.Uint32(info[mountAt:]) == mount
 	})
+	return is || isUnsure
 }
 
 var writerLists looks
 
-// HasWriter reports whether a program of this user, including this one, has the given file open for writing.
-// The kernel can withhold the files of a protected program. A look that times out counts as a writer.
-func HasWriter(device uint32, number uint64) bool {
+// HasWriter reports whether a program of this user, including this one, has the given file open for writing. isUnsure: none of those that answer has, and nobody
+// can look into another one, such as one with a file at a server that is silent. That can be so for days, and mostly that program has nothing to do with the file.
+// The kernel can withhold the files of a protected program.
+func HasWriter(device uint32, number uint64) (is, isUnsure bool) {
 	pids, ok := answerAbout(&writerLists, 0, ofThisUser)
 	if !ok || pids == nil {
-		return true
+		return false, true
 	}
 	return hasWriter(append(pids, os.Getpid()), func(info []byte) bool {
 		return binary.NativeEndian.Uint32(info[deviceAt:]) == device && binary.NativeEndian.Uint64(info[numberAt:]) == number
 	})
 }
 
-func hasWriter(pids []int, matches func([]byte) bool) bool {
-	var is atomic.Bool
-	isAll := questions.each(pids, looksLimit, func(pid int) {
+func hasWriter(pids []int, matches func([]byte) bool) (is, isUnsure bool) {
+	return questions.finds(pids, looksLimit, func(pid int) bool {
 		files, _ := filesOf(pid)
 		info := make([]byte, fileSize)
 		for _, fd := range files {
 			if n, err := procInfo(aboutFile, pid, whichFile, uint64(fd), info); err == nil && n == fileSize &&
 				binary.NativeEndian.Uint32(info[flagsAt:])&forWriting != 0 && matches(info) {
-				is.Store(true)
-				return
+				return true
 			}
 		}
+		return false
 	})
-	return is.Load() || !isAll
 }
 
 func uses(pid int, isOf func(b []byte, at int) bool) bool {

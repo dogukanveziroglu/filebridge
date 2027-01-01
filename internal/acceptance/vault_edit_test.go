@@ -106,6 +106,25 @@ func TestVaultCopyInAnEditor(t *testing.T) {
 				if info, err := os.Stat(file); err != nil || info.Mode().Perm()&0o077 != 0 {
 					t.Errorf("the copy is not private: %v, %v", info, err)
 				}
+			} else if way == "disk" && os.Geteuid() != 0 { // nobody can delete the copy at the end, and it can still be read
+				folder := filepath.Dir(copy.File)
+				if err := os.Chmod(folder, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				ended, err := e.endEdit(copy.ID)
+				_, out, code := e.run("", "lock", vault)
+				if chmodErr := os.Chmod(folder, 0o700); chmodErr != nil {
+					t.Fatal(chmodErr)
+				}
+				if err != nil || ended.Copy != copy.File {
+					t.Errorf("the end: %+v, %v", ended, err)
+				}
+				if code == 0 || !strings.Contains(out, copy.File) || !strings.Contains(out, "lock --anyway") {
+					t.Errorf("lock beside a copy that stays: %d, %s", code, out)
+				}
+				if _, out, code := e.run("", "lock", "--anyway", vault); code != 0 {
+					t.Errorf("lock anyway: %d, %s", code, out)
+				}
 			} else if _, err := e.endEdit(copy.ID); err != nil {
 				t.Fatal(err)
 			}
@@ -122,5 +141,52 @@ func TestVaultCopyInAnEditor(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A readable copy was opened through an alias, and nobody could delete it at the end. The alias is deleted after that, so nobody knows any more where the copy is
+// from. Whoever locks the vault still hears of it.
+func TestVaultCopyWithoutItsAlias(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the rights of a folder keep root from nothing")
+	}
+	e, root := start(t), t.TempDir()
+	const passphrase = "a vault without its alias"
+	e.secrets = append(e.secrets, passphrase)
+	v, err := testvault.New(passphrase)
+	if err == nil {
+		err = v.Put("letters/file.txt", "a letter")
+	}
+	if err == nil {
+		err = v.WriteDisk(filepath.Join(root, "vault"))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, out, code := e.run(passphrase+"\n", "encrypt", e.add("local", root, nil)+":vault", "--secret", "password", "--label", "Photos"); code != 0 {
+		t.Fatalf("encrypt: %d, %s", code, out)
+	}
+	vault := e.connectionNamed("Photos").ID
+	alias, err := e.create(wire.NewConnection{Label: "Letters", Type: "alias", BuildsOn: []wire.Reference{{Connection: vault, Path: "letters"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy := e.edit(wire.Location{Connection: alias.ID, Path: "file.txt"}, true)
+	folder := filepath.Dir(copy.File)
+	if err := os.Chmod(folder, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+	if ended, err := e.endEdit(copy.ID); err != nil || ended.Copy != copy.File {
+		t.Fatalf("the end: %+v, %v", ended, err)
+	}
+	if err := e.do(http.MethodDelete, "/v1/connections/"+alias.ID, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, code := e.run("", "lock", vault); code == 0 || !strings.Contains(out, copy.File) || !strings.Contains(out, "lock --anyway") || strings.Contains(out, alias.ID) {
+		t.Errorf("lock beside a copy of a deleted alias: %d, %s", code, out)
+	}
+	if _, out, code := e.run("", "lock", "--anyway", vault); code != 0 {
+		t.Errorf("lock anyway: %d, %s", code, out)
 	}
 }

@@ -49,6 +49,7 @@ import {
 import { shortened, warningsOf } from '../trash/words'
 import { DeleteOriginals, freeSpaceText, useOriginals } from './DeleteOriginals'
 import styles from './Files.module.css'
+import { Leftovers } from './Leftovers'
 import { samePlace } from './place'
 import type { Started } from './useTasks'
 
@@ -129,6 +130,8 @@ export function Lines({
           onHide={() => onHide(line)}
         />
       ))}
+      {/* Last, because it can stay for days, and nobody can hide it. Above the others it would push what has just happened out of sight. */}
+      <Leftovers />
     </div>
   )
 }

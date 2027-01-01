@@ -139,7 +139,7 @@ func hiddenByLocal(f fs.Fs, path string) error {
 
 // watchLists puts a check below a backend that sees the lists of the server before the
 // backend does. It counts what the backend will leave out as an error of the call, and
-// refuses an answer that is no list. It also installs rightPart, and for WebDAV keepTarget, deleteOnce, tellDigest and waitForFolder.
+// refuses an answer that is no list. It also installs rightPart, and for WebDAV keepTarget, deleteOnce, tellDigest, keepFolder and waitForFolder.
 func watchLists(provider string, f fs.Fs) error {
 	var client *http.Client
 	var watcher listWatcher
@@ -148,7 +148,7 @@ func watchLists(provider string, f fs.Fs) error {
 		client = httpClient(f.(*webdav.Fs), "srv", "c")
 		watcher = listWatcher{isList: isPropfind, check: checkMembers, isWhole: true}
 		if client != nil {
-			client.Transport = tellDigest{deleteOnce{keepTarget{waitForFolder{rightPart{client.Transport}}}}}
+			client.Transport = tellDigest{deleteOnce{keepTarget{keepFolder{waitForFolder{rightPart{client.Transport}}}}}}
 		}
 	case "http":
 		if client = httpClient(f.(*httpbackend.Fs), "httpClient"); client != nil {

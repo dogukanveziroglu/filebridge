@@ -26,19 +26,21 @@ import (
 // RenameOnSFTP sends the simple rename of SFTP, and nothing before or after it. By the protocol, it fails if
 // something has the new name. isSent is false if nothing can have reached the server. For all other backends
 // the error is errors.ErrUnsupported.
+//
+// Until the answer, the connection belongs to this call, as in rclone: a server keeps to the order of the requests, so
+// everybody else would have to wait for a slow disk too. And rclone keeps none that was lost meanwhile.
 func (b *Backend) RenameOnSFTP(ctx context.Context, from, to string) (isSent bool, err error) {
 	f, ok := b.Fs.(*sftp.Fs)
 	if !ok {
 		return false, errors.ErrUnsupported
 	}
-	defer keepOpen(f)()
-	client := openClient(f)
-	if client == nil {
-		if client, _, err = askSFTP(ctx, f, from); client == nil {
-			return false, err
-		}
+	conn, err := getSFTPConnection(f, ctx)
+	if err != nil {
+		return false, err
 	}
-	return true, client.Rename(pathOnSFTP(f, from), pathOnSFTP(f, to))
+	err = conn.sftpClient.Rename(pathOnSFTP(f, from), pathOnSFTP(f, to))
+	putSFTPConnection(f, &conn, err)
+	return true, err
 }
 
 // Reading returns a context for reading a whole file in a call with the short time limit of UseSoon. Between two

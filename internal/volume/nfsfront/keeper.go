@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -31,11 +30,15 @@ const (
 	guardSpeaks = 1
 )
 
+// errLate means that the guard has not answered in time. It can be there a moment later.
+var errLate = errors.New("the guard has not answered in time")
+
 // keeper is the side of the engine: it starts the guard, and tells it what there is.
 type keeper struct {
-	start func() (*exec.Cmd, error)
-	log   *slog.Logger
-	every time.Duration // between two beats. Tests change it
+	start  func() (*exec.Cmd, error)
+	log    *slog.Logger
+	every  time.Duration // between two beats. Tests change it, and the next one
+	within time.Duration // see guardAnswers
 
 	mu         sync.Mutex // nobody waits for the guard with it: programs that save would wait too, in all mounts
 	guard      *guardian  // or nil
@@ -94,7 +97,7 @@ type parcel struct {
 }
 
 func newKeeper(start func() (*exec.Cmd, error), log *slog.Logger) *keeper {
-	return &keeper{start: start, log: log, every: beatsEvery, pause: guardsAgain, mounts: map[string]*kept{}}
+	return &keeper{start: start, log: log, every: beatsEvery, within: guardAnswers, pause: guardsAgain, mounts: map[string]*kept{}}
 }
 
 // keeps gives a socket to the guard, and returns when it has that.
@@ -120,9 +123,9 @@ func (k *keeper) keeps(from string, s *socket) error {
 	share := func(c *net.UnixConn) net.Conn { return k.shares(m, c) }
 	s.share.Store(&share)
 
-	timer := time.NewTimer(guardAnswers)
+	timer := time.NewTimer(k.within)
 	defer timer.Stop()
-	half := time.NewTimer(guardAnswers / 2)
+	half := time.NewTimer(k.within / 2)
 	defer half.Stop()
 	for {
 		select {
@@ -135,7 +138,7 @@ func (k *keeper) keeps(from string, s *socket) error {
 			k.mu.Unlock()
 			continue
 		case <-timer.C:
-			err = fmt.Errorf("it has not answered for %s", guardAnswers)
+			err = errLate
 		}
 		if err != nil {
 			k.leaves(from)

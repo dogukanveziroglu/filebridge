@@ -841,6 +841,20 @@ func (c *realCore) Lock(ctx context.Context, id string, anyway bool) (wire.Conne
 			}
 		}
 	}
+	if c.edits != nil && !anyway && !known.Vault.Locked {
+		remaining, err := c.edits.Remaining(ctx)
+		if err != nil {
+			return known, err
+		}
+		for _, file := range remaining {
+			if leadsThere(file.At) {
+				return known, wire.Errorf(wire.CodeInUse, "A copy from “%s” can still be read on this computer: %s. It is not open any more, and filebridge deletes it as soon as it can. Wait for that, or lock the vault anyway.", known.Label, file.File)
+			}
+			if _, err := c.Get(file.At.Connection); file.IsEncrypted && wire.CodeOf(err) == wire.CodeNotFound { // such as an alias that is deleted
+				return known, wire.Errorf(wire.CodeInUse, "A copy of an encrypted file can still be read on this computer: %s. Its connection was deleted, so nobody knows whether it is from “%s”. It is not open any more, and filebridge deletes it as soon as it can. Wait for that, or lock the vault anyway.", file.File, known.Label)
+			}
+		}
+	}
 	if c.queue != nil && !anyway {
 		all, err := c.queue.List(ctx)
 		if err != nil {

@@ -689,7 +689,7 @@ func (a *app) listEdits(ctx context.Context) error {
 		}
 	}
 	for _, file := range all.Left {
-		say(a.out, "This file was beside a copy that is not open any more, and stays on this computer: %s\n", file)
+		say(a.out, "This file is still on this computer, from one that is not open any more: %s\n", file)
 	}
 	for _, folder := range all.Strays {
 		say(a.out, "This folder has a copy of which nobody knows any more where it belongs: %s\n", folder)
