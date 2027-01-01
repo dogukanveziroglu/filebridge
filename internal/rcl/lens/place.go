@@ -192,6 +192,14 @@ func (p Place) Proves(e wire.Entry) bool {
 	})
 }
 
+// IsNoise reports whether something has opened in the place to a name that nobody can read. A file can have such a name, but a wrong password opens one name
+// in 254 to one.
+func (p Place) IsNoise(e wire.Entry) bool {
+	return slices.ContainsFunc(p.keys, func(k *Key) bool {
+		return k.HidesNames() && (e.Kind != wire.Folder || k.hidesFolders) && !names.IsTrash(e.Name) && !k.Proves(e.Name)
+	})
+}
+
 // LooksWritten is LooksWritten for the names in the place, which can also be disguised.
 func (p Place) LooksWritten(name string) bool {
 	return LooksWritten(name) || disguised.MatchString(name) && slices.ContainsFunc(p.keys, func(k *Key) bool {

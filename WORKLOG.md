@@ -1755,3 +1755,9 @@
 - **Done:** The server is asked whether the two are one folder: by the links on the way over SFTP, by the numbers of its files over SMB, and by `unique` over FTP. If they are, it is left out without a word. If not, it is read. Only where nobody can tell, such as over WebDAV, it is left out and named as not read.
 - **Result:** A folder with two copies of itself has 4 of 4 files, and not 1. A link that leads back still changes nothing, also at a real Samba server. Not tried: Windows servers, and the real ProFTPD here.
 - **Files:** `internal/rcl/same.go`, `internal/walk/`, `internal/engine/walks.go`, `docs/design/browser.md`
+
+## 2027-01-01 16:43 — A wrong password that opens the only name by chance
+- **Found:** `TestLifeOfAnEncryptedFolder` failed once in the CI of the main branch. With a wrong password, one name in 254 opens to signs that nobody can read. If it is the only name in the folder, the list showed it, and did not say that the password is wrong. Every change was refused all the same.
+- **Done:** Such a name is a reason to look whether the password fits, like one that does not open. A real file with such a name is shown as before.
+- **Result:** The new test fails without the correction.
+- **Files:** `internal/rcl/look.go`, `internal/rcl/lens/place.go`, `docs/design/lenses.md`
