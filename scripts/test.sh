@@ -77,7 +77,7 @@ TestGiveUpAtEveryPoint 196 TestWhatWaitsHoldsUpNobody 196 TestReplaceModel 180 T
 TestModelWithPauses 145 TestManyDoubts 139 TestStopAtEveryPointOfTheSecondHalf 137 TestOriginalsModelThroughLenses 127
 TestCopyWithoutItsNameIsLost 122 TestSameCopySeveralTimes 121 TestPartInAStore 115 TestVolumeTogether 115
 TestLostAnswer 104 TestTwoDeletesWithoutAnAnswer 103 TestEraseLostAnswerAtEveryPoint 97 TestEraseCrashAtEveryPoint 95
-TestOriginalsModel 90 TestInTheWay 64 TestVisitModel 64 TestManyFilesOfOneFolder 59 TestManySaves 59
+TestOriginalsModel 90 TestEditModel 90 TestInTheWay 64 TestVisitModel 64 TestManyFilesOfOneFolder 59 TestManySaves 59
 TestMoveAwayInTheWay 56 TestEraseVeryMany 50 TestNoConnectionLeftBesideALens 45 TestPauseAndCancelMoves 45
 TestSendCrash 42 TestManyInTheWay 36 TestMoveWithoutTheDatabase 36 TestProgramCrash 36 TestPartWithoutItsDisk 34
 TestPauseWithPrograms 32 TestReasonBetweenTwoTries 31 TestDamagedList 28 TestUnmountBeforeTheRename 28
@@ -101,6 +101,7 @@ TestKilledOnRealServers 250 TestObjectStoreOnRealServers 60 TestLockedFilesOnRea
 TestKilledInAnEncryptedFolder 120 TestEncryptedFolder 25 TestSettingsOfRcloneWithEverythingInThem 10
 TestFindThroughAnOutage 45 TestFindWithManyRequests 20 TestFindVeryMany 10
 TestDropWithAFailure 40 TestKilledDuringADrop 20
+TestEditKilled 60 TestEditOverSFTP 30 TestEditWithManySaves 20 TestEditWhilePeopleMoveTheFile 15
 TestManyFilesInAnObjectStore 90 TestObjectStoreIsAway 60 TestPauseAndCancelInAnObjectStore 50 TestCancelledDuringTheTryOut 20
 
 internal/rcl/transfer:

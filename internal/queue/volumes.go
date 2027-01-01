@@ -84,6 +84,30 @@ func (v *VolumeSteps) IsLink(ctx context.Context, at wire.Location, child string
 	return err == nil && is.Load(), err
 }
 
+// Seen returns what the server has at a place, or path_not_found, for whoever has to know it for certain. An FTP server never says that something is
+// missing, so a list without it has to do, as in lookFor.
+func (v *VolumeSteps) Seen(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	s, answer := v.service, make(chan wire.Entry, 1) // the call can go on when nobody waits for it any more
+	err := s.Ask(ctx, at, func(ctx context.Context) error {
+		found, err := s.files.Look(ctx, at)
+		if err != nil && !isMissing(err) && !saysNothing(err) {
+			if isThere, listErr := s.isListed(ctx, at); listErr != nil {
+				err = listErr
+			} else if !isThere {
+				err = wire.Errorf(wire.CodePathNotFound, "%q is not there", shown(at))
+			}
+		}
+		if err == nil {
+			answer <- found
+		}
+		return err
+	})
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	return <-answer, nil
+}
+
 // namesAt is rules for a program.
 func (s *Service) namesAt(ctx context.Context, at wire.Location) (Names, error) {
 	names, known := s.knownNames(at)
@@ -524,12 +548,15 @@ const (
 )
 
 // errOfPrograms is for whoever wants to pause, cancel or repeat such a transfer.
-func errOfPrograms(name string) error {
-	return wire.Errorf(wire.CodeBadRequest, "this is what programs have done in %s, and they wait for it, so nobody else can stop or repeat it; what was not sent yet has a list of its own", folderNamed(name))
+func errOfPrograms(volume, name string) error {
+	return wire.Errorf(wire.CodeBadRequest, "this is what programs have done in %s, and they wait for it, so nobody else can stop or repeat it; what was not sent yet has a list of its own", folderNamed(volume, name))
 }
 
 // folderNamed is a volume for people. Something can be put back after its volume was removed, and then nobody knows the name.
-func folderNamed(name string) string {
+func folderNamed(volume, name string) string {
+	if volume == wire.EditsID {
+		return "the files of servers that are open in programs"
+	}
 	if name == "" {
 		return "a folder that is not in the list any more"
 	}
@@ -580,6 +607,9 @@ func refuseUnsent(tx *sql.Tx, but string, isMet func(at wire.Location) bool) err
 	for _, c := range all {
 		if isMet(c.At) {
 			err := wire.Errorf(wire.CodeInUse, "a program has saved %q in a mounted folder, and that is not at the server yet; wait until it was sent, or look at what was not sent and decide there", shown(c.At))
+			if c.Edit != "" {
+				err = wire.Errorf(wire.CodeInUse, "%q is open in a program, and its last save is not at the server yet; wait until it is there, or decide below the panes or with “filebridge edits” what becomes of it", shown(c.At))
+			}
 			err.Details = &wire.Details{Changes: []string{c.ID}}
 			return err
 		}

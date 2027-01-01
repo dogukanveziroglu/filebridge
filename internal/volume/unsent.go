@@ -37,12 +37,20 @@ type Unsent struct {
 // Unsent returns what was not sent yet.
 func (s *Service) Unsent() *Unsent { return s.unsent }
 
+// Told is for whoever else changes rows of internal/changes, after the transaction. The volumes show it at once, and the files that nobody needs go.
+func (s *Service) Told(news changes.News) {
+	if s.unsent.told != nil {
+		s.unsent.told(news)
+	}
+}
+
 // mostTries is how often a step begins anew because the queue or a program was faster.
 const mostTries = 5
 
 var (
 	errNoChange = wire.Errorf(wire.CodeNotFound, "this file is not in the list any more: it was sent, given up, or deleted by a program")
 	errNoTurn   = wire.Errorf(wire.CodeInUse, "this file is just being sent or written; try again in a moment")
+	errOfEdit   = wire.Errorf(wire.CodeBadRequest, "this file is open in a program, and what becomes of it is decided there: below the panes, or with “filebridge edits”")
 	errNoSpool  = wire.Errorf(wire.CodeInternal, "filebridge could not open the files that were not sent yet; its log says why, and a restart can help")
 	// errMoved says that a program has closed the version of which somebody wanted a copy, so that one is on its way by itself.
 	errMoved = errors.New("this version is not being written any more")
@@ -121,7 +129,7 @@ func (u *Unsent) look(ctx context.Context, which func(tx *sql.Tx) ([]changes.Cha
 // forClient is a change as clients see it, but for what complete adds.
 func forClient(tx *sql.Tx, c changes.Change) (wire.Change, error) {
 	one := wire.Change{ID: c.ID, Volume: c.Volume, Connection: c.At.Connection, Path: c.At.Path, State: c.State, Version: c.Whole, IsNew: c.Base == nil,
-		IsWritten: c.Next != 0, Since: c.Began(), Reason: c.Error, IsPrivate: c.Mode.Shuts()}
+		IsWritten: c.Next != 0, Since: c.Began(), Reason: c.Error, IsPrivate: c.Mode.Shuts(), Edit: c.Edit}
 	v, err := changes.VersionOf(tx, cmp.Or(c.Whole, c.Next))
 	if err != nil {
 		return wire.Change{}, err
@@ -180,6 +188,8 @@ func (u *Unsent) find(tx *sql.Tx, id string) (changes.Change, error) {
 		return c, err
 	case !isForPeople(c):
 		return c, errNoChange
+	case c.Edit != "":
+		return c, errOfEdit
 	case u.service.cfg.Writing == nil:
 		return c, errNoSpool
 	}

@@ -24,6 +24,8 @@ type Change struct {
 	ClosedAt  *time.Time    `json:"closed_at"` // when a program has last closed the content; null if something was written since
 	Transfer  string        `json:"transfer"`  // the one that sends or has deleted it, or ""
 	Reason    *ErrorPayload `json:"reason"`    // why it was not sent, or what it waits for
+	// Edit is the id of the edit that has saved it, or "". Then everything about it is decided there, and no route of a change does anything with it.
+	Edit string `json:"edit,omitempty"`
 	// IsPrivate says that not everybody may read the file. Only the engine itself needs that.
 	IsPrivate bool `json:"-"`
 }

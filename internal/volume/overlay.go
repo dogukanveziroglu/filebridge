@@ -820,9 +820,14 @@ func (w *writes) baseOf(folder wire.Location, is known) changes.Base {
 	if f, isOurs := w.sent[folder][is.Name]; isOurs && f.isIt(is.Entry) {
 		return f.Base
 	}
-	b := changes.Base{Size: changes.NoSize, MTime: cmp.Or(is.MTime, is.Listed), IsWeak: is.MTime == nil || nodeOf("", is.Entry, is.said, false).IsWeak}
-	if is.Size != nil {
-		b.Size = *is.Size
+	return BaseOf(is.Entry, is.said)
+}
+
+// BaseOf is what somebody has seen of a file if the server has shown it like this at a moment.
+func BaseOf(e wire.Entry, said time.Time) changes.Base {
+	b := changes.Base{Size: changes.NoSize, MTime: cmp.Or(e.MTime, e.Listed), IsWeak: e.MTime == nil || nodeOf("", e, said, false).IsWeak}
+	if e.Size != nil {
+		b.Size = *e.Size
 	}
 	return b
 }

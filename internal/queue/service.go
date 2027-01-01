@@ -926,7 +926,7 @@ func (s *Service) SetSpeed(ctx context.Context, id string, limit int64) (wire.Tr
 	err := s.update(ctx, id, func(_ *sql.Tx, t transfer) ([]statement, error) {
 		switch {
 		case t.isVolume():
-			return nil, errOfPrograms(t.name)
+			return nil, errOfPrograms(t.volume, t.name)
 		case !t.copies():
 			return nil, errNoSpeed()
 		case t.state == finished || t.state == cancelled:
@@ -944,7 +944,7 @@ func (s *Service) halt(ctx context.Context, id string, changes ...statement) (wi
 	if t, err := s.Get(ctx, id); err != nil {
 		return t, err
 	} else if t.Volume != nil {
-		return wire.Transfer{}, errOfPrograms(t.Volume.Name)
+		return wire.Transfer{}, errOfPrograms(t.Volume.ID, t.Volume.Name)
 	}
 	// The first time, so that the change does not wait until the planner has written a large
 	// folder. The second time for steps that have begun in between; later ones see the change.
@@ -1207,7 +1207,7 @@ func findAgain(tx *sql.Tx, items []item) ([]trashRow, error) {
 func (s *Service) goOn(ctx context.Context, id string, check func(*sql.Tx, transfer) error, changes ...statement) (wire.Transfer, error) {
 	err := s.update(ctx, id, func(tx *sql.Tx, t transfer) ([]statement, error) {
 		if t.isVolume() {
-			return nil, errOfPrograms(t.name)
+			return nil, errOfPrograms(t.volume, t.name)
 		}
 		needed, err := s.neededBy(tx, t)
 		if err != nil {
@@ -1245,7 +1245,7 @@ func (s *Service) Remove(ctx context.Context, id string) error {
 		switch {
 		case t.state == finished || t.state == cancelled:
 		case t.isVolume(): // nobody can cancel that
-			return nil, wire.Errorf(wire.CodeInUse, "this has not ended: programs still work in %s, or something that they have saved there was not sent yet", folderNamed(t.name))
+			return nil, wire.Errorf(wire.CodeInUse, "this has not ended: programs still work in %s, or something that they have saved there was not sent yet", folderNamed(t.volume, t.name))
 		default:
 			return nil, wire.Errorf(wire.CodeInUse, "the transfer has not ended; cancel it first")
 		}
