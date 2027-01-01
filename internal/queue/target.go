@@ -461,6 +461,11 @@ func (s *Service) unmark(r *run, t transfer, u upload) {
 	_, err := s.sameMount(s.ctx, r, t)
 	if err == nil {
 		found, err = s.has(s.ctx, r, u.Target)
+		if err == nil && !found {
+			// A previous try cleared the receipt before it asked to delete the marker. If the disk went away between
+			// these two questions, the empty folder below it must not make us forget a marker that is still there.
+			_, err = s.sameMount(s.ctx, r, t)
+		}
 	}
 	switch {
 	case err != nil:

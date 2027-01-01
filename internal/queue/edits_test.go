@@ -740,6 +740,39 @@ func TestEditEndsByItself(t *testing.T) {
 	})
 }
 
+// A save made during a global pause waits even after a restart. A change made
+// at the server in the meantime still needs a decision when the pause ends.
+func TestEditDuringGlobalPause(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		inEditBench(t, func(t *testing.T, b *editBench) {
+			const path = "report.txt"
+			b.put(there, path, "first")
+			e := b.opensFile(path, false)
+			b.pausesAll(0)
+			b.writes(e.File, "saved here")
+			time.Sleep(time.Minute)
+			b.wants("while paused", map[string]string{path: "first"})
+			b.crashes()
+			time.Sleep(time.Minute)
+			b.wants("after restart", map[string]string{path: "first"})
+			if saved, err := b.edits.Get(t.Context(), e.ID); err != nil || !saved.IsUnsent() {
+				t.Fatalf("the saved copy should still be pending: %+v, %v", saved, err)
+			}
+			if changed {
+				b.somebodySaves(path, "saved elsewhere")
+			}
+			b.goesOnWithAll()
+			if changed {
+				b.is(e.ID, wire.EditAsks, wire.QuestionChanged)
+				b.wants("a decision is needed", map[string]string{path: "saved elsewhere"})
+			} else {
+				b.is(e.ID, wire.EditOpen, "")
+				b.wants("after resume", map[string]string{path: "saved here"}, "first")
+			}
+		})
+	}
+}
+
 // The server is away, and the engine ends again and again. What was saved meanwhile arrives.
 func TestEditWaitsForTheServer(t *testing.T) {
 	inEditBench(t, func(t *testing.T, b *editBench) {

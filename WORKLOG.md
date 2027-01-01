@@ -2326,3 +2326,9 @@
 - **Done**  Resumed validation from the interrupted build sequence. Combined the five pause commits with their eleven review fixes on the updated Mac and vault code, then applied all four WebKit commits.
 - **Checked**  The pause tree matched before and after folding. Its only differences from the reviewed version were the recorded Mac changes and this log. Platform tests are still pending.
 - **Files**  internal/queue, internal/tray, internal/api, cmd/filebridge, ui, .github/workflows/ci.yml
+
+## 2027-01-01 17:46 — Edit files during a global pause
+- **Done**  Integrated the four editor commits after the pause and browser changes. Kept the pause and notification migrations before the edit tables, made the tests undo them in reverse order and kept both sets of commands, routes and controls.
+- **Checked**  The new queue regression restarts with an unsent edit during a pause. A resume sends the local change or waits for a decision when the server has changed. Both cases passed with the race detector, as did the migration regressions. The first integrated UI passed 2,203 tests, type checks, lint and a production build.
+- **Review**  Included the fix for a marker left on a disconnected disk and the next occurrence of a repeated time in autumn from 4238cc433. The targeted speed, queue, API and policy tests passed.
+- **Files**  internal/queue, internal/speed, internal/state, internal/edits, cmd/filebridge, ui

@@ -257,15 +257,25 @@ func Next(text string, now time.Time) (time.Time, bool) {
 	if !isTime || minute == 24*60 {
 		return time.Time{}, false
 	}
-	for day := 0; ; day++ {
-		at := time.Date(now.Year(), now.Month(), now.Day()+day, minute/60, minute%60, 0, 0, now.Location())
-		// A time in the hour that is missing in spring is read as the one after it. Go takes the one before it in some zones.
-		if early := (minute - at.Hour()*60 - at.Minute() + 24*60) % (24 * 60); early < 12*60 {
-			at = at.Add(time.Duration(early) * time.Minute)
-		}
-		if at.After(now) {
+	// In autumn time.Date could choose either of two occurrences. Look up to the next change of the clock first,
+	// then from the first minute of the new time on, including that minute.
+	wait := minute - (now.Hour()*60 + now.Minute())
+	if wait <= 0 {
+		wait += 24 * 60
+	}
+	for {
+		at := now.Truncate(time.Minute).Add(time.Duration(wait) * time.Minute)
+		_, change := now.ZoneBounds()
+		if change.IsZero() || at.Before(change) {
 			return at, true
 		}
+		_, before := now.Zone()
+		_, after := change.Zone()
+		if at.Before(change.Add(time.Duration(after-before) * time.Second)) {
+			return at, true // the missing hour in spring, so 02:30 means 03:30
+		}
+		now = change
+		wait = (minute - now.Hour()*60 - now.Minute() + 24*60) % (24 * 60)
 	}
 }
 

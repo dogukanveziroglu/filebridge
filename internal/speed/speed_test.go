@@ -350,6 +350,7 @@ func TestNextTimeOfTheDay(t *testing.T) {
 		{"America/New_York", "2027-03-14 01:45:00", "02:30", "2027-03-14 03:30 EDT"},
 		{"America/Sao_Paulo", "2018-11-03 12:00:00", "00:00", "2018-11-04 01:00 -02"},
 		{"Europe/Berlin", "2027-10-30 23:00:00", "08:00", "2027-10-31 08:00 CET"},
+		{"Europe/Berlin", "2027-10-30 23:00:00", "02:30", "2027-10-31 02:30 CEST"},
 	} {
 		zone, err := time.LoadLocation(test.zone)
 		if err != nil {
@@ -362,5 +363,17 @@ func TestNextTimeOfTheDay(t *testing.T) {
 		if at, isTime := Next(test.text, now); !isTime || at.Format("2006-01-02 15:04 MST") != test.want {
 			t.Errorf("%s after %s in %s: %s, want %s", test.text, test.now, test.zone, at, test.want)
 		}
+	}
+}
+
+// The first 01:30 has passed, but there is another one this morning.
+func TestPauseInRepeatedHour(t *testing.T) {
+	zone, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2027, time.November, 7, 5, 45, 0, 0, time.UTC).In(zone) // 01:45 EDT
+	if at, ok := Next("01:30", now); !ok || at.Sub(now) != 45*time.Minute {
+		t.Errorf("after %s got %s, want the second 01:30", now, at)
 	}
 }
