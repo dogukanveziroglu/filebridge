@@ -676,11 +676,19 @@ func (o *ownFiles) named(ctx context.Context, connection string, paths []string,
 		ids[i] = places[i].Connection
 	}
 	open := slices.Compact(slices.Sorted(slices.Values(ids)))
+	if o.runtime.HasDrives() && connection == wire.LocalID {
+		open = nil // rclone looks at a drive when it opens it, and this one can show a volume
+	}
 	return o.runtime.Use(ctx, open, func(ctx context.Context, b []*rcl.Backend) error {
 		names := make([]string, len(paths))
 		for i, place := range places {
 			var err error
-			if names[i], err = b[slices.Index(open, ids[i])].OnDisk(place.Path); err != nil {
+			if len(open) == 0 {
+				names[i], err = o.runtime.OnDisk(place)
+			} else {
+				names[i], err = b[slices.Index(open, ids[i])].OnDisk(place.Path)
+			}
+			if err != nil {
 				return err
 			}
 		}

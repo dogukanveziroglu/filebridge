@@ -1750,6 +1750,59 @@
 - **Files:** `internal/volume/nfsfront/{handler,handles,read,attr,mounted,front}.go`, `internal/volume/{mount,service,list,own_darwin,place_darwin}.go`, `docs/design/volumes.md` (section 12)
 - **Next / open issue:** the sharper test for the unmount (`TestMacWhileSomebodyUnmounts`) has not run on a Mac yet. A command with a path in such a folder does not find a name whose accents the server writes in the other form.
 
+## 2027-01-01 16:33 — Sizes and searches read a folder that only looks like one above it
+- **Found:** Somebody who has copied a folder into itself, or has folders of one name in each other, got a size that was too small, and the answer said that it was all. Such a folder was taken for a link that leads back, also on this computer.
+- **Done:** The server is asked whether the two are one folder: by the links on the way over SFTP, by the numbers of its files over SMB, and by `unique` over FTP. If they are, it is left out without a word. If not, it is read. Only where nobody can tell, such as over WebDAV, it is left out and named as not read.
+- **Result:** A folder with two copies of itself has 4 of 4 files, and not 1. A link that leads back still changes nothing, also at a real Samba server. Not tried: Windows servers, and the real ProFTPD here.
+- **Files:** `internal/rcl/same.go`, `internal/walk/`, `internal/engine/walks.go`, `docs/design/browser.md`
+
+## 2027-01-01 16:43 — A wrong password that opens the only name by chance
+- **Found:** `TestLifeOfAnEncryptedFolder` failed once in the CI of the main branch. With a wrong password, one name in 254 opens to signs that nobody can read. If it is the only name in the folder, the list showed it, and did not say that the password is wrong. Every change was refused all the same.
+- **Done:** Such a name is a reason to look whether the password fits, like one that does not open. A real file with such a name is shown as before.
+- **Result:** The new test fails without the correction.
+- **Files:** `internal/rcl/look.go`, `internal/rcl/lens/place.go`, `docs/design/lenses.md`
+
+## 2026-12-31 23:38 — The tests, shared out again
+- **Found:** the parts of the queue took between 13 and 26 of their 30 minutes, and with new tests one was cut off. The list of how long each test takes was old, and some of the longest were not in it. The tests of the engine came near their 25 minutes beside those of other packages.
+- **Done:** new numbers from four runs at GitHub, a computer of its own for the engine, and a limit of 45 minutes, because the same part takes twice as long on some of these computers.
+- **Files:** `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-31 07:06 — Windows: which way a server is a folder, and the first front
+- **Done:** tried on GitHub's Windows Server 2025 (the kernel of Windows 11 24H2) how Windows could show a server, wrote the decision into section 13 of the design, and built the smallest front for reading, `internal/volume/winfspfront`. Nothing uses it yet.
+- **Decided:** a drive with a letter, through the driver WinFsp, which an administrator installs once. What decided is whether a program takes a folder for empty when the engine is gone. Cloud Files shows every folder that nobody has opened yet as empty and without an error, and with ProjFS `robocopy /MIR` took 25 of 27 files out of a mirror and called it a success. An SMB server of our own needs nothing installed, but only the newest Windows can use it, and it needs NTLM, which Microsoft wants to switch off.
+- **Found on the way:** a folder of WinFsp in place of a letter copies nothing with `robocopy /MIR`, and ends with 0. Without an answer of the front, a deletion had no error and the file stayed. An engine that is killed while it waits for its own drive never ends, so the front never lets it wait. git started to trust the folders of the server until they belonged to nobody. For Windows, ı is no I.
+- **Result:** the 20 tests of the front pass on GitHub's Windows in the new part `drives` of the CI (run 52898575026), with the real core over a server in memory. The server goes, the engine stands still or is killed at twelve moments, another user tries the drive, and `robocopy /MIR` never loses a file. The race detector found nothing in the first seven, and then the time was over.
+- **Open:** the place is a folder everywhere else in the program; names with a colon; the Explorer with a person in front of it; Windows 10 and 11 themselves; saving. Section 13 has the list.
+- **Files:** `internal/volume/winfspfront/`, `docs/design/volumes.md`, `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-31 08:35 — Windows: a server as a drive that people can use
+- **Done:** a volume is a drive with a letter on Windows, in the service, the database, the API, the commands and the screens. The engine uses the front, says what WinFsp is and where it comes from if it is missing or older than 2.2, and finds it without a new start. Programs can only read so far.
+- **Decided:** without a choice, a drive gets the last free letter, from `Z:` on. It keeps the letter, and if something else has it at the next start, the drive stays off and says so. A letter that Windows keeps for a shared folder is refused, and one that it keeps for a disk is only given to somebody who asks for it. A folder in the place of a letter is refused. A volume from the list of another computer gets the usual place of this system with its first mount.
+- **Names:** `a:b` is shown as `a：b`, a name that is too long is cut, and of two names that differ only in case the second one gets a number. filebridge itself finds the right file for each of them, also when it copies from the drive.
+- **The engine never asks its own drives:** a path is followed as Windows does it, through links, `subst`, short names and `\\filebridge\…`. rclone looks at a drive as soon as it opens it, so the names on a drive are found out without that.
+- **Result:** on GitHub's Windows Server 2025, 12 tests with the whole program pass, and the 23 of the front (runs 52905198090, 52907471449, 52909724208 and 52911266712). `robocopy /MIR` ran 32 times while the engine was killed 15 times, and lost nothing; no program takes the drive for empty with a server that is slow, silent, away or without its disk. An engine that was running before the installation of WinFsp has shown a drive after it, also after an old version. On Linux, the volume, engine and command tests pass, and those of the screens.
+- **Found on the way:** the front folded each name again for each comparison, 0.23 seconds for 50,000 names, and that once a second while programs open files there. It is 0.03 now. An administrator whose program uses the right for backups can read the drive of another user, as every file on a disk. Windows lets nobody take the letter away from a running engine, and makes no junction to the drive. `net use T: \\filebridge\NAS` ends with the error 64. `tar -C S:\ .` fails at the beginning of every drive, also of a disk.
+- **Found in the last run** (52911875478), in which 6 of the 12 tests with the whole program failed for this one reason: an engine that is killed between two steps of WinFsp leaves its letter behind, with nothing there. The next one took it for the drive of another engine, and the letter was lost until the user signs out. No program found an empty drive. It is corrected (`isDead`, `TestLetterThatWasLeftBehind`), but **the correction has not run on Windows**, because the ten runs for this job were used up.
+- **Open:** a run of the part `drives` with that correction; Windows 10 and 11 themselves, an ordinary user, and the Explorer; sleep; an engine that starts with the computer; saving. Section 13 of the design has the list.
+- **Files:** `internal/volume/{letters,service,mount,place,volume}.go`, `internal/volume/winfspfront/`, `internal/engine/{front_windows,sleep_windows,own,volumes}.go`, `internal/rcl/{names,drives}.go`, `cmd/filebridge/{mount,mount_help}.go`, `ui/src/screens/connections/`, `internal/acceptance/{drive,drives}_windows_test.go`, `docs/design/volumes.md`, `README.md`, `docs/coverage.md`
+
+## 2026-12-31 17:15 — Drives on Windows: read line by line before the review
+- **Found:** a copy of a file that had changed at the server could be cut to its old size without an error while another program still had the old version open, and programs that map a file could find the old content. `\\filebridge\NAME` could lead to another server after a restart. In a list with a gap, a name could lead to the file that differs from it in case. Old versions were looked up under the typed name. The runtime file could stay when somebody read it, so `engine stop` waited 70 seconds for an engine that had ended. Programs that ask for every right could not read, and times before 1678 and after 2262 were wrong.
+- **Done:** the driver keeps no size and no time of a file, and is told when a file has changed. Whoever opens the new version while a program holds the old one hears that it is in use. Names that Windows cannot have exactly always carry their number. The end of the engine waits up to 5 seconds for readers of its runtime file. Each correction has a test that fails without it.
+- **Result:** the part `drives` is green on a real Windows. 2 GiB from a server in memory take 2 to 3.4 seconds.
+- **Open:** times outside of 1678 to 2262 are still wrong for copies to a Windows disk.
+- **Files:** `internal/volume/winfspfront`, `internal/engine/versions.go`, `internal/home/home.go`, `scripts/test.sh`, `docs/design/volumes.md`, `README.md`
+
+## 2027-01-01 16:20 — Two servers of the tests never share a port
+- **Found:** Samba takes a port that another server of the same user has already, without an error, and each of the two gets some of the connections. A test missed half of its folders until the other one ended.
+- **Done:** Each server of the tests gets a port that no other one has had. A transfer that fails in a test of the engine says why.
+- **Files:** `internal/acceptance/realservers_test.go`, `internal/engine/passphrase_test.go`
+
+## 2027-01-01 17:49 — A second trip through the same link on ProFTPD
+- Reproduced the failure from #42 on ProFTPD 1.3.9. In the MLSD listing of `docs/in/up/in/up`, ProFTPD called `.` a symbolic link but gave it the same `unique` value as `docs`.
+- The walk accepts that value only for a single `.` entry that matches a known ancestor. A `cdir` entry still takes precedence. A different link number alone proves nothing.
+- All 14 cases of `TestIsSameFolder` passed on Linux, including real ProFTPD, vsftpd, Apache, Samba and OpenSSH. The focused FTP and walk tests also passed with the race detector.
+- Files changed in `internal/rcl/same.go` and `internal/rcl/same_test.go`.
 ## 2027-01-01 17:45 — Look up the right directory and keep a live Mac mount reachable
 - **Done**  Compare each spelling difference on its parent filesystem. Restore directory permissions through the verified handle. Keep serving if a failed mount cannot be rolled back. Check the current mount location, release listing timers on close and retire stale readers before reusing a read.
 - **Result**  The simulated case change at a filesystem boundary failed on the old lookup. The regression, volume checks and selected race tests passed on Linux. Go vet passed for Darwin, Linux and Windows. The new macOS directory tests still need a Mac.
@@ -1860,3 +1913,7 @@
 - **Done**  The front notes when the client has last come with each handle. If all count as in use, the one goes that was used the longest time ago. There are still 32 at most, and the first one always stays.
 - **Result**  The new test fails without the change. The tests of handles, lists and folders passed with the race detector.
 - **Files**  internal/volume/nfsfront/handles.go, internal/volume/nfsfront/list.go and docs/design/volumes.md
+
+## 2027-01-01 22:17 — A test waits through the moment in which the server replaces a file
+- **Found**  A program of a test looked whether a file is at the server and then read it. In between, the server had taken the old one away, and the new one had not its name yet. **Done**  It asks again then.
+- **Files**  internal/acceptance/volumeopen_test.go

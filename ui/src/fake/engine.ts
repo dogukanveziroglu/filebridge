@@ -124,7 +124,7 @@ export class FakeEngine {
     warnings: [
       'The key that protects your connections is in a plain file. Anyone who can read that file can read your passwords.',
     ],
-    volumes: { problem: null, folder: '/home/user/filebridge', only_read: '', closes_files: false, makes_folders: false },
+    volumes: { problem: null, folder: '/home/user/filebridge', only_read: '', closes_files: false, makes_folders: false, drives: null },
   }
   readonly connections: FakeConnection[] = connections()
   readonly lenses = new FakeLenses({ connections: this.connections, reach: (connection) => this.reach(connection) })

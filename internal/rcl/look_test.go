@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
@@ -1004,6 +1005,31 @@ func TestListsThatHideAWrongPassword(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The only name in a folder is the one in 254 that opens to noise with a wrong password. A list would show that noise. A file of the user can have such a name too.
+func TestOnlyNameThatOpensToNoise(t *testing.T) {
+	o := newOnServer(t, nil)
+	v, other := newVault(t, "/vault", "right"), newVault(t, "/other", "right")
+	wrong, err := lens.NewKey(map[string]string{"password": obscure.MustObscure("wrong")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := ""
+	for n := 0; name == "" && n < 10_000; n++ {
+		if _, isOpen := wrong.Opens("", v.cipher.EncryptFileName(fmt.Sprintf("letter %d.txt", n)), wire.File); isOpen {
+			name = fmt.Sprintf("letter %d.txt", n)
+		}
+	}
+	o.seal(t, v, name, "hello")
+	_, err = o.r.List(t.Context(), o.s.addVault("c_wrong", "wrong", inVault), "")
+	wantCode(t, err, wire.CodeWrongPassword)
+
+	o.seal(t, other, "a bell \a.txt", "hello")
+	l, err := o.r.List(t.Context(), o.s.addVault("c_right", "right", on("c_nas", "other")), "")
+	if err != nil || len(l.Entries) != 1 || l.Entries[0].Name != "a bell \a.txt" {
+		t.Errorf("with the right one: %+v, %v", l.Entries, err)
 	}
 }
 

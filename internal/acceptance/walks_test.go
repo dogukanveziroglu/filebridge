@@ -203,6 +203,35 @@ func TestFindAndSizeOnRealServers(t *testing.T) {
 	})
 }
 
+// Somebody has copied a folder into itself, again and again and with all times. To a list that looks like a link that leads back, and what is in the copies counts
+// all the same, if the server can tell the two apart. If it cannot, the folder is named.
+func TestSizeOfACopyInItself(t *testing.T) {
+	atEveryRealServer(t, func(t *testing.T, p *place, s realServer) {
+		files, folder := map[string]string{}, "." // the first one is the connection itself, and with Samba the share
+		for range 4 {
+			files[filepath.Join(folder, "a")] = "1234567"
+			folder = filepath.Join(folder, "backup")
+		}
+		files[folder+"/only here"] = "1234567"
+		put(t, p.root, files)
+		when := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		for ; folder != "."; folder = filepath.Dir(folder) {
+			if err := plain.Chtimes(p.disk(folder), when, when); err != nil {
+				t.Fatal(err)
+			}
+		}
+		out, errOut, code := p.run("", "size", p.connection+":")
+		switch {
+		case s.program == "vsftpd":
+			if code != 1 || !strings.HasPrefix(out, "At least ") || !strings.Contains(errOut, "/backup: it looks like a folder above it") {
+				t.Errorf("where nobody can tell: code %d, %s%s", code, out, errOut)
+			}
+		case !strings.HasSuffix(out, "35 B in 5 files and 4 folders\n") || (code == 0) != (s.typ == "smb") || strings.Contains(errOut, "Not read"):
+			t.Errorf("code %d, %s%s", code, out, errOut)
+		}
+	})
+}
+
 // The cable is pulled out in the middle of a search. It goes on by itself as soon as the server is back, and prints nothing twice.
 func TestFindThroughAnOutage(t *testing.T) {
 	t.Parallel()

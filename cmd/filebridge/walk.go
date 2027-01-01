@@ -120,7 +120,8 @@ are written as for "filebridge cp".
 
 On this computer that is the size of the content, and not the room on the disk. Links are not followed
 there, and what is in a trash of filebridge is left out, except for those that you name. On a server,
-links look like what they lead to, so a file can count twice.
+links look like what they lead to, so a file can count twice. A folder that looks like one above it can be a
+link that leads back. If the server cannot tell, it is not read, and named.
 
 An object store can charge for each folder that is read. After 10,000 requests, you are asked whether
 to go on. Without a terminal, or with --json, the counting ends there, unless --yes has answered that.

@@ -48,7 +48,9 @@ type servers struct {
 	via        map[string]string // which connection has the files of another one, or of a folder in its root, such as "c_1:docs"
 	stores     map[string]bool
 	leads      map[string]string // to which files a connection leads
-	room       map[string]int    // how many lists a server takes at the same time, if there is a limit
+	tells      map[string]bool   // by connection: its server says whether two folders are one, and that is so behind links
+	links      map[string]bool
+	room       map[string]int // how many lists a server takes at the same time, if there is a limit
 	takes      time.Duration
 	slow       map[string]time.Duration // the same for the list of one folder
 
@@ -60,7 +62,7 @@ type servers struct {
 func newBench(t *testing.T) *bench {
 	b := &bench{t: t, servers: &servers{
 		folders: map[string]wire.Listing{}, single: map[string]wire.Entry{}, most: map[string]int{}, down: map[string]error{}, fails: map[string]error{},
-		silent: map[string]bool{}, via: map[string]string{}, stores: map[string]bool{}, leads: map[string]string{}, room: map[string]int{}, takes: 10 * time.Millisecond, slow: map[string]time.Duration{},
+		silent: map[string]bool{}, via: map[string]string{}, stores: map[string]bool{}, leads: map[string]string{}, tells: map[string]bool{}, links: map[string]bool{}, room: map[string]int{}, takes: 10 * time.Millisecond, slow: map[string]time.Duration{},
 		now: map[string]int{}, highest: map[string]int{}, asked: map[string]int{},
 	}}
 	db, err := state.Open(t.TempDir())
@@ -233,6 +235,19 @@ func (s *servers) Room(where wire.Location) volume.Room {
 }
 
 func (s *servers) IsStore(where wire.Location) bool { return s.stores[s.behind(where)] }
+
+func (s *servers) IsSame(_ context.Context, above, below wire.Location) (isSame, isKnown bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := below.Connection + ":" + below.Path
+	s.asked["same "+key]++
+	for at := below; at.Path != above.Path; {
+		isSame = isSame || s.links[at.Connection+":"+at.Path]
+		at.Path = at.Path[:max(strings.LastIndexByte(at.Path, '/'), 0)]
+	}
+	isKnown = s.tells[below.Connection]
+	return isSame && isKnown, isKnown, s.fails["same "+key]
+}
 
 func (s *servers) Follow(connection string) (func() (bool, error), error) {
 	leads := func() string {
@@ -433,7 +448,8 @@ func TestNamedInAFolder(t *testing.T) {
 	})
 }
 
-// Everything of filebridge itself stays out, and so does what the server only shows once more behind a link.
+// Everything of filebridge itself stays out, and so does what the server only shows once more behind a link. This one does not say that it is a link, so it
+// is named.
 func TestLeftOut(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -454,8 +470,11 @@ func TestLeftOut(t *testing.T) {
 			}
 		})
 		w, hits := b.finish(b.start(find(wire.Find{Hidden: true}, "c_1:")))
-		b.wantNumbers(w, wire.WalkDone, 1, 1, 1, 0)
+		b.wantNumbers(w, wire.WalkDone, 1, 1, 1, 1)
 		b.wantHits(hits, "c_1:docs", "c_1:docs/a", "c_1:docs/engine", "c_1:docs/back")
+		if w.Problems[0].Path != "docs/back" {
+			t.Errorf("got %+v", w.Problems)
+		}
 		if n := b.askedFor("c_1:docs/back/back"); n != 0 {
 			t.Errorf("the walk went through the link %d times", n)
 		}
@@ -483,11 +502,74 @@ func TestLinksWithoutTimes(t *testing.T) {
 			w := b.start(count("c_1:"))
 			time.Sleep(time.Minute)
 			most := map[bool]int64{true: 1, false: 1 << 10}[hasFile]
-			if w = b.get(w.ID, ""); w.State != wire.WalkDone || w.Folders < 1 || w.Folders > most || hasFile && w.Files != 1 {
+			if w = b.get(w.ID, ""); w.State != wire.WalkDone || w.Folders < 1 || w.Folders > most || hasFile && (w.Files != 1 || w.Unread != 2) || w.Unread == 0 {
 				t.Errorf("with a file %v: %+v", hasFile, w)
+			}
+			// A disk behind the server follows the links, and the server does not know of them.
+			b.tells["c_1"] = true
+			w = b.start(count("c_1:"))
+			time.Sleep(time.Minute)
+			if w = b.get(w.ID, ""); w.State != wire.WalkDone || w.Folders > 1<<(8+mostAlike+2) || w.Unread == 0 {
+				t.Errorf("with a file %v, at a server that says that there is no link: %+v", hasFile, w)
 			}
 		})
 	}
+}
+
+// Folders of one name in each other are nothing special, and neither is a copy of a folder in itself. Nobody may read a size without them that
+// looks like all of it. A link that leads back is left out, and nothing is missing then. Where nobody knows what is a link, there is a word about it.
+func TestFoldersThatLookAlike(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		files                 []string
+		tells                 bool
+		link                  string // to a folder above it, with one list of what is there
+		folders, sizes, named int64  // named: how many are not read
+	}{
+		"an unpacked archive":                   {files: []string{"backup/backup/backup/backup/letter"}, tells: true, folders: 4, sizes: 1},
+		"the same, and nobody knows":            {files: []string{"backup/backup/backup/backup/backup/letter"}, folders: 2, named: 1},
+		"a copy in itself":                      {files: []string{"docs/a", "docs/old/a", "docs/old/old/a", "docs/old/old/more/only here"}, tells: true, folders: 4, sizes: 4},
+		"the same copy, and nobody knows":       {files: []string{"docs/a", "docs/old/a", "docs/old/old/a", "docs/old/old/more/only here"}, folders: 1, sizes: 1, named: 1},
+		"a link that leads back":                {files: []string{"docs/a", "docs/self/a", "docs/self/self/"}, tells: true, link: "docs/self", folders: 1, sizes: 1},
+		"a link between the two":                {files: []string{"docs/a", "docs/in/b", "docs/in/self/a", "docs/in/self/in/b"}, tells: true, link: "docs/in/self", folders: 2, sizes: 2},
+		"a copy whose way goes through no link": {files: []string{"docs/a", "docs/in/b", "docs/in/self/a", "docs/in/self/in/b"}, tells: true, folders: 4, sizes: 4},
+		"a link that has nothing to do with it": {files: []string{"a", "docs/a", "docs/old/a", "docs/old/old/x"}, tells: true, link: "docs", folders: 3, sizes: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				b.tells["c_1"] = test.tells
+				b.links["c_1:"+test.link] = true
+				for _, file := range test.files {
+					b.put("c_1:"+file, 1)
+				}
+				w, _ := b.finish(b.start(count("c_1:")))
+				b.wantNumbers(w, wire.WalkDone, test.folders, test.sizes, test.sizes, test.named)
+				if test.named > 0 && !strings.Contains(w.Problems[0].Error.Message, "takes it for a link") {
+					t.Errorf("got %+v", w.Problems)
+				}
+			})
+		})
+	}
+}
+
+// Whether two folders are one is a question like all others: it can get no answer.
+func TestNoAnswerAboutAFolder(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t)
+		b.tells["c_1"] = true
+		b.put("c_1:docs/a", 1)
+		b.put("c_1:docs/old/a", 1)
+		b.put("c_1:docs/old/old/b", 1)
+		b.fails["same c_1:docs/old"] = wire.Errorf(wire.CodeRemoteUnreachable, "lost")
+		w, _ := b.finish(b.start(count("c_1:")))
+		b.wantNumbers(w, wire.WalkDone, 1, 1, 1, 1)
+		if asked := b.askedFor("same c_1:docs/old"); asked < mostTries || w.Problems[0].Error.Code != wire.CodeRemoteUnreachable {
+			t.Errorf("asked %d times: %+v", asked, w.Problems)
+		}
+	})
 }
 
 // Somebody keeps a copy of a folder in it, with the times of the files. A store shows no times of folders, and has no links.

@@ -57,6 +57,9 @@ type Files interface {
 	Room(at wire.Location) volume.Room
 	// IsStore reports whether something in a folder can be in an object store, where each list is a request that can cost money.
 	IsStore(at wire.Location) bool
+	// IsSame reports whether a folder is the one above it, because a link leads back, and whether anybody knows that. Most servers show a link as what it
+	// leads to, and some of them do not say what is one.
+	IsSame(ctx context.Context, above, below wire.Location) (isSame, isKnown bool, err error)
 	// Follow remembers where a connection leads, and returns a function that reports whether it still leads to the same files.
 	Follow(connection string) (isSame func() (bool, error), err error)
 }

@@ -19,7 +19,7 @@ import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
 import { firstLine, ignoresConditions, keepsText, labelOf, serverOf, shownValue, usersOf } from './texts'
 import { Volumes } from './Volumes'
-import { blockedOf, canBeFolder } from './volumeWords'
+import { blockedOf, canBeFolder, useThing } from './volumeWords'
 
 /** One connection: what it is, whether it works, and what can be done with it. */
 export function ConnectionRow({
@@ -126,6 +126,7 @@ export function ConnectionRow({
   // Not twice: the check has the same question.
   const question = challengeIn(checked) === null ? blocked?.details?.challenge : undefined
   // For example the store of the connections is locked, and a check asks for its key again. Or the server has asked for a code.
+  const thing = useThing()
   const isStuck = blocked !== null && !blocked.details?.challenge && !isRefusal(fromPayload(blocked)) && failure === null
   return (
     <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']} data-short={short || undefined} data-below={isBelow || undefined}>
@@ -164,8 +165,8 @@ export function ConnectionRow({
           </Button>
         )}
         {canBeFolder(connection) && (
-          <Button onClick={onFolder} aria-label={`Use as a folder: ${name}`}>
-            Use as a folder…
+          <Button onClick={onFolder} aria-label={`Use as a ${thing}: ${name}`}>
+            Use as a {thing}…
           </Button>
         )}
         <IconButton icon="refresh" label={`Check ${name}`} busy={checked?.state === 'checking'} onClick={onCheck} />

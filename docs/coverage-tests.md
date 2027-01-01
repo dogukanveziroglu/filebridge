@@ -88,13 +88,14 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 
 ## 2. Mountain Duck features
 
-- M1: internal/acceptance: `TestVolume`, `TestVolumeFollowsTheServer`, `TestVolumeWithProgramsThatSave`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`
-- M8: internal/acceptance: `TestVolumeAtStart`, `TestVolumesOverOnePlace`
+- M1: internal/acceptance: `TestVolume`, `TestDrive`, `TestVolumeFollowsTheServer`, `TestVolumeWithProgramsThatSave`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`
+- M8: internal/acceptance: `TestVolumeAtStart`, `TestVolumesOverOnePlace`, `TestDrivesOfOtherConnections`
 - M9: internal/acceptance: `TestVolumeWithAMistakeInItsPath`, `TestVolumeOnAnotherDisk`
 - M10: internal/volume: `TestServiceNames`; ui/src/screens/connections/volumeWords.test.ts: `a new volume gets the name of its folder or its connection, with nothing that a name cannot have`
-- M12: internal/acceptance: `TestVolume`; internal/volume/nfsfront: `TestMacReads`
+- M11: internal/acceptance: `TestDriveKeepsItsLetter`, `TestDriveLettersThatWindowsKeeps`; internal/volume: `TestServiceLetters`
+- M12: internal/acceptance: `TestVolume`, `TestDrive`; internal/volume/nfsfront: `TestMacReads`
 - M13: internal/acceptance: `TestVolumeAtStart`, `TestVolumeOfAKilledEngine`
-- M14: internal/acceptance: `TestVolumeOfAServerInTrouble`, `TestVolumeWithANewPassword`; ui/src/screens/connections/volumes.test.tsx: `a folder whose server is away waits by itself, and nobody is asked for anything`
+- M14: internal/acceptance: `TestVolumeOfAServerInTrouble`, `TestVolumeWithANewPassword`, `TestDriveOfAServerInTrouble`, `TestDriveWithAWrongPassword`; ui/src/screens/connections/volumes.test.tsx: `a folder whose server is away waits by itself, and nobody is asked for anything`
 - M162: internal/acceptance: `TestVolumeAtStart`
 - M15: internal/acceptance: `TestVolume`, `TestVolumeInBrowser`; internal/volume/fusefront: `TestSomebodyElseUnmounts`; internal/volume/nfsfront: `TestMacSomebodyElseUnmounts`
 - M17: internal/rcl/transfer: `TestSpace`; internal/volume: `TestCoreSpace`; internal/volume/nfsfront: `TestSpace`
@@ -239,4 +240,5 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - L12: internal/acceptance: `TestVolume`, `TestVolumeOfAServerInTrouble`, `TestVolumeOfAKilledEngine`, `TestVolumeWithProgramsThatSave`, `TestVolumeIsLikeADisk`, `TestVolumeOfAnEngineKilledWhileProgramsSave`; internal/volume/fusefront: `TestFilesAndFolders`, `TestWritingIsAsOnADisk`
 - L16: internal/acceptance: `TestFirstStartOnADesktop`, `TestCopyWaitsForTheVault`, `TestKeyFileRules`, `TestCriterion5WrongKeyAndDamage`; internal/vault: `TestGnomeKeyring`
 - L19: internal/engine: `TestDrivesAreListed`, `TestOwnFilesOnWindows`; internal/rcl/transfer: `TestErase`; internal/queue: `TestRealBackend`; by hand on 2026-12-31: first start and restart, SSH with a key, and emptying the trash of this computer, on Windows Server 2025
+- L21: internal/acceptance: `TestDriveAfterTheInstallation`, `TestDrive`, `TestDriveOfAServerInTrouble`, `TestDriveOfAKilledEngine`
 - L24: internal/vault: `TestVaultOfWindows`, `TestDamagedDataProtection`, `TestProtected`; internal/store: `TestWhereTheKeyIsOnWindows`; by hand on 2026-12-31: a restart, and a password of the account that was changed, reset and set back, with the whole program on Windows Server 2025

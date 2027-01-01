@@ -4,18 +4,21 @@ import "time"
 
 // Volume is a folder of a connection that this computer shows as a folder of its own. See docs/design/volumes.md.
 type Volume struct {
-	ID         string        `json:"id"` // "v_" and 12 characters, like that of a connection
-	Connection string        `json:"connection"`
-	Path       string        `json:"path"` // of the folder in the connection
-	Name       string        `json:"name"`
-	Place      string        `json:"place"` // the folder on this computer, without links on the way
-	ReadOnly   bool          `json:"read_only"`
-	AtStart    bool          `json:"at_start"`
-	State      VolumeState   `json:"state"`
-	Reason     *ErrorPayload `json:"reason"`   // why it is VolumeOff, if it was not the user, or VolumeWaiting
-	Warnings   []string      `json:"warnings"` // the last 20 different ones since the mount
-	Space      *Space        `json:"space"`    // null as long as nobody has asked
-	CreatedAt  time.Time     `json:"created_at"`
+	ID         string `json:"id"` // "v_" and 12 characters, like that of a connection
+	Connection string `json:"connection"`
+	Path       string `json:"path"` // of the folder in the connection
+	Name       string `json:"name"`
+	Place      string `json:"place"` // the folder on this computer, without links on the way, or a drive such as S: on Windows
+	// NetworkPath is another path of the same, such as \\filebridge\NAS, for programs that do not see the drive. Only a volume that is mounted has
+	// one, and only on Windows.
+	NetworkPath string        `json:"network_path,omitempty"`
+	ReadOnly    bool          `json:"read_only"`
+	AtStart     bool          `json:"at_start"`
+	State       VolumeState   `json:"state"`
+	Reason      *ErrorPayload `json:"reason"`   // why it is VolumeOff, if it was not the user, or VolumeWaiting
+	Warnings    []string      `json:"warnings"` // the last 20 different ones since the mount
+	Space       *Space        `json:"space"`    // null as long as nobody has asked
+	CreatedAt   time.Time     `json:"created_at"`
 }
 
 // VolumeState says whether programs can use a volume.
@@ -83,6 +86,9 @@ type VolumeSupport struct {
 	ClosesFiles bool `json:"closes_files"`
 	// MakesFolders says that the place of a volume has to be one where nothing is yet, because the engine makes every folder itself.
 	MakesFolders bool `json:"makes_folders"`
+	// Drives are the letters that a new volume can get, such as S:, on a system where a volume is a drive, with the one first that it gets if nobody
+	// names one. It is null where a volume is a folder.
+	Drives []string `json:"drives"`
 }
 
 // The names of the events about volumes, see EventTransfer. The data of EventVolume is a Volume.

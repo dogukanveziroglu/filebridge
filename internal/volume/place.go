@@ -96,7 +96,7 @@ func (s *Service) closedSpots(except *volume) (all []spot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, v := range s.volumes {
-		if v != except && v.isOurs && v.live == nil && v.coming == "" {
+		if v != except && v.isOurs && v.live == nil && v.coming == "" && !s.isElsewhere(v.place) {
 			all = append(all, spot{path: v.place, v: v, isOff: true})
 		}
 	}
@@ -235,8 +235,12 @@ func (s *Service) Behind() func(path string) (v wire.Volume, at wire.Location, o
 	if len(spots) == 0 {
 		return nil
 	}
+	enter := func(path string) (in spot, rest []string, ok bool) { return enter(path, spots) }
+	if letters := s.letters(); letters != nil {
+		enter = drives{spots, letters.Leads, linkAt}.enter
+	}
 	return func(path string) (v wire.Volume, at wire.Location, ok bool) {
-		in, rest, ok := enter(path, spots)
+		in, rest, ok := enter(path)
 		if !ok {
 			return wire.Volume{}, wire.Location{}, false
 		}
@@ -662,7 +666,7 @@ func staysOpen(place string) error {
 // protect puts the folder that the engine has made for a volume back into the state in which it has to be while nothing is mounted there.
 // A crash can have left it open, or not made yet.
 func (s *Service) protect(ctx context.Context, r row) {
-	if !r.isOurs || isBehind(filepath.Dir(r.place), s.spots()) {
+	if !r.isOurs || s.isElsewhere(r.place) || isBehind(filepath.Dir(r.place), s.spots()) {
 		return
 	}
 	switch info, err := os.Lstat(r.place); {

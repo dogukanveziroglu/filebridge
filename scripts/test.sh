@@ -57,22 +57,27 @@ need() { # NAME TEST...
 }
 
 # -count=1 because Go does not notice when a test that runs other programs has to run again. world is for the build too, see mounts.
-packages() { ${world:-} go test $RACE -count=1 -timeout 25m -v ${wrapper:+-exec "$wrapper"} "$@"; }
+packages() { ${world:-} go test $RACE -count=1 -timeout 40m -v ${wrapper:+-exec "$wrapper"} "$@"; }
 
-# How long the longest tests need, in seconds of a processor for those of the queue. All others count as one or
-# two. This only decides who gets which test: if it is wrong, one computer is done later than the others.
+# How long the longest tests need, in seconds: those of the queue at GitHub with -race, beside three others. All
+# others count as one or two. This only decides who gets which test: if it is wrong, one computer is done later than the others.
 seconds='
 internal/queue:
-TestMoveAwayCrashAtEveryPoint 400 TestUnmountAtEveryPoint 344 TestReplaceCrashAtEveryPoint 330 TestCrashAtEveryPoint 185 TestReplaceWithoutTheDisk 145 TestRealBackend 135
-TestMoveCrashAtEveryPoint 129 TestMoveModel 118 TestDoubtModel 110 TestEraseCancelAtEveryPoint 88 TestReplaceModel 39
-TestEraseLostAnswerAtEveryPoint 33 TestEraseCrashAtEveryPoint 31 TestModel 51 TestLostAnswer 37 TestDeleteManyFiles 33 TestSameCopySeveralTimes 25 TestInTheWay 23 TestManyFilesOfOneFolder 21
-TestPauseAndCancelMoves 16 TestManyInTheWay 13 TestMoveWithoutTheDatabase 13 TestReasonBetweenTwoTries 11
-TestUnmountBeforeTheRename 10 TestDamagedList 10 TestStopAtEveryPointOfTheSecondHalf 65 TestOriginalsModel 30 TestMoveAwayInTheWay 20
-TestStoreCrashAtEveryPoint 470 TestStoreCancelAtEveryPoint 165 TestStoreModel 75 TestVisitModel 23
-TestEraseBesideAFileThatIsGoneAtEveryPoint 177 TestSendModel 163 TestVolumeModel 84 TestManyDoubts 34 TestManySaves 21
-TestEraseVeryMany 18 TestSendCrash 15 TestProgramCrash 13
-TestSendModelThroughLenses 160 TestDoubtModelThroughLenses 140 TestVolumeModelEncrypted 124 TestVaultModel 113 TestMoveModelThroughLenses 108
-TestVolumeModelCombined 95 TestOriginalsModelThroughLenses 45 TestNoConnectionLeftBesideALens 16
+TestUnmountAtEveryPoint 876 TestMoveAwayCrashAtEveryPoint 727 TestReplaceWithoutTheDisk 643
+TestStoreCrashAtEveryPoint 620 TestEraseBesideAFileThatIsGoneAtEveryPoint 572 TestReplaceCrashAtEveryPoint 530
+TestCrashAtEveryPoint 500 TestDoubtModel 480 TestSendModelThroughLenses 463 TestSendModel 450 TestRealBackend 445
+TestMoveCrashAtEveryPoint 410 TestDoubtModelThroughLenses 390 TestMoveModel 365 TestVaultModel 332
+TestVolumeModelEncrypted 320 TestServerAtWorkHoldsUpNobody 300 TestVolumeModelCombined 293
+TestMoveModelThroughLenses 287 TestVolumeReplacesNothingThatPeopleHaveBrought 274 TestEraseCancelAtEveryPoint 265
+TestVolumeModel 265 TestDeleteManyFiles 230 TestVolumesAtRandom 229 TestModel 215 TestStoreModel 205
+TestVolumesSwapWhatIsKnown 198 TestWhatWaitsHoldsUpNobody 196 TestReplaceModel 180 TestStoreCancelAtEveryPoint 170
+TestManyDoubts 139 TestStopAtEveryPointOfTheSecondHalf 137 TestOriginalsModelThroughLenses 127
+TestCopyWithoutItsNameIsLost 122 TestSameCopySeveralTimes 121 TestVolumeTogether 115 TestLostAnswer 104
+TestTwoDeletesWithoutAnAnswer 103 TestEraseLostAnswerAtEveryPoint 97 TestEraseCrashAtEveryPoint 95
+TestOriginalsModel 90 TestInTheWay 64 TestVisitModel 64 TestManyFilesOfOneFolder 59 TestManySaves 59
+TestMoveAwayInTheWay 56 TestEraseVeryMany 50 TestNoConnectionLeftBesideALens 45 TestPauseAndCancelMoves 45
+TestSendCrash 42 TestManyInTheWay 36 TestMoveWithoutTheDatabase 36 TestProgramCrash 36 TestReasonBetweenTwoTries 31
+TestDamagedList 28 TestUnmountBeforeTheRename 28
 
 internal/acceptance:
 TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16
@@ -328,18 +333,50 @@ people() {
 	need people $tests_of_mounts TestGitStartsNothingWherePeopleWrite # not in a namespace with one user
 }
 
+# drives has the tests that show a server as a drive of Windows. They have a computer for themselves: other tests ask all drives there are, and a
+# drive whose engine stands still lets everybody wait. So they run one after the other. The first one installs WinFsp, if FILEBRIDGE_TEST_WINFSP names
+# the installers; without that it has to be there.
+drives() {
+	windows || { echo "the part drives is only for Windows" >&2 && exit 2; }
+	start drives drives_in_order
+	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then need drives TestDriveAfterTheInstallation; fi
+	need drives TestDrive TestDriveOfAServerInTrouble TestDriveOfAKilledEngine TestDriveOfAnEngineKilledWhileItMounts \
+		TestDrivesOfOtherConnections TestDriveWithAWrongPassword TestDriveWithManyNames TestDriveWithOddNames \
+		TestDriveIsNeverAskedByItsEngine TestDriveLettersThatWindowsKeeps TestDriveKeepsItsLetter
+	need drives TestServiceLetters TestServiceFromAnotherSystem TestDrivesEnter TestCoreModel
+	need drives TestReadThroughADrive TestNobodyCanChangeAnything TestNoFolderLooksEmptyWhileTheServerIsAway TestNoFolderLooksEmptyAfterAKill \
+		TestKilledAtAnyMoment TestEngineThatStandsStill TestEngineNeverWaitsForItself TestAnotherUser TestEngineOfAnotherUser TestLetterThatWasLeftBehind \
+		TestNewVersionWhileTheOldOneIsOpen TestProgramThatWantsAllItCanGet TestPlacesOnTheNetworkStay
+}
+
+drives_in_order() {
+	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then packages -run 'TestDriveAfterTheInstallation$' ./internal/acceptance || return 1; fi
+	FILEBRIDGE_TEST_WINFSP='' FILEBRIDGE_TEST_DRIVES=1 FRONT_TEST_NEEDS_WINFSP=1 packages -run '^TestDrive' -skip TestDriveAfterTheInstallation ./internal/acceptance
+	local ended=$?
+	packages -skip '^TestWrite' ./internal/volume || ended=1 # nobody can save there yet
+	FRONT_TEST_NEEDS_WINFSP=1 packages ./internal/volume/winfspfront || ended=1
+	return $ended
+}
+
+# engine is for Linux. With the race detector its tests take 20 minutes and more beside the others, because they run one after the other.
+engine() {
+	linux || { echo "the part engine is only for Linux" >&2 && exit 2; }
+	start engine packages ./internal/engine/...
+	need engine TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
+}
+
 # others is everything that is in no other part, so a new package cannot be forgotten. That
 # includes the licence list (internal/licences).
 others() {
 	local all unformatted
-	if ! windows; then somewhere mounts; fi
-	if linux; then somewhere people; fi
+	if windows; then somewhere drives; else somewhere mounts; fi
+	if linux; then somewhere people && somewhere engine; fi
 	unformatted=$(gofmt -l cmd internal) || exit 1
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront)|cmd/filebridge)(/|$)') || exit 1
 	if windows; then
-		# Nothing uses these two before a server can be shown as a folder there. And the commands would be with the programs, which do not run
-		# there yet.
+		# The part drives has the volumes, as far as programs only read, and nothing uses the spool there before they can save. And the commands would be
+		# with the programs, of which only those about drives run there yet.
 		start others packages $(echo "$all" | grep -v -E '/internal/(spool|volume)(/|$)') ./cmd/filebridge
 		# They are skipped where there is only one drive, where a disk makes no short names, or where a user may not do something.
 		need others TestDrivesAreListed TestTransfersOnDrives TestWhatIsOnNoDrive TestOwnFilesOnDrives TestNamesFromAnotherSystem TestOwnFilesOnWindows \
@@ -357,9 +394,12 @@ others() {
 	if [ "$(uname)" = Darwin ] && [ -n "${GITHUB_ACTIONS:-}${FILEBRIDGE_TEST_MOUNTS:-}" ]; then
 		all=$(echo "$all" | grep -v -E '/internal/(volume/nfsfront|nfs3)(/|$)')
 	fi
+	if linux; then
+		all=$(echo "$all" | grep -v -E '/internal/engine(/|$)')
+	fi
 	start others packages $all
 	if linux; then
-		need others TestGnomeKeyring TestUnlock TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
+		need others TestGnomeKeyring TestUnlock
 	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
 		need others TestKeychain
 		# The program is built without cgo, the race detector needs it, and the calls into the
@@ -369,7 +409,7 @@ others() {
 	fi
 }
 
-[ $# -gt 0 ] || set -- queue state programs lens-alias lens-crypt lens-readable rcl others mounts
+[ $# -gt 0 ] || set -- queue state programs lens-alias lens-crypt lens-readable rcl others mounts $(if linux; then echo engine; fi)
 for part; do
 	case $part in
 	queue | programs | rcl-files) "${part/-/_}" 1 1 ;;
@@ -381,7 +421,7 @@ for part; do
 		;;
 	lens-alias | lens-crypt | lens-readable) lens "${part#lens-}" ;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
-	state | rcl-rest | others | mounts | people) "${part/-/_}" ;;
+	state | engine | rcl-rest | others | mounts | people | drives) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done

@@ -46,7 +46,7 @@ import { type DraftKeeper, useDraftKeeper } from './useDraftKeeper'
 import { type List, useList } from './useList'
 import { VolumeDialog } from './VolumeDialog'
 import { GoesToo, useReading, Volumes } from './Volumes'
-import { isOnlyHere, volumesOf } from './volumeWords'
+import { isOnlyHere, useThing, volumesOf } from './volumeWords'
 import { WhichConnection } from './WhichConnection'
 
 // At most so many checks at the same time that nobody has asked for one by one.
@@ -602,6 +602,7 @@ function ConnectionList({
   const engine = useEngine()
   const { data, error } = useConnections()
   const volumes = useVolumes()
+  const thing = useThing()
   const gone = useEngineState((state) => state.gone)
   const alone = (volumes.data ?? []).filter(({ connection }) => gone.has(connection))
   const rows = useRef<HTMLUListElement>(null)
@@ -694,7 +695,7 @@ function ConnectionList({
       {data && !error && volumes.error && (
         <ErrorPanel
           error={volumes.error}
-          title={volumes.data ? 'What is said here about folders may be out of date' : 'The folders of this computer could not be read'}
+          title={volumes.data ? `What is said here about ${thing}s may be out of date` : `The ${thing}s of this computer could not be read`}
           onRetry={engine.refresh}
         />
       )}
@@ -703,8 +704,8 @@ function ConnectionList({
         <>
           <p>
             {alone.length === 1
-              ? 'The connection of this folder is gone, so nothing can be shown there. Remove it.'
-              : 'The connections of these folders are gone, so nothing can be shown there. Remove them.'}
+              ? `The connection of this ${thing} is gone, so nothing can be shown there. Remove it.`
+              : `The connections of these ${thing}s are gone, so nothing can be shown there. Remove them.`}
           </p>
           <Volumes label="connections that are gone" volumes={alone} connections={data} />
         </>
@@ -884,6 +885,7 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
   const all = dependentsOf(id, data ?? [])
   const { built, reached: dependents } = usersOf(all)
   const known = useVolumes()
+  const thing = useThing()
   const volumes = volumesOf(id, known.data)
   const placesOf = (isOff: boolean) => volumes.filter(({ state }) => (state === 'off') === isOff).map(({ place }) => place)
   const [mounted, off] = [placesOf(false), placesOf(true)]
@@ -915,7 +917,7 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
         )}
         {mounted.length > 0 && (
           <p>
-            {someOf(mounted)} {mounted.length === 1 ? 'shows its files. Unmount this folder first.' : 'show its files. Unmount these folders first.'}
+            {someOf(mounted)} {mounted.length === 1 ? `shows its files. Unmount this ${thing} first.` : `show its files. Unmount these ${thing}s first.`}
           </p>
         )}
         {unsent > 0 && (
@@ -954,11 +956,11 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
       <RemoveText connection={connection} />
       <InUse id={id} />
       {(known.data === null || known.error) && (
-        <p>It is not known at the moment whether folders of this computer show it. filebridge also forgets those that are not mounted.</p>
+        <p>It is not known at the moment whether {thing}s of this computer show it. filebridge also forgets those that are not mounted.</p>
       )}
       {off.length > 0 && (
         <p>
-          It also forgets {off.length === 1 ? 'the folder' : 'the folders'} {someOf(off)} on this computer, where programs have found these files.
+          It also forgets {off.length === 1 ? `the ${thing}` : `the ${thing}s`} {someOf(off)} on this computer, where programs have found these files.
         </p>
       )}
       <GoesToo files={changes && changes.filter(isOnlyHere)} />

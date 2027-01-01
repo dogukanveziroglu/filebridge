@@ -255,6 +255,8 @@ type Entry struct {
 	Kind    EntryKind  `json:"kind"`
 	Size    *int64     `json:"size"`
 	MTime   *time.Time `json:"mtime"`
+	// Volume is the name of a volume for a drive of this computer that shows it, in the list of the drives. For all other things it is empty.
+	Volume string `json:"volume,omitempty"`
 	// Listed is the time that a list has of a file if its server says MTime only when it is asked for this file alone: when a store has
 	// got the object, or the minute of the last change in the list of an FTP server, in the time of that server. Volumes show it, or
 	// programs would see a file without a time. Only the engine itself needs that.

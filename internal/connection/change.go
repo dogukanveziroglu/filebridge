@@ -393,6 +393,10 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 		return err
 	}
 	var all []string
+	shownAs := "folder"
+	if s.HasDrives {
+		shownAs = "drive"
+	}
 	for _, one := range []struct {
 		n          int
 		what, more string
@@ -402,7 +406,7 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 		{uses.InTrash, "1 thing in the trash", "%d things in the trash"},
 		{uses.Unsent, "1 file that programs have saved and the server does not have", "%d files that programs have saved and the server does not have"},
 		{uses.Links, "1 link to a file", "%d links to files"},
-		{len(volumes), "1 folder of this computer that shows it", "%d folders of this computer that show it"},
+		{len(volumes), "1 " + shownAs + " of this computer that shows it", "%d " + shownAs + "s of this computer that show it"},
 		{len(behind), "1 connection that needs it", "%d connections that need it"},
 	} {
 		if one.n == 1 {
