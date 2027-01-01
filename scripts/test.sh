@@ -429,7 +429,7 @@ sign_in() {
 engine() {
 	linux || { echo "the part engine is only for Linux" >&2 && exit 2; }
 	start engine packages ./internal/engine/...
-	need engine TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
+	need engine TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume TestEmptyTheTrashOnAFullDisk
 }
 
 # icon shows the icon on the desktop of this computer and clicks there, so on Windows and on a Mac it is only for the CI. On Linux the desktop is one of our

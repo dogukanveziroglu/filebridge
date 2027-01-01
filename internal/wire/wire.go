@@ -134,18 +134,22 @@ type NewConnection struct {
 	MakePassword bool `json:"make_password,omitzero"`
 	// Remember is false if the passphrase of a vault of Cryptomator shall not be saved. Then somebody has to type it after each start of the engine.
 	Remember *bool `json:"remember,omitzero"`
+	// NewVault explicitly creates a Cryptomator vault in a verified empty folder. Opening an existing vault never creates one.
+	NewVault bool `json:"new_vault,omitzero"`
 }
 
 // Vault says how a connection is that shows a vault of Cryptomator.
 type Vault struct {
-	Locked     bool `json:"locked"`     // nothing can be read before somebody types the passphrase, see Unlock
-	Remembered bool `json:"remembered"` // the passphrase is saved
+	Locked     bool `json:"locked"`           // nothing can be read before somebody types the passphrase, see Unlock
+	Remembered bool `json:"remembered"`       // the passphrase is saved
+	Pending    bool `json:"pending,omitzero"` // creation was interrupted. Only FinishNew can continue it.
 }
 
 // Unlock is the body of POST /v1/connections/{id}/unlock. The answer is the connection.
 type Unlock struct {
-	Password string `json:"password"`
-	Remember bool   `json:"remember"` // save the passphrase, or take the saved one away
+	Password  string `json:"password"`
+	Remember  bool   `json:"remember"`            // save the passphrase, or take the saved one away
+	FinishNew bool   `json:"finish_new,omitzero"` // finish a pending creation after checking the passphrase and the files already present
 }
 
 // Lock is the body of POST /v1/connections/{id}/lock. The volumes of the vault are unmounted first. in_use: a transfer or a program is at work there.
@@ -162,9 +166,10 @@ type Created struct {
 
 // Recovery is what somebody needs to read the files of an encrypted folder without filebridge.
 type Recovery struct {
-	Password  string `json:"password"`
-	Password2 string `json:"password2,omitempty"`
-	Sheet     string `json:"sheet"` // a text file with both, and with everything else that rclone has to know
+	Password    string `json:"password"`
+	Password2   string `json:"password2,omitempty"`
+	Sheet       string `json:"sheet"`                  // a text file with both, and with everything else that rclone has to know
+	VaultBackup []byte `json:"vault_backup,omitempty"` // ZIP with the password-protected key file and, for version 8, the configuration
 }
 
 // ConnectionChange is the body of PATCH /v1/connections/{id}. What is missing stays as it is. If two windows change the same field, the

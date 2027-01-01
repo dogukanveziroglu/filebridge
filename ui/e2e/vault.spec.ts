@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { ask, lastCopy, left, open, watch } from './engine'
 
@@ -6,6 +7,59 @@ import { ask, lastCopy, left, open, watch } from './engine'
 
 const row = (pane: ReturnType<typeof left>, name: string) => pane.getByRole('row', { name: new RegExp(`^${name.replaceAll('.', String.raw`\.`)}`) })
 const shots = process.env['SHOTS']
+
+test('create a local Cryptomator vault, save its key files and reopen it', async ({ page }) => {
+  test.setTimeout(120_000)
+  const problems = watch(page)
+  await open(page)
+  await expect(page).toHaveURL(/\/files\?/)
+  const { home, server } = await ask<{ home: string; server: string }>('places')
+  const { origin } = new URL(page.url())
+  const show = (place: string) => page.goto(`${origin}/files?${new URLSearchParams({ left: place, right: `${server}:` })}`)
+  await show(`local:${home}`)
+  await left(page).getByRole('button', { name: 'New folder' }).click()
+  await page.getByRole('dialog').getByRole('textbox').fill('My folders')
+  await page.keyboard.press('Enter')
+  await row(left(page), 'My folders').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'New encrypted folder…' }).click()
+  const form = page.getByRole('dialog', { name: 'New encrypted folder' })
+  await form.getByLabel('Name (required)').fill('Phone')
+  await form.getByRole('radio', { name: /Cryptomator/ }).check()
+  await form.getByRole('checkbox', { name: 'Generate a passphrase' }).check()
+  const secret = (await form.getByRole('group', { name: 'Passphrase' }).textContent()) ?? ''
+  expect(secret.length).toBeGreaterThanOrEqual(12)
+  await expect(form.getByRole('button', { name: 'Create' })).toBeDisabled()
+  await form.getByRole('checkbox', { name: 'I have saved the passphrase' }).check()
+  await form.getByRole('checkbox', { name: 'Remember the passphrase' }).uncheck()
+  await form.getByRole('button', { name: 'Create' }).click()
+  const keys = page.getByRole('dialog', { name: 'Back up the vault keys' })
+  const [download] = await Promise.all([page.waitForEvent('download'), keys.getByRole('button', { name: 'Download key backup' }).click()])
+  expect(download.suggestedFilename()).toBe('Vault keys of Phone.zip')
+  const zip = readFileSync(await download.path())
+  expect(zip.subarray(0, 4).toString('hex')).toBe('504b0304')
+  for (const file of ['masterkey.cryptomator', 'vault.cryptomator']) expect(zip.includes(file)).toBe(true)
+  expect(zip.includes(secret)).toBe(false)
+  await keys.getByRole('button', { name: 'Done' }).click()
+  await expect(left(page).getByText('This folder is empty')).toBeVisible()
+  const vault = new URL(page.url()).searchParams.get('left') ?? ''
+  await left(page).getByRole('button', { name: 'New file' }).click()
+  await page.getByRole('dialog').getByRole('textbox').fill('note.txt')
+  await page.keyboard.press('Enter')
+  await expect(row(left(page), 'note.txt')).toBeVisible()
+  await left(page).getByRole('button', { name: 'Lock' }).click()
+  await left(page).getByRole('button', { name: /^Unlock/ }).click()
+  const unlock = page.getByRole('dialog', { name: 'Unlock “Phone”' })
+  await expect(unlock.getByRole('checkbox', { name: 'Remember the passphrase' })).not.toBeChecked()
+  await unlock.getByLabel('Passphrase', { exact: true }).fill(secret)
+  await unlock.getByRole('button', { name: 'Unlock' }).click()
+  await expect(unlock).toHaveCount(0)
+  await show(vault)
+  await expect(row(left(page), 'note.txt')).toBeVisible()
+  const kept = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), history.state, location.href, document.cookie]))
+  expect(kept.includes(secret)).toBe(false)
+  expect(kept).not.toContain('vault_backup')
+  expect(problems).toEqual([])
+})
 
 for (const [colorScheme, width] of [['light', 1280], ['light', 400], ['dark', 1280], ['dark', 400]] as const) {
   const name = `Papers, ${colorScheme} and ${width} wide`
@@ -41,7 +95,8 @@ for (const [colorScheme, width] of [['light', 1280], ['light', 400], ['dark', 12
     await shot('open')
 
     await row(left(page), 'one byte').click()
-    await expect(left(page).getByRole('button', { name: 'Delete' })).toBeDisabled()
+    await expect(left(page).getByRole('button', { name: 'Delete' })).toBeEnabled()
+    await expect(left(page)).toContainText('Files you save here are encrypted.')
     await left(page).getByRole('button', { name: /^Copy to/ }).click()
     await expect(lastCopy(page)).toContainText('1 file copied')
     await row(left(page), 'one byte').dblclick()
@@ -60,6 +115,11 @@ for (const [colorScheme, width] of [['light', 1280], ['light', 400], ['dark', 12
     await expect(unlock).toHaveCount(0)
     await expect(page.getByRole('listitem', { name })).toContainText('Works')
     await shot('connections')
+    await show(`${server}:${folder}`)
+    // The backup beside it has the same prefix followed by a dot.
+    await left(page).getByRole('row', { name: /^vault\.cryptomator(?:\s|$)/ }).click()
+    await expect(left(page).getByRole('button', { name: 'Delete' })).toBeDisabled()
+    await expect(left(page).getByRole('button', { name: 'New file' })).toBeDisabled()
     const kept = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), history.state, location.href, document.cookie]))
     expect(kept).not.toContain(passphrase)
     expect(problems).toEqual([])

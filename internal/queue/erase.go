@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -516,6 +517,7 @@ type thing struct {
 	hasEnded, partly, untouched bool
 	isFound                     bool // the server has something else at its place
 	canBeHidden                 bool // see Erased
+	isWhole                     bool // nothing of it is gone for certain, also by no earlier step, see Erase.Ask
 	err                         error
 }
 
@@ -854,7 +856,14 @@ func (th *thing) find(tx *sql.Tx, answers []answer) error {
 // disk, or of another user, is not the same.
 func (e trashRow) isInItsOperation() bool {
 	folder := above(e.at()).Path
-	return isOperation(folder) && strings.HasSuffix(folder, "_"+strings.TrimPrefix(e.transferID, "t_"))
+	_, id, _ := strings.Cut(operationIn(folder), "_") // behind the day
+	_, id, _ = strings.Cut(id, "_")
+	return isOperation(folder) && isCalled(id, strings.TrimPrefix(e.transferID, "t_"))
+}
+
+// isCalled reports whether something has the name of an operation, with or without the mark that a vault puts behind it.
+func isCalled(name, operation string) bool {
+	return name == operation || len(name) == len(operation)+names.MarkSize && strings.HasPrefix(name, operation)
 }
 
 // operationIn is the name of the operation to which a folder in the trash belongs.
@@ -891,6 +900,14 @@ func (th *thing) unmark(tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// isBack takes back also what an earlier step has marked, because nothing of the thing is gone.
+func (th *thing) isBack() (changes []statement) {
+	for _, e := range append([]trashRow{th.trashRow}, th.inside...) {
+		changes = append(changes, sqlf("UPDATE trash SET erased = 0 WHERE n = ? AND erased = ?", e.n, th.n))
+	}
+	return changes
 }
 
 // finishErase has the server delete the things, and writes down what has become of them.
@@ -1040,7 +1057,10 @@ func (s *Service) wentAway(r *run, things int64) {
 // ended is called when the server is done with a thing.
 func (s *Service) ended(ctx context.Context, r *run, e *erasure, th *thing, partly bool, err error) {
 	switch {
-	case th.hasEnded || e.asks && err != nil:
+	case th.hasEnded:
+		return
+	case e.asks && err != nil:
+		th.isWhole = errors.As(err, new(Whole))
 		return
 	case err != nil && WasInterrupted(ctx, err) && !(partly && wire.CodeOf(err) == wire.CodeCannotErase):
 		// That is mostly not about the thing: the whole call comes to nothing. But if the server has only hidden the thing, no
@@ -1157,6 +1177,11 @@ func (s *Service) writeEnd(tx *sql.Tx, th *thing, gone map[int64]bool) error {
 	if !th.partly {
 		if err := th.unmark(tx); err != nil {
 			return err
+		}
+		if errors.As(th.err, new(Whole)) {
+			if err := exec(tx, th.isBack()...); err != nil {
+				return err
+			}
 		}
 	}
 	entries, problem := []int64{th.n}, "?1"
@@ -1309,12 +1334,18 @@ func (s *Service) settleErase(r *run, it item, u upload) {
 	// then nothing in this folder could ever be put back. What a request can have been for keeps its mark in the
 	// trash, so nobody can put that back anyhow. Only what a bucket hides can come back all the same, see canComeBack.
 	// There Erase waits as long as the request can still arrive.
+	var whole []statement // who has cancelled that wants to have them back
+	for _, th := range e.things {
+		if th.isWhole && err == nil {
+			whole = append(whole, th.isBack()...)
+		}
+	}
 	if err != nil && !isRefused(err) && s.postpone(r, u, err) {
 		// After a crash, the items are in the queue again. There they would hide those of other folders.
 		_ = s.writeNews(r, &e, nil, e.change("state = 'copying'", nil, "state = 'queued'"))
 		return
 	}
-	s.release(r, &e)
+	s.release(r, &e, whole...)
 }
 
 // ForgetEntries takes entries off the list of the trash, and touches no file. Only what has a problem may

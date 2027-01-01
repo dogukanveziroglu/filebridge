@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
@@ -31,13 +32,41 @@ func sealOf(p lens.Place) func(begin []byte) (func(plain io.Reader) io.Reader, e
 	}
 }
 
-// headOf returns what the server has of a new file without content.
-func headOf(p lens.Place) ([]byte, error) {
+// sealNewFile is sealedWith for NewFile. Two encryptions of one content are never alike, and the connection below only gives a temporary file its name if it
+// has exactly the bytes that it gets here. So if an earlier try has left a complete one with this content, these are its bytes. Everything else that has
+// the temporary name fits no seal, and stays there.
+func (t *through) sealNewFile(ctx context.Context, p lens.Place, content []byte) ([]byte, error) {
+	item := queue.NewFileItem(ctx)
+	if item == "" {
+		return sealedWith(p, content)
+	}
+	temp := p.Location
+	i := strings.LastIndexByte(temp.Path, '/') + 1
+	temp.Path = temp.Path[:i] + names.Temporary(item, temp.Path[i:])
+	left, err := t.own.Look(ctx, temp)
+	if err == nil && left.Kind == wire.File && left.Size != nil && *left.Size == p.Stored(int64(len(content))) {
+		stored, _, err := t.own.Whole(ctx, temp, *left.Size)
+		if err != nil {
+			return nil, t.errorAt(ctx, err, p)
+		}
+		if in, err := p.Open(bytes.NewReader(stored)); err == nil {
+			if plain, err := io.ReadAll(in); err == nil && bytes.Equal(plain, content) {
+				return stored, nil
+			}
+		}
+	} else if err != nil && wire.CodeOf(err) != wire.CodePathNotFound && !lens.IsUnseen(err) {
+		return nil, t.errorAt(ctx, err, p)
+	}
+	return sealedWith(p, content)
+}
+
+// sealedWith returns what the server has of a new small file with this content, which mostly has none.
+func sealedWith(p lens.Place, content []byte) ([]byte, error) {
 	seal, err := p.NewSeal(nil)
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(seal(strings.NewReader("")))
+	return io.ReadAll(seal(bytes.NewReader(content)))
 }
 
 // failure remembers why a file in an encrypted folder does not open: it is damaged, or its password is wrong. The backend of a target can make

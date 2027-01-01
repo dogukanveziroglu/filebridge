@@ -18,6 +18,7 @@ import { Icon, type IconName } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
+import { readsOnly } from '../encrypted/words'
 import { baseName } from '../transfers/words'
 import { isUnsent } from '../unsent/words'
 import { someOf } from './importWords'
@@ -54,7 +55,7 @@ const Line = memo(function Line({ volume, connections, isEncrypted }: { volume: 
   const { id, path, state, reason, warnings, read_only: readOnly, at_start: atStart } = volume
   const isOff = state === 'off'
   const isMoving = state === 'starting' || state === 'stopping'
-  const onlyRead = useEngineState(({ engine: { data } }) => data?.volumes.only_read ?? '')
+  const onlyRead = useEngineState(({ engine: { data }, connections: all }) => data?.volumes.only_read || readsOnly(volume, all.data) || '')
   // One that comes from another computer can still be switched off.
   const cannotWrite = readOnly && onlyRead !== ''
   const writeHint = cannotWrite

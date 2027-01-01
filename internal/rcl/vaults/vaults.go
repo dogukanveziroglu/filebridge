@@ -1,6 +1,5 @@
-// Package vaults finds things in the vaults of Cryptomator that are in folders of other connections. For everybody in front of it, a vault is a
-// server with folders and files. It asks the connection below where they are, because only that knows it, and it only ever reads there: Below has
-// no call that changes anything. See docs/design/cryptomator.md.
+// Package vaults presents a Cryptomator vault as a connection. Below can only read. Changes go through the separate Writes interface for one
+// vault, including the steps that finish a new vault after an interruption. See docs/design/cryptomator.md.
 package vaults
 
 import (
@@ -29,6 +28,7 @@ const (
 
 // Below is how the connection is read in whose folder a vault is. Nothing in it changes anything at a server.
 type Below interface {
+	IsLink(ctx context.Context, at wire.Location) (bool, error)
 	List(ctx context.Context, at wire.Location) (wire.Listing, error)
 	Look(ctx context.Context, at wire.Location) (wire.Entry, error)
 	// Whole reads a small file. It fails if there are more bytes than most.
@@ -44,17 +44,23 @@ type Below interface {
 type Table struct {
 	// Learn tells the redactor about a passphrase before anybody uses it.
 	Learn func(passphrase string)
+	// To returns how the steps of one vault change something at the connection below. Without it, nothing can be changed.
+	To func(vault string) Writes
 
 	store store.Store
 	below Below
+	now   func() time.Time // the clock of this computer
 
 	mu  sync.Mutex
 	all map[string]*vault // by the id of the connection
+	// erases has the only place for whoever deletes folders in the trash of a vault for good, by where that is: two connections can show the same one. Each of
+	// them searches the whole vault, finds folders gone that another one has just taken away, and leaves what the other one is about to leave.
+	erases map[wire.Location]chan struct{}
 }
 
 // New returns the table for a store.
 func New(s store.Store, below Below) *Table {
-	return &Table{Learn: func(string) {}, store: s, below: below, all: map[string]*vault{}}
+	return &Table{Learn: func(string) {}, store: s, below: below, now: time.Now, all: map[string]*vault{}, erases: map[wire.Location]chan struct{}{}}
 }
 
 // Is reports whether a connection shows a vault.
@@ -91,6 +97,17 @@ func (t *Table) vaultOf(id string) *vault {
 	return v
 }
 
+func (t *Table) erasesIn(base wire.Location) chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	turn := t.erases[base]
+	if turn == nil {
+		turn = make(chan struct{}, 1)
+		t.erases[base] = turn
+	}
+	return turn
+}
+
 func (v *vault) opened() *opened {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -112,7 +129,7 @@ func (h hidden) Unwrap() error { return h.error }
 
 // IsLocked reports whether somebody has to type the passphrase before anything in a vault can be read. It asks no server.
 func (t *Table) IsLocked(c store.Connection) bool {
-	return Is(c) && t.vaultOf(c.ID).opened() == nil && (c.Vault.Locked || c.Options[Passphrase] == "")
+	return Is(c) && (len(c.Vault.Pending) != 0 || t.vaultOf(c.ID).opened() == nil && (c.Vault.Locked || c.Options[Passphrase] == ""))
 }
 
 // open returns the vault of a connection. With a passphrase in the store, it opens it if nobody has done that since the start of the engine.
@@ -220,6 +237,15 @@ func (t *Table) Try(ctx context.Context, at wire.Location, passphrase string) (s
 
 // Unlock opens the vault of a connection with a passphrase that somebody has typed. remember says whether the store keeps it from now on.
 func (t *Table) Unlock(ctx context.Context, id, passphrase string, remember bool) error {
+	return t.openWith(ctx, id, passphrase, remember, false)
+}
+
+// FinishNew is the only way to publish an unfinished vault. A normal unlock never creates files.
+func (t *Table) FinishNew(ctx context.Context, id, passphrase string, remember bool) error {
+	return t.openWith(ctx, id, passphrase, remember, true)
+}
+
+func (t *Table) openWith(ctx context.Context, id, passphrase string, remember, finish bool) error {
 	c, err := t.store.Connection(id)
 	if err != nil {
 		return err
@@ -237,7 +263,17 @@ func (t *Table) Unlock(ctx context.Context, id, passphrase string, remember bool
 	if c, err = t.store.Connection(id); err != nil {
 		return err
 	}
-	now, err := t.unlock(ctx, c, passphrase)
+	var now *opened
+	switch {
+	case finish && len(c.Vault.Pending) == 0:
+		return wire.Errorf(wire.CodeBadRequest, "this vault is already complete").WithField("finish_new")
+	case finish:
+		now, err = t.finishNew(ctx, c, passphrase)
+	case len(c.Vault.Pending) != 0:
+		return wire.Errorf(wire.CodeLocked, "creation of this vault was interrupted. Choose to finish creating it first").WithField("finish_new")
+	default:
+		now, err = t.unlock(ctx, c, passphrase)
+	}
 	if err != nil {
 		if wire.CodeOf(err) == wire.CodeWrongPassword {
 			err = wire.AboutField(err, Passphrase)
@@ -252,9 +288,13 @@ func (t *Table) Unlock(ctx context.Context, id, passphrase string, remember bool
 		}
 	}
 	switch was, _ := obscure.Reveal(c.Options[Passphrase]); {
-	case was != passphrase && remember || !remember && c.Options[Passphrase] != "":
+	case finish || was != passphrase && remember || !remember && c.Options[Passphrase] != "":
+		expected := c.Vault.Mark
 		err = t.store.Edit(id, nil, func(c *store.Connection) error {
-			c.Vault.Locked = false
+			if finish && (len(c.Vault.Pending) == 0 || c.Vault.Mark != expected) {
+				return errCreationChanged()
+			}
+			c.Vault.Locked, c.Vault.Pending, c.Vault.Confirmed = false, nil, 0
 			if c.Options == nil {
 				c.Options = map[string]string{}
 			}
@@ -278,11 +318,15 @@ func (t *Table) Unlock(ctx context.Context, id, passphrase string, remember bool
 	return nil
 }
 
+func (t *Table) forConnection(c store.Connection) *opened {
+	base := wire.Location{Connection: c.BuildsOn[0].Connection, Path: c.BuildsOn[0].Path}
+	return &opened{t: t, c: c, base: base, known: map[string]*child{}, homes: map[string]string{}, asks: map[string]*asking{}, trashes: map[string]string{}}
+}
+
 // unlock opens a vault with a passphrase, and keeps copies of its two files if they are new. If the server does not answer, the copies are enough:
 // then the vault is open, and only what is in it waits.
 func (t *Table) unlock(ctx context.Context, c store.Connection, passphrase string) (*opened, error) {
-	base := wire.Location{Connection: c.BuildsOn[0].Connection, Path: c.BuildsOn[0].Path}
-	o := &opened{t: t, c: c, base: base, known: map[string]*child{}, homes: map[string]string{}, asks: map[string]*asking{}}
+	o := t.forConnection(c)
 	saved := cryptomator.KeyFiles{Config: c.Vault.Config, Key: c.Vault.Key}
 	files, _, err := cryptomator.ReadKeyFiles(ctx, o.files())
 	isAway := err != nil && ctx.Err() == nil && isOutage(err) && len(saved.Key) > 0
@@ -366,6 +410,7 @@ func (t *Table) Changed() {
 			o.mu.Lock()
 			clear(o.known)
 			clear(o.homes)
+			clear(o.trashes)
 			o.size = 0
 			o.mu.Unlock()
 		}

@@ -124,6 +124,123 @@ const kinds = () => [
 ]
 const connectionRow = (name: string) => screen.findByRole('listitem', { name })
 
+test('a new Cryptomator vault needs a matching passphrase and offers only the key files', async () => {
+  await show()
+  await menu(await row('Right', 'photos'), 'New encrypted folder…')
+  const form = await dialog('New encrypted folder')
+  await user.type(within(form).getByLabelText(/^Name \(/), 'Letters')
+  await user.click(within(form).getByRole('radio', { name: /Cryptomator/ }))
+  const first = within(form).getByLabelText('Passphrase')
+  const again = within(form).getByLabelText('Repeat the passphrase')
+  await user.type(first, 'too short')
+  await user.type(again, 'wrong')
+  await user.click(button('Create', form))
+  within(form).getByText('It needs at least 12 characters.')
+  within(form).getByText('The two are not the same.')
+  expect(at(backup, 'photos').children.has('Letters')).toBe(false)
+  await user.clear(first)
+  await user.clear(again)
+  await user.type(first, known)
+  await user.type(again, known)
+  await user.click(within(form).getByRole('checkbox', { name: 'Remember the passphrase' }))
+  await user.click(button('Create', form))
+  const kept = await dialog('Back up the vault keys')
+  expect(requests('POST /v1/connections')).toEqual([{
+    label: 'Letters', type: 'cryptomator', root: '', options: { password: known }, builds_on: [{ connection: backup, path: 'photos/Letters' }],
+    remember: false, new_vault: true,
+  }])
+  expect(kept.textContent).not.toContain(known)
+  expect(within(kept).queryByRole('button', { name: 'Save the recovery sheet' })).toBeNull()
+  const save = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  const made = vi.spyOn(URL, 'createObjectURL')
+  const revoked = vi.spyOn(URL, 'revokeObjectURL')
+  await user.click(button('Download key backup', kept))
+  expect(save.mock.contexts[0]).toMatchObject({ download: 'Vault keys of Letters.zip' })
+  const [zip] = made.mock.calls[0] ?? []
+  expect(zip).toMatchObject({ type: 'application/zip' })
+  expect(zip instanceof Blob && (await zip.text())).toMatch(/^PK/)
+  await user.click(button('Done', kept))
+  await pane('Right').findByText('This folder is empty')
+  expect(revoked).toHaveBeenCalledWith(made.mock.results[0]?.value)
+  expect(leaves()).toBe(true)
+  expect(sent.some(({ route }) => route.endsWith('/recovery'))).toBe(false)
+  for (const each of kinds()) {
+    expect(each).not.toContain(known)
+    expect(each).not.toContain('vault_backup')
+  }
+})
+
+test('a new passphrase stays in the browser until the user confirms saving exactly this one', async () => {
+  await show()
+  await menu(await row('Right', 'photos'), 'New encrypted folder…')
+  const form = await dialog('New encrypted folder')
+  const name = within(form).getByLabelText(/^Name \(/)
+  await user.type(name, 'Diary')
+  await user.click(within(form).getByRole('radio', { name: 'Keep the names readable' }))
+  await user.click(within(form).getByRole('radio', { name: /Cryptomator/ }))
+  const generate = within(form).getByRole('checkbox', { name: 'Generate a passphrase' })
+  const shown = () => within(form).getByRole('group', { name: 'Passphrase' }).textContent
+  const confirm = () => within(form).getByRole('checkbox', { name: 'I have saved the passphrase' })
+  await user.click(generate)
+  const first = shown()
+  await user.click(confirm())
+  await user.click(generate)
+  expect(within(form).getByLabelText('Passphrase')).toHaveProperty('value', '')
+  await user.click(generate)
+  const next = shown()
+  expect(next).toMatch(/^([2-9A-Z]{5}-){4}[2-9A-Z]{5}$/)
+  expect(next).not.toEqual(first)
+  await user.click(button('Copy', form))
+  expect(await navigator.clipboard.readText()).toBe(next)
+  expect(confirm()).toHaveProperty('checked', false)
+  expect(button('Create', form).disabled).toBe(true)
+  await user.type(name, '{Enter}')
+  expect(requests('POST /v1/connections')).toEqual([])
+  expect(at(backup, 'photos').children.has('Diary')).toBe(false)
+  const states: string[] = []
+  const stop = store.subscribe(() => void states.push(JSON.stringify(store.getState())))
+  await user.click(confirm())
+  await user.click(button('Create', form))
+  const kept = await dialog('Back up the vault keys')
+  expect(requests('POST /v1/connections')).toEqual([{
+    label: 'Diary', type: 'cryptomator', root: '', options: { password: next }, builds_on: [{ connection: backup, path: 'photos/Diary' }],
+    remember: true, new_vault: true,
+  }])
+  await user.click(button('Done', kept))
+  await pane('Right').findByText('This folder is empty')
+  stop()
+  expect(states.length).toBeGreaterThan(0)
+  for (const each of [...kinds(), ...states, document.body.textContent]) {
+    expect(each).not.toContain(next)
+    expect(each).not.toContain('vault_backup')
+  }
+})
+
+test.each([undefined, btoa('plain text')])('an unusable key backup (%s) never downloads or asks the web engine for another one', async (backupFile) => {
+  const create = store.client.createConnection.bind(store.client)
+  vi.spyOn(store.client, 'createConnection').mockImplementationOnce(async (body) => {
+    const { recovery: _, ...made } = await create(body)
+    return { ...made, ...(backupFile && { recovery: { vault_backup: backupFile, password: known, sheet: known } }) }
+  })
+  await show()
+  await menu(await row('Right', 'photos'), 'New encrypted folder…')
+  const form = await dialog('New encrypted folder')
+  await user.type(within(form).getByLabelText(/^Name \(/), 'Papers')
+  await user.click(within(form).getByRole('radio', { name: /Cryptomator/ }))
+  await user.type(within(form).getByLabelText('Passphrase'), known)
+  await user.type(within(form).getByLabelText('Repeat the passphrase'), known)
+  await user.click(button('Create', form))
+  const kept = await dialog('Back up the vault keys')
+  const createURL = vi.spyOn(URL, 'createObjectURL')
+  if (backupFile) await user.click(button('Download key backup', kept))
+  expect(within(kept).getByRole('alert').textContent).toContain('unavailable')
+  expect(createURL).not.toHaveBeenCalled()
+  expect(kept.textContent).not.toContain(known)
+  expect(kept.textContent).toContain('--backup keys.zip')
+  await user.click(button('Done', kept))
+  expect(sent.some(({ route }) => route.endsWith('/recovery'))).toBe(false)
+})
+
 test('a new encrypted folder: the password is shown once, must be kept, and is in no storage of the browser', async () => {
   await show()
   await menu(await row('Right', 'photos'), 'New encrypted folder…')
@@ -232,6 +349,7 @@ test('long names are only for servers that count characters, and an object store
     await menu(await row('Right', name), 'New encrypted folder…')
     const form = await dialog('New encrypted folder')
     expect([server, within(form).queryByRole('checkbox', { name: 'Long names' }) !== null]).toEqual([server, has])
+    expect(within(form).queryByRole('radio', { name: /Cryptomator/ }) !== null).toBe(has)
     await user.click(button('Cancel', form))
   }
 })

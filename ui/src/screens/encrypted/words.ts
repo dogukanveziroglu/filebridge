@@ -1,5 +1,5 @@
-import { encrypts } from '../../engine/lens'
-import type { Connection, Look, LookState } from '../../engine/types'
+import { encrypts, vaultBarrier } from '../../engine/lens'
+import type { Connection, Location, Look, LookState } from '../../engine/types'
 import { plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 
@@ -122,6 +122,12 @@ export function checkText(state: LookState | '', connection: Connection): { tone
 /** What somebody has to know before the passphrase of a vault is saved, or not. */
 export const rememberHint = 'Without that, you type it after each start of filebridge, and what needs the vault waits until then.'
 
-/** Why something is off in a vault of Cryptomator. */
-export const readsOnly = ({ label }: Pick<Connection, 'label'>) =>
-  `“${visibleText(label)}” is a vault of Cryptomator, and filebridge only reads there. You can copy out of it`
+/** Why a vault keeps somebody from changing something here, if it does. */
+export function readsOnly(at: Location | null, all: readonly Connection[] | null): string | undefined {
+  const blocked = at && all && vaultBarrier(at, all)
+  if (!blocked) return undefined
+  const name = `“${visibleText(blocked.vault.label)}”`
+  if (blocked.why === 'past') return `A change here could damage a vault of Cryptomator. Open ${name} to see its files`
+  if (blocked.why === 'locked') return `${name} is locked. Unlock it with its passphrase first`
+  return `${name} is a vault of Cryptomator, and filebridge only reads there. You can copy out of it`
+}

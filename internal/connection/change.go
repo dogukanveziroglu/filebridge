@@ -197,7 +197,7 @@ func (s *Service) whereWith(c store.Connection, classes map[string]policy.Class)
 // whereOf looks at each connection below only once, because one can be in another in many places. known has what it knows already, and "" for
 // one that leads back to itself, which a damaged store can have. None of those can be opened.
 func (s *Service) whereOf(c store.Connection, classes map[string]policy.Class, known map[string]string) string {
-	parts := [][2]string{{"type", c.Type}}
+	parts := [][2]string{{"type", c.Type}, {"root", c.Root}, {"encoding", c.Options["encoding"]}}
 	for _, name := range slices.Sorted(maps.Keys(c.Options)) {
 		if class, known := classes[name]; known && c.Options[name] != "" && policy.InPlace(class, c.Type, name) {
 			parts = append(parts, [2]string{name, policy.Place(class, name, c.Options[name])})
@@ -384,7 +384,20 @@ func (s *Service) alone(id string, do func(volumes []string) error) error {
 
 // free returns in_use if a change leads to other files and something depends on the connection.
 func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) error {
-	if !p.leads || sameFiles {
+	if !p.leads {
+		return nil
+	}
+	if sameFiles {
+		// A pending creation has reserved one particular folder. Even an empty folder on another server could accept its files.
+		behind, err := s.behind(id)
+		if err != nil {
+			return err
+		}
+		for _, c := range behind {
+			if len(c.Vault.Pending) != 0 {
+				return wire.Errorf(wire.CodeInUse, "finish creating the vault “%s” before changing where this connection leads", c.Label)
+			}
+		}
 		return nil
 	}
 	uses, err := s.queue.Uses(context.Background(), id) // reads only the engine's own database

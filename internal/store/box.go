@@ -26,7 +26,9 @@ const (
 	withLenses       = 4
 	withCertificates = 5
 	withVaults       = 6
-	newest           = withVaults
+	// A pending creation keeps the encrypted root id across restarts. Once it is complete, an older engine can use the vault again.
+	withPendingVault = 7
+	newest           = withPendingVault
 )
 
 // header is line 1 of the file. Everybody can read it, and nobody can change it without the

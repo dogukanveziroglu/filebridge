@@ -111,6 +111,13 @@ func (v *Vault) Plain(stored int64) (int64, error) {
 	return rest/(partSize+over)*partSize + max(last-over, 0), nil
 }
 
+// SoFar returns how much of the content is certainly in the first stored bytes of a file.
+func (v *Vault) SoFar(stored int64) int64 {
+	over := int64(v.way.overhead())
+	rest := max(stored-v.Head(), 0)
+	return rest/(partSize+over)*partSize + max(rest%(partSize+over)-over, 0)
+}
+
 // contentKey is the key of one file, with what belongs to it.
 type contentKey struct {
 	v    *Vault

@@ -10,6 +10,7 @@ import { EngineStore } from '../../engine/store'
 import type { NewVolume, Volume } from '../../engine/types'
 import { FakeEngine } from '../../fake/engine'
 import { Failure, payload } from '../../fake/fail'
+import { addVault } from '../../fake/scenario'
 import { type FakeFolder, file, find, folder } from '../../fake/tree'
 import { memorySession } from '../../test/engine'
 import { ConnectionsScreen } from '.'
@@ -148,6 +149,28 @@ test('programs can save in a folder if the user wants that, and it can be change
   await user.click(change)
   await waitFor(() => expect(change.checked).toBe(false))
   expect(requests('PATCH /v1/volumes')).toEqual([{ name: null, place: null, read_only: true, at_start: null }])
+})
+
+test('a vault can be mounted for writing only while the engine offers that', async () => {
+  addVault(fake)
+  const base = { connection: connection('Team documents').id, path: 'Private vault' }
+  const vault = await store.createConnection({ label: 'Papers', type: 'cryptomator', root: '', options: { password: 'open sesame' }, builds_on: [base] })
+  expect(vault.can).toContain('vault_write')
+  const at = { connection: vault.id, path: '' }
+  const volume = fake.volumes.create({ ...at, read_only: true })
+  await store.lock(vault.id)
+  await show()
+  const existing = await line(volume.place)
+  expect(within(existing).getByRole('switch', { name: saves })).toHaveProperty('disabled', true)
+  expect(() => fake.volumes.change(volume.id, { read_only: false })).toThrow(/locked/)
+  await act(() => store.unlock(vault.id, { password: 'open sesame', remember: true }))
+  await waitFor(() => expect(within(existing).getByRole('switch', { name: saves })).toHaveProperty('disabled', false))
+  expect(() => fake.volumes.create({ ...base, read_only: false })).toThrow(/past the vault/)
+  await use('Papers')
+  const choice = screen.getByRole('checkbox', { name: saves })
+  expect(choice).toHaveProperty('disabled', false)
+  await user.click(choice)
+  expect((await dialog()).textContent).toContain('without encryption')
 })
 
 test('where filebridge cannot keep the old version of a file, programs can only read, and the dialog says why', async () => {

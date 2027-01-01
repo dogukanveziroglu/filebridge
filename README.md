@@ -49,7 +49,7 @@ What it can do now:
   browser is on another computer,
 - keep files in an encrypted folder on this computer or on a server, where nobody can read them or their names, and
   open the folders that rclone has encrypted,
-- open a vault of Cryptomator on this computer or on a server, see and copy what is in it, and lock it again,
+- create or open a Cryptomator vault, back up its key files, save changes on supported servers and lock it again,
 - show a folder as a connection of its own, or several folders of different servers side by side in one,
 - keep connections, their passwords and sign-ins in an encrypted file, with notes, groups and a folder
   for downloads,
@@ -79,7 +79,7 @@ What it cannot do yet:
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
 - write to what rclone keeps in several places (`union`, `chunker` and `compress`),
-- change anything in a vault of Cryptomator, or make a new one: it only reads there,
+- write a Cryptomator vault inside another vault or in an object store,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
 - connect without encryption (plain FTP, `http://`), except to this computer.
 
@@ -241,7 +241,7 @@ the connection. *Open to read* opens a copy that is never sent. What a double-cl
 - The screens can open a program only if you sit in front of the computer on which filebridge runs, and have opened them there with `filebridge
   ui`. Over SSH, use `filebridge edit`.
 - It works wherever files can be replaced: over SFTP, SMB, FTP and WebDAV, and in encrypted folders there. In object stores and in
-  a vault of Cryptomator, files can only be opened to read.
+  read-only Cryptomator vaults, files can only be opened to read.
 
 ### Servers with a certificate of their own
 
@@ -1401,6 +1401,25 @@ computer, and what you copy out is plain again. The sign-in, the trash and the w
 
 ### A vault of Cryptomator
 
+**Creating and changing vaults is experimental.** Try it in a separate folder first. To make a format 8 vault, choose
+*New encrypted folder…* and *Cryptomator, also on a phone*. Save the passphrase separately. Nobody can recover a forgotten
+passphrase from the key files. The command line needs an existing empty folder and a passphrase of at least 12 characters.
+
+```
+./filebridge encrypt NAS:backup/NewLetters --new-vault --label NewLetters --backup ~/NewLetters-keys.zip
+./filebridge connections recovery NewLetters --backup ~/NewLetters-another-copy.zip
+```
+
+Keep the ZIP outside the vault, separate from the passphrase. It contains `masterkey.cryptomator` and, for format 8,
+`vault.cryptomator`. Back up the files in the vault too. Anyone with the ZIP and the passphrase from that day can read
+a copy of the vault. The browser offers the ZIP when you create the vault. The command line can save the most recently
+verified key files again, even when the server is offline. Choose a new file name for each backup.
+
+If creation stops, look for *Creation interrupted* in *Connections*. Choose *Finish creating…* or run
+`./filebridge unlock NewLetters --finish-new` with the original passphrase. Filebridge checks the files that reached the
+server before continuing. If the server cannot show a complete list, or another file is in the way, creation stops.
+Removing the unfinished connection leaves the files where they are and discards the information needed to resume.
+
 A vault that an app of [Cryptomator](https://cryptomator.org) has made can be opened where it is, also if that is a
 folder of this computer:
 
@@ -1417,8 +1436,13 @@ On the screens, the folder says that it is a vault, with a button that opens it.
 with a padlock, and you can copy out of it, search, preview files, compare it with another folder, and show it as a folder
 of this computer.
 
-- **filebridge only reads in a vault.** It changes nothing in it, and nothing past it in the folder at the server either:
-  a change there could damage it. To change something, use an app of Cryptomator.
+- Use the unlocked vault connection to
+  change files on a local disk or over SFTP, SMB, WebDAV or FTP. The engine protects the encrypted files behind the
+  vault against direct changes. Vaults in object stores and nested vaults remain read-only.
+- If a server cannot provide a complete listing, as on FTP, filebridge refuses to create a vault or erase a vault folder permanently.
+  The folder stays in the trash and can be restored. This prevents deleting content another entry may still need.
+- A folder in the trash of a vault is only deleted for good if nothing in it has changed since. If an app on another computer
+  still has it open and saves or moves something there, all of it stays in the trash, and you can put it back.
 - **Its passphrase is saved** in the encrypted file with the other passwords, unless you say otherwise. Then you type it
   after each start of filebridge, and what needs the vault waits until then.
 - **A locked vault stays locked,** also after a restart and with a saved passphrase, until you unlock it. A folder of this

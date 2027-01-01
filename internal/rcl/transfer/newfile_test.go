@@ -21,6 +21,143 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
+// A new engine finds the temporary file of the one before it. Only the same content gets the name. Everything else stays as it is, and the file is made beside it.
+func TestNewFileWithSavedItem(t *testing.T) {
+	const item = "abcdefghijklmnopqrstuvwxyz"
+	const content = "expected bytes"
+	for label, found := range map[string]string{"complete": content, "truncated": "expected", "same size": "different data"} {
+		t.Run(label, func(t *testing.T) {
+			disk := localDisk(t)
+			to := disk.at("planned")
+			temp := partial(queue.Upload{Item: item, Target: to})
+			disk.write(temp, found)
+			before, err := os.Stat(filepath.Join(disk.root, temp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = os.SameFile(before, before) // Windows reads the file id when it is first compared
+			_, err = New(runtime).NewFile(queue.WithNewFileItem(t.Context(), item), to, []byte(content))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if found != content {
+				wantTree(t, disk.root, map[string]string{temp: found, "planned": content})
+				return
+			}
+			disk.wantNone(t, temp)
+			disk.wantFile(t, "planned", content)
+			if after, err := os.Stat(filepath.Join(disk.root, "planned")); err != nil || !os.SameFile(before, after) {
+				t.Errorf("the verified temporary file was not used: %v", err)
+			}
+		})
+	}
+}
+
+// Another program can take the temporary name after the last look, before the server opens it for writing.
+func TestSavedNewFileAndACollision(t *testing.T) {
+	const item = "abcdefghijklmnopqrstuvwxyz"
+	dir := t.TempDir()
+	name := partial(queue.Upload{Item: item, Target: wire.Location{Path: "planned"}})
+	var placed atomic.Bool
+	to := trusted(t, testssh.Config{Dir: dir, Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		if packet[4] == 3 && bytes.Contains(packet, []byte(name)) && placed.CompareAndSwap(false, true) {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("belongs to another program"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+		return testssh.Fate{}
+	}})
+	_, err := New(runtime).NewFile(queue.WithNewFileItem(t.Context(), item), to.at("planned"), []byte("expected bytes"))
+	if !placed.Load() || err != nil {
+		t.Fatalf("collision happened %t, result %v", placed.Load(), err)
+	}
+	wantTree(t, to.root, map[string]string{name: "belongs to another program", "planned": "expected bytes"})
+}
+
+// STOR replaces a name and an incomplete list may have hidden it. A name from a previous try is unsafe here.
+func TestSavedNewFileOnFTP(t *testing.T) {
+	const item = "abcdefghijklmnopqrstuvwxyz"
+	name := partial(queue.Upload{Item: item, Target: wire.Location{Path: "planned"}})
+	var stored atomic.Bool
+	to := ftpServer(t, ftpConfig{before: func(command, argument string) string {
+		if command == "STOR" {
+			stored.Store(true)
+			if filepath.Base(argument) == name {
+				t.Error("STOR would replace the file of an earlier attempt")
+			}
+		}
+		return ""
+	}})
+	_, err := New(runtime).NewFile(queue.WithNewFileItem(t.Context(), item), to.at("planned"), []byte("expected bytes"))
+	if err != nil || !stored.Load() {
+		t.Fatalf("sent %t, error %v", stored.Load(), err)
+	}
+	to.wantFile(t, "planned", "expected bytes")
+}
+
+func TestSavedNewFileOnWebDAV(t *testing.T) {
+	const item = "abcdefghijklmnopqrstuvwxyz"
+	name := partial(queue.Upload{Item: item, Target: wire.Location{Path: "planned"}})
+	var sent, removed atomic.Bool
+	to := webDAV(t, func(dir string, w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/"+name {
+			return false
+		}
+		switch r.Method {
+		case http.MethodPut:
+			if !sent.Swap(true) {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("another program"), 0o600); err != nil {
+					t.Error(err)
+				}
+			}
+			if r.Header.Get("If-None-Match") != "*" {
+				t.Error("the server was asked to replace an existing temporary file")
+			}
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return true
+		case http.MethodDelete:
+			removed.Store(true)
+		}
+		return false
+	})
+	_, err := New(runtime).NewFile(queue.WithNewFileItem(t.Context(), item), to.at("planned"), []byte("expected bytes"))
+	if err != nil || !sent.Load() || removed.Load() {
+		t.Fatalf("sent %t, removed %t, error %v", sent.Load(), removed.Load(), err)
+	}
+	wantTree(t, to.root, map[string]string{name: "another program", "planned": "expected bytes"})
+}
+
+// The server has the temporary file, and nobody has heard of it. The next try finds it, and nothing is sent twice.
+func TestSavedNewFileAfterALostAnswer(t *testing.T) {
+	const item = "abcdefghijklmnopqrstuvwxyz"
+	var sent atomic.Int32
+	to := webDAV(t, func(dir string, _ http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPut {
+			return false
+		}
+		sent.Add(1)
+		content, err := io.ReadAll(r.Body)
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, r.URL.Path), content, 0o600)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+		panic(http.ErrAbortHandler)
+	})
+	ctx := queue.WithNewFileItem(t.Context(), item)
+	if _, err := New(runtime).NewFile(ctx, to.at("planned"), []byte("expected bytes")); err == nil {
+		t.Fatal("the lost answer was not noticed")
+	}
+	if _, err := New(runtime).NewFile(ctx, to.at("planned"), []byte("expected bytes")); err != nil {
+		t.Errorf("the next try: %v", err)
+	}
+	wantTree(t, to.root, map[string]string{"planned": "expected bytes"})
+	if n := sent.Load(); n != 1 {
+		t.Errorf("sent %d times", n)
+	}
+}
+
 func TestNewFile(t *testing.T) {
 	t.Parallel()
 	places := everyPlace(t)

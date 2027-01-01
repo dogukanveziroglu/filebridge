@@ -531,7 +531,8 @@ func wholeLife(t *testing.T, v *place, files func() map[string]string) {
 	compareTrees(t, "what came out", out.files(), want)
 
 	// A file for good, and then all of it. On most WebDAV servers somebody has to do that at the server itself.
-	canErase := v.typeOfServer() != "webdav"
+	server := v.typeOfServer()
+	canErase := server != "webdav"
 	done(v.remove(v.sources("docs/mail.txt")...), 1)
 	delete(want, "docs/mail.txt")
 	if file := slices.DeleteFunc(v.trash(), func(entry wire.TrashEntry) bool { return entry.Path != "docs/mail.txt" }); canErase {
@@ -539,14 +540,19 @@ func wholeLife(t *testing.T, v *place, files func() map[string]string) {
 	}
 	compare("without a file")
 	done(v.remove(v.sources("docs")...), 1)
-	clear(want)
+	before, want = want, map[string]string{}
 	compare("without anything")
 	if !canErase {
 		return
 	}
 	// What was replaced is in a trash inside of the folder, and goes with it.
 	trash := slices.DeleteFunc(v.trash(), func(entry wire.TrashEntry) bool { return entry.Path != "docs" })
-	done(v.erase(trash...), 1)
+	if server == "ftp" && isVault(v.root) {
+		// Only a Cryptomator folder can have entries elsewhere that still need its files.
+		want = restoreVaultFolderOnFTP(t, v, trash, before)
+	} else {
+		done(v.erase(trash...), 1)
+	}
 	if left := v.trash(); len(left) > 0 {
 		t.Errorf("the trash has %s", inJSON(left))
 	}
@@ -570,6 +576,11 @@ func (p *place) typeOfServer() string {
 // nothing unfinished is there. At a server, answers are lost too.
 func TestKilledInAnEncryptedFolder(t *testing.T) {
 	t.Parallel()
+	killedIn(t, func(p *place) *place { return p.newVault("Vault") })
+}
+
+// killedIn is that test for a kind of encrypted folders.
+func killedIn(t *testing.T, makes func(p *place) *place) {
 	for i := range kills() {
 		where := []string{"on this computer", "over SFTP"}[i%2]
 		t.Run(fmt.Sprintf("%s %d", where, i), func(t *testing.T) {
@@ -594,7 +605,7 @@ func TestKilledInAnEncryptedFolder(t *testing.T) {
 			} else {
 				p = onThisComputer(start(t), t.TempDir())
 			}
-			v, source := p.newVault("Vault"), p.here()
+			v, source := makes(p), p.here()
 			first, second := map[string]string{"empty/": ""}, map[string]string{}
 			for n := range 200 {
 				name := fmt.Sprintf("docs/%d/letter %03d.txt", n%7, n)
@@ -614,6 +625,14 @@ func TestKilledInAnEncryptedFolder(t *testing.T) {
 			learn(first)
 			whole := func() {
 				t.Helper()
+				if isVault(v.root) {
+					for at, content := range filesMeanwhile(t, v.root) {
+						if !strings.HasSuffix(at, "/") && !slices.Contains(known[path.Base(at)], content) {
+							t.Errorf("%q is no version of this file: %d bytes", at, len(content))
+						}
+					}
+					return
+				}
 				err := plain.WalkDir(v.root, func(full string, d os.DirEntry, err error) error {
 					if errors.Is(err, os.ErrNotExist) && isInTrash(full[len(v.root):]) { // the engine takes an empty one away
 						return nil
@@ -695,8 +714,8 @@ func TestKilledInAnEncryptedFolder(t *testing.T) {
 			var left []string
 			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 				left = nil
-				for at := range stored(t, v.root) {
-					if strings.Contains(at, "fb-") {
+				for at := range stored(t, plain.atFolder(v.root)) {
+					if names.IsTemporary(path.Base(at)) {
 						left = append(left, at)
 					}
 				}
@@ -707,7 +726,11 @@ func TestKilledInAnEncryptedFolder(t *testing.T) {
 			if len(left) > 0 {
 				t.Errorf("these stay for ever: %q", left)
 			}
-			nothingPlain(t, v.root)
+			if isVault(v.root) {
+				onlyAVault(t, v.root, killed, false)
+			} else {
+				nothingPlain(t, v.root)
+			}
 			if killed == 0 {
 				t.Error("every step was faster than the kill, so this test proves nothing")
 			}

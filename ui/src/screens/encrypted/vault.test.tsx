@@ -87,8 +87,29 @@ test('a folder with a vault says so, and its passphrase opens it', async () => {
   await user.click(within(dialog).getByRole('button', { name: 'Open' }))
   await within(pane).findByText('Passport scan.pdf')
   expect(requests('POST /v1/connections').at(-1)).toMatchObject({ type: 'cryptomator', label: 'Private vault', remember: false, options: { password: passphrase } })
-  // Everything that changes something is off, and says why.
+  await within(pane).findByText(/Files you save here are encrypted/)
   await user.click(within(pane).getByText('Passport scan.pdf'))
+  for (const name of ['New folder', 'New file', 'Rename', 'Delete']) {
+    expect(within(pane).getByRole('button', { name })).toHaveProperty('disabled', false)
+  }
+  expect(within(pane).getByRole('button', { name: /^Move to/ }).getAttribute('aria-disabled')).not.toBe('true')
+  await user.click(within(pane).getByRole('button', { name: 'New file' }))
+  await user.keyboard('note.txt{Enter}')
+  await within(pane).findByText('note.txt')
+  const raw = fake.connections.find(({ id }) => id === teamID())?.tree.children.get('Private vault')
+  if (raw?.kind !== 'folder') throw new Error('the vault is missing')
+  expect(raw.children.has('note.txt')).toBe(false)
+  expect(raw.vault?.inside.children.has('note.txt')).toBe(true)
+})
+
+test('a vault on an object store allows copying out only', async () => {
+  const server = fake.connections.find(({ id }) => id === teamID())
+  if (!server) throw new Error('the server is missing')
+  server.type = 's3'
+  const { id, can } = await added()
+  expect(can).not.toContain('vault_write')
+  const pane = await show(`${id}:`)
+  await user.click(await within(pane).findByText('Passport scan.pdf'))
   for (const name of ['New folder', 'New file', 'Rename', 'Delete']) {
     const button = within(pane).getByRole('button', { name })
     expect(button).toHaveProperty('disabled', true)
@@ -96,6 +117,9 @@ test('a folder with a vault says so, and its passphrase opens it', async () => {
   }
   expect(within(pane).getByRole('button', { name: /^Move to/ }).getAttribute('aria-disabled')).toBe('true')
   expect(within(pane).getByRole('button', { name: /^Copy to/ }).getAttribute('aria-disabled')).not.toBe('true')
+  await user.keyboard('{Delete}{Control>}d{/Control}')
+  expect(requests('POST /v1/transfers')).toEqual([])
+  await expect(store.client.createFile(id, { path: 'no.txt' })).rejects.toMatchObject({ code: 'cannot_write' })
 })
 
 test('nobody hears twice of a vault who does not want to', async () => {
@@ -104,14 +128,21 @@ test('nobody hears twice of a vault who does not want to', async () => {
   expect(within(pane).queryByText(/This is a vault of Cryptomator/)).toBeNull()
 })
 
-test('nothing can go into a vault, or into its folder at the server', async () => {
-  const { id } = await added()
+test('a copy can go into the open vault, but nothing can go into its folder at the server', async () => {
+  const { id, can } = await added()
+  expect(can).toContain('vault_write')
   const pane = await show(`${backup}:`, `${id}:`)
-  await user.click(await within(pane).findByRole('checkbox', { name: /select all/i }).catch(() => within(pane).getAllByRole('row')[1] as HTMLElement))
-  await waitFor(() => expect(within(pane).getByRole('button', { name: /^Copy to/ }).dataset['tip']).toMatch(/filebridge only reads there/))
+  await screen.findByText('Passport scan.pdf')
+  await user.click(await within(pane).findByText('daily'))
+  await user.click(within(pane).getByRole('button', { name: /^Copy to/ }))
+  await waitFor(() => expect(requests('POST /v1/transfers')).toMatchObject([{ target: { connection: id, path: '' } }]))
   act(() => navigate('files', { left: `${teamID()}:Private vault`, right: `${backup}:` }, { replace: true }))
   await within(pane).findByText(/This folder belongs to a vault of Cryptomator/)
   expect(within(pane).getByRole('button', { name: 'New folder' })).toHaveProperty('disabled', true)
+  await user.click(await within(pane).findByText('vault.cryptomator'))
+  await user.keyboard('{Delete}')
+  expect(requests('POST /v1/transfers')).toHaveLength(1)
+  await expect(store.client.createFile(teamID(), { path: 'Private vault/no.txt' })).rejects.toMatchObject({ code: 'cannot_write' })
 })
 
 test('a vault is locked and unlocked', async () => {
@@ -138,6 +169,93 @@ test('a vault is locked and unlocked', async () => {
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   expect(requests(`POST /v1/connections/${id}/unlock`)).toEqual([{ password: passphrase, remember: false }])
   await waitFor(() => expect(within(row).queryByText('Locked')).toBeNull())
+})
+
+async function interruptedVault() {
+  const { id } = await added(false)
+  const pending = fake.connections.find((each) => each.id === id)
+  if (!pending?.vault) throw new Error('the vault is missing')
+  pending.vault.pending = true
+  await store.lock(id)
+  return pending
+}
+
+test('removing an interrupted vault needs a second confirmation and cannot interrupt a write', async () => {
+  const { id } = await interruptedVault()
+  const teamServer = teamID()
+  const parent = fake.connections.find((each) => each.id === teamServer)?.tree
+  const raw = parent?.children.get('Private vault')
+  if (raw?.kind !== 'folder') throw new Error('the folder is missing')
+  const before = new Map(raw.children)
+  act(() => navigate('connections'))
+  render(
+    <EngineProvider store={store}>
+      <App />
+    </EngineProvider>,
+  )
+  await user.click(await screen.findByRole('button', { name: 'More for Private vault' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Remove…' }))
+  const question = await screen.findByRole('dialog', { name: 'Remove “Private vault”?' })
+  expect(question.textContent).toContain('The unfinished vault files stay where they are, unchanged.')
+  expect(question.textContent).toContain('filebridge can no longer finish creating this vault')
+  expect(question.textContent).not.toContain('Cryptomator opens it as before')
+  const confirm = (name: string) => within(question).findByRole('button', { name })
+  const route = `DELETE /v1/connections/${id}`
+  await user.click(await confirm('Yes, remove it'))
+  await confirm('Remove anyway')
+  expect(requests(route)).toHaveLength(1)
+  expect(requests(`${route}?force=true`)).toHaveLength(0)
+  expect(fake.connections.some((each) => each.id === id)).toBe(true)
+
+  // Another window has started writing since the first question.
+  fake.makingVaults.add(id)
+  await user.click(await confirm('Remove anyway'))
+  await within(question).findByText(/Wait until filebridge has finished creating this vault/)
+  expect(within(question).queryByRole('button', { name: 'Remove anyway' })).toBeNull()
+  expect(fake.connections.some((each) => each.id === id)).toBe(true)
+  fake.makingVaults.delete(id)
+  await user.click(await confirm('Yes, remove it'))
+  await user.click(await confirm('Remove anyway'))
+  await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Private vault' })).toBeNull())
+  expect(requests(route)).toHaveLength(2)
+  expect(requests(`${route}?force=true`)).toHaveLength(2)
+  expect(parent?.children.get('Private vault')).toBe(raw)
+  expect(raw.children).toEqual(before)
+})
+
+test('finishing an interrupted vault needs its original passphrase and explicit permission to write', async () => {
+  const pending = await interruptedVault()
+  const { id } = pending
+  await expect(store.client.unlock(id, { password: passphrase, remember: false })).rejects.toMatchObject({ code: 'locked' })
+  sent = []
+  act(() => navigate('connections'))
+  render(
+    <EngineProvider store={store}>
+      <App />
+    </EngineProvider>,
+  )
+  const row = await screen.findByRole('listitem', { name: 'Private vault' })
+  within(row).getByText('Creation interrupted')
+  await user.click(within(row).getByRole('button', { name: 'Finish creating…' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Finish creating “Private vault”' }))
+  const field = dialog.getByLabelText('Passphrase')
+  const finish = dialog.getByRole('button', { name: 'Finish' })
+  await user.type(field, 'wrong{Enter}')
+  expect(finish).toHaveProperty('disabled', true)
+  expect(requests(`POST /v1/connections/${id}/unlock`)).toEqual([])
+  await user.click(dialog.getByRole('checkbox', { name: 'Finish creating this vault' }))
+  await user.click(finish)
+  await dialog.findByText('This is not its passphrase')
+  await user.clear(field)
+  await user.click(dialog.getByRole('checkbox', { name: 'Remember the passphrase' }))
+  await user.type(field, passphrase)
+  await user.click(finish)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(requests(`POST /v1/connections/${id}/unlock`)).toEqual([
+    { password: 'wrong', remember: false, finish_new: true },
+    { password: passphrase, remember: true, finish_new: true },
+  ])
+  expect(pending.vault).toEqual({ locked: false, remembered: true })
 })
 
 test('what a search has found in a vault goes with its lock', async () => {

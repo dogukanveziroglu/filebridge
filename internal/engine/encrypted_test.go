@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -39,25 +40,33 @@ func newClientOf(t *testing.T) *clientOf {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("DBUS_SYSTEM_BUS_ADDRESS", "disabled:")
-	c, redactor := &clientOf{t: t, log: &syncLog{}}, redact.New()
-	logger := slog.New(redactor.Handler(slog.NewTextHandler(c.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	started, err := startCore(rcl.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: store.NewMemory(), Redactor: redactor, Logger: logger}, "", t.TempDir(), "", func() []string { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	c.core = started.(*realCore)
+	c := &clientOf{t: t, log: &syncLog{}}
+	c.starts(rcl.Config{ConfigDir: t.TempDir(), CacheDir: t.TempDir(), Store: store.NewMemory()}, t.TempDir())
 	t.Cleanup(func() {
 		if err := c.core.Close(); err != nil {
 			t.Error(err)
 		}
 	})
+	return c
+}
+
+// starts starts an engine with what another one can have left in these folders and the store.
+func (c *clientOf) starts(config rcl.Config, state string) {
+	c.t.Helper()
+	redactor := redact.New()
+	logger := slog.New(redactor.Handler(slog.NewTextHandler(c.log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	config.Redactor, config.Logger = redactor, logger
+	started, err := startCore(config, "", state, "", func() []string { return nil })
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.core = started.(*realCore)
 	c.handler = api.New(api.Config{
 		Edits:   c.core.Edits(),
 		Backend: &backend{core: c.core}, Transfers: c.core.Transfers(), Volumes: c.core.Volumes(), Changes: c.core.Changes(), Services: c.core.Services(), Walks: c.core.Walks(), Drops: c.core.Drops(), Contents: c.core.Contents(), Speeds: c.core.Speeds(), Pauses: c.core.Pauses(), Notices: c.core.Notices(), Contacts: c.core.Contacts(), Shown: c.core.LastShown(), Jobs: c.core.Jobs(),
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte("token")), ProofKey: []byte("key")}},
 		Address:     "127.0.0.1:1", Logger: logger, Redactor: redactor, Screens: http.NotFoundHandler(),
 	})
-	return c
 }
 
 // ask sends a request and returns the code of the error, or "". Only one answer is not kept: the one that may have a password.
@@ -147,8 +156,8 @@ func TestLifeOfAnEncryptedFolder(t *testing.T) {
 	c.wants("a view", c.ask("GET", at, nil, &view, false), "")
 	c.wants("another password", c.ask("PATCH", at, wire.ConnectionChange{Options: map[string]string{"password": "that nobody has"}, Where: view.Where}, nil, false), wire.CodeOptionDenied)
 	var again wire.Recovery
-	if c.wants("the password again", c.ask("POST", at+"/recovery", nil, &again, true), ""); again != *made.Recovery {
-		t.Errorf("got %+v, want %+v", again, *made.Recovery)
+	if c.wants("the password again", c.ask("POST", at+"/recovery", nil, &again, true), ""); !reflect.DeepEqual(again, *made.Recovery) {
+		t.Error("the recovery information changed")
 	}
 	c.wants("it goes", c.ask("DELETE", at, nil, nil, false), "")
 

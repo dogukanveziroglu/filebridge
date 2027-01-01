@@ -76,6 +76,8 @@ var waysOfContent = map[string]string{
 	"transfer/verify.go readOnce Open":              "OpenBack",
 	"transfer/versions.go openOnDAV OpenDAVVersion": "Comes",
 	"transfer/versions.go openVersion GetObject":    "Comes",
+	"vaults/erase.go inside Open":                   "decrypt a listed name in memory",
+	"vaults/erase_folders.go treesOf Open":          "decrypt a listed name in memory",
 	"vaults/list.go askTogether Open":               "a name",
 	"vaults/list.go shown Open":                     "a name",
 	"vaults/list.go named Open":                     "a name",

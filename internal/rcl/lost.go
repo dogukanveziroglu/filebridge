@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -225,6 +226,19 @@ func (e final) Unwrap() error      { return e.error }
 type keepTarget struct{ next http.RoundTripper }
 
 func (k keepTarget) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Context().Value(newNameKey{}) != nil && ourNames.IsTemporary(path.Base(req.URL.Path)) {
+		switch req.Method {
+		case http.MethodPut:
+			req = req.Clone(req.Context())
+			req.Header.Set("If-None-Match", "*")
+		case http.MethodDelete:
+			// rclone tries to remove the target after a failed PUT, even when another program owns the name.
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, fserrors.NoLowLevelRetryError(errors.New("the unfinished upload may belong to another program"))
+		}
+	}
 	if req.Header.Get("Overwrite") != "T" {
 		return k.next.RoundTrip(req)
 	}

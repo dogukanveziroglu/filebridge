@@ -76,7 +76,7 @@ export function OpenVault({
     >
       <div className={styles['part']}>
         <p>Where: {visibleText(baseText(at, data))}</p>
-        <p>This is a vault of Cryptomator. You can see and copy what is in it. filebridge changes nothing there.</p>
+        <p>This is a vault of Cryptomator. After you open it, filebridge tells you whether you can save files there.</p>
         <PasswordField ref={field} data-autofocus label="Passphrase" value={passphrase} readOnly={busy} onChange={setPassphrase} />
         <Checkbox label="Remember the passphrase" hint={rememberHint} checked={remember} onChange={setRemember} />
         <TextField required label="Name" hint="It stands under this name in your connections." value={label} readOnly={busy} onChange={setLabel} />

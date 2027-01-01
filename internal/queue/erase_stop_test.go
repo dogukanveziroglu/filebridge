@@ -103,6 +103,121 @@ func TestEraseCrashAtEveryPoint(t *testing.T) {
 	}
 }
 
+// The engine ends right after an erase has begun with a folder, and the next one finds a reason to keep it. If that is certain that nothing of it is gone, as in a
+// vault, it can be put back with what was deleted in it before. Otherwise it cannot.
+func TestEraseStaysWhole(t *testing.T) {
+	t.Parallel()
+	for _, isWhole := range []bool{false, true} {
+		t.Run(fmt.Sprint(isWhole), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v := b.files.servers[there]
+				v.put("d/a", "a")
+				v.put("d/sub/b", "b")
+				b.finish(b.remove(at(there, "d/sub")).ID)
+				b.finish(b.remove(at(there, "d")).ID)
+				if v.keeps = wire.Errorf(wire.CodeChanged, "somebody has saved something there"); isWhole {
+					v.keeps = Whole{v.keeps}
+				}
+				crashed, once := make(chan bool), sync.Once{}
+				b.files.set(func() {
+					b.files.hook = func(_ context.Context, call string) error {
+						if strings.HasPrefix(call, "erase ") {
+							once.Do(func() {
+								b.files.mu.Lock()
+								b.files.dead = true
+								b.files.mu.Unlock()
+								close(crashed)
+							})
+						}
+						return nil
+					}
+				})
+				tr := b.erase("d")
+				<-crashed
+				b.crash()
+				for tr = b.get(tr.ID); tr.State != wire.TransferFinished; tr = b.get(tr.ID) {
+					time.Sleep(time.Second)
+				}
+				if tr.Files.Failed != 1 {
+					t.Fatalf("the erase ends with %+v", tr.Files)
+				}
+				back, err := b.RestoreTrash(t.Context(), []string{b.entry("d").ID})
+				if !isWhole {
+					if wire.CodeOf(err) != wire.CodeChanged {
+						t.Fatalf("a folder of which a part can be gone: %v", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				b.finish(back.ID)
+				if back, err = b.RestoreTrash(t.Context(), []string{b.entry("d/sub").ID}); err != nil {
+					t.Fatal(err)
+				}
+				b.finish(back.ID)
+				if got, want := b.without(there), map[string]string{"d/": "", "d/a": "a", "d/sub/": "", "d/sub/b": "b"}; !maps.Equal(got, want) {
+					t.Errorf("put back, it is %v, want %v", got, want)
+				}
+				b.clean(t)
+			})
+		})
+	}
+}
+
+// Somebody cancels after the server has begun with a folder and before anything of it is gone. Who does that wants to have it back. If the server can say that
+// afterwards, as for a vault, it comes back with what was deleted in it before.
+func TestEraseCancelledWhileWhole(t *testing.T) {
+	t.Parallel()
+	for _, isWhole := range []bool{false, true} {
+		t.Run(fmt.Sprint(isWhole), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := newBench(t)
+				v := b.files.servers[there]
+				v.put("d/a", "a")
+				v.put("d/sub/b", "b")
+				b.finish(b.remove(at(there, "d/sub")).ID)
+				b.finish(b.remove(at(there, "d")).ID)
+				v.isWhole = isWhole
+				begun := make(chan bool, 1)
+				b.files.set(func() {
+					b.files.hook = func(ctx context.Context, call string) error {
+						if strings.HasPrefix(call, "erase ") {
+							begun <- true
+							<-ctx.Done()
+							return context.Cause(ctx)
+						}
+						return nil
+					}
+				})
+				tr := b.erase("d")
+				<-begun
+				if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Minute)
+				for _, path := range []string{"d", "d/sub"} {
+					back, err := b.RestoreTrash(t.Context(), []string{b.entry(path).ID})
+					if !isWhole {
+						if wire.CodeOf(err) != wire.CodeChanged {
+							t.Errorf("a folder of which a part can be gone: %v", err)
+						}
+						return
+					} else if err != nil {
+						t.Fatal(err)
+					}
+					b.finish(back.ID)
+				}
+				if got, want := b.without(there), map[string]string{"d/": "", "d/a": "a", "d/sub/": "", "d/sub/b": "b"}; !maps.Equal(got, want) {
+					t.Errorf("put back, it is %v, want %v", got, want)
+				}
+				b.clean(t)
+			})
+		})
+	}
+}
+
 // The user cancels at each call, and puts back what he can as soon as that is allowed. What is back stays
 // there, also at a server that goes on by itself, and also if the engine has crashed meanwhile.
 func TestEraseCancelAtEveryPoint(t *testing.T) {

@@ -218,7 +218,8 @@ const emptyFolder = "fb-empty.partial"
 // isOurs reports whether the engine writes a name as it is: its trash, the folder of an operation in it, emptyFolder, and unfinished copies.
 func isOurs(above, name string, isFolder bool) bool {
 	isOperation := func(place string) bool {
-		return names.IsTrash(path.Base(path.Dir(place))) && operationFolder.MatchString(path.Base(place))
+		// A Cryptomator vault stages incomplete entries under the reserved "steps" directory of its trash.
+		return names.IsTrash(path.Base(path.Dir(place))) && (path.Base(place) == "steps" || operationFolder.MatchString(path.Base(place)))
 	}
 	return names.IsTemporary(name) || isFolder && (names.IsTrash(name) || isOperation(above+"/"+name) ||
 		name == emptyFolder && isOperation(strings.TrimSuffix(above, "/"+emptyFolder)))

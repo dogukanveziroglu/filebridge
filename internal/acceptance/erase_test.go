@@ -37,12 +37,14 @@ var ownFolder = regexp.MustCompile(`^/.*/Test[^/]*/[0-9]{3}`)
 // nowhere. It runs before every erase, because an engine with a fault must not find a file of the user.
 func (p *place) onlyOurs() {
 	p.t.Helper()
-	real, err := filepath.EvalSymlinks(p.root)
+	// A vault inside an encrypted folder has a different name on disk. Check the logical path, the physical path and its actual destination.
+	stored := plain.atFolder(p.root)
+	real, err := filepath.EvalSymlinks(stored)
 	if err != nil {
 		p.t.Fatal(err)
 	}
 	var ours []string
-	for _, root := range []string{p.root, real} {
+	for _, root := range []string{p.root, stored, real} {
 		found := ownFolder.FindString(root)
 		if found == "" {
 			p.t.Fatalf("%s is not in a folder of the test", root)

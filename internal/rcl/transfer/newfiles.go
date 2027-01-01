@@ -21,11 +21,12 @@ const forOthers iofs.FileMode = 0o077
 // newFiles returns the target for uploads under a new name. On the local disk and on an SFTP server, nobody can lead such an upload to
 // another file, see PutNew. old is the file that the new one will replace, or "", and shuts are the bits of others that it must not have.
 //
-// The same is so for an upload to an SMB server whose half somebody keeps. A small file has none, and rclone needs a request less for it.
+// The same is so on an SMB server for an upload whose half somebody keeps, and for a new file whose temporary name is given more than once. A small file has
+// no half, and rclone needs a request less for it.
 func newFiles(ctx context.Context, to *rcl.Backend, old string, shuts iofs.FileMode, i *item, src *source) fs.Fs {
 	server, isOnSMB := to.Fs.(*smb.Fs)
 	switch {
-	case isLocal(to), isSFTP(to.Fs), isOnSMB && src.half != nil && src.Size() > smallOnSMB:
+	case isLocal(to), isSFTP(to.Fs), isOnSMB && (queue.NewFileItem(ctx) != "" || src.half != nil && src.Size() > smallOnSMB):
 		return newTarget{Fs: to.Fs, to: to, old: old, shuts: shuts, item: i, smb: server, src: src, from: src.half.begun(ctx, to, src.sums)}
 	}
 	return evenly(to.Fs, src.comes)
@@ -95,15 +96,19 @@ func (t newTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ .
 	} else {
 		in = rcl.InPieces(ctx, in)
 	}
+	planned := queue.NewFileItem(ctx) != ""
 	put := func() (os.FileInfo, iofs.FileMode, error) {
 		return t.to.PutNew(ctx, rcl.NewFile{
 			Name: src.Remote(), Content: in, Size: src.Size(), Time: src.ModTime(ctx), Replaces: t.old, Shuts: t.shuts,
-			From: t.from, Flushed: t.src.half.flushed(t.src),
+			From: t.from, Flushed: t.src.half.flushed(t.src), Planned: planned,
 		})
 	}
 	made, mode, err := put()
 	if errors.Is(err, rcl.ErrNoHalf) {
 		return nil, queue.BeginsAnew{Why: whyGone}
+	}
+	if planned && errors.Is(err, os.ErrExist) { // somebody has got the name since we have looked, and what they have stays
+		return nil, err
 	}
 	if t.smb != nil {
 		if err != nil {

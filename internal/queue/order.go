@@ -411,7 +411,7 @@ func (q *request) compare(w work) error {
 	if q.replaces() && q.id != "" && w.how == toErase {
 		// Tried again, it puts more into the folders in the trash that it has used before.
 		for _, at := range w.goals {
-			if operationIn(at.Path) == q.operationName() {
+			if isCalled(operationIn(at.Path), q.operationName()) {
 				return w.errInTheWay(at, false)
 			}
 		}

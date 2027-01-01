@@ -50,6 +50,21 @@ func TestOwnPasswordAtTheTerminal(t *testing.T) {
 	contains(t, "screen", r.out+r.errOut, "!my own", "!"+madePassword)
 }
 
+func TestNewVaultAtTheTerminal(t *testing.T) {
+	f := startWithVault(t, wire.Look{State: wire.LookEmpty})
+	f.recovery = &wire.Recovery{VaultBackup: []byte("protected keys")}
+	r := f.typed(t, "a new passphrase\na new passphrasf\n", "encrypt", "c_1:vault", "--new-vault")
+	if r.code != exitError || f.created != nil {
+		t.Errorf("%+v", r)
+	}
+	contains(t, "confirmation", r.errOut, "two different passwords", "!a new pass")
+	r = f.typed(t, "a new passphrase\na new passphrase\n", "encrypt", "c_1:vault", "--new-vault")
+	if r.code != exitOK || f.created == nil || !f.created.NewVault || f.created.Remember == nil || !*f.created.Remember {
+		t.Fatalf("%+v", r)
+	}
+	contains(t, "creation", r.out+r.errOut, "Added c_new", "connections recovery c_new --backup", "!a new pass", "!protected keys")
+}
+
 // Somebody types it wrong, remembers that there is a second one, and sees some names before anything is saved.
 func TestOpenAnEncryptedFolderAtTheTerminal(t *testing.T) {
 	encrypted, wrong := wire.Look{State: wire.LookEncrypted}, wire.Look{State: wire.LookWrong}
@@ -120,4 +135,20 @@ func TestRemoveAnEncryptedFolderAtTheTerminal(t *testing.T) {
 	f = startWithLenses(t)
 	f.listed[3].Options = map[string]wire.OptionValue{"no_data_encryption": {Value: "true"}}
 	contains(t, "only the names", f.typed(t, "\n", "connections", "rm", "Vault").errOut, "What is in them is not encrypted", "!nobody can read them")
+}
+
+func TestRemovePendingVaultAtTheTerminal(t *testing.T) {
+	f := startFake(t)
+	pending := locked
+	pending.Vault = &wire.Vault{Locked: true, Pending: true}
+	f.listed = []wire.Connection{pending}
+	r := f.typed(t, "\n", "connections", "rm", "Letters", "--force")
+	if r.code != exitError || f.deleted != "" {
+		t.Fatalf("without confirmation: %+v", r)
+	}
+	contains(t, "question", r.errOut, "stay in place", "cannot resume", "nothing was removed", "[y/N]")
+	r = f.typed(t, "yes\n", "connections", "rm", "Letters", "--force")
+	if r.code != exitOK || f.deleted != pending.ID || !f.forced {
+		t.Errorf("confirmed: %+v", r)
+	}
 }

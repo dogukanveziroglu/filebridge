@@ -147,6 +147,10 @@ func TestVolumeWithProgramsThatSave(t *testing.T) {
 		t.Parallel()
 		programsSave(t, inReadableFolder)
 	})
+	t.Run("a vault of Cryptomator", func(t *testing.T) {
+		t.Parallel()
+		programsSave(t, inVault)
+	})
 	t.Run("SFTP with OpenSSH", func(t *testing.T) {
 		t.Parallel()
 		program := openSSH()
@@ -248,7 +252,11 @@ func programsSave(t *testing.T, connect func(e *engine, dir string) string) {
 	}
 	compareTrees(t, "the server at the end", texts(t, dir), texts(t, disk))
 	compareTrees(t, "the folder at the end", texts(t, v.Place), texts(t, disk))
-	if info, err := plain.Stat(filepath.Join(dir, "tar", "tree", "one")); err != nil || !info.ModTime().Equal(made) {
+	at := filepath.Join(dir, "tar", "tree", "one")
+	if isVault(dir) {
+		at = inVaultAt(t, dir, "tar/tree/one")
+	}
+	if info, err := plain.Stat(at); err != nil || !info.ModTime().Equal(made) {
 		t.Errorf("the server has not the time of a file: %v, %v", info, err)
 	}
 	out, errOut, code := e.run("", "unsent")
@@ -1029,10 +1037,14 @@ type changingPlaces struct {
 	said       []string // what was done in between
 }
 
-// connects makes the connection: two of three are encrypted folders.
+// connects makes the connection: two of three are encrypted folders, and one of four a vault of Cryptomator.
 func (p *changingPlaces) connects(seed int) {
 	p.t.Helper()
-	p.connection = []func(e *engine, dir string) string{onServer, inEncryptedFolder, inReadableFolder}[seed%3](p.engine, p.folders[0])
+	connect := []func(e *engine, dir string) string{onServer, inEncryptedFolder, inReadableFolder}[seed%3]
+	if seed%4 == 3 {
+		connect = inVault
+	}
+	p.connection = connect(p.engine, p.folders[0])
 	var is wire.Connection
 	if err := p.do(http.MethodGet, "/v1/connections/"+p.connection, nil, &is); err != nil {
 		p.t.Fatal(err)
@@ -1046,6 +1058,10 @@ func (p *changingPlaces) puts(i int) {
 	p.t.Helper()
 	packed := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
 	for _, folder := range p.folders {
+		if isVault(folder) {
+			putsInVault(p.t, folder, p.names[i], fmt.Sprintf("%02d\n", 90+i), packed)
+			continue
+		}
 		full := filepath.Join(folder, p.names[i])
 		if err := errors.Join(plain.MkdirAll(filepath.Dir(full), 0o700), plain.WriteFile(full, fmt.Appendf(nil, "%02d\n", 90+i), 0o600), plain.Chtimes(full, packed, packed)); err != nil {
 			p.t.Fatal(err)

@@ -44,11 +44,11 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 | Heading | Rows | rclone: full | part | nothing | other | Status: yes | partial | form |
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 70 | 37 |
-| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 15 | 60 | 0 |
+| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 18 | 60 | 0 |
 | 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 29 | 54 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 7 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 5 | 9 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 66 | 200 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 69 | 200 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -90,7 +90,7 @@ This is the full protocol list from [protocols] and [features]. Both products su
 | P26 **iRODS** 4.3.2 or later (gap) | yes, with a hand-made profile ([irods]) | yes | nothing: the source contains no iRODS code | no | 4 |
 | P27 iRODS options: native and PAM sign-in, zone, target resource, encrypted connection, parallel upload, trash on or off | yes ([irods]) | yes | nothing | no | 4 |
 | P163 One SharePoint site that the full tree does not list, by its address | yes, profile ([sharepoint]) | yes | full: the `onedrive` setup asks for a site address, a search or a site ID (`backend/onedrive/onedrive.go:684-695`) | partial: only the search for a site was tried and not its address, at a stand-in for the service | 1 |
-| P28 **Cryptomator vaults** (gap) | yes ([cryptomator]) | yes | nothing: `crypt` is a different format. Rows in 2.10 | partial: only reading, and nobody can make a new one; see 2.10 | 4 |
+| P28 **Cryptomator vaults** (gap) | yes ([cryptomator]) | yes | nothing: `crypt` is a different format. Rows in 2.10 | partial: format 8 creation and changes on supported storage. Vaults in object stores are read-only. See 2.10 | 4 |
 
 **What a file in S3 loses when it is renamed, moved, or deleted and put back.** S3 has no rename, so the service makes a copy, and the original goes. The copy has the content, the type, the metadata, the tags and the storage class of the original. It does not have its access list, its lock, its website redirect, its place in the time of the bucket (the time of the last change is that of the copy, except for programs that keep the time in the metadata, as filebridge and rclone do) and its earlier versions, which stay under the old name. An encryption key of its own becomes that of the connection or the bucket. So does a storage class that the S3 library does not know, such as `NEARLINE` and `COLDLINE` of Google or `WARM` of Huawei; that can cost more each month, and a service can charge for the early end of the old one. Copies of more than about 5 GB also lose the annotations of S3. Nothing of that is lost if the bucket keeps versions and a file is only deleted and put back. Archived files stay where they are, with a reason. The question before many files are copied says the part about keys, rights and classes.
 
@@ -394,7 +394,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 | M36 Info window | yes ([md-ui]) | yes | see 3.5 | partial: only in filebridge itself, not in the menu of the file manager; nothing can be changed there yet | 3 |
 | M37 New bookmark for the current folder | yes ([md-ui]) | yes | part: `config/create` | partial: only in the screens of filebridge, not in the menu of the file manager | 3? |
 | M38 Open an SSH terminal in the current folder | yes, SFTP ([md-ui]) | yes ([sftp]) | nothing | no | 3 |
-| M39 New vault, lock vault, unlock vault | yes ([md-ui]) | yes | nothing | partial: no new vault; see M127 | 4 |
+| M39 New vault, lock vault, unlock vault | yes ([md-ui]) | yes | nothing | partial: creation, lock and unlock in filebridge. The Finder and Explorer menus are missing | 4 |
 | M40 Search file contents with Spotlight and Windows Search in Integrated mode | yes ([md-issues]; changelog 5.0.0) | - | nothing; the system indexes downloaded files | no | 3? |
 | M41 The same menu in Linux file managers | - | - | nothing | no | 4? |
 
@@ -531,21 +531,21 @@ All rows need our own code. rclone's `crypt` backend is a different format and i
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| M124 Open vaults of format 7 and 8 made by the Cryptomator apps | yes ([cryptomator]) | yes | nothing | partial: only reading; the vaults of format 8 are of their program, that of format 7 was made by the tests, because their program makes none any more | 4 |
-| M125 Create a vault (format 8) that the Cryptomator apps can open | yes ([cryptomator]) | yes | nothing | no | 4 |
+| M124 Open vaults of format 7 and 8 made by the Cryptomator apps | yes ([cryptomator]) | yes | nothing | partial: format 8 verified with Cryptomator CLI. The format 7 fixture was generated locally | 4 |
+| M125 Create a vault (format 8) that the Cryptomator apps can open | yes ([cryptomator]) | yes | nothing | yes: the engine creates a vault and exchanges files with Cryptomator CLI 0.7.1 in both directions | 4 |
 | M126 Find a vault when its folder is opened and ask for the passphrase, with an off switch | yes ([cryptomator]) | yes | nothing | yes: the folder says that it is a vault, with a button that opens it and one after which it says nothing any more. Nobody is asked for the passphrase before that | 4 |
 | M127 Lock and unlock by hand | yes ([cryptomator]) | yes | nothing | yes: also with `lock` and `unlock`. What waits for the vault goes on after the unlock | 4 |
 | M128 Save the passphrase in the system key store | yes ([cryptomator]) | yes | nothing | partial: the macOS keychain was only tried without the whole program, see M84. The key store has the key of one encrypted file with all passwords. There is a choice not to save the passphrase | 4 |
 | M129 Several open vaults on one connection | yes ([cryptomator]) | yes | nothing | yes: each vault is a connection of its own, with its own lock | 4 |
-| M130 Move files into and out of a vault | yes ([cryptomator]) | yes | nothing | no | 4 |
-| M131 Vaults on the local disk, for example in another sync client's folder | yes ([vault-local]) | yes | nothing | partial: only reading | 4 |
-| M132 Keep a backup of the master key file | yes ([cryptomator]) | yes | nothing | no | 4 |
+| M130 Move files into and out of a vault | yes ([cryptomator]) | yes | nothing | partial: move in both directions between a local folder and an SFTP vault, with restoration from each trash. A folder in the trash goes for good only while nothing in it changes, and never over FTP | 4 |
+| M131 Vaults on the local disk, for example in another sync client's folder | yes ([vault-local]) | yes | nothing | partial: local reads and writes tested without another sync client | 4 |
+| M132 Keep a backup of the master key file | yes ([cryptomator]) | yes | nothing | yes: save a ZIP at creation or export the last verified key files from the local command line | 4 |
 | M171 Rename a vault without decrypting its contents | a locked vault only ([cryptomator]); fix for unlocked ones in 5.5.0 (changelog) | same, fix in 9.7.0 (changelog) | nothing | no | 4 |
 | M172 Delete a whole vault | only while it is locked ([cryptomator]) | same | nothing | no | 4 |
 | M173 Lock and unlock without a network connection | no ([cryptomator]) | - | nothing | yes: the encrypted file with the passwords has a copy of the two key files of the vault | 4? |
 | M174 Vault inside a vault | not stated | no ([cryptomator]) | nothing | partial: only reading, and only tried without the whole program | 4? |
 | M175 Padlock mark on names that were decrypted | not stated | yes ([cryptomator]) | nothing | yes: a vault is a connection of its own, so all names of a list were decrypted or none, and the padlock is above the list | 4? |
-| M133 Names longer than 146 characters (name shortening) | no ([cryptomator]) | no | nothing | partial: only reading | 4? |
+| M133 Name shortening above 146 UTF-8 bytes with the usual limit | no ([cryptomator]) | no | nothing | yes: short and long names survive changes by both filebridge and Cryptomator CLI | 4? |
 | M134 Change the vault passphrase | no ([cryptomator]) | no | nothing | no | 4? |
 
 ### 2.11 App, updates and support
@@ -780,7 +780,7 @@ Cyberduck's `duck` is a separate download. It runs on macOS, Windows and Linux (
 | T118 Copy and move, also between servers | - | `--copy`, `--move` ([cli]) | full: `operations/copyfile`, `operations/movefile`, `sync/copy`, `sync/move` | partial: nothing can be moved in object stores other than S3, out of an S3 bucket, or as a folder from an FTP server to another connection | 1? |
 | T119 Delete, make folder, make empty file | - | `--delete`, `--mkdir`, `--touch` ([cli]) | part: as in 3.1 | partial: nothing is deleted in object stores other than S3 | 1? |
 | T120 Edit | - | `--edit` ([cli]) | see 3.4 | no | 5 |
-| T121 Open a vault | - | `--vault` ([cli]) | nothing | partial: `encrypt` opens one, only for reading | 4 |
+| T121 Open a vault | - | `--vault` ([cli]) | nothing | partial: `encrypt` opens existing vaults. Object stores and nested vaults remain read-only | 4 |
 | T122 Choose what happens with existing files; retry; speed limit; parallel transfers | - | `--existing`, `--retry`, `--throttle`, `--parallel` ([cli]) | full: options per job | partial: no number of tries and no number of files at a time | 1? |
 | T123 Sign-in from options: user, password, key file, connection profile, "do not save" | - | `--username`, `--password`, `--identity`, `--profile`, `--nokeychain` ([cli]) | part: rclone options; a password on the command line is visible to other programs, so prefer a prompt or standard input | partial: every connection is saved; no connection profiles. A password is asked for or read from standard input | 1? |
 | T135 Settings from environment variables | - | yes ([cli]) | part: rclone reads `RCLONE_*`. Our own names are needed, because those must not change a connection (4.2) | partial: only the folder of the engine (`FILEBRIDGE_HOME`) | 1? |

@@ -12,11 +12,7 @@ import styles from './Encrypted.module.css'
  */
 export function KeepPassword({ connection: { label }, recovery, onDone }: { connection: Pick<Connection, 'label'>; recovery: Recovery; onDone: () => void }) {
   const [isKept, setIsKept] = useState(false)
-  /** What the last button has done. */
-  const [said, setSaid] = useState('')
   const [isAsked, setIsAsked] = useState(false)
-  const box = useRef<HTMLDivElement>(null)
-  const { password, password2, sheet } = recovery
 
   // A page that is closed or loaded again has the password no more. The browser goes on asking when another screen hides this one, which ends its
   // effects: the password is as little saved as before.
@@ -25,26 +21,6 @@ export function KeepPassword({ connection: { label }, recovery, onDone }: { conn
     else window.addEventListener('beforeunload', ask)
   }, [isKept])
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(password)
-      setSaid('The password was copied. Paste it into your password manager.')
-    } catch {
-      const shown = box.current?.querySelector('[data-password]')
-      if (shown) getSelection()?.selectAllChildren(shown)
-      setSaid('The browser does not let filebridge copy it. It is selected now, so copy it yourself.')
-    }
-  }
-  const save = () => {
-    const address = URL.createObjectURL(new Blob([sheet], { type: 'text/plain;charset=utf-8' }))
-    const link = document.createElement('a')
-    link.href = address
-    link.download = sheetName(label)
-    link.click()
-    // The browser reads it after the click.
-    setTimeout(() => URL.revokeObjectURL(address), 60_000)
-    setSaid('The browser saves the recovery sheet with your downloads. Whoever has it and the files can read them, so put it in a safe place.')
-  }
   return (
     <Dialog
       title="This is the only key to this folder"
@@ -55,25 +31,63 @@ export function KeepPassword({ connection: { label }, recovery, onDone }: { conn
         </Button>
       }
     >
-      <div ref={box} className={styles['part']}>
+      <div className={styles['part']}>
         <p>
           filebridge has encrypted “{visibleText(label)}” with this password. Write it down, or save it in your password manager now. If you
           lose it, the files are lost. Later only a command on this computer can show it: <code>filebridge connections recovery</code>
         </p>
         {/* It has the focus, and not a button: the key that has made the folder can still be down. */}
-        <Shown name="Password" text={password} isFirst />
-        {password2 !== undefined && <Shown name="Second password" text={password2} />}
-        <div className={styles['buttons']}>
-          <Button icon="copy" onClick={() => void copy()}>
-            Copy
-          </Button>
-          {sheet !== '' && <Button onClick={save}>Save the recovery sheet</Button>}
-        </div>
-        <div role="status">{said}</div>
+        <PasswordToKeep name="Password" password={recovery.password} second={recovery.password2} sheet={recovery.sheet} label={label} />
         <Checkbox label="I have saved it in a safe place" checked={isKept} onChange={setIsKept} />
         {isAsked && !isKept && <p role="alert">Save the password first, and then say so here. Nobody can show it on this page again.</p>}
       </div>
     </Dialog>
+  )
+}
+
+/** The browser can make a vault passphrase before creation, but only rclone has a recovery sheet. */
+export function PasswordToKeep({ name, password, second, sheet, label }: {
+  name: 'Password' | 'Passphrase'
+  password: string
+  second?: string
+  sheet?: string
+  label?: string
+}) {
+  const [said, setSaid] = useState('')
+  const box = useRef<HTMLDivElement>(null)
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(password)
+      setSaid(`The ${name.toLowerCase()} was copied. Paste it into your password manager.`)
+    } catch {
+      const shown = box.current?.querySelector('[data-password]')
+      if (shown) getSelection()?.selectAllChildren(shown)
+      setSaid('The browser does not let filebridge copy it. It is selected now, so copy it yourself.')
+    }
+  }
+  const save = () => {
+    if (!sheet || !label) return
+    const address = URL.createObjectURL(new Blob([sheet], { type: 'text/plain;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = address
+    link.download = sheetName(label)
+    link.click()
+    // The browser reads it after the click.
+    setTimeout(() => URL.revokeObjectURL(address), 60_000)
+    setSaid('The browser saves the recovery sheet with your downloads. Whoever has it and the files can read them, so put it in a safe place.')
+  }
+  return (
+    <div ref={box} className={styles['part']}>
+      <Shown name={name} text={password} isFirst />
+      {second !== undefined && <Shown name="Second password" text={second} />}
+      <div className={styles['buttons']}>
+        <Button icon="copy" onClick={() => void copy()}>
+          Copy
+        </Button>
+        {sheet && <Button onClick={save}>Save the recovery sheet</Button>}
+      </div>
+      <div role="status">{said}</div>
+    </div>
   )
 }
 
@@ -95,6 +109,10 @@ function Shown({ name, text, isFirst = false }: { name: string; text: string; is
 
 /** A name for the file that every system takes. */
 export function sheetName(label: string): string {
+  return `Recovery sheet${ofFolder(label)}.txt`
+}
+
+export function ofFolder(label: string): string {
   const name = label.replaceAll(/[\p{Cc}\p{Cf}/\\:*?"<>|]/gu, '-').replace(/^\.+/, '').slice(0, 80).trim()
-  return `Recovery sheet${name === '' ? '' : ` of ${name}`}.txt`
+  return name === '' ? '' : ` of ${name}`
 }

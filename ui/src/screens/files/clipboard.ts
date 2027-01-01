@@ -1,5 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { toast } from '../../components/Toast'
+import { useConnections } from '../../engine/hooks'
+import { readsOnly } from '../encrypted/words'
 import { type Source, sourcesIn } from './given'
 import { listText } from './listText'
 import { useMoved } from './moved'
@@ -66,6 +68,7 @@ export function useClipboard(
   onFiles: (sources: Source[], side: Side) => void,
 ) {
   const [clip, setClip] = useState<Clip | null>(null)
+  const { data: connections } = useConnections()
   useMoved([clip?.picked.from.connection], () => setClip(null))
   /** Forgets a clip, unless there is another one by now. */
   const forget = (old: Clip) => setClip((now) => (now === old ? null : now))
@@ -97,7 +100,7 @@ export function useClipboard(
   }
 
   const take = (operation: Clip['operation'], picked: Picked, write: (text: string, id: string) => boolean) => {
-    const refused = refusal(picked, { operation })
+    const refused = (operation === 'move' ? readsOnly(picked.from, connections) : undefined) ?? refusal(picked, { operation })
     const made = { id: crypto.randomUUID(), operation, picked, text: listText(picked.rows, 'names') }
     if (refused === null && write(made.text, made.id)) setClip(made)
     else toast({ text: refused ?? 'The browser does not let filebridge use the clipboard.', tone: 'danger' })

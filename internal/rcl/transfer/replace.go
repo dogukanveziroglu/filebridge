@@ -255,7 +255,7 @@ func (t *Files) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, ol
 					return err
 				}
 			}
-			if !isInOperation(x.place) {
+			if !isInOperation(x.place) && !(old.InEntry && isInOperation(folderOf(x.place))) {
 				return wire.Errorf(wire.CodeInternal, "%q is no place in the trash", x.place)
 			}
 			leave, err := t.reserve(ctx, u.Target.Connection, u.Target.Path)

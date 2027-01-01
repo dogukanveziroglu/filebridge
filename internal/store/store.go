@@ -51,6 +51,10 @@ type Vault struct {
 	// Config and Key are the last vault.cryptomator and masterkey.cryptomator that have opened it. Config is empty in format 7.
 	Config []byte `json:"config,omitzero"`
 	Key    []byte `json:"key,omitzero"`
+	// Pending is the encrypted root directory id until the last file of a new vault is confirmed.
+	Pending []byte `json:"pending,omitzero"`
+	// Confirmed counts the steps read back at the server. A retry must never rebuild the same vault on a disk that has gone away.
+	Confirmed int `json:"confirmed,omitzero"`
 	// Locked says that somebody has locked it, so it stays locked although its passphrase is in the options.
 	Locked bool `json:"locked,omitzero"`
 	// Unmounted are the volumes that were unmounted for that. They come back when somebody unlocks it, also in the next engine.

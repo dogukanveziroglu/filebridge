@@ -17,7 +17,10 @@ export function RemoveText({ connection }: { connection: Connection }) {
   if (isVault(connection)) {
     return (
       <p>
-        The vault stays where it is, and Cryptomator opens it as before. filebridge forgets this connection{connection.vault?.remembered && ', the passphrase'}
+        {connection.vault?.pending
+          ? 'The unfinished vault files stay where they are, unchanged. If you remove this connection, filebridge can no longer finish creating this vault.'
+          : 'The vault stays where it is, and Cryptomator opens it as before.'}{' '}
+        filebridge forgets this connection{connection.vault?.remembered && ', the passphrase'}
         {note !== '' && ' and your note about it'}.
       </p>
     )

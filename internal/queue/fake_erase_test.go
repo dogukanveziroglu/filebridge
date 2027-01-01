@@ -31,6 +31,8 @@ type deleting struct {
 	tells bool
 	// scatters says that a folder gets a name of the engine before anything in it is deleted.
 	scatters bool
+	keeps    error         // why a thing has to stay, although somebody has begun with it
+	isWhole  bool          // whether it says of everything that is still there that nothing of it is gone
 	takes    time.Duration // for each file and folder
 	// stuck are files that nobody can delete, and disks the folders in which one is mounted.
 	stuck, disks map[string]bool
@@ -193,6 +195,8 @@ func (f *fakeFiles) eraseThing(ctx context.Context, v *server, at wire.Location,
 		found.Kind == wire.File && thing.Size != nil && *thing.Size != *found.Size,
 		found.Kind == wire.File && thing.MTime != nil && !isSameTime(*thing.MTime, *found.MTime):
 		refused = wire.Errorf(wire.CodeChanged, "something else is there")
+	case v.keeps != nil:
+		refused = v.keeps
 	case slices.ContainsFunc(all, func(path string) bool { return v.disks[path] }):
 		refused = wire.Errorf(wire.CodeInUse, "a disk is mounted in it")
 	case v.together && !(e.Whole && v.hasOnly(at.Path, e.Things)):
@@ -219,6 +223,9 @@ func (f *fakeFiles) eraseThing(ctx context.Context, v *server, at wire.Location,
 		on.Ended(thing.Name, isHidden, refused)
 		return err
 	case e.Ask && (isThere || isHidden):
+		if v.isWhole {
+			on.Ended(thing.Name, false, Whole{errors.New("nothing was done with it")})
+		}
 		return nil
 	}
 

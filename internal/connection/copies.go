@@ -43,6 +43,9 @@ func (s *Service) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.Con
 	if c, err = s.store.Connection(id); err == nil {
 		err = s.stillFits(c, r)
 	}
+	if err == nil && len(c.Vault.Pending) != 0 {
+		return none, wire.Errorf(wire.CodeInUse, "finish creating the vault before duplicating its connection")
+	}
 	if err == nil {
 		err = s.spell("", &change)
 	}

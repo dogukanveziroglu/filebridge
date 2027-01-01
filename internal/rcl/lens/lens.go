@@ -268,7 +268,7 @@ func (t *Table) covers(at wire.Location, kind wire.EntryKind, depth int, isRead 
 			}
 		}
 	case c.Type == policy.Vault: // only the server knows where it is; nothing can be below a file, so this is no real place, and it is in the folder of the vault
-		add(c.BuildsOn[0], below(inVault, norm.NFC.String(at.Path)), kind)
+		add(c.BuildsOn[0], below(inVault, names.Unmarked(norm.NFC.String(at.Path))), kind)
 	case (c.Type == "chunker" || c.Type == "compress") && kind != wire.Folder: // the parts of a file have other names beside it
 		add(c.BuildsOn[0], above(at.Path), wire.Folder)
 	default: // alias and hasher, and union, which can have it in each of its folders
@@ -575,14 +575,15 @@ func (t *Table) Past(at wire.Location, kind wire.EntryKind, since time.Time) (co
 	return t.past(at, kind, since, isEncrypted)
 }
 
-// PastVault is Past only for the vaults of Cryptomator. Nothing at all can be changed there, whatever the user says about it.
-func (t *Table) PastVault(at wire.Location) (connection string, err error) {
-	return t.past(at, "", time.Time{}, func(c store.Connection) bool { return c.Type == policy.Vault })
+// PastVault is Past only for the vaults of Cryptomator. Nothing at all can be changed there, whatever the user says about it. inside are vaults in whose
+// folders the place may be.
+func (t *Table) PastVault(at wire.Location, inside ...string) (connection string, err error) {
+	return t.past(at, "", time.Time{}, func(c store.Connection) bool { return c.Type == policy.Vault }, inside...)
 }
 
 func isEncrypted(c store.Connection) bool { return c.Type == "crypt" || c.Type == policy.Vault }
 
-func (t *Table) past(at wire.Location, kind wire.EntryKind, since time.Time, counts func(store.Connection) bool) (connection string, err error) {
+func (t *Table) past(at wire.Location, kind wire.EntryKind, since time.Time, counts func(store.Connection) bool, inside ...string) (connection string, err error) {
 	if t.store.State() == store.Uninitialised {
 		return "", nil
 	}
@@ -594,7 +595,7 @@ func (t *Table) past(at wire.Location, kind wire.EntryKind, since time.Time, cou
 	if len(all) == 0 { // and no disk is asked for its links
 		return "", nil
 	}
-	places, passes := t.Covers(at, kind), t.Depends(at)
+	places, passes := t.Covers(at, kind), append(t.Depends(at), inside...)
 	asksDisk := slices.ContainsFunc(places, t.IsHere)
 	if asksDisk {
 		for _, paths := range t.paths(places) {

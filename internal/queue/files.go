@@ -17,6 +17,21 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
+type newFileKey struct{}
+
+// WithNewFileItem gives the temporary file of one NewFile a name that the next try for it finds again: that of an upload with this id. What is there gets its
+// name if it has exactly the content of the call. Anything else there stays as it is, and the file gets a fresh temporary name, as without an id. So
+// it does where a server cannot refuse a name that is taken. The id must be for this one place, and nobody else may have it.
+func WithNewFileItem(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, newFileKey{}, id)
+}
+
+// NewFileItem returns that id, or "".
+func NewFileItem(ctx context.Context) string {
+	id, _ := ctx.Value(newFileKey{}).(string)
+	return id
+}
+
 // Files is what the queue needs from the backends. internal/rcl/transfer implements it.
 // Every method can be called again after it was interrupted at any point. Errors are
 // wire.Errors; the queue decides from the code whether to wait, to try again or to give up.
@@ -349,8 +364,8 @@ type Erase struct {
 	// has made for its work. The error is ErrAtWork as long as the server can still be at it, and nil
 	// afterwards. Any other error, except for a lost connection or a refused login, says that no request is
 	// known to be at work.
-	// Ended is called for each thing that is gone, and not for those that are still there. Without things, it
-	// is only about the server.
+	// Ended is called for each thing that is gone, and not for those that are still there, unless it is certain
+	// that nothing of one is gone: then the error is a Whole. Without things, it is only about the server.
 	Ask bool
 }
 
@@ -408,6 +423,13 @@ type Erasing struct {
 func WasInterrupted(ctx context.Context, err error) bool {
 	return ctx.Err() != nil || saysNothing(err) || errors.Is(err, ErrAtWork)
 }
+
+// Whole is an error with which Ended says that nothing of a thing is gone for certain, also by no earlier call, and that it can be put back. Without it, a thing
+// with which an earlier call has begun never can.
+type Whole struct{ Err error }
+
+func (w Whole) Error() string { return w.Err.Error() }
+func (w Whole) Unwrap() error { return w.Err }
 
 // Move is one thing that gets another place in its connection.
 type Move struct {
@@ -558,6 +580,8 @@ type Old struct {
 	Seen *wire.Entry
 	// Ask only finishes what has begun.
 	Ask bool
+	// InEntry is only set by the steps of a vault of Cryptomator: a file with a long name has a folder of its own there, and Place is in one.
+	InEntry bool
 }
 
 // Kept says what has become of a file whose name an upload got.

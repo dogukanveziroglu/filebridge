@@ -2418,6 +2418,29 @@
 - **Result**  The new sibling and mount tests, listing tests, policy, import and race checks passed. In a private Linux mount namespace the tests of a killed engine, a kill during mount and a kill with open files all passed. The CI timeout supplied no kernel trace, so the original blocked system call could not be confirmed.
 - **Files**  internal/engine, internal/rcl, internal/volume/place.go, internal/acceptance and docs/design/volumes.md
 
+## 2027-01-01 18:19 — Change files in existing Cryptomator vaults
+- **Done**  Brought the existing-vault work through 1dc0ba219 onto the desktop candidate. The engine advertises vault_write only for unlocked, supported storage. Direct changes to the underlying vault folder, nested vaults and object stores remain protected.
+- **Recovery**  If another operation tidies its own trash folder during a scan, repeat all checks up to three times before changing anything. Refuse an incomplete listing, an unknown entry, a changed folder identity or a remaining reference. FTP folder erasure fails safely with a reason and a way to restore it.
+- **Checks**  Six real-server and local acceptance cases passed, including ProFTPD, vsftpd, Samba and WebDAV. SFTP, capability, lock, queue and race checks passed. A deterministic concurrent tidy test covers eight cases. The recovery suite exercises 58 interruption points.
+- **Files**  internal/engine, internal/rcl/vaults, internal/connection, internal/queue, internal/acceptance and related packages
+- **Open**  New vault creation, key-file backup, full scheduled job coverage and interoperability against the external Cryptomator program still need work.
+
+## 2027-01-01 18:19 — Show vault write access in the browser
+- **Done**  Gate file actions, uploads, clipboard and volume controls on the capability reported by the engine. Keep the underlying encrypted folder protected. A missing capability keeps the earlier read-only behavior.
+- **Checks**  Type checks, lint and the UI build passed. The focused UI cases and Chromium fake-server flow passed. The real SFTP-backed vault flow passed at both widths and color schemes after distinguishing the configuration file from its backup. Editing and opening through disk, alias, combine and SFTP were checked separately.
+- **Files**  ui/src, ui/e2e, README.md, docs/design/cryptomator.md
+
+## 2027-01-01 18:23 — Verify an existing vault as a copy job destination
+- **Done**  A saved job writes a local document to an existing WebDAV-backed vault. It preserves an unrelated file there and the next comparison finds no work. Updated the checklist and references without promoting partial provider evidence.
+- **Result**  The end-to-end job test passed normally and with the race detector on Linux. The coverage consistency check passed. Scheduled jobs and two-way synchronization remain outside this test.
+- **Files**  internal/engine/vaults_write_test.go, docs/coverage.md, docs/coverage-tests.md, docs/design/cryptomator.md
+
+## 2027-01-01 19:10 — Recheck existing vault entries before repeating a move
+- **Found**  A changed parent could let a retry move a folder inside itself. A shortened name could belong to a different entry, leaving a folder and file in the same place.
+- **Done**  Read the parent chain again. Verify the complete listing, entry type and exact stored name before using a prepared entry. A query makes no changes. A retry can finish the cleanup after a confirmed success. The trash also requires complete listings.
+- **Result**  Both cases failed on the previous code. All 44 operations at 674 simulated interruption points, the vault package and the focused race tests passed. Acceptance passed for local files, WebDAV, two Samba configurations, vsftpd and ProFTPD. Engine race checks covered local, SFTP and WebDAV changes, interrupted transfers and jobs. The patch outside this log matched after moving these three unpublished commits to the new desktop base.
+- **Files**  internal/rcl/vaults and docs/design/cryptomator.md
+
 ## 2027-01-01 19:37 — Keep the cross-platform test suite aligned with file operations
 - **Found**  The Windows copy of sed used its checkout drive for a temporary file and could not rename it across drives. The list of content operations still referred to the previous SFTP function and lacked the directory open beside a Linux mount.
 - **Done**  Run editors from the directory of the private copy and give them its base name. Describe the two reads in the content inventory. Carry the SFTP handle and content checks from the Mac review.
@@ -2429,6 +2452,25 @@
 - **Done**  Wait for the old erase reservation and accepted connections before proceeding. Cover two concurrent deletes after a batch refusal.
 - **Result**  All 64 erase scenarios and the additional regression passed on Linux, including with the race detector. The delayed 503 case passed separately. The service returned ErrAtWork as expected. Policy and acceptance imports and Darwin arm64 vet passed.
 - **Files**  internal/rcl/transfer/meanwhile_store_test.go and store_front_test.go
+
+## 2027-01-01 19:48 — Create a vault in an empty folder and finish it safely after an interruption
+- **Done**  Require an explicit request for a new vault and a complete empty listing on storage that supports renames. Record the protected key files and encrypted root id before the first write. Read back each step before the next, with the configuration last. An ordinary unlock cannot write missing files.
+- **Recovery**  Keep the pending plan and confirmed step in version 7 of the store only while needed. Reject a changed root, parent links, unknown files, incomplete listings, a second creation and a missing step. If the final reply was lost, check the published files without changing a vault that another client has already used. Keep pending connections locked and require confirmation to abandon them.
+- **Backup**  Only a local client can ask again for a ZIP of the last verified key files. A new vault also offers the ZIP in its creation response. Neither the passphrase nor the connection details belong to it.
+- **Result**  Eighteen interruption points, lost replies, a changed parent, a concurrent check, wrong passphrases and no-save mode passed. Linux tests covered local, WebDAV, SFTP, an encrypted parent and refusal in S3 and another vault. Both formats opened from backed-up key files. Focused race tests and the store and connection suites passed. The cross-connection move test also restored both originals, and editor tests covered writable SFTP and read-only object storage.
+- **Files**  internal/api, internal/connection, internal/cryptomator, internal/engine, internal/rcl/vaults, internal/store and internal/wire
+
+## 2027-01-01 19:48 — Offer vault creation, resumption and a key backup in the clients
+- **Done**  Add encrypt --new-vault, unlock --finish-new and connections recovery --backup. Create private files outside protected folders without replacing existing files. Keep ZIP bytes out of terminal output. Require an explicit decision before removing an unfinished connection.
+- **Screens**  Keep the rclone default, offer Cryptomator on supported storage and require a matching passphrase or confirmation that a generated one has been saved. Keep the ZIP only in the creation dialog. Show incomplete connections separately.
+- **Result**  All 2,216 UI tests passed in four groups. Type checking, lint, build and Chromium with the real engine passed for both vaults and encrypted folders. The command package and CLI acceptance tests passed. Cross-compilation checks covered Windows amd64 and Darwin arm64.
+- **Files**  cmd/filebridge, internal/engine/init.go, internal/acceptance/vault_create_cli_test.go, ui/src and ui/e2e
+
+## 2027-01-01 19:48 — Verify the independent reader and record what the new vault flow covers
+- **Found**  An external program that exited without mounting could pass a test without checking the files.
+- **Done**  Require the mount before comparing files. Add a dedicated CI job for the pinned, checksum- and signature-verified Cryptomator CLI. Test short and long names in both directions, including changes after locking and unlocking. Keep that program separate from the product and all release artifacts.
+- **Result**  The previous test accepted a no-op executable. The new tests correctly fail it. Locally the transfer, replacement and lock steps reached the expected missing-mount error. The coverage consistency check passed. A run with the actual external program is still pending.
+- **Files**  .github/workflows/ci.yml, internal/acceptance/vault_interop_test.go, internal/cryptomator/testcli, internal/cryptomator/theirs_test.go, README.md and docs
 
 ## 2027-01-01 19:49 — Recognize a lost HTTP connection and check transfer progress after an interruption
 - **Found**  S3 reported a closed idle connection during a part upload as a generic error. A transfer could already be waiting for the server while its last upload still showed a live byte count. A busy CI runner could spend most of the short network timeout processing an entire WebDAV response.
@@ -2453,6 +2495,11 @@
 - Break a multipart upload on parts 2 and 5 so the stored bytes exceed the old read-ahead boundary. Require one restart from the beginning, the whole new content and no abandoned uploads.
 - Let the test WebDAV server close range reads before simulating the gateway completing the rename. A delayed close reproduced a removal while the file was open. All errors, the exact count of moves and both restart paths remain checked.
 - Linux sign-in, S3, SFTP and gateway regressions passed with the race detector. Windows vet passed for transfer. The native Windows run is pending.
+
+## 2027-01-01 20:32 — Desktop and transfer fixes for the vault build
+- Apply the same changes as desktop commits 02acef83e and c939f88b4. Retry a Windows sharing violation with new permission checks, preserve a request to refresh missing tray lists, and keep the transfer details action steady.
+- Wait for the server when checking sign-in, resume from stale state and delayed WebDAV moves. Require a new complete copy with no stale upload left in the store.
+- The ten files match the desktop change byte for byte. The Linux race tests passed there. Type checks, lint, build and the copy, encrypted folder and vault flows in Chromium passed here. Windows and WebKit still need their native runs.
 
 ## 2027-01-01 21:04 — No save is deleted or hidden by a question about the copy
 - **Found**  "Get the last version back" and "Open it again" deleted what a program had saved right before the answer. If the copy was gone while its last save waited or was refused, the question about the copy hid that, and no answer helped. A copy that was opened again after a start of the computer went away a week after the first time, with its window open. "Edit" did nothing at all if the server had a newer version and a program held the old copy. For some seconds a copy that had come back was said to be at the server. A screen reader heard "saved" for a save that still waited.
@@ -2508,6 +2555,35 @@
 - **Result**  A play-through with the built program showed the wrong words for as long as the pause lasted. The new test kills the engine during the pause and passes.
 - **Files**  internal/engine/edits.go, internal/acceptance/edits_test.go
 
+## 2027-01-01 21:13 — Find the temporary file of a small file again, and go on beside what is not ours
+- **Done**  A new small file can get a temporary name that the next try knows. A complete one with exactly this content gets its name. Half of one, a file of somebody else, a folder or a link stays as it is, and the file gets a fresh name. So it does where a server cannot refuse a name that is taken: FTP, SFTP servers without the word for a new file, and WebDAV servers that refuse the condition. In an encrypted folder the complete file is opened first, because two encryptions of one content are never alike.
+- **Found**  The draft stopped for good at half of a file, and made no file at all at servers without such a guard. Both were shown with tests before the correction.
+- **Result**  The tests of new and planned files passed with the race detector on a disk, OpenSSH, Samba, FTP and WebDAV, also with a lost answer and a name taken in the last moment.
+- **Files**  internal/queue/files.go, internal/rcl, internal/rcl/transfer, internal/engine/sealed.go and through.go
+- **Next**  The steps of a vault use it.
+
+## 2027-01-01 21:13 — Finish a new vault and every step in one after a cut in the middle of a small file
+- **Found**  (1) If the engine or the line ended in the middle of a small file, a new vault could never be finished, and a deletion or a new file in a vault failed at every later try. That was only in the draft. (2) In the published steps, a proven copy was deleted from its preparation folder if somebody took its long name in the last moment, and the copy then failed with path_not_found. (3) Also published: after a crash during a rename to a long name, the next long name left an entry with only a name, which the apps show and can neither open nor delete.
+- **Done**  Each file of a new vault has up to 32 temporary names that follow from its plan. A half stays and the next try goes on beside it. Unknown files, other content and a file whose turn has not come still stop the creation. The file with a long name and the content of an empty file are made beside the new entry and come into it with one rename, so nothing unfinished is ever in an entry.
+- **Result**  The model ends the engine in the middle of each small file too, on a server that refuses a taken name and on one that does not, and gives everything another long name afterwards. A real engine was killed with nothing, half and all of each file of a new vault on WebDAV, and in an encrypted folder. Before the corrections 62 moments failed for good. The vault package and the engine tests about writing in vaults passed with the race detector.
+- **Files**  internal/rcl/vaults, internal/acceptance/new_vault_shutdown_test.go and docs/design/cryptomator.md
+
+## 2027-01-01 21:13 — Read the vault of a test through the layer that encrypts it
+- **Found**  In the runs inside an encrypted folder, the vault tests made and read their vault past that folder. On a Mac, TestKilledInAVault read the trash while the engine was tidying it after a restore, and took the missing folder for a fault.
+- **Done**  Make and read the vault through the adapter that knows the outer key. Only in the trash, and only while a transfer can still be tidying, something may be gone that was in the list right before. Check that the test has really opened its vault.
+- **Result**  The reader fault was repeated with a folder that comes and goes, and is gone. TestVaultThroughItsWholeLife and TestKilledInAVault, on this computer and over SFTP, passed in an encrypted folder with hidden and with readable names.
+- **Files**  internal/acceptance
+
+## 2027-01-01 21:13 — Keep a lower limit for tests side by side on a Mac
+- **Done**  TestMain sets its limit before it reads the flags, so a caller can set a lower one. The group with real mounts on a Mac uses 8.
+- **Result**  Before, 8 was turned into 32. Whether that was why an engine missed its start on the Mac has to be seen in its next run.
+- **Files**  internal/acceptance/engine_test.go and scripts/test.sh
+
+## 2027-01-01 21:13 — Record what the external Cryptomator client has confirmed
+- **Done**  M125 and M133 are complete after the round trip with Cryptomator CLI 0.7.1 in both directions. P28, M39 and M124 stay partial, with what is missing. The test references name the new restart and interruption tests.
+- **Result**  The sums are 69 complete, 200 partial, 37 by form only and 243 missing. TestCoverage passed.
+- **Files**  docs/coverage.md and docs/coverage-tests.md
+
 ## 2027-01-01 21:14 — The screens say it too when a Mac has not mounted a folder
 - **Done:** A folder of which nobody knows whether it is mounted was "Waiting: this computer cannot show servers as folders" on the screens, beside others that work. Now they say that this computer has not mounted it as it should.
 - **Result:** the new line in the test fails on the text before; typecheck, lint and all 1,984 tests of the screens pass.
@@ -2545,6 +2621,19 @@
 - **Result**  The new test fails without the correction. Eight of 150 random scenarios failed with the code from before the first of these corrections. 600 others passed with all of them.
 - **Files**  internal/changes/edits.go, internal/edits, internal/queue/edits_test.go, internal/queue/edits_model_test.go
 
+## 2027-01-01 21:23 — Another program changes a vault at the same moment, or while the engine is gone
+- **Found**  In the published steps: (1) If an app took a long name while a folder, a link or a file was on its way to it, both were in one entry, and nobody could open either. (2) If a move to a long name was interrupted and the queue only asked how it had ended, an entry with only the name stayed for good, and the next move found the name taken. The same was left when an app had moved the thing away. (3) An entry without a name kept the folder of its operation in the trash for ever.
+- **Done**  After a rename into a prepared entry, look whether anything else is there. Then ours goes back and the name counts as taken. What was prepared for a move goes as soon as it is certain how that has ended.
+- **Result**  All 44 steps of the model, with short and long names, met up to nine changes by an app at every question and request, and the same while the engine was gone: about 8,000 runs. No content was lost, doubled or out of reach, in the vault and in its trash. If an app also gives the folder another name after a crash, an entry with only a name can stay. filebridge shows it as broken and can delete it.
+- **Files**  internal/rcl/vaults/move.go, trash.go, upload.go and meddling_test.go, docs/design/cryptomator.md
+
+## 2027-01-01 21:24 — Delete nothing that an app saves while a folder is deleted for good
+- **Found**  To delete a folder for good, filebridge first looks for everything that could keep it, and then brings its places into the trash. In a vault with 10,000 folders that takes half a minute. What an app saved there in the meantime, because it still had the folder open, was deleted without a word. This is in the published steps, and the model lost the file at 9 of 25 moments. Also, if the engine ended in between and the folder then had to stay, a part of it was left in the trash and led nowhere.
+- **Done**  When all places are in the trash, where no app finds them, each is looked at once more before the first one is deleted. If there is anything new, saved anew or foreign, all of them go back, the outer ones first, and nothing was deleted. The next engine finds what is in a folder that is in the trash already.
+- **Result**  An app saves eight kinds of files at each of 31 moments, and our engine ends at each request after that: nothing is lost and nothing leads nowhere. The whole life of a vault passed here on a disk, with both Sambas and over WebDAV. ProFTPD and vsftpd are not on this computer.
+- **Files**  internal/rcl/vaults/erase.go and meddling_test.go, docs/design/cryptomator.md
+- **Next**  It costs one more list for each folder and for each file with a long name. Measure that with a large vault on a slow line.
+
 ## 2027-01-01 21:26 — The list names what programs have left beside a copy
 - **Found**  An editor can leave a backup that can be read beside the copy of an encrypted file. "Stop editing" named it. Nobody heard of it if the edit ended by itself, or because the server had a newer version or "Use theirs" was chosen.
 - **Done**  `GET /v1/edits` has these files in `left`, and `filebridge edits` names them. Nothing of them is deleted.
@@ -2557,6 +2646,12 @@
 - **Done**  The command ends only an edit that was not there before. Otherwise it waits until the engine has looked again and the server has everything. It says what it waits for. `filebridge open` keeps an older copy too if no program starts.
 - **Result**  A run with the built program showed both. The new test and the other tests of these commands pass.
 - **Files**  cmd/filebridge/edit.go, internal/edits/edits.go, internal/acceptance/edits_test.go
+
+## 2027-01-01 21:31 — Two engines in one vault
+- **Found**  When two calls made the same new file with a long name, one of them took the preparation folder of the other away, and that failed with an inner path of ours. Two installations shared that folder too. Published: if a folder got its place between two questions about it, the answer was that it is damaged.
+- **Done**  The folder belongs to one connection. A call that has lost it tries again, and says that the name is taken if it is by then. A folder is asked for its id once more before it counts as damaged.
+- **Result**  Two engines with the same ids worked in 6,000 random orders with the same names, on a server that refuses a taken name and on one that does not. No content was lost or doubled. Two new vaults in one folder never mixed: in 60 orders, one or none got ready. If two engines take away the same thing with a long name at the same moment, an entry with only its name can stay in the trash.
+- **Files**  internal/rcl/vaults/steps.go, folders.go and engines_test.go
 
 ## 2027-01-01 21:32 — A large write on a new connection holds up nobody else
 - **Found**  After a few seconds without an answer, the NFS client of macOS comes with a new connection and sends everything again that is still open. If the first of that was a write of more than 64 KiB, the server read nothing behind it until that write was done. The other programs heard ETIMEDOUT. That fits what three of six programs saw on a busy Mac.
@@ -2576,6 +2671,12 @@
 - **Result**  The test with the built program fails without the correction, and the tests of the page and of these commands passed.
 - **Files**  cmd/filebridge/unsent.go, ui/src/screens/unsent/index.tsx, internal/acceptance/editsmore_test.go
 
+## 2027-01-01 21:40 — Keep a proven copy when its long name is taken and the next one is short
+- **Found**  Published: an upload gets its inner name before its long one. If somebody took the long name right then and the queue chose a short one, the copy counted as damaged, was left behind, and the whole file was sent again.
+- **Done**  Look for the copy under both of its names, as a replacement does already. The list of tests names the new ones about other programs and two engines.
+- **Result**  The test failed before and passes for a long and a short next name. The race tests of the vault package (205 s), of new files, of resuming and of sign-in passed, and so did the policy checks. Vet is clean for Linux, macOS and Windows.
+- **Files**  internal/rcl/vaults/upload.go and trouble_test.go, docs/coverage-tests.md
+
 ## 2027-01-01 21:47 — A lock for the counters of a test with two requests at once
 - **Found**  Two requests at once changed the counters of a test of sealed uploads, and the race detector stopped the tests beside it too. **Done**  A lock guards them.
 - **Files**  internal/rcl/transfer/turned_test.go
@@ -2585,6 +2686,12 @@
 - **Done**  The test waits for its web server before it replaces the file, and a lock guards the counters.
 - **Result**  Both passed several times with the race detector. Windows vet passed, and the native run there is pending.
 - **Files**  internal/rcl/transfer/open_test.go and internal/rcl/transfer/turned_test.go
+
+## 2027-01-01 21:51 — A new vault only in a folder that is really empty
+- **Done**  The test about files of others also has a folder with only our trash in it, and one with only an unfinished copy. Both look empty in a list, and nothing in them could be put back or deleted once there is a vault.
+- **Result**  Both were refused already, and nothing in them changes. All tests of the engine about vaults passed with the race detector (502 s). Vaults inside encrypted folders, on both Sambas, over WebDAV, in mounted folders and in an editor passed with the program itself.
+- **Files**  internal/engine/newvault_test.go
+- **Next**  The job with the external Cryptomator client, ProFTPD and vsftpd, macOS and Windows have to run again.
 
 ## 2027-01-01 21:54 — A copy that is still there is not called deleted
 - **Found**  If nobody could delete the copy at the end of an edit, the screens and the command said that it was deleted, and named it among the other files. On Windows that is so for every program that shows the file and lets nobody delete it. A vault could be locked then, with its file still readable here.
@@ -2636,6 +2743,24 @@
 - **Done**  Such files hold the deletion up, also with force, as folders, jobs and unsent files do. The answer says how many there are, and the dialog leads to them. If an old window saves something after all that, its line says that the connection was deleted, and the only answer is to keep the file on this computer.
 - **Result**  A run with the built program showed the fault, and the new test fails without the correction. The tests of the dialog passed.
 - **Files**  internal/edits/edits.go, internal/engine/volumes.go, ui/src/screens/connections/index.tsx, docs/design/browser.md
+
+## 2027-01-01 22:25 — Delete a folder of a vault for good only with a proof that it is still the same
+- **Found**  An app on another computer that still has the folder open could lose files, also in the steps of today. (1) It takes a subfolder out to where it lives on, and its place was deleted, because only what was new kept a folder and not what was missing. (2) It makes a subfolder anew under the same name, and nothing led to that one afterwards. (3) With several folders in one erase, it moves an old file into a later one. (4) After a crash only times told what is new, and a file that is moved has an old one. (5) After a crash while places were deleted, half a folder could be taken back as if it were whole. (6) If a place could not go back, putting the folder back brought only its entry. (7) After an interruption, a folder that had to stay could never be put back, although nothing of it was gone.
+- **Done**  Before the first place moves, a file beside the entry says what was in each of them. All places go out of reach, are read once more and compared, and the vault is searched again for other entries. Only then does one rename say that deleting has begun. Everything else goes back, and the queue hears that nothing is gone. Putting a folder back brings its places first.
+- **Result**  An app does 13 things at any moment while up to two engines end at any request, and the folder is deleted or put back: nothing is lost. Before, 8 of 8 tried things lost something. A missing, cut or foreign record, a server without times or with new ones after each rename and a refused rename keep everything. The whole life of a vault passed on a disk, with both Sambas and over WebDAV.
+- **Files**  internal/rcl/vaults/erase.go, erase_folders.go and erase_others_test.go, internal/queue/erase.go and files.go, docs/design/cryptomator.md
+- **Next**  Each erase searches the vault twice. Measure that with a large vault on a slow line. A program on the server itself that still has a file open can write into it after the last look.
+
+## 2027-01-01 22:31 — Keep what an app saves under a long name that something has just left
+- **Found**  Published: when something with a long name goes elsewhere, its entry has only the name for a moment, and an app takes that for a free name. If it saved a new file there, and our engine ended right after that entry had gone into the trash, the next engine deleted it with the new file in it. Also, if an app took both the new and the old long name of a folder in the same moment, the answer was that the name is taken, and the next try would have moved what the app had made.
+- **Done**  What goes away is called by where it was. Whoever deletes that folder in the trash, also after a crash, looks into it and brings back what is not ours. The second case is an error that says to look at both places.
+- **Result**  The model lets an app act and our engine end up to eight requests later, in about 27,000 runs, and lets an app take old names too. Before, a new file was lost in 88 of them. In 6,000 orders of two engines, one of them also ends at a random moment in up to half: nothing is lost or doubled.
+- **Files**  internal/rcl/vaults/steps.go, move.go, meddling_test.go, engines_test.go and trouble_test.go, docs/design/cryptomator.md
+
+## 2027-01-01 22:32 — A new vault in a folder that Finder has opened
+- **Done**  `.DS_Store`, `._…`, `Thumbs.db` and `desktop.ini` do not keep a vault from being made, and they stay where they are. They can also come while it is made. A folder or a link with such a name still does. Whatever is in the way is named in the answer.
+- **Result**  Both new tests failed before. The tests of new vaults in the vault package and in the engine passed.
+- **Files**  internal/rcl/vaults/create.go and create_test.go, internal/engine/newvault_test.go, docs/design/cryptomator.md, docs/coverage-tests.md
 
 ## 2027-01-01 22:37 — The icon counts a save that only an open copy has
 - **Found**  The icon knew only of saves that the queue has. If a copy that was only to read was changed, if a copy was empty since its last save, or if this computer had no room for a save, the icon said that all is well. `filebridge unsent` also took a file that was not fetched yet for one with a save.
@@ -2694,6 +2819,14 @@
 - **Result**  Shown here: with another world that begins at that moment, the same test fails with the same words, and the list of whoever holds the mount names it. It is no fault of the program.
 - **Done**  At GitHub, the world of the icon begins at once now, before anybody has mounted anything, as that of the part mounts does. The repeated tests have a group with mounts as people have them.
 - **Files**  scripts/test.sh and .github/workflows/ci.yml
+
+## 2027-01-01 23:03 — Empty the trash of a vault in one go, and the real queue in a vault that ends anywhere
+- **Found**  Published: *Empty the trash* with folders of a vault that were deleted one after the other left many of them. Each has a step of its own, and while one searched the vault, another one took folders away that it had just found. Of eight folders, one to three stayed with an error in the published code, and two to six before this entry. Also, if two deleted folders lead to the same one and the first one had to stay, the shared one could go with the second.
+- **Done**  In one vault, one step at a time deletes folders for good. A list that was not read to its end is asked for again, and if a folder has gone in between, the whole search begins anew. What a folder that stays leads to stays too. Places that an earlier version has taken away keep their folder.
+- **Done**  The queue model itself cannot go through a vault: it follows the content of each file by its place at the server, and there every place is another one. So the real queue, with its database and the real layer, does everything that it can in a vault on a disk, and the engine ends at each of the 158 calls that change something. The next one goes on with what is in the database.
+- **Result**  All 158 moments end like a run without an interruption. The empty folder of an operation can stay with its id, as on every server. In a normal run every 19th moment is tried, and all of them with FILEBRIDGE_MODEL_STEP=1, which takes a minute and a half.
+- **Files**  internal/rcl/vaults/erase.go, erase_folders.go, vaults.go and their tests, internal/engine/vaults_ends_test.go and encrypted_test.go, docs/design/cryptomator.md, docs/coverage-tests.md
+- **Next**  The job with the external Cryptomator client, ProFTPD and vsftpd, macOS and Windows have to run.
 
 ## 2027-01-01 23:19 — A new package is tried on all three systems in minutes
 - **Done**  The repeated tests at GitHub take the names of packages, a pattern and whether something is mounted (`-f packages=`, `-f run=`, `-f mounts=true`), and run only these, on Linux, macOS and Windows. Until now, a whole run of two hours was the only way to hear whether something new works on a Mac or on Windows.
@@ -2755,3 +2888,23 @@
 - **Found**  In the whole run 53198179766 and in the trial after it, nine tests failed, most of them new or about code of this evening, and none because of the program. The test for things that are deleted together waited for a request that nobody sends any more. A line of the help was broken in the middle of a phrase that a test looks for. A test moved a copy aside to another disk, which Windows does not do. One used a server whose paths are not those of Windows. One took "waits for the server" for the end of the wait. At a real sign-in on Windows, a file was still in use for a moment. On Windows, a whole file can be on its way before anybody says that the rest is not wanted, and two saves of the same length within one step of its clock look the same. And a model of the queue wrote into a table that another goroutine was reading.
 - **Done**  All nine. The test for things that are deleted together says now that nobody asks for their folder, and that two programs can make the same one.
 - **Files**  tests in internal/rcl/transfer, internal/queue and internal/autostart, and the help in cmd/filebridge/connections.go
+
+## 2027-01-02 00:40 — What an app does with a name of a vault while ours changes
+- **Found**  Read by two people who had not written it, each with a run. (1) A move of something with a long name takes its empty entry away afterwards. If an app had saved a new file there and one request was lost then, the move said that all is well, and the file stayed in a hidden folder that nobody knew of. (2) Two programs put two folders into each other at the same moment. Both said yes, and nothing led to either of them any more. (3) A file with a long name was replaced, and an app had made a folder with that name in between: both were in one entry, which nobody can open. (4) The same if an app put something of another kind in the place of a thing right before it got a long name, or a short one. (5) After a refused rename or a lost copy, and a crash then, a file of an app stayed hidden in the same way. (6) A proven copy was sent again if the engine ended while it went where it could get a long name. (7) A copy that was given up could stay on the server if one question was lost.
+- **Done**  A step is over only when it is known what is in the entry that it has left. Until then the queue asks once more, because only its row leads there. After a rename, the layer looks at the new entry, and for a folder also at the way to it, and takes its own rename back if something else is there. What an earlier call has taken away goes back before the same entry is made anew.
+- **Result**  The model of an app beside our steps also makes folders, and loses one request or one answer: about 103,000 runs, and nothing was lost. In the code before, 687 of them lost something. Of two engines that put folders into each other in 600 orders, one or none could do it.
+- **Files**  internal/rcl/vaults/move.go, steps.go, upload.go, names_late_test.go, meddling_test.go and steps_test.go, docs/design/cryptomator.md
+- **Next**  If an engine ends between its rename and the look at the way, two folders that have gone into each other at that moment stay out of reach.
+
+## 2027-01-02 00:40 — A folder of a vault that is not deleted for good after all comes back whole
+- **Found**  (1) The server was asked for the time once, and what an app saved after that counted as a file of the future and was deleted. (2) When a folder had to stay, the one with its places was deleted after a look at a list. With an old list, or with a second engine that had just brought a place there, its files went with it, although the answer was that nothing is gone. (3) A file that an app moved over one with a long name was not noticed. (4) The rename that says that deleting begins could arrive late: the next engine said that nothing is gone, and the folder that was put back was empty. (5) An entry that got another name or another place during the search for other entries was in no list, and a folder that people can see lost its content. (6) Found here: over SFTP and SMB, the time of a deletion is that of this computer. If the clock of the server was behind, what was saved there afterwards looked older. (7) On a full disk the trash could not be emptied. (8) Without the empty folders in `d`, nothing could go back. (9) Two connections to one vault left files where nobody sees them.
+- **Done**  The folder with the places gets a name that nobody else knows before the first one goes back, so either this has happened or deleting has begun. The layer asks for the time once everything was looked at, and goes by the clock of the server. Each search looks at the times of all folders once more and reads the changed ones again. Without room for the record of what was seen, the erase goes on without it, and an interruption brings everything back.
+- **Result**  40,000 random runs with up to four acts of an app, engines that end, a late rename, a second engine and the way back: nothing that somebody has saved was lost, and every folder of which nothing was said to be gone came back whole. The code before failed within the first hundred. All new tests fail without the correction.
+- **Files**  internal/rcl/vaults/erase.go, erase_folders.go, trash.go, vaults.go, move.go and their tests, internal/engine/vaults_full_linux_test.go, docs/design/cryptomator.md
+- **Next**  Each deletion is a step of its own and searches the whole vault twice. 200 of them in a vault with 10,000 folders need hours. One call for several operations would need one pair of searches. Two filebridges that delete two entries for one folder in the same moment still leave its files in the vault, where nobody sees them.
+
+## 2027-01-02 00:40 — Put back a folder of a vault after its erase was cancelled
+- **Found**  Who cancelled "Empty the trash" could put back none of the folders that were out of reach by then, although nothing of them was gone. The only thing left was to delete them.
+- **Done**  The queue asks after an interruption what is gone, and the answer can also be that nothing of a thing is. Then its entry and those inside of it can be put back, and putting it back brings its places first.
+- **Result**  With the real engine, three folders were cancelled after all of them were out of reach, and came back whole. Before, all three could not be put back. An erase that ends at any request gives the same answer as the server shows.
+- **Files**  internal/queue/erase.go, files.go and their tests, internal/rcl/vaults/erase.go, internal/engine/vaults_erase_test.go, docs/design/cryptomator.md

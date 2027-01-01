@@ -256,7 +256,7 @@ func putOnSMB(ctx context.Context, f *smb.Fs, n NewFile) (made os.FileInfo, err 
 			if closeErr := out.Close(); err == nil {
 				err = closeErr
 			}
-			if err != nil && last == 0 && n.From == nil {
+			if err != nil && last == 0 && n.From == nil && !n.Planned {
 				_ = removeOnce(share, below)
 			}
 		}()

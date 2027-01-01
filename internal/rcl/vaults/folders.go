@@ -1,6 +1,7 @@
 package vaults
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/cryptomator"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -28,6 +30,8 @@ type opened struct {
 	homes map[string]string  // the entry through which a folder was found, by the id of the folder
 	asks  map[string]*asking // the questions that are on their way
 	size  int                // about how many bytes known and homes take
+	// trashes has the id of the folder from which the things come that are in the folder of an operation in our trash, by the path of that.
+	trashes map[string]string
 }
 
 // child is an entry in a folder.
@@ -46,18 +50,41 @@ const mostKnown = 32 << 20
 func sizeOf(key string, c *child) int { return 200 + 2*len(key) + 2*len(c.id) + len(c.long) }
 
 // keyOf names an entry without its plain name.
-func keyOf(folder cryptomator.Folder, stored string) string { return folder.ID() + "\n" + stored }
+func (s step) keyOf(stored string) string {
+	return keyFrom(cmp.Or(inTrash(s.trash), s.folder.ID()), stored)
+}
+
+func keyFrom(id, stored string) string { return id + "\n" + stored }
+
+// inTrash stands for the id of a folder in the key of something in our trash. What was deleted in a folder and what has its name there now have the
+// same name at the server too, and must never be taken for each other. No id can have a NUL.
+func inTrash(operation string) string {
+	if operation == "" {
+		return ""
+	}
+	return "\x00" + operation
+}
 
 // step is a folder on the way to a place.
 type step struct {
 	folder cryptomator.Folder
 	key    string // of the entry that leads to it; "" for the root
 	path   string // as the user knows it
+	// trash is set for the folder of an operation in our trash, and then where that is. What is in it has the names of folder, from which it comes.
+	trash string
+}
+
+// place is where the entries of the folder are at the server, from the folder of the vault on.
+func (s step) place() (string, error) {
+	if s.trash != "" {
+		return s.trash, nil
+	}
+	return s.folder.Path()
 }
 
 // entry is where the entry with a name is at the server, from the folder of the vault on.
 func (s step) entry(name cryptomator.Name) (string, error) {
-	place, err := s.folder.Path()
+	place, err := s.place()
 	return place + "/" + name.Stored, err
 }
 
@@ -67,28 +94,34 @@ func (o *opened) at(path string) wire.Location {
 
 // nameIn returns how a name is written in a folder.
 func (o *opened) nameIn(in step, name string) (cryptomator.Name, error) {
-	stored, err := in.folder.Name(name)
+	stored, err := sealed(in, name)
 	if errors.Is(err, cryptomator.ErrName) {
 		return stored, wire.Errorf(wire.CodePathNotFound, "%q does not exist: a vault cannot have such a name", join(in.path, name))
 	}
 	return stored, o.explained(err, in.path)
 }
 
+// sealed is the name of an entry. That of a copy that is not complete stays readable, so that everybody knows it again, and so does that of the small file
+// by which a transfer finds its folder.
+func sealed(in step, name string) (cryptomator.Name, error) {
+	if names.IsTemporary(name) {
+		return cryptomator.Name{Stored: name}, nil
+	}
+	return in.folder.Name(name)
+}
+
 // walk returns the folders on the way to one, from the root on, and that one at the end. As far as somebody has been there before, all of them are
-// asked at the same time, so that costs one round trip and not one for each. isAnew takes no answer from before.
-func (o *opened) walk(ctx context.Context, path string, isAnew bool) ([]step, error) {
-	var names []string
-	if path != "" {
-		names = strings.Split(path, "/")
+// asked at the same time, so that costs one round trip and not one for each. Answers that are older than fresh count as none.
+func (o *opened) walk(ctx context.Context, path string, fresh time.Duration) ([]step, error) {
+	first, names, err := o.begins(ctx, path)
+	if err != nil {
+		return nil, err
 	}
-	since := time.Now() // an answer from before is none. On a slow line, one can get older than Fresh while the next ones come
-	if !isAnew {
-		since = since.Add(-Fresh)
-	}
+	since := time.Now().Add(-fresh) // on a slow line, an answer can get older than that while the next ones come
 	isGood := func(c *child) bool { return !c.at.Before(since) }
 	const mostTurns = 3 // for each folder. Somebody can give one another name between two of them, and nobody does that for ever
 	for turn := 0; turn <= mostTurns*(len(names)+1); turn++ {
-		way := []step{{folder: o.keys.Root()}}
+		way := []step{first}
 		var asked []func(context.Context) error
 		var entries []entry
 		var quick []*child
@@ -101,7 +134,7 @@ func (o *opened) walk(ctx context.Context, path string, isAnew bool) ([]step, er
 			if err != nil {
 				return nil, err
 			}
-			key, next := keyOf(in.folder, stored.Stored), join(in.path, name)
+			key, next := in.keyOf(stored.Stored), join(in.path, name)
 			was := o.childAt(key)
 			if was == nil || was.kind != cryptomator.Directory || !isGood(was) {
 				i := len(entries)
@@ -211,7 +244,7 @@ type asking struct {
 // ask reads the DirFile of an entry, with one question if all is well. path is what the user calls it. An answer to a question since then is as good:
 // somebody else can have got it since the caller has looked for one.
 func (o *opened) ask(ctx context.Context, in step, name cryptomator.Name, path string, since time.Time) (*child, error) {
-	key := keyOf(in.folder, name.Stored)
+	key := in.keyOf(name.Stored)
 	for {
 		o.mu.Lock()
 		if c := o.known[key]; c != nil && c.kind == cryptomator.Directory && !c.at.Before(since) {
@@ -255,16 +288,25 @@ func (o *opened) askOnce(ctx context.Context, in step, name cryptomator.Name, pa
 	if err != nil {
 		return nil, o.explained(err, path)
 	}
-	key := keyOf(in.folder, name.Stored)
+	key := in.keyOf(name.Stored)
 	asked := time.Now()
-	id, err := o.files().Read(ctx, entry+"/"+cryptomator.DirFile, cryptomator.MostSmall)
-	if err == nil {
+	read := func() (*child, error) {
+		id, err := o.files().Read(ctx, entry+"/"+cryptomator.DirFile, cryptomator.MostSmall)
+		if err != nil {
+			return nil, err
+		}
 		folder, err := o.keys.Folder(id)
 		if err != nil {
 			o.forget(key)
-			return nil, o.explained(err, path)
+			return nil, hasNoID{o.explained(err, path)}
 		}
 		return o.isFolder(key, folder.ID(), name.Long, asked), nil
+	}
+	is, err := read()
+	if err == nil {
+		return is, nil
+	} else if none, is := errors.AsType[hasNoID](err); is {
+		return nil, none.error
 	}
 	if ctx.Err() != nil {
 		return nil, context.Cause(ctx)
@@ -275,6 +317,11 @@ func (o *opened) askOnce(ctx context.Context, in step, name cryptomator.Name, pa
 	o.forget(key)
 	// It is no folder. A server says that in many ways, and only the entry itself tells why.
 	kind, lookErr := o.kindOf(ctx, entry, name)
+	if lookErr == nil && kind == cryptomator.Directory { // somebody has made the folder or brought it here between the two questions
+		if is, err := read(); err == nil {
+			return is, nil
+		}
+	}
 	switch {
 	case lookErr != nil && isMissing(lookErr):
 		return nil, o.notFound(lookErr, path)
@@ -287,6 +334,9 @@ func (o *opened) askOnce(ctx context.Context, in step, name cryptomator.Name, pa
 	}
 	return nil, noFolder{o.errDamaged("“%s” is damaged: its folder is missing on the server", path), 0}
 }
+
+// hasNoID is for a DirFile that leads nowhere.
+type hasNoID struct{ error }
 
 // isFolder notes to which folder an entry leads.
 func (o *opened) isFolder(key, id, long string, asked time.Time) *child {
@@ -329,7 +379,7 @@ func (o *opened) askQuickly(ctx context.Context, entries []entry) ([]*child, err
 	}
 	for i, content := range contents {
 		if folder, err := o.keys.Folder(content); err == nil {
-			all[i] = o.isFolder(keyOf(entries[i].in.folder, entries[i].name.Stored), folder.ID(), entries[i].name.Long, asked)
+			all[i] = o.isFolder(entries[i].in.keyOf(entries[i].name.Stored), folder.ID(), entries[i].name.Long, asked)
 		}
 	}
 	return all, nil
@@ -431,14 +481,16 @@ func (o *opened) isElsewhere(ctx context.Context, s step, in cryptomator.Folder)
 	}
 	if was == nil || time.Since(was.at) >= Fresh {
 		id, stored, _ := strings.Cut(home, "\n")
-		from := o.keys.Root()
-		if id != "" {
+		from := step{folder: o.keys.Root()}
+		if operation, isTrash := strings.CutPrefix(id, inTrash("-")[:1]); isTrash {
+			from.trash = operation
+		} else if id != "" {
 			var err error
-			if from, err = o.keys.Folder([]byte(id)); err != nil {
+			if from.folder, err = o.keys.Folder([]byte(id)); err != nil {
 				return false, o.explained(err, s.path)
 			}
 		}
-		place, err := from.Path()
+		place, err := from.place()
 		if err != nil {
 			return false, o.explained(err, s.path)
 		}
@@ -470,6 +522,9 @@ func (o *opened) isElsewhere(ctx context.Context, s step, in cryptomator.Folder)
 // there.
 func (o *opened) missingPlace(ctx context.Context, way []step, said error) error {
 	last := way[len(way)-1]
+	if last.trash != "" { // no entry leads there
+		return o.notFound(said, last.path)
+	}
 	switch err := o.keys.Is(ctx, o.files()); {
 	case errors.Is(err, cryptomator.ErrOtherKey):
 		return o.errOther()
@@ -480,7 +535,7 @@ func (o *opened) missingPlace(ctx context.Context, way []step, said error) error
 	case err != nil:
 		return o.about(explain(err, o.saved().Label))
 	}
-	now, err := o.walk(ctx, last.path, true)
+	now, err := o.walk(ctx, last.path, 0)
 	if err != nil {
 		return err
 	}

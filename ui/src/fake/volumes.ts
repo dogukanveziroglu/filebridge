@@ -14,6 +14,7 @@ interface Around {
   support: VolumeSupport
   /** Those that have the files of a connection. */
   serversOf: (connection: FakeConnection) => FakeConnection[]
+  checkVault: (at: Location) => void
   /** Goes to a server, and fails as it does. */
   reach: (connection: FakeConnection) => void
   emit: (event: string, data: object) => void
@@ -62,7 +63,10 @@ export class FakeVolumes {
     if (connection.type === 'ssh') {
       throw new Failure('bad_request', `"${connection.label}" only leads to other servers, and filebridge can use no files there`, { field: 'connection' })
     }
-    if (readOnly !== true) mayWrite(this.around.serversOf(connection))
+    if (readOnly !== true) {
+      this.around.checkVault({ connection: id, path })
+      mayWrite(this.around.serversOf(connection))
+    }
     const own = name || this.freeName(nameOf(path) || connection.label)
     this.checkName(own)
     const free = this.around.support.drives?.find((drive) => !this.taken.has(drive) && !this.held.some((other) => other.place === drive))
@@ -90,7 +94,10 @@ export class FakeVolumes {
     const volume = this.find(id)
     if (name !== null || place !== null || (readOnly !== null && readOnly !== volume.read_only)) this.mustBeOff(volume)
     const connection = this.around.connections.find((each) => each.id === volume.connection)
-    if (readOnly === false && connection) mayWrite(this.around.serversOf(connection))
+    if (readOnly === false && connection) {
+      this.around.checkVault(volume)
+      mayWrite(this.around.serversOf(connection))
+    }
     if (name !== null) this.checkName(name, volume)
     if (place !== null) this.checkPlace(place, volume)
     Object.assign(volume, { ...(name !== null && { name }), ...(place !== null && { place }), ...(readOnly !== null && { read_only: readOnly }), ...(atStart !== null && { at_start: atStart }) })

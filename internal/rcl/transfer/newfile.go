@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -108,12 +109,52 @@ const cleansUpFor = 30 * time.Second
 // uploadNew is NewFile where a server would replace what has the name, or the file could be seen half-written. It does what Upload and
 // Commit do for a copy of a file with this content, with everything that keeps them from that.
 func (t *Files) uploadNew(ctx context.Context, at wire.Location, content []byte) error {
-	u := queue.Upload{Item: strings.ToLower(rand.Text()), Target: at}
+	if item := queue.NewFileItem(ctx); item != "" {
+		if err := t.uploadAs(ctx, at, content, item); !errors.Is(err, errOtherName) {
+			return err
+		}
+		ctx = queue.WithNewFileItem(ctx, "")
+	}
+	return t.uploadAs(ctx, at, content, strings.ToLower(rand.Text()))
+}
+
+// errOtherName is for a new file that cannot have the temporary name that its caller has given it. Something else has that name, perhaps half of this
+// file from an earlier try, or the server has no word for a new file and would write over what has it. Nothing was changed there.
+var errOtherName = errors.New("the temporary name of a new file cannot be used")
+
+// cannotGuard reports whether a server has refused a new file under a temporary name that is given more than once. Either something has got the name since
+// we have looked, or the server does not know the word or the condition with which it would refuse that. After every other refusal, another name is no help.
+func cannotGuard(to *rcl.Backend, err error) bool {
+	switch {
+	case errors.Is(err, os.ErrExist):
+		return true
+	case isSFTP(to.Fs):
+		return rcl.IsAnswerOfSFTP(err) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission)
+	case to.Any(isWebDAV):
+		switch rcl.HTTPStatus(err) {
+		case http.StatusBadRequest, http.StatusPreconditionFailed, http.StatusNotImplemented:
+			return true
+		}
+	}
+	return false
+}
+
+// uploadAs is uploadNew with the id of an item for the temporary name. If the caller has chosen it, see queue.WithNewFileItem, an earlier try can have left
+// a file there. Exactly this content gets its name then, and nothing else that has the temporary name is written over or deleted.
+func (t *Files) uploadAs(ctx context.Context, at wire.Location, content []byte, id string) error {
+	isChosen := queue.NewFileItem(ctx) != ""
+	u := queue.Upload{Item: id, Target: at}
+	temporary := partial(u) // before alone maps the path into the backend's spelling
 	return t.runtime.Use(ctx, []string{at.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
-		defer func() { // nobody asks for this id again, also if the caller has given up
+		if isChosen && isFTP(b[0]) { // a list can leave a file out, and STOR would write over it
+			return errOtherName
+		}
+		defer func() {
 			t.mu.Lock()
 			defer t.mu.Unlock()
-			delete(t.items, u.Item)
+			if i := t.items[id]; i != nil && i.calls == 0 {
+				delete(t.items, id)
+			}
 		}()
 		return t.alone(ctx, b[0], u, func(u queue.Upload, i *item) (err error) {
 			to, name := b[0], u.Target.Path
@@ -147,9 +188,36 @@ func (t *Files) uploadNew(ctx context.Context, at wire.Location, content []byte)
 				_, err = put(ctx, to, src, name, "", 0, true, i, func(queue.Progress) {})
 				return err
 			}
+			receipt := queue.Receipt{Size: int64(len(content)), SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}
+			if isChosen {
+				left, err := holder(ctx, to, partial(u))
+				if errors.Is(err, queue.ErrExists) { // a folder, or a link that leads nowhere
+					return errOtherName
+				} else if err != nil {
+					return err
+				}
+				if left != nil {
+					if isLink, err := to.IsLink(ctx, temporary, ""); err != nil {
+						return err
+					} else if isLink {
+						return errOtherName
+					}
+					if err := to.Flush(partial(u)); err != nil {
+						return err
+					}
+					i.proven = time.Time{} // so commit reads it
+					if err := t.commit(ctx, to, u, receipt, i); errors.Is(err, queue.ErrDamaged) {
+						return errOtherName
+					} else if err != nil {
+						return err
+					}
+					return to.Flush(folderOf(name))
+				}
+				ctx = rcl.NewName(ctx)
+			}
 			defer func() {
 				i.settle()
-				if err == nil {
+				if err == nil || isChosen { // the next call finds it by its name and its content, and somebody else can have the name by now
 					return
 				}
 				// The temporary file goes also if the caller does not wait any more.
@@ -162,6 +230,9 @@ func (t *Files) uploadNew(ctx context.Context, at wire.Location, content []byte)
 				}
 			}()
 			if _, err = put(ctx, to, src, partial(u), "", 0, false, i, func(queue.Progress) {}); err != nil {
+				if isChosen && ctx.Err() == nil && cannotGuard(to, err) {
+					return errOtherName
+				}
 				return err
 			}
 			if err = to.Flush(partial(u)); err != nil { // half a head is a file that nobody can open
@@ -170,7 +241,7 @@ func (t *Files) uploadNew(ctx context.Context, at wire.Location, content []byte)
 			if i.isKnown = true; len(content) == 0 { // otherwise commit reads it back
 				i.proven = wallClock()
 			}
-			err = t.commit(ctx, to, u, queue.Receipt{Size: int64(len(content)), SHA256: fmt.Sprintf("%x", sha256.Sum256(content))}, i)
+			err = t.commit(ctx, to, u, receipt, i)
 			if wire.CodeOf(err) == wire.CodeChanged { // somebody has written into it, or it is theirs
 				return queue.ErrExists
 			}

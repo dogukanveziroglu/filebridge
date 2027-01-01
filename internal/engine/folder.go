@@ -84,6 +84,9 @@ func (c *realCore) checkNew(ctx context.Context, id, path string, kind wire.Entr
 		return n, err
 	}
 	n.isInStore, n.inList = connection.Counts, listsBuckets(connection)
+	if connection.Vault != nil { // what is at its server lies between, and nobody sees that here
+		return n, nil
+	}
 	isTop := false // beside the buckets or the shares
 	err = c.runtime.Use(ctx, []string{c.runtime.Anywhere(p.Connection)}, func(_ context.Context, b []*rcl.Backend) error {
 		f := b[0].Fs

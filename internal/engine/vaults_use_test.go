@@ -77,12 +77,6 @@ func TestJobWithAVault(t *testing.T) {
 	}
 	s, here := newTroubled(t, v, "open sesame"), t.TempDir()
 	job := wire.NewJob{Name: "Docs", A: wire.Location{Connection: s.id, Path: "docs"}, B: wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(here, "/")}, Mode: wire.ModeMirror}
-	var failed wire.ErrorBody
-	other := job
-	other.A, other.B = other.B, other.A
-	if code := s.askFor("POST", "/v1/jobs", other, nil, &failed); code != wire.CodeCannotWrite || !strings.Contains(failed.Error.Message, "only reads") {
-		t.Errorf("a job that writes in the vault: %q, %+v", code, failed.Error)
-	}
 	var made wire.Job
 	s.wants("the job", s.ask("POST", "/v1/jobs", job, &made, false), "")
 	compares := func() wire.Run {
@@ -233,8 +227,11 @@ func TestVaultsOfOtherFormats(t *testing.T) {
 			t.Errorf("format %d: a look says %q, %+v", format, code, look)
 		}
 		var made wire.Created
-		n := wire.NewConnection{Label: "Old", Type: "cryptomator", Options: map[string]string{"password": testvault.TheirPassphrase}, BuildsOn: []wire.Reference{{Connection: wire.LocalID, Path: strings.TrimPrefix(folder, "/")}}}
+		n := wire.NewConnection{Label: "Old", Type: "cryptomator", Remember: new(false), Options: map[string]string{"password": testvault.TheirPassphrase}, BuildsOn: []wire.Reference{{Connection: wire.LocalID, Path: strings.TrimPrefix(folder, "/")}}}
 		c.wants("the vault", c.ask("POST", "/v1/connections", n, &made, false), "")
+		if made.Recovery != nil {
+			t.Errorf("format %d: opening an existing vault returned its key files", format)
+		}
 		c.finished("a copy", wire.NewTransfer{Operation: wire.OperationCopy, Sources: []wire.Source{{Location: wire.Location{Connection: made.ID}, Kind: wire.Folder}}, Target: &wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(here, "/")}})
 		got := inTree(t, here)
 		for name, is := range want {
@@ -246,6 +243,16 @@ func TestVaultsOfOtherFormats(t *testing.T) {
 		c.wants("a lock", c.ask("POST", "/v1/connections/"+made.ID+"/lock", wire.Lock{}, nil, false), "")
 		if err := os.Rename(folder, folder+" away"); err != nil {
 			t.Fatal(err)
+		}
+		var backup wire.Recovery
+		c.wants("a backup while locked", c.ask("POST", "/v1/connections/"+made.ID+"/recovery", nil, &backup, true), "")
+		if len(backup.VaultBackup) == 0 || backup.Password != "" || backup.Password2 != "" || backup.Sheet != "" {
+			t.Errorf("format %d: expected just the backup", format)
+		}
+		var view wire.Connection
+		c.wants("the connection after the backup", c.ask("GET", "/v1/connections/"+made.ID, nil, &view, false), "")
+		if view.Vault == nil || !view.Vault.Locked || view.Vault.Remembered {
+			t.Errorf("format %d: the vault should still be locked, without a saved passphrase", format)
 		}
 		c.wants("an unlock", c.ask("POST", "/v1/connections/"+made.ID+"/unlock", wire.Unlock{Password: testvault.TheirPassphrase}, nil, false), wire.CodeWrongVault)
 	}
@@ -347,18 +354,20 @@ func TestCopiesOfAVaultConnection(t *testing.T) {
 	s.wants("another passphrase", s.ask("PATCH", "/v1/connections/"+s.id, wire.ConnectionChange{Options: map[string]string{"password": "x"}}, nil, false), wire.CodeOptionDenied)
 	s.wants("another label", s.ask("PATCH", "/v1/connections/"+s.id, wire.ConnectionChange{Label: new("Pictures")}, nil, false), "")
 	s.wants("a list afterwards", list(s.id), "")
-	s.wants("the recovery sheet", s.ask("POST", "/v1/connections/"+s.id+"/recovery", nil, nil, false), wire.CodeBadRequest)
+	var backup wire.Recovery
+	var requests atomic.Int64
+	s.does(func(http.ResponseWriter, *http.Request) bool { requests.Add(1); return false })
+	s.wants("the key files", s.ask("POST", "/v1/connections/"+s.id+"/recovery", nil, &backup, true), "")
+	s.does(nil)
+	if requests.Load() != 0 || len(backup.VaultBackup) == 0 || backup.Password != "" || backup.Password2 != "" || backup.Sheet != "" {
+		t.Error("expected just the saved key files, without asking the server")
+	}
 
 	var file wire.Export
 	s.wants("an export", s.ask("POST", "/v1/exports", wire.NewExport{Connections: []string{s.id}, Users: true, Notes: true}, &file, false), "")
 	saved, err := s.core.files.own.store.Connection(s.id)
 	if err != nil {
 		t.Fatal(err)
-	}
-	for what, secret := range map[string]string{"the passphrase": "open sesame", "the hidden passphrase": saved.Options["password"], "the mark": saved.Vault.Mark, "the key file": base64.StdEncoding.EncodeToString(saved.Vault.Key)} {
-		if secret == "" || strings.Contains(file.File, secret) {
-			t.Errorf("the file has %s, or there is none", what)
-		}
 	}
 	for _, id := range []string{second.Connection.ID, s.id, s.nas} {
 		s.wants("the end of a connection", s.ask("DELETE", "/v1/connections/"+id, nil, nil, false), "")
@@ -378,6 +387,18 @@ func TestCopiesOfAVaultConnection(t *testing.T) {
 	}
 	var taken wire.Imported
 	s.wants("what is taken over", s.ask("POST", "/v1/imports/"+read.ID+"/connections", choice, &taken, false), "")
+	s.log.mu.Lock()
+	log := s.log.text.String()
+	s.log.mu.Unlock()
+	for what, secret := range map[string]string{
+		"the passphrase": "open sesame", "the hidden passphrase": saved.Options["password"], "the mark": saved.Vault.Mark,
+		"the key file": base64.StdEncoding.EncodeToString(saved.Vault.Key), "the configuration": base64.StdEncoding.EncodeToString(saved.Vault.Config),
+		"the backup": base64.StdEncoding.EncodeToString(backup.VaultBackup), "the backup field": "vault_backup",
+	} {
+		if secret == "" || strings.Contains(file.File, secret) || strings.Contains(s.answers.String(), secret) || strings.Contains(log, secret) {
+			t.Errorf("an export, import, other answer or log has %s, or there is none", what)
+		}
+	}
 	for _, c := range taken.Connections {
 		if c.Type == "cryptomator" {
 			s.wants("a list of what was taken over", list(c.ID), "")
@@ -408,8 +429,13 @@ func TestVaultAtAnObjectStore(t *testing.T) {
 	var made wire.Created
 	c.wants("the server", c.ask("POST", "/v1/connections", wire.NewConnection{Label: "Bucket", Type: "s3", Root: s3test.Bucket, Options: server.Options()}, &made, true), "")
 	server.Requests() // from now on, they count
+	c.wants("new vault in an object store", c.ask("POST", "/v1/connections", wire.NewConnection{Label: "New vault", Type: "cryptomator", NewVault: true,
+		Options: map[string]string{"password": "the passphrase"}, BuildsOn: []wire.Reference{{Connection: made.ID, Path: "new"}}}, nil, true), wire.CodeCannotWrite)
 	c.wants("the vault", c.ask("POST", "/v1/connections", wire.NewConnection{Label: "Photos", Type: "cryptomator", Options: map[string]string{"password": testvault.TheirPassphrase},
 		BuildsOn: []wire.Reference{{Connection: made.ID, Path: "vault"}}}, &made, false), "")
+	if slices.Contains(made.Can, wire.CanVaultWrite) {
+		t.Fatal("offered writes to a vault in an object store")
+	}
 	here := t.TempDir()
 	done := c.finished("a copy", wire.NewTransfer{Operation: wire.OperationCopy, Sources: []wire.Source{{Location: wire.Location{Connection: made.ID}, Kind: wire.Folder}}, Target: &wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(here, "/")}})
 	got, files := inTree(t, here), 0
@@ -434,6 +460,27 @@ func TestVaultAtAnObjectStore(t *testing.T) {
 		}
 	}
 	t.Logf("%v", asked)
+
+	// Nothing can be changed there, and the error says why.
+	source := []wire.Source{{Location: wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.Join(here, "empty"), "/")}, Kind: wire.File}}
+	in := []wire.Source{{Location: wire.Location{Connection: made.ID, Path: "empty"}, Kind: wire.File}}
+	for what, ask := range map[string][2]any{
+		"a folder": {"/v1/connections/" + made.ID + "/folders", wire.NewFolder{Path: "new"}},
+		"a file":   {"/v1/connections/" + made.ID + "/files", wire.NewFile{Path: "new.txt"}},
+		"a copy":   {"/v1/transfers", wire.NewTransfer{Operation: wire.OperationCopy, Sources: source, Target: &wire.Location{Connection: made.ID}}},
+		"a name":   {"/v1/transfers", wire.NewTransfer{Operation: wire.OperationMove, Sources: in, Target: &wire.Location{Connection: made.ID}, Name: "other"}},
+		"a delete": {"/v1/transfers", wire.NewTransfer{Operation: wire.OperationDelete, Sources: in}},
+	} {
+		var failed wire.ErrorBody
+		if code := c.askFor("POST", ask[0].(string), ask[1], nil, &failed); code != wire.CodeCannotWrite || !strings.Contains(failed.Error.Message, "object store") {
+			t.Errorf("%s: %q, %+v", what, code, failed.Error)
+		}
+	}
+	for what := range server.Requests() {
+		if !strings.HasPrefix(what, "Get") && !strings.HasPrefix(what, "Head") && !strings.HasPrefix(what, "List") {
+			t.Errorf("the server was asked for %s", what)
+		}
+	}
 }
 
 // newShownVault is an engine as newShownNAS makes it, with a connection to a vault in the folder "box" of its server. folders are in it beside a file.

@@ -37,6 +37,9 @@ type NewFile struct {
 	Content io.Reader
 	Size    int64 // or -1
 	Time    time.Time
+	// Planned means the temporary name is part of a saved plan. Always create it exclusively
+	// and leave it after an error. Another writer can reuse the name before cleanup.
+	Planned bool
 	// Replaces is the file that the new one will replace, or "". Then nobody can read the new content meanwhile who could not read
 	// that one.
 	Replaces string
@@ -47,7 +50,7 @@ type NewFile struct {
 	// written.
 	From *Begun
 	// Flushed is called now and then with how much of the file is on the disk of the target for certain, and with what Begun.Mode has to be. If it was
-	// called, or with From, the file stays after an error. nil: nobody goes on with it, so nothing stays.
+	// called, or with From or Planned, the file stays after an error.
 	Flushed func(size int64, mode fs.FileMode)
 }
 
@@ -270,7 +273,7 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 			n.Flushed(last, every)
 		}
 		_ = out.Close()
-		if last > 0 || n.From != nil {
+		if last > 0 || n.From != nil || n.Planned {
 			return
 		}
 		// Somebody else can have given the name to something else by now.
@@ -377,7 +380,7 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 	if n.From != nil {
 		o, err = goOnOnSFTP(ctx, client, name, n)
 	} else {
-		o, every, err = makeForUpload(client, name, replaces, n.Shuts)
+		o, every, err = makeForUpload(client, name, replaces, n.Shuts, n.Planned)
 	}
 	if err != nil {
 		return nil, 0, 0, err
@@ -388,7 +391,7 @@ func putOnSFTP(ctx context.Context, f *sftp.Fs, n NewFile) (made os.FileInfo, fi
 	last := int64(0)
 	defer func() {
 		o.close()
-		if err != nil && !errors.Is(err, ErrOther) && last == 0 && n.From == nil {
+		if err != nil && !errors.Is(err, ErrOther) && last == 0 && n.From == nil && !n.Planned {
 			_ = RemoveOnSFTP(client, o.path)
 		}
 	}()
@@ -481,10 +484,10 @@ func modeOfNew(every *Rights, has Rights) fs.FileMode {
 //
 // A new file is open at first for whoever the server opens it for, and somebody who opens it in that moment would see what is written
 // into it later. So the first one only shows what every new file gets, and the next one gets its mode together with the request.
-func makeForUpload(client *pkgsftp.Client, name, replaces string, shuts fs.FileMode) (o *openedOnSFTP, every *Rights, err error) {
+func makeForUpload(client *pkgsftp.Client, name, replaces string, shuts fs.FileMode, planned bool) (o *openedOnSFTP, every *Rights, err error) {
 	o, open, err := makeOnSFTP(client, name, os.O_EXCL)
 	isForAll := replaces == "" && shuts == 0
-	if isForAll && IsAnswerOfSFTP(err) && !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
+	if !planned && isForAll && IsAnswerOfSFTP(err) && !errors.Is(err, os.ErrExist) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
 		// Nothing has the name, so perhaps the server does not know that word. Without it, nothing is emptied that somebody puts there
 		// in this moment.
 		o, open, err = makeOnSFTP(client, name, 0)

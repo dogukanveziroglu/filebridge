@@ -36,6 +36,17 @@
   gap: var(--s2);
 }
 
+.command {
+  padding: var(--s2);
+  background: var(--sunken);
+  border-radius: var(--radius);
+  user-select: all;
+}
+
+.command > span {
+  white-space: nowrap;
+}
+
 .names {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

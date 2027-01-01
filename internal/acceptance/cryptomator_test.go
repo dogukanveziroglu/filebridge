@@ -131,15 +131,14 @@ func TestVolumeOfAVault(t *testing.T) {
 	if strings.Contains(out+errOut, "c9r") {
 		t.Errorf("cp names something at the server: %s%s", out, errOut)
 	}
-	for _, refused := range [][]string{{"mkdir", "Photos:new"}, {"touch", "Photos:new"}, {"rm", "Photos:deep"}, {"mv", "Photos:deep", nas + ":"}, {"rename", "Photos:deep", "x"}, {"cp", copied + "/empty", "Photos:"},
-		{"mkdir", nas + ":vault/new"}, {"rm", nas + ":vault/d"}, {"cp", "--unencrypted", copied + "/empty", nas + ":vault"}} {
+	for _, refused := range [][]string{{"mkdir", nas + ":vault/new"}, {"rm", nas + ":vault/d"}, {"cp", "--unencrypted", copied + "/empty", nas + ":vault"}} {
 		if out, errOut, code := e.run("", refused...); code != 1 || !strings.Contains(errOut, "only reads") {
 			t.Errorf("%v: code %d, %s%s", refused, code, out, errOut)
 		}
 	}
 
-	// Programs read all of it, and can change nothing. What systems put everywhere stays away too. The file has the rights 600, and for these the chmod of macOS is
-	// content without asking anybody.
+	// Without --write the mount is read-only. A chmod that repeats the current
+	// mode (0600) can succeed on macOS without reaching the server.
 	v := e.mounted(vault.ID, "--name", "Photos")
 	inFolder(t, v.Place, plain, false)
 	if got := sh(t, v, `cd "$M"

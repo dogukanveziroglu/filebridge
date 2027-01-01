@@ -20,6 +20,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	filenames "github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/visible"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -36,11 +37,12 @@ const (
 
 // encrypting are the arguments of "filebridge encrypt".
 type encrypting struct {
-	at            wire.Location
-	label, sheet  string
-	readable, yes bool
-	noSave        bool // the passphrase of a vault of Cryptomator
-	secrets       []string
+	at                   wire.Location
+	label, sheet, backup string
+	readable, yes        bool
+	noSave               bool // the passphrase of a vault of Cryptomator
+	newVault             bool
+	secrets              []string
 }
 
 func (a *app) encryptCommand() *cobra.Command {
@@ -62,9 +64,13 @@ If the folder has encrypted files already, also of rclone, the command asks for 
 opens before it adds the connection. With a wrong one, nothing is written. If there is a second password, add
 --secret password2.
 
-If the folder is a vault of Cryptomator, the command asks for its passphrase and adds it as a connection. filebridge
-only reads in it: you can copy out of it, and mount it for reading. "filebridge lock" and "filebridge unlock" close
-and open it again.
+If the folder is a vault of Cryptomator, the command asks for its passphrase and adds it as a connection.
+"filebridge lock" and "filebridge unlock" close and open it again.
+
+With --new-vault, filebridge makes a Cryptomator vault in an existing empty folder. Choose a passphrase of at
+least 12 characters and save it before you type it. With --backup, a new ZIP file gets a copy of the key files.
+Keep it separate from the vault. You still need the passphrase. You can make this backup later with
+"filebridge connections recovery ID --backup FILE.zip". The vault always encrypts names and has no recovery sheet.
 
 The new connection has an ID of its own. Copy files into it like into any other one: what you copy to the folder
 below it would stay as it is.
@@ -73,8 +79,10 @@ The server still sees how many files there are, how large they are, and when the
 sees their names too, and names can be longer.
 
 Without a terminal and with --json, nobody is asked. Then a new folder needs --sheet or --secret password, and one
-with files needs --secret password and --yes. Each secret is a line of standard input, in the same order.`,
+with files needs --secret password and --yes. For --new-vault use --secret password. Each secret is a line of
+standard input, in the same order. For a Cryptomator vault, --json shows only the connection.`,
 		Example: `  filebridge encrypt c_abcdefghijkl:backup/vault
+  filebridge encrypt NAS:Photos --new-vault --backup ~/photos.zip
   filebridge encrypt c_abcdefghijkl:backup/vault --label Vault --sheet ~/vault.txt
   filebridge encrypt ~/Documents/private --secret password`,
 		Args: usage(cobra.ExactArgs(1)),
@@ -83,8 +91,17 @@ with files needs --secret password and --yes. Each secret is a line of standard 
 			if e.at, err = a.parseTarget(cmd.Context(), args[0]); err != nil {
 				return err
 			}
-			if err := checkSheet(cmd); err != nil {
+			if err := checkRecoveryFlags(cmd); err != nil {
 				return err
+			}
+			if e.backup != "" && !e.newVault {
+				return usageError{errors.New("--backup goes with --new-vault. For an existing vault use filebridge connections recovery ID --backup FILE.zip")}
+			}
+			if e.newVault && (e.sheet != "" || e.readable) {
+				return usageError{errors.New("a Cryptomator vault encrypts names and has no recovery sheet. Leave out --sheet and --readable-names")}
+			}
+			if e.newVault && (len(e.secrets) > 1 || slices.Contains(e.secrets, password2)) {
+				return usageError{errors.New("a Cryptomator vault takes one passphrase. Use only --secret password")}
 			}
 			for _, name := range e.secrets {
 				if name != password && name != password2 {
@@ -101,6 +118,8 @@ with files needs --secret password and --yes. Each secret is a line of standard 
 	c.Flags().BoolVar(&e.readable, "readable-names", false, "encrypt only what is in the files; the server sees their names")
 	c.Flags().StringArrayVar(&e.secrets, "secret", nil, "ask for the `password`, or for password2 of a folder that has a second one; can be repeated")
 	c.Flags().StringVar(&e.sheet, "sheet", "", "write the recovery sheet to this new `file`")
+	c.Flags().BoolVar(&e.newVault, "new-vault", false, "make a new Cryptomator vault in an existing empty folder")
+	backupFlag(c, &e.backup)
 	noSaveFlag(c, &e.noSave)
 	yesFlag(c, &e.yes)
 	return c
@@ -110,6 +129,9 @@ func (a *app) encrypt(ctx context.Context, e encrypting) error {
 	a.about = e.at.Connection
 	canAsk, isTyped := a.atTerminal() && !a.json, len(e.secrets) > 0
 	if !canAsk && !isTyped && e.sheet == "" {
+		if e.newVault {
+			return usageError{errors.New("without a terminal or with --json, add --secret password and give the new passphrase on standard input")}
+		}
 		return usageError{errors.New("nobody would see the password of a new folder; without a terminal or with --json, add --sheet FILE or --secret password")}
 	}
 	label, err := a.labelFor(ctx, e)
@@ -125,6 +147,15 @@ func (a *app) encrypt(ctx context.Context, e encrypting) error {
 		return err
 	}
 	look, err := a.lookAt(ctx, e.at, "", "", nil)
+	if e.newVault {
+		if err != nil {
+			return err
+		}
+		if look.State != wire.LookEmpty || look.Entries != 0 || look.Ours || look.Inside != "" {
+			return usageError{errors.New("--new-vault needs an existing empty folder. To open an existing vault, leave out --new-vault")}
+		}
+		return a.addVault(ctx, e, label, canAsk)
+	}
 	// An FTP server never says that something is missing. If the name is taken all the same, the engine makes nothing.
 	if isUnclear := wire.CodeOf(err) == wire.CodeRemoteError; isUnclear || err == nil && look.State == wire.LookMissing {
 		// The one above it has to be there: a mistake in the path must not make folders.
@@ -143,7 +174,7 @@ func (a *app) encrypt(ctx context.Context, e encrypting) error {
 		return err
 	}
 	if look.State == wire.LookVault {
-		return a.openVault(ctx, e, label, canAsk)
+		return a.addVault(ctx, e, label, canAsk)
 	}
 	if e.noSave {
 		return usageError{errors.New("--no-save is only for a vault of Cryptomator, and this folder is none")}
@@ -427,32 +458,40 @@ func (a *app) showNewPassword(ctx context.Context, made, again string) error {
 }
 
 func (a *app) connectionsRecoveryCommand() *cobra.Command {
-	var sheet string
+	var sheet, backup string
 	c := &cobra.Command{
 		Use:   "recovery ID",
-		Short: "Show the password of an encrypted folder, with its recovery sheet",
+		Short: "Show a recovery sheet or back up the key files of a Cryptomator vault",
 		Long: `Show the recovery sheet of an encrypted folder: its password, and what the program rclone needs to read the files
 without filebridge. Whoever has this and the files can read them. With --sheet, it goes into a new file, which only
-you can read.`,
-		Example: `  filebridge connections recovery Vault --sheet ~/vault.txt`,
-		Args:    usage(cobra.ExactArgs(1)),
+you can read.
+
+For a Cryptomator vault, use --backup to save its key files in a new ZIP file. Keep that file separate from the
+vault. The ZIP contains no data files or passphrase. Anyone with the key files and the matching passphrase can
+read a copy of the vault.`,
+		Example: `  filebridge connections recovery Vault --sheet ~/vault.txt
+  filebridge connections recovery Photos --backup ~/photos.zip`,
+		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := checkSheet(cmd); err != nil {
+			if err := checkRecoveryFlags(cmd); err != nil {
 				return err
 			}
 			id, err := a.idOf(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
+			var c wire.Connection
+			if _, err := a.call(cmd.Context(), http.MethodGet, connectionPath(id, ""), nil, &c); err != nil {
+				return err
+			}
+			if c.Vault != nil || c.Type == policy.Vault || backup != "" {
+				return a.recoverVault(cmd.Context(), c, backup)
+			}
 			file, err := newSheet(sheet)
 			if err != nil {
 				return err
 			}
 			defer file.giveUp()
-			var c wire.Connection
-			if _, err := a.call(cmd.Context(), http.MethodGet, connectionPath(id, ""), nil, &c); err != nil {
-				return err
-			}
 			if len(c.BuildsOn) == 1 {
 				if err := a.isOutside(cmd.Context(), file, id, wire.Location{Connection: c.BuildsOn[0].Connection, Path: c.BuildsOn[0].Path}); err != nil {
 					return err
@@ -460,6 +499,9 @@ you can read.`,
 			}
 			var r wire.Recovery
 			data, err := a.call(cmd.Context(), http.MethodPost, connectionPath(id, "/recovery"), nil, &r)
+			if err == nil && len(r.VaultBackup) != 0 {
+				return usageError{errors.New("for a Cryptomator vault use --backup FILE.zip")}
+			}
 			if err == nil && r.Sheet == "" && file != nil {
 				err = errors.New("rclone cannot write down the name of this folder, so there is no sheet; leave out --sheet to see the password")
 			}
@@ -488,6 +530,7 @@ you can read.`,
 		},
 	}
 	c.Flags().StringVar(&sheet, "sheet", "", "write it to this new `file` in place of the screen")
+	backupFlag(c, &backup)
 	return c
 }
 
@@ -504,17 +547,25 @@ func (a *app) showSheet(sheet string) error {
 	return nil
 }
 
-// sheetFile is a file for a recovery sheet. It is made before there is a password, so that a mistake in its name comes in time. nil is for
-// nobody who wants one.
+// sheetFile holds a recovery sheet or a backup of the key files. It is made before there is a password,
+// so that a mistake in its name comes in time. nil means that nobody has asked for one.
 type sheetFile struct {
 	*os.File
 	isSaved bool
 }
 
-// checkSheet refuses an empty name, as from a variable that is not set: the password would go to the screen, or nobody would have a sheet.
-func checkSheet(c *cobra.Command) error {
-	if name := c.Flags().Lookup("sheet"); name.Changed && name.Value.String() == "" {
-		return usageError{errors.New("the name of the file for --sheet is empty")}
+// checkRecoveryFlags refuses an empty name, as from a variable that is not set.
+func checkRecoveryFlags(c *cobra.Command) error {
+	for _, flag := range []string{"sheet", "backup"} {
+		if name := c.Flags().Lookup(flag); name.Changed && name.Value.String() == "" {
+			return usageError{fmt.Errorf("the name of the file for --%s is empty", flag)}
+		}
+	}
+	if c.Flags().Changed("sheet") && c.Flags().Changed("backup") {
+		return usageError{errors.New("choose --sheet for an encrypted folder or --backup for a Cryptomator vault")}
+	}
+	if c.Flags().Lookup("backup").Value.String() == "-" {
+		return usageError{errors.New("--backup needs the name of a new ZIP file")}
 	}
 	return nil
 }
@@ -527,12 +578,16 @@ func newSheet(name string) (*sheetFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newRecoveryFile(path, "recovery sheet")
+}
+
+func newRecoveryFile(path, what string) (*sheetFile, error) {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
-		return nil, usageError{fmt.Errorf("%q exists already, and a recovery sheet replaces nothing; choose another name", name)}
+		return nil, usageError{fmt.Errorf("%q exists already, and a %s replaces nothing; choose another name", path, what)}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("cannot make the file for the recovery sheet: %w", err)
+		return nil, fmt.Errorf("cannot make the file for the %s: %w", what, err)
 	}
 	return &sheetFile{File: file}, nil
 }
@@ -559,11 +614,25 @@ func (a *app) sayWhoReads(file *sheetFile) {
 	}
 }
 
+// stillHere checks that the name still belongs to our file. Somebody can have moved it while the command
+// was waiting for a passphrase or the engine.
+func (f *sheetFile) stillHere() bool {
+	made, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	now, err := os.Lstat(f.Name())
+	return err == nil && os.SameFile(made, now)
+}
+
 // giveUp deletes a file into which nothing was saved.
 func (f *sheetFile) giveUp() {
 	if f != nil && !f.isSaved {
+		ours := f.stillHere()
 		_ = f.Close()
-		_ = os.Remove(f.Name())
+		if ours {
+			_ = os.Remove(f.Name())
+		}
 	}
 }
 
@@ -573,11 +642,14 @@ func (a *app) isOutside(ctx context.Context, file *sheetFile, id string, at wire
 	if file == nil {
 		return nil
 	}
+	return a.recoveryOutside(ctx, realPath(file.Name()), "recovery sheet", id, at)
+}
+
+func (a *app) recoveryOutside(ctx context.Context, name, what, id string, at wire.Location) error {
 	all, err := a.saved(ctx)
 	if err != nil {
 		return err
 	}
-	name := realPath(file.Name())
 	sheets, folders := []wire.Location{here(name)}, stepsOf(all, at, false, 0)
 	if id != "" {
 		folders = append(folders, wire.Location{Connection: id})
@@ -596,7 +668,7 @@ func (a *app) isOutside(ctx context.Context, file *sheetFile, id string, at wire
 		if slices.ContainsFunc(sheets, func(sheet wire.Location) bool {
 			return sheet.Connection == folder.Connection && (folder.Path == "" || strings.HasPrefix(key(sheet.Path), key(folder.Path)))
 		}) {
-			return usageError{errors.New("this would lock the recovery sheet up in the folder that it opens; choose another place for it")}
+			return usageError{fmt.Errorf("this would lock the %s up in the folder that it opens; choose another place for it", what)}
 		}
 	}
 	return nil
@@ -611,7 +683,7 @@ func stepsOf(all []wire.Connection, at wire.Location, isPast bool, depth int) []
 	}
 	steps := []wire.Location{at}
 	i := slices.IndexFunc(all, func(c wire.Connection) bool { return c.ID == at.Connection })
-	if i < 0 || depth > lens.Most || all[i].Type == encrypted && !isPast {
+	if i < 0 || depth > lens.Most || (all[i].Type == encrypted || all[i].Type == policy.Vault) && !isPast {
 		return steps
 	}
 	if all[i].Type == "local" {
@@ -627,7 +699,7 @@ func stepsOf(all []wire.Connection, at wire.Location, isPast bool, depth int) []
 	for _, base := range all[i].BuildsOn { // a union has a thing in any of them
 		path := at.Path
 		switch all[i].Type {
-		case encrypted:
+		case encrypted, policy.Vault:
 			path = ""
 		case "combine":
 			name, rest, _ := strings.Cut(path, "/")

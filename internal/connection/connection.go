@@ -112,6 +112,10 @@ type Service struct {
 	Names Names
 	// Vaults, if set, opens vaults of Cryptomator.
 	Vaults Vaults
+	// CanWriteVault reports whether the storage behind a vault supports changes.
+	CanWriteVault func(id string) bool
+	// VaultNameLimit checks the storage of a new vault and returns its encrypted name limit.
+	VaultNameLimit func(ctx context.Context, folder wire.Location) (int, error)
 	// HasDrives says that the built-in connection begins with a list of drives, as on Windows, and not with one root folder.
 	HasDrives bool
 
@@ -124,6 +128,7 @@ type Service struct {
 	key     [32]byte // see where
 	// saving is held while a connection is added, changed or deleted, so that none is saved whose way is just being deleted.
 	saving sync.Mutex
+	making map[string]bool // creations in progress, guarded by saving
 }
 
 // New returns a Service.
@@ -179,6 +184,9 @@ func (s *Service) withUsers(v wire.Connection) wire.Connection {
 // Create validates, prepares and stores a connection. It does not test the
 // connection, but a few providers sign in while they are being prepared.
 func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Created, error) {
+	if n.NewVault && n.Type != policy.Vault {
+		return wire.Created{}, wire.Errorf(wire.CodeBadRequest, "new_vault is only for a vault of Cryptomator").WithField("new_vault")
+	}
 	if n.MakePassword {
 		if n.Type != encrypted || n.Options[passwordOption] != "" || n.Options[secondOption] != "" {
 			return wire.Created{}, wire.Errorf(wire.CodeBadRequest, "make_password is only for an encrypted folder, and not together with a password").WithField("make_password")
@@ -194,6 +202,9 @@ func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Create
 	case c.Type == encrypted:
 		return s.createEncrypted(ctx, c, n.MakePassword)
 	case c.Type == policy.Vault:
+		if n.NewVault {
+			return s.newVault(ctx, c, n.Remember == nil || *n.Remember)
+		}
 		return s.createVault(ctx, c, n.Remember == nil || *n.Remember)
 	case policy.Bases(c.Type) != nil: // without a password or a sign-in, so its options are saved as they were typed
 	default:
@@ -419,6 +430,20 @@ func (s *Service) Delete(id string, force bool) error {
 func (s *Service) remove(id string, force bool) error {
 	s.saving.Lock()
 	defer s.saving.Unlock()
+	if s.making[id] {
+		return wire.Errorf(wire.CodeInUse, "wait until filebridge has finished creating this vault")
+	}
+	if !force {
+		c, err := s.store.Connection(id)
+		if err != nil {
+			return err
+		}
+		if len(c.Vault.Pending) != 0 {
+			problem := wire.Errorf(wire.CodeInUse, "creation of this vault is unfinished. Removing the connection leaves the files in place and loses the ability to finish creating it")
+			problem.Details = &wire.Details{Connection: id}
+			return problem
+		}
+	}
 	if err := s.leadsNowhere(id); err != nil {
 		return err
 	}
@@ -592,7 +617,10 @@ func (s *Service) view(c store.Connection) wire.Connection {
 		v.Counts = false
 	}
 	if c.Type == policy.Vault {
-		v.Vault = &wire.Vault{Locked: s.Vaults != nil && s.Vaults.IsLocked(c), Remembered: c.Options[passwordOption] != ""}
+		v.Vault = &wire.Vault{Locked: s.Vaults != nil && s.Vaults.IsLocked(c), Remembered: c.Options[passwordOption] != "", Pending: len(c.Vault.Pending) != 0}
+		if !v.Vault.Locked && s.CanWriteVault != nil && s.CanWriteVault(c.ID) {
+			v.Can = append(v.Can, wire.CanVaultWrite)
+		}
 	}
 	if s.LastUsed != nil {
 		v.UsedAt = s.LastUsed(c.ID)

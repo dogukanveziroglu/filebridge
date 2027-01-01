@@ -143,6 +143,10 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	c.Service.LastUsed, c.Service.Alone, c.Service.Names = c.uses.at, c.alone, rcl.Names{}
 	c.Service.HasDrives, c.Service.Compared = c.runtime.HasDrives(), c.compared
 	c.Service.Vaults = c.files.vaults.table
+	c.Service.VaultNameLimit = c.files.vaults.newVaultLimit
+	c.Service.CanWriteVault = func(id string) bool {
+		return c.files.vaults.canRename(wire.Location{Connection: id})
+	}
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -268,7 +272,11 @@ func (c *realCore) Create(ctx context.Context, n wire.NewConnection) (wire.Creat
 			return wire.Created{}, err
 		}
 	}
-	return c.Service.Create(ctx, n)
+	created, err := c.Service.Create(ctx, n)
+	if err == nil && n.NewVault && c.queue != nil {
+		c.queue.Works(created.ID) // an earlier check may have seen the pending connection while the last file was being written
+	}
+	return created, err
 }
 
 // Look is like Create for an encrypted folder.

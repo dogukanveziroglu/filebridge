@@ -1,4 +1,5 @@
-import type { Edit, EditAnswer, EditChoice, EditQuestion, Edits, EndedEdit, NewEdit } from '../engine/types'
+import { isSealed } from '../engine/lens'
+import type { Edit, EditAnswer, EditChoice, EditQuestion, Edits, EndedEdit, Location, NewEdit } from '../engine/types'
 import { Failure } from './fail'
 import { nameOf } from './moves'
 import { find } from './tree'
@@ -6,6 +7,7 @@ import type { FakeConnection } from './world'
 
 interface Around {
   connections: readonly FakeConnection[]
+  checkVault: (at: Location) => void
   /** Goes to a server, and fails as it does. */
   reach: (connection: FakeConnection) => void
   emit: (event: string, data: object) => void
@@ -75,6 +77,8 @@ export class FakeEdits {
       throw new Failure('cannot_open', 'filebridge runs on another computer than the one in front of you, or has no desktop here, so it cannot open a program. In a terminal, use: filebridge edit', { missing: ['desktop'] })
     }
     if (/\.(exe|msi|jar|lnk|url|app|deb)$/i.test(name)) throw new Failure('cannot_open', `“${name}” is a program, or leads to one, and filebridge starts none. You can copy it to this computer and look at it there.`)
+    const at = { connection: connection.id, path: String(path) }
+    if (!isReadOnly) this.around.checkVault(at)
     if (connection.counts && !isReadOnly) throw new Failure('cannot_write', 'Files in an object store cannot be replaced by a save.')
     const known = this.held.find((each) => each.connection === id && each.path === path && each.read_only === isReadOnly)
     if (known) return known
@@ -96,7 +100,7 @@ export class FakeEdits {
       mine: null,
       theirs: null,
       reason: null,
-      is_encrypted: connection.type === 'crypt',
+      is_encrypted: isSealed(at, this.around.connections),
       created_at: new Date().toISOString(),
     }
     this.held.unshift(edit)

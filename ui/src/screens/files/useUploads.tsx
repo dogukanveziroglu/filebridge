@@ -15,6 +15,7 @@ import { Icon } from '../../icons/Icon'
 import { unlessAborted } from '../../lib/abort'
 import { formatBytes, formatCount, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
+import { readsOnly } from '../encrypted/words'
 import { placeName } from '../transfers/words'
 import styles from './Files.module.css'
 import { lostText, namesIn, namesText, readGiven, renamedText, type Source, takenBy } from './given'
@@ -58,6 +59,11 @@ export function useUploads(onSent: OnSent): {
   const take = async (sources: readonly Source[], target: Location, isPasted: boolean, before: readonly Connection[] | null, stop: AbortController): Promise<void> => {
     const { signal } = stop
     signal.throwIfAborted()
+    const blocked = readsOnly(target, engine.getState().connections.data)
+    if (blocked) {
+      toast({ text: blocked, tone: 'danger' })
+      return
+    }
     const say = (text: string) => setReading({ text, stop: () => stop.abort() })
     let told = performance.now()
     say('Reading what you have chosen')

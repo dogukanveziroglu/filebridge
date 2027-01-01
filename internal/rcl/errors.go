@@ -450,6 +450,9 @@ func isSignInFailure(err error) bool {
 	return said(err, signInTexts...) != ""
 }
 
+// HTTPStatus returns the status with which a server has refused a request, as far as its error says it, or 0.
+func HTTPStatus(err error) int { return httpStatus(err) }
+
 // httpStatus returns the status in an error of webdav, s3, Internxt or Koofr, or 0.
 func httpStatus(err error) int {
 	var koofr httpclient.InvalidStatusError

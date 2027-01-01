@@ -145,7 +145,7 @@ func (c *clientOf) finished(what string, n wire.NewTransfer) wire.Transfer {
 	return made
 }
 
-// TestVaultOverServers opens the vault of their program over a disk, SFTP and WebDAV, and does everything with it that somebody can do. What comes out is
+// TestVaultOverServers opens the vault of their program over a disk, SFTP and WebDAV, and does everything with it that changes nothing. What comes out is
 // what their program has put in, nothing at the server is another one afterwards, and WebDAV has got no request that could change something.
 func TestVaultOverServers(t *testing.T) {
 	for _, typ := range []string{"local", "sftp", "webdav"} {
@@ -259,8 +259,8 @@ func vaultOver(t *testing.T, typ string) {
 		t.Errorf("the preview is %d %q", preview.Code, preview.Body.String())
 	}
 
-	// Whatever changes something is refused, through the vault and past it.
-	for _, place := range []wire.Location{{Connection: made.ID, Path: "deep"}, {Connection: nas, Path: "backup/vault"}, {Connection: nas, Path: "backup/vault/d"}} {
+	// Whatever changes something past the vault is refused.
+	for _, place := range []wire.Location{{Connection: nas, Path: "backup/vault"}, {Connection: nas, Path: "backup/vault/d"}} {
 		in := "/v1/connections/" + place.Connection
 		target := place
 		file := []wire.Source{{Location: wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.Join(here, "empty"), "/")}, Kind: wire.File}}
@@ -349,6 +349,9 @@ func TestLockedVault(t *testing.T) {
 	var view wire.Connection
 	if c.wants("a lock", c.ask("POST", at+"/lock", wire.Lock{}, &view, false), ""); !view.Vault.Locked {
 		t.Errorf("got %+v", view.Vault)
+	}
+	if slices.Contains(view.Can, wire.CanVaultWrite) {
+		t.Fatal("offered writes to a locked vault")
 	}
 	c.wants("a list", c.ask("GET", at+"/files?path=", nil, nil, false), wire.CodeLocked)
 	var failed wire.ErrorBody

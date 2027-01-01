@@ -21,6 +21,80 @@ type Vaults interface {
 	Try(ctx context.Context, folder wire.Location, passphrase string) (saved store.Vault, info cryptomator.Info, err error)
 	Unlock(ctx context.Context, id, passphrase string, remember bool) error
 	IsLocked(c store.Connection) bool
+	PrepareNew(ctx context.Context, at wire.Location, passphrase string, longest int) (store.Vault, error)
+	FinishNew(ctx context.Context, id, passphrase string, remember bool) error
+}
+
+// newVault reserves an empty folder and saves the exact key files before the first write. No network call holds the connection lock.
+func (s *Service) newVault(ctx context.Context, c store.Connection, remember bool) (wire.Created, error) {
+	passphrase := c.Options[passwordOption]
+	if isShort(passphrase) {
+		return wire.Created{}, wire.Errorf(wire.CodeOptionInvalid, "the passphrase of a new vault needs at least %d characters", shortest).WithField(passwordOption)
+	}
+	if s.Vaults == nil || s.VaultNameLimit == nil {
+		return wire.Created{}, wire.Errorf(wire.CodeCannotWrite, "this engine cannot create a vault")
+	}
+	on := c.BuildsOn[0]
+	at := wire.Location{Connection: on.Connection, Path: on.Path}
+	where := s.where(store.Connection{Type: c.Type, BuildsOn: c.BuildsOn})
+	if err := s.freeOf(c.BuildsOn, true)(); err != nil {
+		return wire.Created{}, err
+	}
+	limit, err := s.VaultNameLimit(ctx, at)
+	if err != nil {
+		return wire.Created{}, err
+	}
+	c.Options = map[string]string{}
+	if c.Vault, err = s.Vaults.PrepareNew(ctx, at, passphrase, limit); err != nil {
+		return wire.Created{}, err
+	}
+	if err := s.add(&c, true, where); err != nil {
+		return wire.Created{}, err
+	}
+	if err := s.FinishVault(ctx, c.ID, passphrase, remember); err != nil {
+		problem := wire.Errorf(wire.CodeOf(err), "Creation of “%s” (%s) was interrupted. Open this connection to finish creating it. %w", c.Label, c.ID, err)
+		problem.Details = &wire.Details{Connection: c.ID}
+		return wire.Created{}, problem
+	}
+	saved, err := s.store.Connection(c.ID)
+	if err != nil {
+		return wire.Created{}, err
+	}
+	backup, err := vaultRecovery(saved.Vault)
+	if err != nil {
+		return wire.Created{}, err
+	}
+	return wire.Created{Connection: s.withUsers(s.view(saved)), Recovery: &backup}, nil
+}
+
+// FinishVault only resumes a connection whose creation plan is in the store. Keep the reservation while the server is working.
+func (s *Service) FinishVault(ctx context.Context, id, passphrase string, remember bool) error {
+	s.saving.Lock()
+	if s.making[id] {
+		s.saving.Unlock()
+		return wire.Errorf(wire.CodeInUse, "filebridge is already creating this vault")
+	}
+	if s.making == nil {
+		s.making = map[string]bool{}
+	}
+	s.making[id] = true
+	s.saving.Unlock()
+	defer func() {
+		s.saving.Lock()
+		delete(s.making, id)
+		s.saving.Unlock()
+	}()
+	c, err := s.store.Connection(id)
+	if err != nil {
+		return err
+	}
+	if c.Type != policy.Vault || len(c.Vault.Pending) == 0 || len(c.BuildsOn) != 1 {
+		return wire.Errorf(wire.CodeBadRequest, "there is no unfinished vault for this connection").WithField("finish_new")
+	}
+	if s.CanWriteVault == nil || !s.CanWriteVault(id) {
+		return wire.Errorf(wire.CodeCannotWrite, "this connection cannot create a vault")
+	}
+	return s.Vaults.FinishNew(ctx, id, passphrase, remember)
 }
 
 // createVault saves a connection to a vault that is there, once its passphrase has opened it.

@@ -999,8 +999,12 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
           const { code, details } = error
           // Nothing gets past a transfer that has not ended, a connection that is reached through this one, a folder that shows it, a file that
           // is open in a program or was not sent, or files that a page is still handing over.
-          if (code === 'in_use' && (details?.connections || details?.volumes || details?.edits || details?.changes || details?.jobs || details?.run)) engine.refresh()
-          else if (code === 'in_use' && details?.transfer === undefined && !details?.uses && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
+          const needed = details?.connections || details?.volumes || details?.edits || details?.changes || details?.jobs || details?.run
+          if (code === 'in_use' && needed) engine.refresh()
+          const canAsk = code === 'in_use' && !needed && details?.transfer === undefined && !details?.uses && usedBy(id, engine.getState().transfers.data) === 0
+          // Only the warning about abandoning this vault names it. An active write refuses even a confirmed removal.
+          if (connection.vault?.pending) setAnyway(canAsk && !anyway && details?.connection === id)
+          else if (canAsk) setAnyway(true)
           // Another program was faster, so the list is old, or nobody knows whether it is. After an error of its own, the engine can have
           // deleted the connection all the same, but not its folders.
           if (code === 'not_found' || code === 'internal' || isUnsure(error)) engine.refresh()

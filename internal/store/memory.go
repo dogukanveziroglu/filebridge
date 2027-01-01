@@ -217,8 +217,10 @@ func (m *Memory) version() int {
 	version := withoutJumps
 	for _, c := range m.connections {
 		switch {
+		case len(c.Vault.Pending) != 0 || c.Vault.Confirmed != 0:
+			return withPendingVault
 		case !c.Vault.isEmpty():
-			return withVaults
+			version = max(version, withVaults)
 		case len(c.Certificates) > 0:
 			version = max(version, withCertificates)
 		case len(c.BuildsOn) > 0 || c.Settled:
@@ -233,7 +235,7 @@ func (m *Memory) version() int {
 }
 
 func (v Vault) isEmpty() bool {
-	return v.Mark == "" && len(v.Config)+len(v.Key) == 0 && !v.Locked && len(v.Unmounted) == 0
+	return v.Mark == "" && len(v.Config)+len(v.Key)+len(v.Pending) == 0 && v.Confirmed == 0 && !v.Locked && len(v.Unmounted) == 0
 }
 
 func (m *Memory) clone() *Memory { return newContent(m.payload()) }
@@ -259,6 +261,9 @@ func copyVault(v Vault) Vault {
 	}
 	if v.Key = slices.Clone(v.Key); len(v.Key) == 0 {
 		v.Key = nil
+	}
+	if v.Pending = slices.Clone(v.Pending); len(v.Pending) == 0 {
+		v.Pending = nil
 	}
 	if v.Unmounted = slices.Clone(v.Unmounted); len(v.Unmounted) == 0 {
 		v.Unmounted = nil

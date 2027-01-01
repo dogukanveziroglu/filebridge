@@ -14,6 +14,7 @@ import type { EngineStore } from '../../engine/store'
 import type { Connection, ErrorPayload, NewVolume, Volume, VolumeSupport } from '../../engine/types'
 import { isElsewhere } from '../../lib/focus'
 import { sentence, visibleText } from '../../lib/text'
+import { readsOnly } from '../encrypted/words'
 import { useMoves } from '../files/moved'
 import { outsideText } from '../files/place'
 import { FolderChoice } from './FolderChoice'
@@ -123,7 +124,7 @@ const parts = [
 function VolumeForm({
   title,
   connection,
-  support: { folder, only_read: onlyRead, makes_folders: makesFolders, drives: letters },
+  support: { folder, only_read: systemLimit, makes_folders: makesFolders, drives: letters },
   onMade,
   onClose,
 }: {
@@ -142,7 +143,7 @@ function VolumeForm({
   // Null as long as the user has not typed one.
   const [typedName, setName] = useState<string | null>(null)
   const [typedPlace, setPlace] = useState<string | null>(null)
-  const [canWrite, setCanWrite] = useState(false)
+  const [wantsWrite, setCanWrite] = useState(false)
   const [atStart, setAtStart] = useState(false)
   /** The name of the volume that is being made. From then on it is taken, and must not become another one here. */
   const [making, setMaking] = useState<string | null>(null)
@@ -170,6 +171,8 @@ function VolumeForm({
   }, [])
 
   const path = part === 'all' ? '' : chosen.path
+  const onlyRead = systemLimit || readsOnly({ connection: connection.id, path }, connections) || ''
+  const canWrite = wantsWrite && !onlyRead
   // From then on the chosen folder is read, also behind "Everything": whoever comes back to it causes no further question.
   const [isRead, setIsRead] = useState(false)
   // After a refused sign-in, no other folder is opened before the user tries again: each would only be one more wrong password.
