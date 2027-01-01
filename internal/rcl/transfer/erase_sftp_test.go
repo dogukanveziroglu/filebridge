@@ -161,8 +161,11 @@ func TestEraseClosesTheTrash(t *testing.T) {
 	t.Parallel()
 	needsLinks(t)
 	var to *target
+	var mu sync.Mutex
 	var made []os.FileMode
 	to, _ = sftpOn(t, testssh.Config{Links: testssh.Honest, OnCommand: func(method, _, _ string, do func() error) error {
+		mu.Lock()
+		defer mu.Unlock()
 		if method == "Mkdir" && len(made) == 0 {
 			info, err := os.Stat(filepath.Join(to.root, inTrash))
 			if err != nil {

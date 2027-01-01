@@ -634,8 +634,11 @@ func TestLookWhileAFolderGoesAway(t *testing.T) {
 			root := t.TempDir()
 			folder := filepath.Dir(newVault(t, root, "wrong").write("docs/letter.txt", 100))
 			t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
+			var mu sync.Mutex
 			lists := 0
 			trustedServer(t, s, "c_nas", testssh.Config{Dir: root, Links: testssh.Honest, OnList: func(path string) {
+				mu.Lock()
+				defer mu.Unlock()
 				if inBuiltIn(strings.TrimSuffix(path, "/")) == inBuiltIn(folder) {
 					if lists++; lists == 2 {
 						if err := change(folder); err != nil {

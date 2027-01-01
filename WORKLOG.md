@@ -2650,3 +2650,8 @@
 - **Result**  Shown here: with another world that begins at that moment, the same test fails with the same words, and the list of whoever holds the mount names it. It is no fault of the program.
 - **Done**  At GitHub, the world of the icon begins at once now, before anybody has mounted anything, as that of the part mounts does. The repeated tests have a group with mounts as people have them.
 - **Files**  scripts/test.sh and .github/workflows/ci.yml
+## 2027-01-01 22:43 — The S3 server of the tests asks about one request after the other
+- **Found**  37 functions of tests count or note the requests of this server without a lock, and two requests at once made the race detector stop a test and those beside it. Eight more do so at the SSH server.
+- **Done**  `Fail` calls its function for one request after the other, and a function that a request before has ended is asked nothing more. `FailAtOnce` is for those that wait: for another request, for the body of their own, or to be a slow server. Eleven use it. Two of them wait for the body of an upload, whose last bytes come only after other requests, and they have a lock of their own now. So have four at the SSH server. The other four have one client that sends one request after the other.
+- **Result**  Without the order, the new test counted 5 of 40 requests and had a race. The packages of both servers, all of the transfer tests that use them, the links and the engine passed with the race detector. So did the acceptance tests with a bucket, without it.
+- **Files**  internal/s3test, internal/rcl/transfer, internal/rcl/look_test.go and internal/acceptance/objectfaults_test.go

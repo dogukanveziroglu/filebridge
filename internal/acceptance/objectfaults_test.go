@@ -288,7 +288,7 @@ func (k *killer) arm() {
 	number := int32(1 + k.random.IntN(most))
 	fault := []s3test.Fault{s3test.None, s3test.Lost, s3test.Late}[k.random.IntN(3)]
 	var n atomic.Int32
-	k.server.Fail(func(r s3test.Request) s3test.Fault {
+	k.server.FailAtOnce(func(r s3test.Request) s3test.Fault {
 		is := strings.HasPrefix(r.Operation, which)
 		if which == "" {
 			is = !strings.HasPrefix(r.Operation, "Copy") && !strings.HasPrefix(r.Operation, "Delete")
@@ -405,7 +405,7 @@ func (j *job) trouble(random *rand.Rand, most int) (faults func() []string) {
 	var mu sync.Mutex
 	var all []string
 	n, begin := 0, time.Now()
-	j.server.Fail(func(r s3test.Request) s3test.Fault {
+	j.server.FailAtOnce(func(r s3test.Request) s3test.Fault {
 		mu.Lock()
 		chance, wait, late := random.IntN(100), time.Duration(random.IntN(8))*time.Millisecond, time.Duration(random.IntN(2500))*time.Millisecond
 		if chance < 18 && n < most {
@@ -546,7 +546,7 @@ type held struct {
 func (b *bucket) hold(number int32, isMeant func(s3test.Request) bool) *held {
 	h := &held{reached: make(chan struct{}), open: make(chan struct{})}
 	b.t.Cleanup(h.letGo) // or the server never ends
-	b.server.Fail(func(r s3test.Request) s3test.Fault {
+	b.server.FailAtOnce(func(r s3test.Request) s3test.Fault {
 		if !isMeant(r) {
 			return s3test.None
 		}
@@ -904,7 +904,7 @@ func TestTransfersInEachOthersWayInAnObjectStore(t *testing.T) {
 			for _, content := range b.objects() {
 				before[content]++
 			}
-			b.server.Fail(func(s3test.Request) s3test.Fault { time.Sleep(time.Millisecond); return s3test.None })
+			b.server.FailAtOnce(func(s3test.Request) s3test.Fault { time.Sleep(time.Millisecond); return s3test.None })
 			var ids []string
 			any := func() string { return "home/" + names[random.IntN(len(names))] }
 			for range 24 {

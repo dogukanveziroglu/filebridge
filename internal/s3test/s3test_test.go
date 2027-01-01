@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -531,6 +533,49 @@ func TestFaults(t *testing.T) {
 	if got, want := s.Requests(), (map[string]int{"PutObject": 3}); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
+}
+
+// Requests come at once, and a function that counts them needs no lock. One that waits for another request has to say so.
+func TestFaultsOfRequestsAtOnce(t *testing.T) {
+	s, c := start(t)
+	puts := func(n int) {
+		var all sync.WaitGroup
+		for i := range n {
+			all.Go(func() {
+				if _, err := c.PutObject(t.Context(), &s3.PutObjectInput{Bucket: bucket, Key: aws.String(fmt.Sprint(i)), Body: strings.NewReader("x")}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		all.Wait()
+	}
+	n := 0
+	s.Fail(func(Request) Fault {
+		before := n
+		time.Sleep(time.Millisecond) // the others come meanwhile
+		if n = before + 1; n == 20 { // and those that come after this one are asked nothing
+			s.Fail(nil)
+		}
+		return None
+	})
+	puts(40)
+	if n != 20 {
+		t.Errorf("the function was asked %d times", n)
+	}
+	var begun atomic.Int32
+	both := make(chan struct{})
+	s.FailAtOnce(func(Request) Fault {
+		if begun.Add(1) == 2 {
+			close(both)
+		}
+		select {
+		case <-both:
+		case <-time.After(20 * time.Second):
+			t.Error("the second request waits for the first one")
+		}
+		return None
+	})
+	puts(2)
 }
 
 func TestRandomETags(t *testing.T) {

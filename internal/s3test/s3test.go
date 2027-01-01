@@ -169,6 +169,7 @@ type Server struct {
 	mu       sync.Mutex
 	switches Switches
 	fail     func(Request) Fault
+	isAtOnce bool                 // see FailAtOnce
 	keys     map[string][]Version // the newest first
 	uploads  map[string]*upload   // copies in parts that have not ended, by their id
 	made     int                  // how many versions and uploads there were
@@ -178,6 +179,8 @@ type Server struct {
 	locked   map[string]chan struct{} // the keys of uploads, see LocksUploads; closed at the end
 	ended    chan struct{}
 	oneBusy  bool // the request that runs has this fault
+
+	asking sync.Mutex // held while the function of Fail runs
 }
 
 // Start starts a server that ends with the test.
@@ -203,12 +206,36 @@ func (s *Server) Set(change func(*Switches)) {
 	change(&s.switches)
 }
 
-// Fail asks a function what goes wrong with each request before anything is done. It can also change what is in the bucket,
-// or wait. nil ends that.
-func (s *Server) Fail(with func(Request) Fault) {
+// Fail asks a function what goes wrong with each request before anything is done. It can also change what is in the bucket.
+// Requests that come at once are asked about one after the other, so what the function counts needs no lock. nil ends that.
+func (s *Server) Fail(with func(Request) Fault) { s.fails(with, false) }
+
+// FailAtOnce is Fail for a function that waits: for another request, for the body of its own, which can come only after another one, or to be a slow
+// server. It is asked about all requests at once.
+func (s *Server) FailAtOnce(with func(Request) Fault) { s.fails(with, true) }
+
+func (s *Server) fails(with func(Request) Fault, isAtOnce bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.fail = with
+	s.fail, s.isAtOnce = with, isAtOnce
+}
+
+// faultOf asks the function of Fail, without the lock of the server, so that it can change something there.
+func (s *Server) faultOf(r Request) Fault {
+	s.mu.Lock()
+	fail, isAtOnce := s.fail, s.isAtOnce
+	s.mu.Unlock()
+	if fail != nil && !isAtOnce {
+		s.asking.Lock()
+		defer s.asking.Unlock()
+		s.mu.Lock()
+		fail = s.fail // the request before can have ended it
+		s.mu.Unlock()
+	}
+	if fail == nil {
+		return None
+	}
+	return fail(r)
 }
 
 // Put writes an object, as another program would, and returns its new version.

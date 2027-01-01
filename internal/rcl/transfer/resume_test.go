@@ -1124,8 +1124,9 @@ func TestSecondCopyHasANumberOfItsOwn(t *testing.T) {
 	var fails atomic.Int64
 	fails.Store(4)
 	var seen blocksSeen
+	var mu sync.Mutex
 	head, hasChanged := "", false
-	server.Fail(func(r s3test.Request) s3test.Fault {
+	server.FailAtOnce(func(r s3test.Request) s3test.Fault {
 		part, _ := strconv.Atoi(r.HTTP.URL.Query().Get("partNumber"))
 		if int64(part) == fails.Load() && part > 0 {
 			return s3test.Denied
@@ -1133,11 +1134,15 @@ func TestSecondCopyHasANumberOfItsOwn(t *testing.T) {
 		if part > 0 {
 			body, _ := io.ReadAll(r.HTTP.Body)
 			r.HTTP.Body = io.NopCloser(bytes.NewReader(body))
+			mu.Lock()
 			if part == 1 {
 				head = string(body[:sealHead])
 			}
 			seen.add(head, (part-1)*5<<20, string(body))
+			mu.Unlock()
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		if r.Operation == "CompleteMultipartUpload" && !hasChanged {
 			hasChanged = true
 			changeInSecret(t, disk, "film", size-1000)

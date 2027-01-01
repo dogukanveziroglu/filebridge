@@ -557,7 +557,7 @@ func TestBackBesideWithOneNameForAll(t *testing.T) {
 	// All copies of the first turn arrive before one of them is made. The last one is made too, but its answer says something else.
 	var copies atomic.Int32
 	all := make(chan struct{})
-	server.Fail(func(r s3test.Request) s3test.Fault {
+	server.FailAtOnce(func(r s3test.Request) s3test.Fault {
 		if r.Operation != "CopyObject" {
 			return s3test.None
 		}

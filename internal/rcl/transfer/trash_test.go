@@ -277,8 +277,11 @@ func TestTrashThatCannotBeMade(t *testing.T) {
 	}
 
 	// If the server is gone, there is no reason to try another name.
+	var mu sync.Mutex
 	var names []string
 	to, server := sftpServer(t, testssh.Config{OnCommand: func(method, path, _ string, do func() error) error {
+		mu.Lock()
+		defer mu.Unlock()
 		if method == "Mkdir" {
 			names = append(names, path)
 			server.DropConnections()

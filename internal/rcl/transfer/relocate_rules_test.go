@@ -1644,7 +1644,7 @@ func TestRelocateSparesWhenVersionsAreSuspendedMeanwhile(t *testing.T) {
 		hiddenOld(server, "e/0000")
 		many(server, 1001)
 		q := relocates(t, g, server, "d", "e", "")
-		server.Fail(func(r s3test.Request) s3test.Fault {
+		server.FailAtOnce(func(r s3test.Request) s3test.Fault {
 			if r.Operation == "CopyObject" && r.Key == "e/0999" {
 				for server.Objects()["e/0000"] == "" {
 					time.Sleep(time.Millisecond)
@@ -1694,7 +1694,7 @@ func TestRelocateCopiesSideBySide(t *testing.T) {
 	fill(server, map[string]string{"d/a": "x", "d/b": "y"})
 	var begun atomic.Int32
 	both := make(chan struct{})
-	server.Fail(func(r s3test.Request) s3test.Fault {
+	server.FailAtOnce(func(r s3test.Request) s3test.Fault {
 		if r.Operation == "CopyObject" && strings.HasPrefix(r.Key, "e/") {
 			if begun.Add(1) == 2 {
 				close(both)

@@ -38,7 +38,7 @@ func TestRemoveSaysWhatCanStillArrive(t *testing.T) {
 	server := s3test.Start(t)
 	all := []stored{{key: "a", etag: server.Put("a", "1").ETag}, {key: "b", etag: server.Put("b", "2").ETag}}
 	isAnswered := make(chan struct{})
-	server.Fail(func(r s3test.Request) s3test.Fault {
+	server.FailAtOnce(func(r s3test.Request) s3test.Fault {
 		switch r.Operation + " " + r.Key {
 		case "DeleteObject a":
 			time.AfterFunc(200*time.Millisecond, func() { close(isAnswered) })
@@ -193,7 +193,7 @@ func TestDeletionOfManyMayTakeLonger(t *testing.T) {
 	// The call around it waits too, although nothing happens for longer than its own limit. To send the request needs a part of that.
 	var err error
 	for limit := time.Second; limit < 20*time.Second; limit *= 4 {
-		server.Fail(func(r s3test.Request) s3test.Fault {
+		server.FailAtOnce(func(r s3test.Request) s3test.Fault {
 			if r.Operation == "DeleteObjects" {
 				time.Sleep(2 * limit)
 			}
