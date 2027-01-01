@@ -27,6 +27,7 @@ What it can do now:
 - replace files that exist already at the target, or only those that were changed since; the old
   versions go to the trash,
 - look into a picture or a text without copying it, and see what is known about a file,
+- open a file of a server in its usual program, or in the editor of your terminal, and send each save by itself,
 - compare two folders, on this computer or on any two servers, show what is new, changed, renamed or deleted before
   anything happens, and then make the second one like the first; keep that as a job, for a backup,
 - rename and duplicate things, make folders and empty files, and delete things into a trash, from which
@@ -71,7 +72,7 @@ What it cannot do yet:
 - rename or delete in other object stores than S3, such as Azure or Google Cloud Storage; and in S3,
   replace files or move something into another bucket or to another connection,
 - reach FTP, WebDAV, S3 and SMB servers through an SSH server,
-- open a file on the screens in another program, or show a PDF or a film there,
+- open a file in another program than the usual one, or show a PDF or a film on the screens,
 - share a file at another service than S3, share a folder, or take back a link,
 - put an old version that S3 or Nextcloud has kept back in its place, or list those of another service,
 - let programs save in the folder of an object store,
@@ -214,6 +215,34 @@ sign-in* next to the connection, and the copy goes on.
 filebridge never copies its own folders and its key file, also not when they are inside of a
 folder that you copy. They are named as skipped. It does not move or delete them either, nor a
 folder that they are in, nor your home folder.
+
+### Editing a file of a server
+
+Select a file and press F4, or choose *Edit* in the menu of a right click. filebridge fetches a copy and opens it in the
+usual program for such a file, and each save goes to the server by itself. A line below the panes says how it is: whether
+the last save is at the server, on its way, or still only on this computer, and why. The version before each save goes to the trash of
+the connection. *Open to read* opens a copy that is never sent. What a double-click does can be chosen in the settings at the top right.
+
+- **If somebody else has changed the file** since you have opened it, nothing is replaced. You are asked, with both versions, their
+  sizes and times: *Keep both* (yours gets a name such as `letter (conflict 2026-12-26 18.04).odt`), *Use mine* (theirs goes to
+  the trash of the connection) or *Use theirs* (yours can be put back for seven days, under *Not sent*). You are also asked if the
+  file is not there any more, if it is suddenly empty, or if the server refuses it.
+- **While the server is away,** you can go on working and saving. What was saved waits, also after a restart of the
+  computer, and is sent when the server is back. *Keep it only here…* puts the copy into a folder of yours instead.
+- **What is saved without a change is not sent,** and a file is sent only when its program has not touched it for two seconds. As
+  long as the program has it open for writing, that are ten seconds, so that no half of a file gets there. macOS does not say
+  whether a program has a file open, so there it is always two: a program that stops for longer in the middle of a save can send a half first,
+  and the whole one right after it.
+- **When you are done,** close the file in its program and press the cross in its line. That deletes the copy. If the last save is
+  not at the server, nothing is deleted. The copies are in `~/filebridge/Open files`, where only you can read them, and they are
+  as readable as every file on your disk, also if the server has the file only in an encrypted form. If you forget to end one, it
+  goes away a week after its last use, as soon as the computer was started again.
+- **No program is ever started,** whatever a file is called and whatever is in it. Web pages, drawings (SVG) and scripts open in the
+  text editor. On a Mac, TextEdit would change a web page when it saves it, so use `filebridge edit` for those.
+- The screens can open a program only if you sit in front of the computer on which filebridge runs, and have opened them there with `filebridge
+  ui`. Over SSH, use `filebridge edit`.
+- It works wherever files can be replaced: over SFTP, SMB, FTP and WebDAV, and in encrypted folders there. In object stores and in
+  a vault of Cryptomator, files can only be opened to read.
 
 ### Servers with a certificate of their own
 
@@ -1135,6 +1164,9 @@ of filebridge cannot open your connections any more.
 ./filebridge size c_abcdefghijkl:photos     # everything below it, added up
 ./filebridge info c_abcdefghijkl:docs/report.txt    # what is known about it; with --hash also its SHA-256
 ./filebridge cat c_abcdefghijkl:docs/notes.txt      # what is in it, also for other programs: cat ... | grep error
+./filebridge edit c_abcdefghijkl:docs/notes.txt     # in the editor of this terminal, $VISUAL or $EDITOR; each save is sent
+./filebridge open c_abcdefghijkl:docs/letter.odt    # in its usual program; with --read only to read
+./filebridge edits                          # what is open, and whether the last save is at the server; also: answer, keep, stop
 ./filebridge ls ~/Documents                 # a folder of this computer; "local:" is its root
 ./filebridge status
 ./filebridge providers                      # every type of server and service

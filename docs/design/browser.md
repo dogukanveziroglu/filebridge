@@ -1,6 +1,6 @@
 # Finding, opening and dropping files
 
-This belongs to `engine.md`: sections 7 (API, lists), 8 (queue, trash, replacing) and 11 (risks), and to the rows T6, T7, T9 to T11, T14, T17 to T19, T22 to T26, T30, T32, T69 to T73, T119, T130 and section 2.5 of `docs/coverage.md`. Built are slices 1 to 3 and 5 of section 7. *Tried* means that a program of ours has shown it, *read* that it is in a source or a manual. What nobody has checked is called open.
+This belongs to `engine.md`: sections 7 (API, lists), 8 (queue, trash, replacing) and 11 (risks), and to the rows T6, T7, T9 to T11, T14, T17 to T19, T22 to T26, T30, T32, T69 to T73, T119, T130 and section 2.5 of `docs/coverage.md`. Built are slices 1 to 5 of section 7. *Tried* means that a program of ours has shown it, *read* that it is in a source or a manual. What nobody has checked is called open.
 
 **The rules:**
 1. A file at a server is only replaced by a save if it is still the one that was opened. Otherwise nothing happens, and a person chooses.
@@ -89,62 +89,68 @@ A page gets the content of what is dropped on it, and never its path (*tried* wi
 ### Files that are open in a program
 An **edit** is one file of a server, its copy on this computer, and what the server had when the copy was made (its **base**). "Edit" on the same file again opens the same copy. **Only the program writes into a copy, never filebridge.** Where another version is needed, the edit ends, and a new one begins in a folder of its own: after "Use theirs", "Get the last version back" and "Open it again", and at "Edit" if the server has a newer version and nothing was saved here. So a window with the old version never replaces the new one without a question.
 
-**Opening.** First the engine asks whether the name is a symbolic link (`IsLink` of `sync.md`), as `sites-enabled/shop.conf` is on most web servers: the queue never replaces one (*tried*, `TestReplaceSpecialThings`). Over SFTP the edit is about the file to which it leads (`RealPath`), if that is inside of the connection, and says so. Otherwise it is `cannot_write`: "This is a link to another file. Open that one." Over WebDAV nobody can tell, see section 8.
+**An edit is a volume with one file, and needs no driver.** What a program has saved goes into the spool and is a **change**, as if it had written it in a mounted folder ([volumes.md](volumes.md), section 11). So the base with its hash, the proof, the trash, outages, crashes, many saves, the permissions, `in_use` for whoever works at the same place, and a connection that cannot go as long as a save is only here are those of the volumes, and a mounted folder shows the save at once. Only two things are an edit's own: `internal/edits` finds out that a program has saved, and a change with an edit (`changes.Change.Edit`) never gets the name of a conflict by itself. It has `failed` with `changed`, and a person is asked. *Rejected:* a rule `replace_seen` of the queue and parts as those of `sync.md`, as this paper had it before the volumes could write. `changes.Base` is that rule already, and a second one would have needed all the crashes of the first one once more.
 
-Then the engine asks for the file with `Look` and writes the answer down as the base; a list will not do, because over FTP it has only minutes. Then the queue copies the file, and the engine asks again. If that is another answer, all of this begins once more. Then the program starts. If the copy has taken more than two minutes, it does not: the page and a message say "“report.docx” is ready", because nobody expects a window by then.
-- *The copy* has its name in the folder `Open files/<id>/` beside the folders of the volumes. It must not be a hidden place: programs from a snap see only names without a dot in the home folder (*read*). Mode 0600, so nothing can be started from it; the folder 0700.
-- *Larger than 100 MB:* the page asks first: "This file has 2.3 GB. It is fetched as a whole, and each save sends all of it again."
-- *A connection that cannot replace files* (object stores so far, `union` and others, and documents of a service that have no size) is told by `CanMove` and the kind of the store before anything is fetched: `cannot_write`. The page then offers "Open to read".
-- *A copy to read* has the mode 0400. Programs that save by renaming can change it all the same (*tried*). So the engine looks at it every ten seconds, and a change is a question (`read_only`). "Edit" makes a copy of its own. On macOS a copy to read gets the mark `com.apple.quarantine`, as a download of a browser does, so the system warns.
-- *A file of this computer* is opened where it is, without any of this. *In an encrypted folder* the page says it the first time: "Readable copies stay on this computer until you press “Stop editing”, and in the trash of this computer until you empty it."
+**Opening.** First the engine asks whether the name is a symbolic link, as `sites-enabled/shop.conf` is on most web servers: nothing ever takes the place of one. Over SFTP the edit is about the file to which it leads, also over several links, if that is inside of the connection (`behindLinks` in `internal/engine/edits.go`). Otherwise it is `cannot_write`: "This is a link to another file. Open that one." Over WebDAV nobody can tell, see section 8.
 
-**Which program.** The usual one of the system for this kind of file. But files that are a text and that programs run or show (`html`, `svg`, `js`, `php`, `py`, `sh`, `desktop`, `command`, `bat`, `ps1` and others, a reviewed list) go to the text editor: the usual program of an HTML file is the browser (*tried*). **A program is not opened:** `cannot_open`, "“setup.exe” is a program, and filebridge starts none." One of these is enough:
-- the ending is on a reviewed list: `exe`, `msi`, `scr`, `lnk`, `url`, `vbs`, `app`, `pkg`, `terminal`, `inetloc`, `fileloc`, `scpt`, `workflow`, `jar`, `jnlp`, `AppImage`, `run`, `deb`, `flatpakref`…;
-- the first bytes are those of a program for Windows, Linux or macOS, or the file has no ending and is no text;
+Then the engine asks for the file with `Look` and writes the answer down; a list will not do, because over FTP it has only minutes. Then the queue copies the file, as a copy with the origin `edit:<id>` that no list shows, and the engine asks again. If that is another answer, all of this begins once more, five times at most. What a person has to answer first, such as about the key of the server, is the answer to the request itself. A copy to read takes what has come: a log can grow all the time. Then the program starts. If the copy has taken more than two minutes, it does not, because nobody expects a window by then.
+- *The copy* has its name in the folder `Open files/<id>/` beside the folders of the volumes. It must not be a hidden place: programs from a snap see only names without a dot in the home folder (*read*). Mode 0600, so nothing can be started from it; the folder 0700. The id begins with a hash of the state folder, because several engines can have one home folder.
+- *Larger than 100 MB:* the page asks first: "It is fetched as a whole, and each save sends all of it again." 2 GB were fetched in 4 seconds and sent in 8, from one disk to the same one, with 134 MB of memory (*tried*).
+- *A connection that cannot replace files* (object stores so far, `union` and others, vaults of Cryptomator, and documents of a service that have no size) is told by the same question as for programs in a mounted folder (`MayWrite`) before anything is fetched: `cannot_write`. The page then offers "Open to read".
+- *A copy to read* has the mode 0400. Programs that save by renaming can change it all the same (*tried*). So the engine looks at it too, and a change is a question (`read_only`). "Edit" makes a copy of its own. On macOS a copy to read gets the mark `com.apple.quarantine`, and on Windows a `Zone.Identifier`, as a download of a browser does, so the system or Office warns.
+- *A file of this computer* is opened where it is, without any of this. *From an encrypted folder:* as long as it is open, its line says that a copy which can be read is on this computer.
+
+**Which program.** The usual one of the system for this kind of file. But files that are a text and that programs run or show (`html`, `svg`, `js`, `php`, `py`, `sh`, `desktop`, `command`, `bat`, `ps1` and others, the list `texts` in `internal/desktop/kind.go`) go to the text editor: the usual program of an HTML file is the browser (*tried*). **A program is not opened:** `cannot_open`, "“setup.exe” is a program, or leads to one, and filebridge starts none." One of these is enough:
+- the ending is on a reviewed list (`programs` in the same file), also behind blanks and dots at the end of the name. On Windows, `AssocIsDangerous` is asked too;
+- the first bytes are those of a program for Windows, Linux or macOS, of Java, or of a link of Windows, or the file has no ending and is no text;
 - on Linux, `xdg-mime query filetype` names the type of a program, because `xdg-open` goes by it: a Windows program called `setup` has one (*tried*), and Wine starts it, also with the mode 0600 (*read*).
 
-The right to be started counts for nothing: on disks with exFAT or NTFS every file has it (*read*). What begins with `#!` goes to the text editor.
-- *On a Mac,* `open -t` is TextEdit if the user has chosen nothing else. It shows a web page as formatted text, and writes all of it anew when it saves (*read*). So `html`, `htm`, `xhtml` and `svg` are `cannot_open` there until slice 7: "TextEdit would change this page. filebridge cannot open it in another editor yet."
-- `internal/desktop` of `transfers.md`, which shows a file in the file manager, gets `Open`: `/usr/bin/open` and `open -t` on macOS; on Linux `xdg-open`, and for text the program that `xdg-mime query default text/plain` names, by its desktop entry. No client sends a program or a command line.
-- *The program outlives the engine.* When the systemd unit of the engine stops, as for an update, everything in it is ended, also a process with a session of its own, and what was not saved is lost. So on Linux the engine starts the program with `/usr/bin/systemd-run --user --scope`, in a unit of its own (both *tried*). Where the user has no systemd, `Setsid` is enough.
-- *Which desktop.* An engine that was started by a service has none, and `xdg-open` then tries browsers for the terminal (*tried*). So `filebridge ui` sends the names of its display along with its request for a ticket (a fixed list of variables, such as `WAYLAND_DISPLAY`), and only sessions from such a ticket can open programs. A session over SSH reads: "filebridge runs on another computer, so it cannot open a program here."
+The name is looked at before anything is fetched, and the rest when the copy is here. The right to be started counts for nothing: on disks with exFAT or NTFS every file has it (*read*). What begins with `#!`, and an entry for a desktop under any name, goes to the text editor. A name is always one argument of a program, and no shell ever reads it.
+- *On a Mac,* `open -t` is TextEdit if the user has chosen nothing else. It shows a web page as formatted text, and writes all of it anew when it saves (*read*). So `html`, `htm`, `xhtml` and `svg` are `cannot_open` there until slice 7, and the text names `filebridge edit`.
+- `internal/desktop` has `Open` and `Show`: `/usr/bin/open`, `open -t` and `open -R` on macOS; `ShellExecute`, `notepad.exe` and the Explorer on Windows; on Linux `xdg-open`, and for text the program that `xdg-mime query default text/plain` names, by the line `Exec` of its entry, without a shell. If that needs a terminal, as vim does, nothing is opened, and never the usual program instead. No client sends a program or a command line.
+- *The program outlives the engine.* When the systemd unit of the engine stops, as for an update, everything in it is ended, also a process with a session of its own, and what was not saved is lost. So if systemd has started the engine, it starts the program with `systemd-run --user --scope`, in a unit of its own. Where that does not work, `Setsid` has to do.
+- *Which desktop.* An engine that was started by a service has none, and `xdg-open` then tries browsers for the terminal (*tried*). So `filebridge ui` sends the names of its display along with its request for a ticket (a fixed list of variables, such as `WAYLAND_DISPLAY`), and only sessions from such a ticket can open programs. A session over SSH reads: "filebridge runs on another computer than the one in front of you, or has no desktop here, so it cannot open a program." The commands open files themselves.
 
-**Watching.** Once a second the engine looks at size, time and number (inode) of the copy; every ten seconds if nothing was saved for an hour. *Rejected:* events of the system, which get lost and differ on each platform.
-- Programs save in different ways: another file with the same name (`sed -i`), or emptied and written again (`vim`, Python); then the file is empty for a moment (*tried*). So a save counts when two looks two seconds apart show the same.
-- *Then the engine takes a snapshot* into `.sending/` beside the copy, with its SHA-256 and with the name that the file has at the server, and looks at the copy again. If it has changed, the snapshot is thrown away. The queue only ever reads the snapshot. So no mix is sent.
-- *Nothing is sent* if the content is that of the server (T70), and nothing happens there if the copy is missing for more than ten seconds. If it is suddenly empty, as after a full disk or a crash of the program, a person is asked. Both questions (`missing`, `empty`) go by themselves when the file has content again.
-- *Many saves:* at most one transfer every ten seconds for a file, always with the newest version. Other files in the folder, such as `.swp` or a "save as", are not sent.
+**Watching.** Once a second the engine looks at size, both times and number (inode) of the copy; every ten seconds if nothing was saved for an hour. *Rejected:* events of the system, which get lost and differ on each platform.
+- Programs save in different ways: another file with the same name (`sed -i`), or emptied and written again (`vim`, Python); then the file is empty for a moment (*tried*). So a save counts when it looks the same for two seconds. As long as a program has the file open for writing, that is ten: without it, a program that stops for four seconds in the middle has sent its first half (*tried*). Linux says that with a lease (`F_SETLEASE`), which it gives for reading only if nobody writes, and Windows by refusing to open the file. macOS does not say it.
+- *Then the engine takes a snapshot* into the spool, with its SHA-256, and looks at the copy again. If it has changed, the snapshot is thrown away. The queue only ever reads the snapshot. So no mix is sent.
+- *Nothing is sent* if the content is that of the last save, or of the server (T70), and nothing happens there if the copy is missing for more than ten seconds. If it is suddenly empty, as after a full disk or a crash of the program, a person is asked. Both questions (`missing`, `empty`) go by themselves when the file has content again.
+- *Many saves:* as long as a program does not rest for two seconds, nothing is sent, and of several that wait only the newest goes. Of 400 saves in 8 seconds, at most ten were sent (*tried*). Other files in the folder, such as `.swp` or a "save as", are not sent.
+- *From the moment in which a program has written* until somebody knows whether anything is new, the edit says `saved` and not `open`: nobody may read that all of it is at the server.
 
-**Fetching and sending** are parts as in `sync.md`: transfers that no list shows. `AddPart` makes one in the transaction in which the edit writes it down, and `TakePart` takes its result in the one in which the edit gets its new base. A save has the new rule `replace_seen`: the file at the target is replaced only if `Look`, right before the upload, shows exactly the base, and `Replace` compares once more right before its first rename (`Old.Seen`). The old version goes to the trash. If it is another file, or gone, the item is `failed` with `changed`, at once, and nothing was touched. *Tried* with a prototype, here and over OpenSSH: in 492 saves with random crashes and with saves of others in between, no version was lost, none of somebody else was replaced, and all that were alone arrived.
-- *A weak base.* If the server shows no time, the engine reads the file at the server before each save and compares its SHA-256, up to 64 MiB; above that only the size counts, and the edit says so. *After it is done,* the engine looks at the file. If size and time are those of the copy, that is the next base. If the server shows another time, the content is compared once. If it is not ours any more, the base stays ours: so the next save asks.
-- *The server is away, or wants a password:* the transfer waits as always, and so does the edit. *Another transfer works there* (`in_use`): tried again every five seconds.
+**Sending** is that of every change. As soon as the server has a version, the transaction that says so also writes it into the edit (`tellsEdit`), by the number of the version. So after a crash nobody reads that a save is not there, or that it is.
+- *A program in a mounted folder* that saves the same file counts for an edit as somebody else, although both are of this computer: the copy does not show what it has saved. If it goes on with a save of the edit that still waits, that is its own change from then on, and the edit asks.
+- *If people rename or delete the file on the screens,* the next save asks (`gone`). If a program renames it in a mounted folder, the edit goes along.
+- *The disk of this computer is full:* the save stays in the copy, the edit says so, and it is tried again every ten seconds.
 
 | The engine ends | The next one finds | and does |
 |---|---|---|
-| while the file is fetched | an edit with a transfer | waits for its end, asks again, as above, and opens no program |
-| after a save, or during or after the snapshot; or somebody saves while no engine runs | a copy whose SHA-256 is not that of the server, and an edit without a transfer | deletes snapshots that no transfer has, and does the same as after a save |
-| at any time after the transaction with the transfer | an edit with a transfer | waits for its end, and takes the result |
+| while the file is fetched | an edit with a transfer, or without one yet | waits for its end, or begins anew, and opens no program |
+| after somebody has given up a fetch | the folder, with what was half there | deletes it |
+| after a save, or during the snapshot; or somebody saves while no engine runs | a copy whose SHA-256 is not that of the last snapshot | the same as after a save. What the spool has without a row goes |
+| at any time after the transaction with the change | a change, as from a mounted folder | sends it, with the rules for that |
+| after the end of an edit, before its copy is deleted | a copy with the content that is safe | deletes it |
 
-**When a person has to choose.** The edit has a `question`, and nothing is sent until it is answered. The page shows both versions with size and time. A save after the question belongs to the answer: "mine" is always the newest.
+**When a person has to choose.** The edit has a `question`, and nothing is sent until it is answered. The page shows both versions with size and time, and looks at the server again every 30 seconds. A save after the question belongs to the answer: "mine" is always the newest, and if a program is in the middle of a save, the answer waits until it rests, so that no half of a file is sent.
 
 | `question` | Text | Buttons |
 |---|---|---|
-| `changed` | "“report.docx” was changed at the server while you edited it." | "Keep both" (mine becomes `report (2).docx`, and the edit goes on with that), "Use mine" (theirs goes to the trash of NAS), "Use theirs" (mine goes to the trash of this computer, and theirs opens) |
-| `gone` | "“report.docx” is not at its place any more. Somebody has moved or deleted it, or its disk is not there." | "Put mine there", "Keep it only here" |
+| `changed` | "“report.docx” was changed at the server while you edited it." | "Keep both" (mine becomes `report (conflict 2026-12-26 18.04).docx`, as in a mounted folder, and the edit goes on with that), "Use mine" (theirs goes to the trash of NAS), "Use theirs" (mine can be put back for 7 days, as a change that was deleted, and theirs opens), "Keep it only here…" |
+| `gone` | "“report.docx” is not at its place any more. Somebody has moved or deleted it, or its disk is not there." If it is back, the save goes on by itself | "Put mine there", "Keep it only here…" |
 | `empty` | "“report.docx” is empty since the last save." | "Send the empty file", "Get the last version back" |
-| `missing` | "The copy on this computer is gone. The server has the version of 18:04." | "Open it again", "Stop editing" |
-| `refused`: every other failure that is no outage | "NAS does not let you change this file: …" | "Try again", "Keep both", "Keep it only here" |
-| `read_only` | "You have changed a copy that was only for reading. It is not at the server." | "Send it" (as an edit, with the base of then; missing where files cannot be replaced), "Keep it only here" |
+| `missing` | "The copy on this computer is gone. The server has the last version that was sent." | "Open it again", "Stop editing" |
+| `refused`: every other failure that is no outage | "“report.docx” was not sent. …" | "Try again", "Keep both", "Keep it only here…" |
+| `read_only` | "You have changed a copy that was only for reading. It is not at the server." | "Send it" (as an edit, with the base of then; `cannot_write` where files cannot be replaced), "Keep it only here…" |
 
-"Use mine" names the version that the person has seen (`seen`): if it is another one by then, the question comes again. "Keep it only here" asks for a folder of this computer, with the one for downloads filled in. The copy goes there, never over another file, and the edit ends.
+"Use mine" names the version that the person has seen (`seen`): if it is another one by then, the question comes again. "Keep it only here…" asks for a folder of this computer, with the one for downloads filled in. The copy goes there, never over another file, and the edit ends. In "Not sent" such a save has no buttons, because everything about it is decided here.
 
-**The end.** "Stop editing" ends an edit; below it stands "The copy on this computer goes away." Nobody has to press it: one that is wholly at the server ends 7 days after it was last opened or saved, but only if this computer has been started again since the program was opened. Before that a window can still be open, and nobody can see it: `nano` does not hold the file (*tried*). If a save is not at the server: 409 `changed`, and the page says "The save of 18:04 is not at the server yet. It goes there as soon as NAS answers." with "Keep it only here" and "Cancel". The copy is only deleted if its SHA-256 is the one that the server has got and one look at the server shows the base. Otherwise it goes to the trash of this computer, a folder beside it, by a part with `delete`. The folder of the edit goes with the last thing in it, also if the trash is emptied later. Other files, such as a "save as", stay, and the message names them.
+**The end.** "Stop editing" ends an edit, and the copy on this computer goes away. Nobody has to press it: one that is wholly at the server ends 7 days after it was last opened or saved, but only if this computer has been started again since the program was opened. Before that a window can still be open, and nobody can see it: `nano` does not hold the file (*tried*). Windows has no name for its starts, so none ends by itself there. If a save is not at the server: 409 `changed`, and the page offers "Keep it only here". If a program has the copy open for writing, as LibreOffice has it all the time: `in_use`, "Close it there first", or what it saves next would go into a file without a name. The copy is only deleted if its SHA-256 is the one that the server has given or got. Before that is read, it gets a name that no program knows: what a program saves at the same moment is another file then, and stays. The folder of the edit goes with the last thing in it. Other files, such as a "save as", stay, and the message names them.
 
-**A save after the end.** Many programs then say that the folder is gone, but Visual Studio Code makes it again without a word (*read*). So the row of an ended edit stays for 30 days, and longer while its folder is there. Once a minute the engine looks at its place. If a file is there again, the edit is back, with its old base: "“report.docx” was saved after the end." "Put back" in the page Trash does the same. If the connection has been deleted since, the question is `refused`, and only "Keep it only here" is left.
+**A save after the end.** Many programs then say that the folder is gone, but Visual Studio Code makes it again without a word (*read*). So the row of an ended edit stays for 30 days, and longer while its folder is there. Once a minute the engine looks at its place. If a file is there again, the edit is back, with its old base: if the server has a newer version, it asks.
 
-**A folder in `Open files` that no row names,** as after a lost database, is never deleted. The list of edits names it, with "Show in folder".
+**A folder in `Open files` that no row names,** as after a lost database, is never deleted. The list of edits names it. What waited to be sent is a normal change then, and can get the name of a conflict.
 
-**On the command line** `filebridge edit` starts `$VISUAL` or `$EDITOR` in this terminal, waits for its end, sends, and ends the edit. If nothing was changed by then, it can be a program whose window goes on by itself: "Nothing was changed. If the file is still open in a window, save it there. Press Enter when you are done." Without a terminal the edit stays, and the command names `filebridge edits stop ID`.
+**On the command line** `filebridge edit` starts `$VISUAL` or `$EDITOR` in this terminal, waits for its end, sends, and ends the edit. If nothing was changed and the editor has ended within three seconds, it can be a program whose window goes on by itself: "Nothing was changed. If the file is still open in a window, save it there. Press Enter when you are done." Each question can be answered there, and after "theirs" the editor opens the version of the server. Without a terminal the edit stays, and the command names `filebridge edits stop ID`.
 
 ### Details and preview
 **The rule:** a file at a server is written by somebody else. Nothing in it ever acts as a part of the page, and looking at it changes nothing, neither at the server nor here. (A disk can note when a file was read last, as it does for every program. The details show that time.) The owner has agreed to pictures and texts of a server on the page, by exactly the rules below.
@@ -174,9 +180,7 @@ The right to be started counts for nothing: on disks with exFAT or NTFS every fi
 | duplicate, paste | `POST /v1/transfers` with the own folder as the target; `free` in `internal/queue/names.go` (*tried*, with files and folders); `clipboard.ts` and `drag.ts` in `ui/src/screens/files`. `requestsFor` there puts hits from many folders into requests | files from the clipboard of the system, which need the drops of slice 3 |
 | new file | `NewFile` in `internal/engine/folder.go` and `internal/rcl/transfer/newfile.go`; the route, `touch` and the screens | |
 | walk | `internal/walk`, `internal/engine/walks.go`; the routes, `find`, `size` and the screens (`useSearch.ts`, `folderSizes.ts`) | `digest`, if `sync.md` needs it, and `Tree`. rclone's `operations/list` with `recurse` and `ListR` are not used: they go past our checks for lost entries (`internal/rcl/lost.go`) |
-| edit | `placeOver`, `lookAtOld`, `replace`, `Old.Seen` in `internal/queue/replace.go` | the rule `replace_seen`: about 40 lines (*tried*); `AddPart`, `TakePart` |
-| what is a link | `lookOnSFTP`, `isLinkAt`; `Client.RealPath` of `github.com/pkg/sftp` (*tried* with OpenSSH, also through two links) | `IsLink` of `sync.md`, `RealPath` |
-| starting a program | `openCommand` and `hasBrowser` in `cmd/filebridge/browser_unix.go`, only in the command `ui` | `Open` in `internal/desktop`, and a line in `exec_packages.txt` |
+| edit | `internal/edits`, `internal/changes/edits.go`, `internal/engine/edits.go`, `internal/desktop`; the routes, `edit`, `open`, `edits` and the screens (`EditLines.tsx`, `useOpenFile.tsx`, `editWords.ts`) | another program than the usual one, with slice 7 |
 | details | `Info` in `internal/rcl/info.go`, `internal/rcl/transfer/info.go` and `through`; the route, `info` and the screens (`Look.tsx`, `useLook.tsx`) | two files side by side; changing anything |
 | symbolic link | `Client.Symlink` of `github.com/pkg/sftp`; it refuses a name in use, also at OpenSSH (*tried*). `netstorage` has a command, no other backend (*read*) | |
 | preview | `internal/preview`, `internal/engine/contents.go`, `internal/api/contents.go`; the routes, `cat` and the screens (`Look.tsx`, `preview.ts`) | "Edit" and "Open to read" beside what cannot be shown, with slice 4 |
@@ -193,25 +197,22 @@ The right to be started counts for nothing: on disks with exFAT or NTFS every fi
 | `POST /v1/drops` `{target, target_has, on_conflict, files, bytes}` | 201 with the drop; `on_conflict` is `keep_both`, `skip`, `replace` or `update`, and `target_has` is that of `POST /v1/transfers`; 507 `no_room` |
 | `PUT /v1/drops/{id}/content?n=&path=&from=&size=&mtime=` | 204; the body is a piece, `application/octet-stream`, at most 4 MiB, 60 seconds for it. `n` is the number of the file, from 1, `size` that of all of it, and `mtime` a time as in all routes. 409 `changed` for a gap, `exists` if another `n` has this name |
 | `POST /v1/drops/{id}/folders` `{path}`, `/send` `{files}`; `DELETE /v1/drops/{id}` | 204, for empty folders; 201 with the transfer, or 409 `changed` if there is another number of whole files than `files` says; those that are not whole go; 204, or 409 `in_use` with `details.transfer` if it was sent |
-| `GET /v1/edits`, `/{id}`; `POST /v1/edits` `{connection, path, read_only, start}` | `{edits, strays}`, the newest first, and the folders that no edit has; one; 201, or 200 with the one that is there. With `start`, the engine opens the program when the copy is there; the commands do that themselves. 422 `cannot_write`, `cannot_open`, the second with `details.missing: ["desktop"]` if there is none |
+| `GET /v1/edits`, `/{id}`; `POST /v1/edits` `{connection, path, read_only, start}` | `{edits, strays}`, the newest first, and the folders that no edit has; one; 201, also with the one that is there. With `start`, the engine opens the program when the copy is there; the commands do that themselves. 422 `cannot_write`, `cannot_open`, the second with `details.missing: ["desktop"]` if there is none |
 | `POST /v1/edits/{id}/open` `{folder}` | 204; starts the program again, or shows the folder of the copy |
-| `POST /v1/edits/{id}/answer` `{question, choice, seen}` | 200 with the edit, for `theirs` and `again` with the new one; `choice` is `both`, `mine` (also "Put mine there", "Send it" and "Send the empty file"), `theirs` (also "Get the last version back"), `again` or `retry`. 409 `changed` if the question is another one by now |
-| `DELETE /v1/edits/{id}?keep=` | 204; the end. `keep` is a folder of this computer: a save on its way is cancelled first, the copy goes there, and the answer is 200 `{file}` with its name |
+| `POST /v1/edits/{id}/answer` `{question, choice, seen}` | 200 with the edit, for `theirs` and `again` with the new one; `choice` is `both`, `mine` (also "Put mine there", "Send it" and "Send the empty file"), `theirs` (also "Get the last version back"), `again` or `retry`; `choices` of the edit has those that the question can have. 409 `changed` if the question is another one by now, or if `seen` is not what the server has |
+| `DELETE /v1/edits/{id}?connection=&keep=` | 200 `{file, stays}`; the end. `keep` is a folder of this computer: a save on its way is stopped first, the copy goes there, and `file` is its name. `stays` are other files beside the copy |
 | `GET /v1/connections/{id}/info?path=&kind=`; `/checksum?path=&size=&mtime=` | everything about one thing; its SHA-256, after the whole file was read. `size` and `mtime` are those of the row, and can be left out |
 | `GET /v1/connections/{id}/preview?path=&size=&mtime=`, or `?path=&version=`; `/content?path=&size=&mtime=&from=&to=` | a line of JSON (`wire.Preview`, `wire.Content`), and then the bytes of what a page may show, or for programs only of a part of the file, at most 4 MiB. 409 `changed` if it is another file than the one that was shown, `in_use` if transfers or programs need the connection all the time |
 | `GET /v1/recent?cursor=`, `DELETE /v1/recent` | the newest first; empties it |
 | `GET /v1/connections/lights` | a list of `{connection, light, reason}`; the page asks every two seconds while it shows them |
-| `GET`, `PATCH /v1/settings` | what a person has chosen for all pages. A browser would forget it |
-| `POST /v1/transfers` `{…, on_conflict: "replace_seen", old: {size, mtime}}` | one file; replaces only this version, else the item is `failed` with `changed`, also if nothing is there |
-| `GET /v1/transfers?origin=` | without it, the list and the events have no transfer of an edit, and `clear` leaves them alone |
+| `GET`, `PUT /v1/shown` | beside the two folders also `double_click`: `preview`, `details`, `edit` or `read`. Whoever leaves it out changes nothing about it. A browser would forget it |
 | `POST /v1/ui/tickets` `{desktop}` | the body is new and can be left out |
 | events | `edit`, `edit_removed` |
 
-*New codes:* `no_room` (507), `cannot_open` (422). `DELETE /v1/connections/{id}` is `in_use` with `details.edits` as long as a save is not at the server, also with `force`.
+*New codes:* `no_room` (507), `cannot_open` (422). `DELETE /v1/connections/{id}` is `in_use` with `details.changes` as long as a save is not at the server, also with `force`.
 
 ```
 filebridge touch PATH...                         like mkdir; a name in use is an error
-filebridge cp FILE TARGET --if-unchanged SIZE[,TIME]   replaces the file only if it still is as `info --json` has shown it
 filebridge find ID:PATH [TEXT] [--files|--folders] [--larger 10M] [--newer 2026-12-01] [--long|--json] [--yes]
 filebridge size ID:PATH... [--yes]               12.4 GB in 3,210 files and 118 folders
 filebridge info PATH [--hash]                    filebridge cat PATH
@@ -225,9 +226,9 @@ filebridge recent [--clear]                      filebridge ui [PATH]
 1. *Filter field:* as soon as it has a text, "Search all folders below" stands above the list (Shift+Enter). The pane then shows "“*.pdf” in photos: 17 found, 1,240 folders read", "Stop" and "Back to the folder". A hit has its folder in a column of its own, and "Go to its folder" in the menu. Questions, and what is missing, stand below the list: above it, they would push another row below the pointer. *A size* stands in the column of the folder until the list is read again, as "at least 12.4 GB" if something is missing.
 2. *Menu of a row:* "Preview" (F3), "Edit" (F4), "Open to read", "Details" (Alt+Enter), "Duplicate" (Ctrl+D), "Cut", "Copy", "Paste 3 files", "Copy the list as" with "Names", "Paths", "Table", and for folders "Work out the size". Beside "New folder": "New file" (Shift+F7) and "Upload…".
 3. *A drop:* the whole pane or the folder below the pointer has a frame, with "Copy here". Below the panes: "Handing over 214 files, 1.2 of 3.4 GB. Do not close this page yet." Then it is a normal line for a copy, "214 files from this browser to photos".
-4. *Edits:* a line below the panes for each: "report.docx: open", "saved at 18:04, sending", "the version of 18:04 is at the server", "waiting: NAS does not answer", or its question with the buttons of section 3. Buttons: "Open", "Show in folder", "Stop editing". The status bar says "1 file is open", or in red "1 save is not at the server". All of them are on the page Transfers too, above the transfers.
+4. *Edits:* a line below the panes for each: "“report.docx” from NAS is open. The version of 18:04 is at the server", "saved at 18:04, and on its way to the server", "saved at 18:04, and not at the server yet: the server does not answer", or its question with the buttons of section 3. Those with a question come first. Buttons: "Open", "Show in folder", and a cross, "Stop editing". The status bar says "1 file is open", or in red "1 save is not at the server". *Not built:* the same lines on the page Transfers.
 5. *Transfers* gets a second tab, "Recent files": "Uploaded photo.jpg to NAS/photos, 18:04" with "Go to its folder".
-6. *Settings:* the page gets the part "Files": "A double-click on a file: opens it to edit / opens it to read / shows a preview / shows its details"; the last one is the default until slice 4d, and then "opens it to edit". And the three boxes for messages. Folders always open.
+6. *Settings:* "A double-click on a file shows a preview / shows its details / opens it in its program to edit / opens it in its program to read", in the menu at the top right. The first one is the default, until the owner has answered question 3. The Enter key does the same. With messages come the three boxes for them. Folders always open.
 
 ## 6. The contract
 
@@ -256,23 +257,8 @@ type Walk struct {
 	Hits                  []Hit     // an Entry, its Connection, and for Digest its SHA256
 	Next                  *string   // also while it works: the same cursor then gives more later
 }
-type Edit struct {
-	ID, Connection, Path string
-	File                 string // the copy, as a path of this computer
-	KeepIn               string // the folder for downloads, for "Keep it only here"
-	ReadOnly             bool
-	State                string     // fetching, open, saved, sending, waiting or asks. Edits that have ended are not shown
-	Bytes                ByteCounts // of fetching and sending
-	SavedAt, SentAt      *time.Time // the last save that was seen, and the last one that is at the server
-	Question             string     // see section 3, or ""
-	Theirs               *Entry     // what the server has now, for changed. The answer sends it back as seen
-	Reason               *ErrorPayload // of waiting and refused, and why no program was started
-	Warnings             []string      // such as a weak base, a link, or a save after the end
-}
-// OldFile is the only file that a copy with on_conflict replace_seen may replace, as Look has shown it, and never a list. NewTransfer gets
-// it as Old; the two go only together, and only with one file as the source.
-type OldFile struct{ Size *int64; MTime *time.Time }
-// Transfer gets Origin: "edit:<id>", "drop:<id>" or "", and NewTransfer too, with json:"-". NewEdit has the fields of the route, and Settings and Recent those of the tables.
+// Edit, NewEdit, EditAnswer, EndedEdit and Edits are in internal/wire/edit.go, with what each field means.
+// Transfer has Origin: "edit:<id>", "drop:<id>", "run:<id>" or "", and NewTransfer too, with json:"-".
 type Info struct {
 	Entry
 	Shown              string // the whole path as the server knows it, or with the names of an encrypted folder
@@ -322,38 +308,25 @@ type Queue interface {
 	Subscribe(changed func(wire.Transfer), removed func(id string))
 }
 
-// internal/edits. Its Queue is AddPart, TakePart and Told of sync.md, and Get, Cancel and Subscribe of today. A part has Origin string in place
-// of Run, for both papers. That of an edit has one Thing, whose Old is the base for a save, and nil for a fetch. It does not wait for Checks, and
-// needs no Result.Source and Target; these three come with sync.md.
-// Config has DB, Files, Queue, Gates, Notify, the folder, and Rewrites(connection) bool for SharePoint, see section 8.
+// internal/edits. Config has all that it needs of the others, and says what each of it is.
 func Open(ctx context.Context, cfg Config) (*Service, error) // goes on with what the last engine has left
-func (s *Service) Unsent(connection string) (ids []string)   // those with a save that is not at the server
+func (s *Service) Create(ctx context.Context, n wire.NewEdit, then func(wire.Edit)) (e wire.Edit, isNew bool, err error)
+func (s *Service) Answer(ctx context.Context, id string, a wire.EditAnswer, then func(wire.Edit)) (wire.Edit, error)
+func (s *Service) End(ctx context.Context, id string, keep *wire.Location) (wire.EndedEdit, error)
 
-// internal/desktop. CanShow and Show are those of transfers.md.
+// internal/desktop
 type Session map[string]string // the variables of the session of the user; nil: there is no desktop
-func Open(s Session, file string) error // ErrProgram, ErrTextEdit: nothing was started. ErrNoDesktop
-func Started() string // names the last start of this computer: boot_id on Linux, kern.bootsessionuuid on macOS; "": unknown, and no edit ends by itself
+func Open(on Session, file string) error // cannot_open: nothing was started, and the error says why
+func Show(on Session, file string) error
+func Booted() string // names the last start of this computer: boot_id on Linux, kern.bootsessionuuid on macOS; "": unknown, and no edit ends by itself
 ```
 
 **The database,** one migration for each slice that needs one:
 
 ```sql
-ALTER TABLE items ADD COLUMN old TEXT; -- for replace_seen, which every part has: JSON, see OldFile, or '' if the name has to be free
 ALTER TABLE transfers ADD COLUMN origin TEXT NOT NULL DEFAULT '';
 CREATE INDEX transfers_by_origin ON transfers (origin) WHERE origin <> '';
-CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT; -- JSON: double_click, and notify with needs_you, failed, done
-CREATE TABLE edits (
-	n INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, connection TEXT NOT NULL, path TEXT NOT NULL,
-	file TEXT NOT NULL UNIQUE, read_only INTEGER NOT NULL,
-	opened TEXT NOT NULL DEFAULT '',    -- desktop.Started when a program was last opened
-	base TEXT,                          -- JSON: an OldFile, whether it is weak, and whether the copy was compared with it
-	at_server TEXT NOT NULL DEFAULT '', -- SHA-256 of what the server has given or got
-	transfer TEXT NOT NULL DEFAULT '',  -- the part that fetches or sends
-	sending TEXT NOT NULL DEFAULT '',   -- that of the snapshot whose transfer is on its way
-	question TEXT NOT NULL DEFAULT '', theirs TEXT, reason TEXT, -- the last two are JSON
-	saved_at INTEGER, sent_at INTEGER, used_at INTEGER NOT NULL, ended_at INTEGER -- a save after the end empties the last one
-) STRICT;
-CREATE INDEX edits_by_file ON edits (connection, path);
+-- The table edits, and the column edit of changes, are in internal/state/edits.go.
 CREATE TABLE recent (
 	n INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, transfer INTEGER NOT NULL, operation TEXT NOT NULL, kind TEXT NOT NULL,
 	source_connection TEXT NOT NULL, source_path TEXT NOT NULL, target_connection TEXT NOT NULL, target_path TEXT NOT NULL,
@@ -376,15 +349,15 @@ A drop has no table: it is a folder until `send`, and then the `origin` of a tra
 
 | Where | What |
 |---|---|
-| `internal/queue/{replace,plan,service,rows,order}.go`, `internal/engine/core.go` | `replace_seen` beside `replace`: `replaces`, `placeOver`, `lookAtOld`, `takenSince`, `replace`, `check`, `isReplacing`, `mayReplace`; the two columns |
-| `internal/queue/part.go`, new; `origin.go` (slice 3) | `AddPart`, `TakePart`, `Told`; `From`, `Left` |
+| `internal/queue/send.go`, `internal/changes` | `errAsks` in place of the name of a conflict for a change with an edit; `Edited`, `Renewed`, `PutAside`, and `tellsEdit` in `Sent` |
+| `internal/queue/origin.go` (slice 3) | `From`, `Left` |
 | `queue.Files`, `ownFiles`, the fakes | `NewFile` (slice 1), `IsLink`, `RealPath`, `Digest` (4b), `Tree` (8). `Info` (5) is only in `through`, because the queue does not need it |
 | `internal/api/server.go` | `check` and `readBody` let a piece of a drop through: another type, 4 MiB, 60 seconds; a session knows its desktop |
 | `internal/engine/core.go`, `internal/connection`, `internal/volume/place.go` | makes and closes the new services; `Unsent` before a connection goes; no volume gets the name or the place of `Open files` and `.incoming`; `incomingFolder` gets the home that was chosen with `--home` |
 | `internal/volume`, `internal/queue/visit.go` (slice 5) | `Guest`, `Room.Most`, `Busy`: for whoever lets all others go first |
 | `ui/src/screens/files/{Pane,index,requests,usePane,drag}` | everything of section 5; `Picked.from` becomes the folder of each row, for hits |
 
-*With others:* `Tree`, `Digest`, `IsLink`, `News`, `AddPart` and `TakePart` are those of `sync.md`; whoever comes first builds them as they stand there. In place of its `Part.Run`, `transfers.run` and `?run=` there is one `origin`, `run:<id>` for a run. The permissions and headers of `services.md` are parts of "Details", to which its line in the menu leads. The table, the routes and the page of the settings are those of `transfers.md` and `connections.md`; this adds the part "Files". `transfers.md` says of `internal/desktop` that it never opens a file; that stays true for `Show`, and `Open` has the rules of section 3. `Old` of a `Thing` and `replace_seen` are one rule: `lookAtOld` compares.
+*With others:* `Tree`, `Digest` and `News` are those of `sync.md`; whoever comes first builds them as they stand there. A transfer has one `origin`, `run:<id>` for a run. The permissions and headers of `services.md` are parts of "Details", to which its line in the menu leads. A page with settings is that of `transfers.md` and `connections.md`. `internal/desktop` never opens a file with `Show`, and `Open` has the rules of section 3.
 
 ## 7. The slices
 
@@ -393,10 +366,10 @@ A drop has no table: it is a folder until `send`, and then the `origin` of a tra
 | 1 | New file, duplicate, clipboard, list as text, Shift+drop, folders that open, "Stop", `touch`, `ui ID:PATH` | 30; 1,800 | `NewFile` on each kind of server of the tests: a name in use, in another case, as a dead link, one that somebody makes in between: never replaced; a lost answer. Paste into the own folder, after the folder has gone, after a cut that was pasted twice. A table with names that begin with `=`. e2e with the fake engine |
 | 2 | Walks: search and size, without `Tree` | 45; 2,700 | a fake server with chosen lists: errors, lists that are not complete, a folder that never answers, links that lead back, 300,000 names, a gate that shuts and opens: each hit once, and `Unread` right. Random trees and errors, the sum against the truth or "at least". Two walks over FTP never have more than two lists. `find` prints 25,000 hits, and waits for a slow reader. S3 with 10,001 folders: the question, at a terminal, with `--yes` and without both |
 | 3 | Drops and "Upload…" | 35; 2,400 | pieces twice, with a gap, too long, with names that leave the folder or that another file has; a full disk before and during; the engine ends before `send`, after it, and during the copy: nothing at the server is half, and no folder stays for ever, also after "Skip"; each rule with a name in use; one file of ten fails, and only that stays; 250 files in one folder; a file that changes after the drop; a second engine with `--home`. In a real browser with a folder from the disk (`Input.dispatchDragEvent`) |
-| 4a | `replace_seen` and `origin`, parts with one or more things, `cp --if-unchanged` | 20; 1,900 | the trial of section 3 as a test, over this computer, SFTP, SMB, WebDAV and FTP; the file is another one, gone, or a folder, before the upload and right before the rename: `changed`, at once; a part and the row of its owner are never without each other; no list and no event shows a part |
-| 4b | Edits with one question, `changed`, and `filebridge edit` at a terminal. Everything else that needs a person keeps the copy, prints its path, and ends with 1 | 35; 2,800 | the engine ends between any two steps of the table; every way to save of `vim`, `sed`, Python and LibreOffice; a save during a snapshot, during the upload and within the same second; `changed` with each answer, and a second change before the answer; links to a file, out of the connection and to nowhere; a save after the end, also over a newer version; an editor that comes back after three seconds; a lost database |
-| 4c | `desktop.Open`, copies to read, the other questions, the commands `open` and `edits` | 35; 2,500 | the program is there after a stop of the unit, where systemd is; no program is started for any name, first bytes or type of the list, nor without a desktop, and a photo with the right to be started opens; a copy to read that `sed -i` changes; each question with each answer; no end by itself before a new start of the computer; "Stop editing" with an unsent save; "Put back" from the trash |
-| 4d | The screens for edits, double-click, settings | 25; 1,800 | each state and question; a page that is loaded again; a session without a desktop; the keys alone |
+| 4a | A save replaces only the version that was seen, and otherwise asks. Built with the rules of the volumes, without `replace_seen` and `cp --if-unchanged` | 10; 400 | the file is another one or gone: before the upload, during it and right before the rename with the server of the tests (`TestEditAsksForChanged`, `TestEditAsksDuringTheUpload`), and before the upload over SFTP, WebDAV, FTP and SMB (`TestEditOverSFTP`, `TestEditOverWebDAV`, `TestEditOnRealServers`) |
+| 4b | Edits with all their questions, and `filebridge edit`. Built | 25; 2,600 | `TestEditModel`: random scenarios with saves in every way of an editor, somebody else, lost answers, outages, a full disk and crashes, against what a plain disk would have. `TestEditKilled`: the engine is killed at any moment, and saves go on. Ten rules taken away one by one; a test notices each |
+| 4c | `desktop.Open`, copies to read, the commands `open` and `edits`. Built | 20; 1,500 | `TestKindOf`, `TestOpenOnLinux`, `TestOpenCommand`: programs of the test in the place of a desktop, and hostile names, first bytes and types. *Not tried:* a real desktop, and a unit of systemd that stops |
+| 4d | The screens for edits, and the double-click. Built | 20; 1,200 | each state and question; a page that is loaded again; a session without a desktop; the keys alone; `TestEditInBrowser` with the real engine |
 | 5 | Details, preview. Built, but for two files side by side | 45; 3,700 | hostile files of each kind over SFTP, FTP, SMB, WebDAV and S3 and in encrypted folders, with the bytes counted at the server; a picture that is none, one with 100,000 × 100,000 pixels, a text with NUL, a file that changes in the middle; HTML and SVG stay text; the headers of each answer; a hostile page in a real browser that has the token; 40 rows quickly; a silent server; the only connection during a copy; memory |
 | 6 | Recent files, lights, messages | 40; 2,400 | every operation in the list, once, also after a crash; 100,000 files leave 1,000 rows; which messages come and which not, one for ten; no bus, a bus that does not answer; no file name in a message |
 | 7 | Another editor, symbolic link; pack and unpack after a design of its own | 25; 1,500 | a link never replaces anything; the program is one of the list of the system, never a text of a client; on a Mac, web pages open in it |
@@ -415,13 +388,13 @@ Slices 1, 2, 3 and 4a can be built at the same time; whichever of 3 and 4a comes
 - *A web session* can now open a file in a program of this computer, also a document with macros, about which the program then asks, and write files into `.incoming`. *A hostile picture* meets the decoder of the browser, as on every web site. It is one of four kinds, its size is known before, and it is not animated.
 - *Where nobody knows how many connections a server allows,* a preview can take one that a transfer would have got a moment later. The transfer then waits, as after the list of a folder.
 
-**Open, by trials:** Safari itself (*tried* with its engine, WebKit, on a Mac: the keys for cut, copy and paste, the menu, and dragging); what Safari and Firefox do with dropped folders, links and changed files; macOS as a whole, above all `open` from an engine that launchd has started; KDE; programs from a flatpak that save by renaming; a program that writes its file with pauses of more than two seconds (half of it would be sent first); `replace_seen` over SMB, WebDAV and FTP; whether a Mac can say what `open -t` would start; the type of a file on a Linux without `xdg-mime`.
+**Open, by trials:** Safari itself (*tried* with its engine, WebKit, on a Mac: the keys for cut, copy and paste, the menu, and dragging); what Safari and Firefox do with dropped folders, links and changed files; macOS as a whole, above all `open` from an engine that launchd has started; KDE; programs from a flatpak that save by renaming; on macOS, a program that writes its file with pauses of more than two seconds (half of it would be sent first, and the whole one after it); whether a Mac can say what `open -t` would start; the type of a file on a Linux without `xdg-mime`.
 
 *Office documents on SharePoint* are changed by the service when it gets them, so size and hash are other ones afterwards (*read*, `webdav.md` and `onedrive.md` of rclone). Each save would ask, and the copy may not even pass its proof. Until somebody has tried it with an account: there (the vendor `sharepoint` or `sharepoint-ntlm` of WebDAV, a `documentLibrary` of OneDrive), what the look right after our own upload finds is the new base, with the warning "This service changes documents when it gets them, so filebridge cannot always notice if two people edit one."
 
 **For the owner:**
 1. *Answered:* the page may show pictures and texts of a server, by the rules of section 3, "Details and preview".
 2. Forty saves are forty old versions in the trash. Shall those in between, which only we have sent within one hour, be deleted for good when the edit ends? The first and the last one would stay.
-3. Shall a double-click on a file open it to edit, as in Cyberduck, or only to read?
+3. Shall a double-click on a file open it to edit, as in Cyberduck, or only to read? Until the answer it shows the preview, as before, and everybody can choose.
 4. Shall copies to edit on a Mac have the mark of a file from the internet, too? Then the system warns, and some programs open them protected. Cyberduck sets it only for downloads (*read*), and so does this paper.
 5. The folder `~/filebridge` gets `Open files` and `.incoming`. Is that right?

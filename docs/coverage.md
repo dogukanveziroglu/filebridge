@@ -45,10 +45,10 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 70 | 37 |
 | 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 15 | 60 | 0 |
-| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 24 | 57 | 0 |
+| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 29 | 54 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 7 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 5 | 9 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 61 | 203 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 66 | 200 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -639,7 +639,7 @@ Mountain Duck has no browser window and no transfer window, so its column is mos
 | T27 Drop files on a bookmark or on the Dock icon to upload | - | yes ([cd-upload]) | nothing | no | 5? |
 | T28 Upload from the Finder "Services" menu | - | macOS ([cd-upload]) | nothing | no | 5? |
 | T29 Reopen windows and connections after a restart | yes, volumes ([md-prefs]) | yes ([cd-browser]) | nothing | partial: only the folders of this computer that show a server (M13) | 5? |
-| T30 Double-click action, Return key action, start with a chosen bookmark | - | yes ([cd-browser], [cd-bookmarks]) | nothing | partial: only the start, with `filebridge ui ID:PATH` | 5? |
+| T30 Double-click action, Return key action, start with a chosen bookmark | - | yes ([cd-browser], [cd-bookmarks]) | nothing | yes: preview, details, edit or read; both keys do the same; the start is `filebridge ui ID:PATH` | 5? |
 | T31 Change the toolbar, list font size | - | yes ([cd-browser], [cd-download]) | nothing | no | 5? |
 | T32 Ask before listing very large folders | - | yes ([cd-browser]) | nothing | partial: nobody is asked, but a list that takes long can be stopped | 1? |
 
@@ -697,11 +697,11 @@ Mountain Duck has no browser window and no transfer window, so its column is mos
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| T69 Open in a local editor, upload on every save | - | yes ([cd-edit]) | part: `operations/copyfile`; watching the file is ours | partial: only in a folder on Linux in which programs can save (M56); nothing in filebridge opens an editor | 5 |
-| T70 No upload when the content did not change | - | yes ([cd-edit]) | full: compare by hash | no | 5 |
-| T71 Editor by file type, always the same editor, or another one for this file | - | yes ([cd-edit]) | nothing | no | 5 |
-| T72 Refuse to overwrite when the server file changed while editing | not documented | not documented | part: fingerprint of size, time and hash; the rule is ours | partial: only in a folder on Linux: both versions are kept (M61) | 5 |
-| T73 Keep edited copies after a crash | - | not documented | nothing | partial: only in a folder on Linux: what was saved is sent later, and half a file waits for the user | 5? |
+| T69 Open in a local editor, upload on every save | - | yes ([cd-edit]) | part: `operations/copyfile`; watching the file is ours | yes: in the usual program or in the editor of a terminal; not tried by people on a Mac and on Windows yet | 5 |
+| T70 No upload when the content did not change | - | yes ([cd-edit]) | full: compare by hash | yes | 5 |
+| T71 Editor by file type, always the same editor, or another one for this file | - | yes ([cd-edit]) | nothing | partial: only the usual one of the system by file type, and `$EDITOR` in a terminal | 5 |
+| T72 Refuse to overwrite when the server file changed while editing | not documented | not documented | part: fingerprint of size, time and hash; the rule is ours | yes: nothing is replaced, and a person is asked; in a mounted folder both versions are kept (M61) | 5 |
+| T73 Keep edited copies after a crash | - | not documented | nothing | yes: what was saved is sent after the next start, also if it was saved while nothing ran | 5? |
 
 ### 3.5 Permissions, metadata and bucket settings
 

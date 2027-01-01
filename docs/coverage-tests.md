@@ -191,7 +191,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T25: internal/acceptance: `TestUploadInBrowser`, `TestDropFiles`, `TestKilledDuringADrop`
 - T26: internal/acceptance: `TestBrowseInBrowser`; ui/src/screens/files/browse.test.tsx: `a folder opens below something that is held over it, and closes again if that is dropped elsewhere`
 - T29: internal/acceptance: `TestVolumeAtStart`, `TestVolumeOfAKilledEngine`
-- T30: internal/acceptance: `TestWebScreensBeginWithAFolder`, `TestBrowseInBrowser`
+- T30: internal/acceptance: `TestWebScreensBeginWithAFolder`, `TestBrowseInBrowser`; ui/src/screens/files/edit.test.tsx: `a double click does what was chosen, and the engine keeps that`
 - T32: ui/src/screens/files/browse.test.tsx: `a server that says nothing can be left again`
 - T33: cmd/filebridge: `TestTransfersAfterARestart`; internal/acceptance: `TestKilledDuringACopy`, `TestCopyInBrowser`
 - T34: internal/acceptance: `TestCopyInBrowser`, `TestCancelledCopy`; cmd/filebridge: `TestTransfersAfterARestart`, `TestInterruptedCopyToAFrozenServer`
@@ -217,9 +217,11 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T64: internal/acceptance: `TestJobsBetweenAllKindsOfSides`, `TestJobsOfAKilledEngine`, `TestJobsWithServersInTrouble`, `TestJobsWithACertificate`, `TestJobsWithALimit`, `TestJobsWithADiskThatComesAndGoes`, `TestJobsWhenADiskIsGone`, `TestJobsWithCommands`, `TestUpdateCopiesWhatWasChanged`; internal/queue: `TestNightlyCopies`
 - T66: internal/acceptance: `TestJobsInBrowser`; ui/src/screens/jobs/jobs.test.tsx: `a plan says what will happen, and its button has the numbers of what is still ticked`; internal/jobs: `TestMeet`
 - T67: internal/acceptance: `TestCopyInAllDirections`, `TestKilledDuringACopy`, `TestUploadsBreakOffOnGuardedServers`
-- T69: internal/acceptance: `TestVolumeWithProgramsThatSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeOfAnEngineKilledWhileProgramsSave`
-- T72: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithAProgramThatGoesOn`
-- T73: internal/acceptance: `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithAKilledProgram`
+- T69: internal/acceptance: `TestEditOverSFTP`, `TestEditInAnEncryptedFolder`, `TestEditInBrowser`, `TestEditCommand`, `TestOpenCommand`, `TestEditWithManySaves`, `TestVolumeBesideAnEdit`; internal/queue: `TestEditSaves`, `TestEditByRealPrograms`; internal/desktop: `TestOpenOnLinux`, `TestKindOf`
+- T70: internal/queue: `TestEditSendsNothingNew`, `TestEditSaves`
+- T71: internal/desktop: `TestOpenOnLinux`; internal/acceptance: `TestEditCommand`
+- T72: internal/acceptance: `TestEditOverSFTP`, `TestEditFromTwoComputers`, `TestEditWhilePeopleMoveTheFile`, `TestVolumeWithSomebodyElseAndAnOutage`; internal/queue: `TestEditAsksForChanged`, `TestEditAsksDuringTheUpload`, `TestEditModel`
+- T73: internal/acceptance: `TestEditKilled`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithAKilledProgram`; internal/queue: `TestEditWaitsForTheServer`, `TestEditModel`, `TestEditEnds`
 - T74: internal/acceptance: `TestVolumeKeepsRights`
 - T80: internal/rcl/transfer: `TestNothingPlainReachesAServer`
 - T82: internal/rcl/transfer: `TestNewFileHasTheClassOfTheConnection`
