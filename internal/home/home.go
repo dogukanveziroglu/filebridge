@@ -281,6 +281,19 @@ func writeNew(name string, data []byte) error {
 // the key that proves the engine's identity, so it has to be one that only this user can
 // have written, and nobody else can read.
 func (d Dirs) ReadRuntime() (wire.RuntimeFile, error) {
+	// On Windows another program can briefly deny an open, both when checking ownership and when reading.
+	// The engine can have replaced its file in the meantime, so repeat all the checks with each read.
+	end := time.Now().Add(busyLimit)
+	for pause := 5 * time.Millisecond; ; pause = min(2*pause, 100*time.Millisecond) {
+		f, err := d.readRuntime()
+		if !isBusy(err) || !time.Now().Before(end) {
+			return f, err
+		}
+		time.Sleep(min(pause, time.Until(end)))
+	}
+}
+
+func (d Dirs) readRuntime() (wire.RuntimeFile, error) {
 	// Where others can exchange the folder, no engine starts, but one of them could pose as one.
 	if err := checkPlace(d.Runtime); errors.Is(err, fs.ErrNotExist) {
 		return wire.RuntimeFile{}, ErrNoEngine
@@ -313,7 +326,7 @@ func (d Dirs) ReadRuntime() (wire.RuntimeFile, error) {
 	return f, nil
 }
 
-// busyLimit is how long RemoveRuntime waits for others to close the file.
+// busyLimit is how long ReadRuntime and RemoveRuntime wait for others to close the file.
 const busyLimit = 5 * time.Second
 
 // RemoveRuntime deletes engine.json. It is not an error when there is none. Clients read the file at any moment, above all the one that waits for the

@@ -188,7 +188,7 @@ func (c *Core) follow(ctx context.Context, engine *client.Client) {
 	}
 	again := time.NewTicker(askAllEvery)
 	defer again.Stop()
-	var draw <-chan time.Time
+	var draw, retry <-chan time.Time
 	var drawn time.Time
 	say := time.NewTimer(0)
 	defer say.Stop()
@@ -203,6 +203,7 @@ func (c *Core) follow(ctx context.Context, engine *client.Client) {
 			isKnown := c.state.hear(e.Name, e.Data)
 			c.mu.Unlock()
 			if !isKnown {
+				retry = nil
 				if c.askAll(ctx, engine) != nil {
 					return
 				}
@@ -221,17 +222,25 @@ func (c *Core) follow(ctx context.Context, engine *client.Client) {
 				c.askConnections(ctx, engine)
 			}
 		case <-again.C:
+			retry = nil
 			if c.askAll(ctx, engine) != nil {
 				return
 			}
 			say.Reset(0)
 		case <-c.wake: // somebody has opened the menu
 			c.mu.Lock()
-			isWhole, isNew := len(c.state.unread) == 0, time.Since(c.asked) < askAgain
+			isWhole, wait := len(c.state.unread) == 0, askAgain-time.Since(c.asked)
 			c.mu.Unlock()
 			if isWhole {
 				c.askConnections(ctx, engine)
-			} else if !isNew && c.askAll(ctx, engine) != nil {
+			} else if retry == nil {
+				// Keep one request for the failed lists, even if the menu
+				// opened just after the last try. No event may follow.
+				retry = time.After(wait)
+			}
+		case <-retry:
+			retry = nil
+			if c.askAll(ctx, engine) != nil {
 				return
 			}
 		}

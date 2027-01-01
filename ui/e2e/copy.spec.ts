@@ -25,13 +25,19 @@ async function grows(page: Page, name: string): Promise<void> {
 }
 
 /** Copies what is selected in a pane, and opens the details of the new transfer. */
-async function copy(page: Page, pane: ReturnType<typeof left>): Promise<void> {
+async function copy(page: Page, pane: ReturnType<typeof left>, how: 'mouse' | 'keyboard' = 'mouse'): Promise<void> {
   const details = lastCopy(page).getByRole('link', { name: 'Show details' })
   // The line belongs to the copy before until the engine has answered.
   const before = (await details.isVisible()) ? await details.getAttribute('href') : null
   await pane.getByRole('button', { name: /^Copy to/ }).click()
-  await expect(details).not.toHaveAttribute('href', before ?? '')
-  await details.click()
+  if (before !== null) await expect(details).not.toHaveAttribute('href', before)
+  await expect(details).toHaveAttribute('href', /^\/transfers\?id=[^&]+$/)
+  await expect(details).toBeVisible()
+  const address = await details.evaluate((link: HTMLAnchorElement) => link.href)
+  if (how === 'keyboard') await details.press('Enter')
+  else await details.click()
+  await expect(page).toHaveURL(address)
+  await expect(state(page)).toBeVisible()
 }
 
 const toFiles = (page: Page) => page.getByRole('link', { name: 'Files', exact: true }).click()
@@ -52,7 +58,7 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
     await row(left(page), 'notes\\.txt').click()
     await row(left(page), 'todo\\.txt').click({ modifiers: [addKey(page)] })
     await row(left(page), 'Photos').click({ modifiers: [addKey(page)] })
-    await copy(page, left(page))
+    await copy(page, left(page), 'keyboard')
     await expect(page.getByRole('heading', { level: 1, name: 'Photos and 2 others' })).toBeVisible()
     await grows(page, 'beach\\.jpg')
     await page.reload()

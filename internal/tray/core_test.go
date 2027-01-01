@@ -302,6 +302,7 @@ func TestImpatientPerson(t *testing.T) {
 // An engine whose database does not answer is no engine without unsent files.
 func TestListsThatCannotBeRead(t *testing.T) {
 	b, dirs := newCoreBench(t)
+	askAgain = 200 * time.Millisecond
 	e := newEngine(t, dirs, func(e *fakeEngine) {
 		e.fails["changes"], e.fails["transfers"] = http.StatusInternalServerError, http.StatusInternalServerError
 	})
@@ -315,7 +316,7 @@ func TestListsThatCannotBeRead(t *testing.T) {
 		defer e.mu.Unlock()
 		return e.asked["changes"]
 	}
-	askAgain = 200 * time.Millisecond // another program says without an end that the menu opens
+	// Another program says without an end that the menu opens.
 	begin, before := time.Now(), asked()
 	for time.Since(begin) < 2*askAgain {
 		b.Opens()
@@ -331,6 +332,35 @@ func TestListsThatCannotBeRead(t *testing.T) {
 	e.mu.Unlock()
 	b.Opens()
 	b.shows("filebridge: 1 saved file not sent yet")
+}
+
+// The engine has recovered just after a failed read. A single opening of
+// the menu during the pause must suffice, even if no event follows.
+func TestMenuReopensBeforeListsAreDue(t *testing.T) {
+	b, dirs := newCoreBench(t)
+	askAgain = 200 * time.Millisecond
+	e := newEngine(t, dirs, func(e *fakeEngine) {
+		e.fails["changes"] = http.StatusInternalServerError
+	})
+	b.begin()
+	b.shows("Nobody can say now whether files are not sent yet")
+	b.mu.Lock()
+	last := b.asked
+	b.mu.Unlock()
+	e.mu.Lock()
+	e.lists["changes"] = []wire.Change{{ID: "w_1", State: wire.ChangeQueued}}
+	delete(e.fails, "changes")
+	e.mu.Unlock()
+	b.Opens()
+	b.shows("filebridge: 1 saved file not sent yet")
+	if took := time.Since(last); took < askAgain {
+		t.Errorf("retried after %v, want at least %v", took, askAgain)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if got := e.asked["changes"]; got != 2 {
+		t.Errorf("asked for changes %d times, want the first read and one retry", got)
+	}
 }
 
 func TestEngineOfAnotherVersion(t *testing.T) {

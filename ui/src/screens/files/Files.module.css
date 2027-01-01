@@ -505,6 +505,8 @@
 
 .what {
   display: flex;
+  /* Keep the actions at the right edge while the counts, speed and warnings change. */
+  flex-grow: 1;
   align-items: center;
   gap: var(--s2);
   min-width: 0;
@@ -551,8 +553,9 @@
   gap: var(--s2);
 }
 
-/* Two lines, whether they are needed now or not, so that the panes do not move with the numbers. */
-@media (max-width: 719px) {
+/* Beside Compare and the rule, even a window with two panes can have little room left.
+   Keep two lines high so the panes and actions do not move with the numbers. */
+@media (max-width: 899px) {
   .last {
     min-height: 34px;
   }
@@ -568,6 +571,17 @@
 
   .progress {
     width: 40px;
+  }
+}
+
+@media (max-width: 359px) {
+  .last,
+  .what {
+    gap: var(--s1);
+  }
+
+  .progress {
+    width: 24px;
   }
 }
 

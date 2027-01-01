@@ -2435,3 +2435,9 @@
 - **Done**  Explain when to close the file and try again. Check the refusal with an open row whose contents are already at the server. While the Mac still holds the file, check both copies on each refusal and keep the original server version for the answer.
 - **Result**  The queue regression, edit tests with the race detector and the FUSE acceptance test passed on Linux. Native macOS still needs the full run.
 - **Files**  internal/edits/answer.go, internal/queue/edits_test.go and internal/acceptance/editsmore_test.go
+
+## 2027-01-01 20:27 — A busy engine file, a missed tray refresh and a moving button
+- Retry a Windows sharing violation for at most five seconds. Recheck the directory, owner and permissions on each read. Leave other errors intact.
+- Remember one request to refresh failed lists when the menu opens during the delay. Cancel it if a full refresh intervenes. The test that reopened the menu once used to time out.
+- Hold the details action at the right edge as transfer rates and messages change. The regression test used to see an 88 pixel shift. Check pointer and keyboard activation and widths of 320, 720 and 1280 pixels.
+- Linux isolated home and tray tests passed with the race detector. Type checks, lint, build and the copy flow with the real engine in Chromium passed. The Windows sharing test and WebKit still need the platform runs.

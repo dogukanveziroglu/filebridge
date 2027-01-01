@@ -38,6 +38,39 @@ test('a file goes from one pane to the other', async ({ page }) => {
   await expect(page.getByRole('group', { name: 'Last copy' })).toContainText('1 file copied')
 })
 
+for (const width of [1280, 720, 320]) {
+  test(`Show details stays under the pointer as copy progress changes at ${width} pixels`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 })
+    await page.goto(`/files?${new URLSearchParams({ left: 'c_k3v7m2q9ab4x:', right: 'local:srv' })}`)
+    await row(page, 'Left', 'daily').click()
+    await row(page, 'Left', 'private').click({ modifiers: [addKey(page)] })
+    // Let the first progress update arrive exactly between pressing and releasing the mouse.
+    const advance = await page.evaluateHandle(() => {
+      const step = fake.transfers.step.bind(fake.transfers)
+      fake.transfers.step = () => {}
+      return step
+    })
+    await pane(page, 'Left').getByRole('button', { name: /^Copy to/ }).click()
+    const line = page.getByRole('group', { name: 'Last copy' })
+    const details = line.getByRole('link', { name: 'Show details' })
+    await expect(line).toContainText('Reading the folders')
+    await expect(details).toBeInViewport(whole)
+    const address = await details.evaluate((link: HTMLAnchorElement) => link.href)
+    const before = await details.boundingBox()
+    if (!before) throw new Error('The details link has no position')
+    await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+    await page.mouse.down()
+    await advance.evaluate((step) => step(0.5))
+    await expect(line).toContainText('1 failed')
+    await expect(line.getByRole('button', { name: 'Hide this line' })).toBeInViewport(whole)
+    const after = await details.boundingBox()
+    await page.mouse.up()
+    expect(after).toEqual(before)
+    await expect(page).toHaveURL(address)
+    await expect(state(page)).toContainText('Copying')
+  })
+}
+
 test('a transfer can be paused, resumed, cancelled and removed', async ({ page }) => {
   await copy(page, 'driver-package.zip')
   await page.getByRole('button', { name: 'Pause', exact: true }).click()
