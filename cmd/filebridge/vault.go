@@ -101,9 +101,10 @@ func (a *app) lockCommand() *cobra.Command {
 		Use:   "lock ID",
 		Short: "Lock a vault of Cryptomator",
 		Long: `Lock a vault of Cryptomator. filebridge forgets its keys, and nobody can read in it until you unlock it, also after
-a restart and if its passphrase is saved. A folder of this computer that shows it is unmounted first. If a transfer
-still reads in it, or a program has a file open there, nothing happens, unless you say --anyway: then transfers
-wait until you unlock it.`,
+a restart and if its passphrase is saved. A folder of this computer that shows it is unmounted first.
+With --anyway, programs lose access to that folder and transfers wait until you unlock the vault.
+Copies opened with edit or open stay readable on this computer. Finish with them first, even with --anyway.
+List them with filebridge edits and close each with filebridge edits stop ID.`,
 		Example: `  filebridge lock Photos`,
 		Args:    usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -114,13 +115,13 @@ wait until you unlock it.`,
 			err = a.show(cmd.Context(), http.MethodPost, connectionPath(id, "/lock"), wire.Lock{Anyway: anyway}, nil)
 			if err == nil {
 				a.done(fmt.Sprintf("“%s” is locked. Unlock it with: %s", c.Label, a.command(howToUnlock(c)...)))
-			} else if wire.CodeOf(err) == wire.CodeInUse && !anyway {
+			} else if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeInUse && !anyway && (e.Details == nil || e.Details.Field != "anyway") {
 				say(a.errOut, "To lock it all the same, use: %s\n", a.command("lock", "--anyway", id))
 			}
 			return err
 		},
 	}
-	c.Flags().BoolVar(&anyway, "anyway", false, "also while a transfer or a program reads in it")
+	c.Flags().BoolVar(&anyway, "anyway", false, "also during transfers or while programs use a mounted folder")
 	return c
 }
 

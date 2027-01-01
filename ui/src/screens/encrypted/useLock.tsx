@@ -18,7 +18,9 @@ export function useLock(): { lock: (vault: Connection) => Promise<void>; questio
       done(vault)
     } catch (err) {
       const failure = toEngineError(err)
-      if (failure.code === 'in_use') setAsked({ vault, why: failure.message })
+      if (failure.code === 'in_use' && failure.details?.field === 'anyway') {
+        toast({ text: visibleText(failure.message), tone: 'danger' })
+      } else if (failure.code === 'in_use') setAsked({ vault, why: failure.message })
       else toast({ text: `“${visibleText(vault.label)}” was not locked. ${errorTitle(failure)}.`, tone: 'danger' })
     }
   }

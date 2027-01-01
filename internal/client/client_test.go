@@ -54,6 +54,10 @@ type fakeJobs struct{ anyJobs }
 
 func (fakeJobs) Subscribe(func(wire.Job), func(string), func(wire.Run)) {}
 
+type fakeEdits struct{ api.Edits }
+
+func (fakeEdits) Subscribe(func(wire.Edit), func(string)) {}
+
 type fakeVolumes struct{ api.Volumes }
 
 func (fakeVolumes) Subscribe(func(wire.Volume), func(string)) {}
@@ -97,6 +101,7 @@ func startWith(t *testing.T, screens http.Handler) *httptest.Server {
 		Notices:     fakeNotices{},
 		Contacts:    fakeContacts{},
 		Jobs:        fakeJobs{},
+		Edits:       fakeEdits{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),

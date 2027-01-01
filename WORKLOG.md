@@ -2359,3 +2359,9 @@
 - **Done**  Remove inactive aliases when a folder gets a new handle. Retain its original id, full listing and active walks. A late lookup uses the current handle or the recoverable original id. A delayed access check cannot authorize a retired handle.
 - **Result**  Both new regressions failed before the change. The expiry, eviction and active walk cases passed with the race detector in the read-only and writable builds. Go vet passed for the NFS front on Linux, Darwin and Windows.
 - **Files**  internal/volume/nfsfront/handles.go, list.go and handles_renew_test.go
+
+## 2027-01-01 18:17 — Guard vault locks when a local copy stays open
+- **Found**  A local vault could take the plain local path. Copies from a vault opened through an alias, a combined connection or SFTP lacked the warning that a local file stays readable. A lock could leave that copy open. Two test clients were also missing the editor service.
+- **Done**  Treat a vault copy as encrypted at its source. Serialize locking with opening a copy. Direct users to finish or keep their edit before locking, including with the force option. The CLI and browser explain when forcing a lock cannot help.
+- **Checked**  Four end-to-end cases, including a restart and recovery of an edited read-only copy, passed. Tested the CLI and engine, the client package, 66 related UI tests and the vault and editor flows in Chromium.
+- **Files**  internal/engine, internal/acceptance/vault_edit_test.go, cmd/filebridge/vault.go, ui/src/screens/encrypted and documentation

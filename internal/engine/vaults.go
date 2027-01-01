@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
@@ -33,6 +34,8 @@ type inVaults struct {
 	store  store.Store
 	around *through // set once it is there; whatever is below a vault goes through it
 	heads  heads
+	// No edit can begin between the check for local copies and the lock of a vault.
+	opening sync.RWMutex
 }
 
 var _ disks = (*inVaults)(nil)
@@ -811,8 +814,8 @@ func (c *realCore) Unlock(ctx context.Context, id string, with wire.Unlock) (wir
 	return c.Get(id)
 }
 
-// Lock takes the volumes of a vault away and forgets its keys. Without anyway, it is in_use as long as a transfer reads in it or a program has a file
-// open there. With it, the transfers wait until somebody unlocks the vault.
+// Lock takes the volumes of a vault away and forgets its keys. With anyway, transfers wait for the next unlock.
+// A local copy in an editor would still be readable, so its owner has to finish with it first.
 func (c *realCore) Lock(ctx context.Context, id string, anyway bool) (wire.Connection, error) {
 	known, err := c.Get(id)
 	if err != nil {
@@ -821,9 +824,22 @@ func (c *realCore) Lock(ctx context.Context, id string, anyway bool) (wire.Conne
 	if known.Vault == nil {
 		return known, wire.Errorf(wire.CodeBadRequest, "“%s” is no vault, so it cannot be locked", known.Label)
 	}
+	c.files.vaults.opening.Lock()
+	defer c.files.vaults.opening.Unlock()
 	leadsThere := func(at wire.Location) bool { // also from the root of a combine, of which the vault is only a part
 		all, _ := walked{through: c.files}.behind(at)
 		return slices.ContainsFunc(all, func(c store.Connection) bool { return c.ID == id })
+	}
+	if c.edits != nil {
+		open, err := c.edits.List(ctx)
+		if err != nil {
+			return known, err
+		}
+		for _, edit := range open.Edits {
+			if leadsThere(wire.Location{Connection: edit.Connection, Path: edit.Path}) {
+				return known, wire.Errorf(wire.CodeInUse, "A copy from “%s” would stay readable on this computer. Save your work, close the file, then choose “Stop editing” or run filebridge edits stop %s.", known.Label, edit.ID).WithField("anyway")
+			}
+		}
 	}
 	if c.queue != nil && !anyway {
 		all, err := c.queue.List(ctx)
@@ -831,8 +847,8 @@ func (c *realCore) Lock(ctx context.Context, id string, anyway bool) (wire.Conne
 			return known, err
 		}
 		for _, t := range all {
-			if t.State == wire.TransferActive && slices.ContainsFunc(t.Sources, leadsThere) {
-				inUse := wire.Errorf(wire.CodeInUse, "A transfer still reads in “%s”. Wait for its end, or lock the vault anyway: then it waits until you unlock it.", known.Label)
+			if t.State == wire.TransferActive && (slices.ContainsFunc(t.Sources, leadsThere) || t.Target != nil && leadsThere(*t.Target)) {
+				inUse := wire.Errorf(wire.CodeInUse, "A transfer still uses “%s”. Wait for it to finish, or lock the vault anyway. The transfer then waits until you unlock it.", known.Label)
 				inUse.Details = &wire.Details{Transfer: t.ID}
 				return known, inUse
 			}

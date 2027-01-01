@@ -1423,8 +1423,12 @@ of this computer.
 - **Its passphrase is saved** in the encrypted file with the other passwords, unless you say otherwise. Then you type it
   after each start of filebridge, and what needs the vault waits until then.
 - **A locked vault stays locked,** also after a restart and with a saved passphrase, until you unlock it. A folder of this
-  computer that shows it is unmounted first and comes back afterwards. While a program has a file open there, or a transfer
-  reads in it, `lock` says so and does nothing. With `--anyway`, it locks the vault all the same.
+  computer that shows it is unmounted first and comes back afterwards. If a transfer uses the vault or a program has a file
+  open in the mounted folder, `lock` asks you to finish with it first. With `--anyway`, transfers wait for the next unlock.
+- **Close local copies before locking.** Copies opened with *Edit* or *Open to read* stay readable on this computer.
+  Close the program and finish the edit in *Open files* or with `filebridge edits stop ID`. If a change has not been sent,
+  wait for it or keep a separate copy with `filebridge edits keep ID FOLDER`. Even `--anyway` cannot lock the vault
+  while an edit is open. Locking cannot revoke copies you kept separately.
 - You can lock and unlock it without a network too. filebridge keeps a copy of the two small files with which the
   passphrase opens it, in the same encrypted file.
 - If another vault is suddenly in its place, nothing of that is shown. If somebody has given the vault a new passphrase,

@@ -111,8 +111,9 @@ func (c *realCore) mayEdit(ctx context.Context, at wire.Location, isReadOnly boo
 	if p.Parts != nil {
 		return is, refuseNew(wire.CodeBadRequest, "choose a file")
 	}
-	is.IsEncrypted = p.IsSealed()
-	if p.Location == at && c.files.own.IsLocal(at) { // and not one that is only seen in an encrypted form here
+	// Below stops at a Cryptomator vault, even when the vault itself is on this disk.
+	is.IsEncrypted = p.IsSealed() || c.files.vaults.isVault(p.Location)
+	if !is.IsEncrypted && p.Location == at && c.files.own.IsLocal(at) {
 		is.File, err = c.pathOnDisk(ctx, at)
 		return is, err
 	}
@@ -231,6 +232,8 @@ func (o openedFiles) Create(ctx context.Context, n wire.NewEdit, on desktop.Sess
 	if err := checkPath("path", n.Path); err != nil {
 		return wire.Edit{}, false, err
 	}
+	o.core.files.vaults.opening.RLock()
+	defer o.core.files.vaults.opening.RUnlock()
 	o.core.using.RLock()
 	defer o.core.using.RUnlock()
 	if !n.Start {
@@ -291,6 +294,8 @@ func (o openedFiles) Open(ctx context.Context, id string, how wire.OpenEdit, on 
 
 // Answer implements api.Edits.
 func (o openedFiles) Answer(ctx context.Context, id string, a wire.EditAnswer, on desktop.Session) (wire.Edit, error) {
+	o.core.files.vaults.opening.RLock() // an answer can start another copy
+	defer o.core.files.vaults.opening.RUnlock()
 	o.core.using.RLock()
 	defer o.core.using.RUnlock()
 	return o.Service.Answer(ctx, id, a, o.starts(on))

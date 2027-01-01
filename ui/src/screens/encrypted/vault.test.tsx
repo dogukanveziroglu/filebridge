@@ -1,8 +1,9 @@
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent, { type UserEvent } from '@testing-library/user-event'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { App } from '../../app/App'
 import { navigate } from '../../app/router'
+import { EngineError } from '../../engine/errors'
 import { EngineProvider } from '../../engine/hooks'
 import { looksLikeVault, vaultAt } from '../../engine/lens'
 import { EngineStore } from '../../engine/store'
@@ -191,4 +192,18 @@ test('which places are in a vault', async () => {
   const at = (connection: string, path: string) => vaultAt({ connection, path }, all)?.id
   expect([at(id, 'Contracts'), at(teamID(), 'Private vault'), at(teamID(), 'Private vault/d'), at(teamID(), 'Minutes'), at(backup, '')]).toEqual([id, id, id, undefined, undefined])
   expect([looksLikeVault(['d', 'vault.cryptomator']), looksLikeVault(['masterkey.cryptomator']), looksLikeVault(['d', 'vault'])]).toEqual([true, true, false])
+})
+
+test('an open copy that cannot be locked never offers a force action', async () => {
+  const { id } = await added(false)
+  const pane = await show(`${id}:`)
+  await within(pane).findByText('Passport scan.pdf')
+  const message = 'End the edit before locking this vault.'
+  const lock = vi.spyOn(store.client, 'lock').mockRejectedValueOnce(
+    new EngineError({ code: 'in_use', retryable: false, details: { field: 'anyway' }, message }),
+  )
+  await user.click(within(pane).getByRole('button', { name: 'Lock' }))
+  await screen.findByText(/End the edit before locking this vault/)
+  expect(screen.queryByRole('button', { name: 'Lock anyway' })).toBeNull()
+  expect(lock).toHaveBeenCalledTimes(1)
 })
