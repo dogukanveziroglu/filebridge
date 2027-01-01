@@ -1764,3 +1764,9 @@
 - **Done**  Preserve parent components after links on Unix. Close sleep notifications when their watcher exits. Use the checked Google credentials for the current opening, handle legacy tokens and follow the explicit Azure account key when it takes precedence. Clarify the difference between default data locations and a custom home.
 - **Result**  The Unix path and watcher tests reproduced the previous faults. Focused tests with the race detector, policy and the three cross-package acceptance checks passed. No real cloud accounts were used.
 - **Files**  internal/engine, internal/policy, internal/rcl, README.md
+
+## 2027-01-01 18:00 — Expire old folder handles on renewal
+- **Found**  After a series of disconnections and successful reopens, the folder remembered handles long after their access and walks expired. A delayed renewal could also put an evicted folder back into the lookup table.
+- **Done**  Remove inactive aliases when a folder gets a new handle. Retain its original id, full listing and active walks. A late lookup uses the current handle or the recoverable original id. A delayed access check cannot authorize a retired handle.
+- **Result**  Both new regressions failed before the change. The expiry, eviction and active walk cases passed with the race detector in the read-only and writable builds. Go vet passed for the NFS front on Linux, Darwin and Windows.
+- **Files**  internal/volume/nfsfront/handles.go, list.go and handles_renew_test.go
