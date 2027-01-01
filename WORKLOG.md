@@ -1792,3 +1792,8 @@
 - **Result:** the part `drives` is green on a real Windows. 2 GiB from a server in memory take 2 to 3.4 seconds.
 - **Open:** times outside of 1678 to 2262 are still wrong for copies to a Windows disk.
 - **Files:** `internal/volume/winfspfront`, `internal/engine/versions.go`, `internal/home/home.go`, `scripts/test.sh`, `docs/design/volumes.md`, `README.md`
+
+## 2027-01-01 16:20 — Two servers of the tests never share a port
+- **Found:** Samba takes a port that another server of the same user has already, without an error, and each of the two gets some of the connections. A test missed half of its folders until the other one ended.
+- **Done:** Each server of the tests gets a port that no other one has had. A transfer that fails in a test of the engine says why.
+- **Files:** `internal/acceptance/realservers_test.go`, `internal/engine/passphrase_test.go`

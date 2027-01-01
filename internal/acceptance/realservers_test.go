@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,8 +152,12 @@ func (s realServer) startBehind(e *engine, through *cable) (*place, *realProcess
 	root := e.t.TempDir()
 	mark := "mark-" + strconv.FormatUint(rand.Uint64(), 36)
 	put(e.t, root, map[string]string{mark: ""})
-	for range 5 {
-		own, port := e.t.TempDir(), 20000+rand.IntN(10000) // none of them can choose a free one itself
+	for range 20 {
+		port := 20000 + rand.IntN(10000) // none of them can choose a free one itself
+		if !isFree(port) {
+			continue
+		}
+		own := e.t.TempDir()
 		host := "127.0.0.1"
 		if through != nil {
 			host = behindCable
@@ -199,6 +204,22 @@ func (s realServer) startBehind(e *engine, through *cable) (*place, *realProcess
 	}
 	e.t.Fatalf("%s has not started", s.program)
 	return nil, nil
+}
+
+// givenPorts has every port that isFree has found.
+var givenPorts sync.Map
+
+// isFree reports whether nobody has a port, and says so only once for each. Two servers of Samba can have the same port without an error, and then each
+// gets some of the connections: to a test, half of its folders are missing until the other test ends.
+func isFree(port int) bool {
+	if _, isGiven := givenPorts.LoadOrStore(port, true); isGiven {
+		return false
+	}
+	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	return l.Close() == nil
 }
 
 const behindCable = "127.0.0.2"
