@@ -80,8 +80,9 @@ type lists struct {
 	tidied  int                      // with how many of these the old ones go next. A look at all of them for each folder would cost more than its list
 }
 
-// entrance is when a program was last told that it may open a folder, and when one has last asked for something in it.
-type entrance struct{ yes, walked time.Time }
+// entrance records permission to open a folder, activity inside it and
+// the last GETATTR of the folder itself through this handle.
+type entrance struct{ yes, walked, checked time.Time }
 
 func newLists() lists {
 	return lists{by: map[nfs3.Handle]*listing{}, entered: map[nfs3.Handle]entrance{}, tidied: mostLists}
@@ -337,13 +338,27 @@ func (h *handler) isIn(handle nfs3.Handle) bool { return h.isEntered(handle) || 
 
 // walks notes that somebody has asked for something in a folder. Whoever was not let in with this handle, or longer ago than the client goes by that, does not go
 // through it. The caller holds the lock.
-func (h *handler) walks(handles ...nfs3.Handle) {
-	for _, handle := range handles {
-		if h.isIn(handle) {
-			is := h.lists.entered[handle]
-			is.walked = time.Now()
-			h.lists.entered[handle] = is
+func (h *handler) walks(handle nfs3.Handle) {
+	if h.isIn(handle) {
+		is := h.lists.entered[handle]
+		is.walked = time.Now()
+		h.lists.entered[handle] = is
+	}
+}
+
+// GETATTR of a cached name does not say which handle of its folder the
+// client used. On an old walk the client also checks the folder itself
+// before each name (attributes count for a second). A file alone must
+// not keep every old handle alive. The caller holds the lock.
+func (h *handler) walksIn(folder *thing) {
+	visit := func(handle nfs3.Handle) {
+		if handle == folder.handle || time.Since(h.lists.entered[handle].checked) < walksFor {
+			h.walks(handle)
 		}
+	}
+	visit(folder.id)
+	for _, other := range folder.others {
+		visit(other)
 	}
 }
 
@@ -454,6 +469,11 @@ func (h *handler) mayEnter(ctx context.Context, folder *thing, handle nfs3.Handl
 func (h *handler) openable(ctx context.Context, folder *thing, handle nfs3.Handle) (*nfs3.Attr, error) {
 	h.mu.Lock()
 	isIn := h.isIn(handle)
+	if isIn {
+		is := h.lists.entered[handle]
+		is.checked = time.Now()
+		h.lists.entered[handle] = is
+	}
 	h.mu.Unlock()
 	if isIn {
 		if _, err := h.offers(ctx, folder, handle); err != nil {

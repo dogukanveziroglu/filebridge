@@ -1782,3 +1782,9 @@
 - **Done**  Give a custom Google endpoint the checked credentials for the initial read only. Later reads still respect changes and renewals. Match the order in which Azure chooses its account, shared key and managed identity.
 - **Result**  Three new Azure cases, the empty file with a sign-in and the concurrent change test reproduced the problems before the fixes. The focused token and policy tests passed with the race detector. The policy package and acceptance import checks passed.
 - **Files**  internal/policy/transport.go and policy_test.go, internal/rcl/guard.go, storage.go, guard_test.go and gcloud_test.go
+
+## 2027-01-01 19:02 — Count only the folder handles involved in a walk
+- **Found**  Repeated requests about one cached file renewed all former handles of its folder after each outage.
+- **Done**  Track which older folder handles the client has actually checked. Keep explicit lookups and directory reads active, including a walk that began before the outage.
+- **Result**  Twelve renewals reproduced the retention on the previous version. The new test and the recovery tests passed with the race detector. The full NFS front package passed on Linux.
+- **Files**  internal/volume/nfsfront/handler.go, list.go and handles_renew_test.go

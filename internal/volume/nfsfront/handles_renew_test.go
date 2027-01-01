@@ -58,6 +58,51 @@ func TestRenewedHandlesExpire(t *testing.T) {
 	})(t)
 }
 
+// GETATTR of a cached file has the same handle through every renewal of
+// its folder. Only one of the old handles is still used to walk the folder.
+func TestFileAttributesDuringFolderRenewals(t *testing.T) {
+	inBubble(func(t *testing.T) {
+		v := newMemory("docs/a", "docs/b")
+		m := mounted(t, v)
+		id := m.must("docs").Handle
+		m.want("open the folder", m.opens(id), nil)
+		file := m.must("docs/a").Handle
+		var idle, busy nfs3.Handle
+		current := id
+		for i := range 12 {
+			time.Sleep(walksFor / 2)
+			v.fail("list docs", hostDown)
+			v.fail("look docs/a", hostDown)
+			if busy != "" {
+				m.stat(busy) // the client checks the folder before each name
+			}
+			m.stat(file) // only the last complete list can answer
+			next := m.must("docs").Handle
+			if next == current {
+				t.Fatal("no fresh handle after losing the list")
+			}
+			current = next
+			v.fail("list docs", nil)
+			v.fail("look docs/a", nil)
+			m.want("open after recovery", m.opens(current), nil)
+			switch i {
+			case 0:
+				idle = current
+			case 1:
+				busy = current
+			}
+		}
+		m.mu.Lock()
+		if _, entered := m.lists.entered[idle]; entered || m.by[idle] != nil || m.isIn(id) {
+			t.Error("a file kept an unused folder handle alive")
+		}
+		m.mu.Unlock()
+		if names, err := m.names(busy, true, 1); err != nil || len(names) != 2 {
+			t.Fatalf("could not finish the old walk: %v, %v", names, err)
+		}
+	})(t)
+}
+
 func TestRenewalAfterEviction(t *testing.T) {
 	inBubble(func(t *testing.T) {
 		m := mounted(t, newMemory("docs/a", "other/b"))
