@@ -14,6 +14,19 @@
   height: 14px;
 }
 
+@media (max-width: 719px) {
+  /* The list shows at most two lines there. With a box in them, WebKit puts dots behind the second one also if nothing is missing. */
+  .status {
+    display: inline;
+    white-space: nowrap;
+  }
+
+  .status svg {
+    margin-right: var(--s1);
+    vertical-align: -3px;
+  }
+}
+
 .problem {
   font-weight: var(--medium);
 }

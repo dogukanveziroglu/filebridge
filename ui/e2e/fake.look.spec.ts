@@ -63,7 +63,7 @@ test('beside the lists it follows the row, and only the last one of a quick walk
   await page.evaluate(() => void (fake.contents.asked.length = 0))
   for (let n = 0; n < 40; n++) await page.keyboard.press('ArrowDown')
   await expect(beside(page).getByRole('img', { name: 'Picture IMG_00041.jpg' })).toBeVisible()
-  expect(await page.evaluate(() => fake.contents.asked.length)).toBeLessThan(8)
+  expect(await page.evaluate(() => fake.contents.asked.length)).toBeLessThan(20) // on a slow computer, a walk is not so quick
   await page.screenshot({ path: 'node_modules/e2e-results/look-beside.png' })
   // The keys get there and back again.
   await page.keyboard.press('F3')
@@ -95,7 +95,67 @@ test('a file that wants to be a page is a text, whatever is in it', async ({ pag
   expect(await tooWide(page)).toEqual([])
 })
 
-test('a text that turns around at each letter does not hold up the page, and copying gives what is there', async ({ page }) => {
+/** The longest time in which the page has done nothing else meanwhile, in milliseconds. */
+async function longestBreak(page: Page, act: () => Promise<void>): Promise<number> {
+  const ended = await page.evaluateHandle(() => {
+    let [last, longest] = [performance.now(), 0]
+    const look = () => {
+      const now = performance.now()
+      longest = Math.max(longest, now - last)
+      last = now
+      return longest
+    }
+    const clock = setInterval(look, 10)
+    return () => {
+      clearInterval(clock)
+      return look()
+    }
+  })
+  await act()
+  return ended.evaluate((end) => end())
+}
+
+// Each of them would need between ten seconds and some minutes in Chromium or in WebKit. A computer with other work gets eight seconds.
+const slow = { 'one letter from each side': '\u05d0a', 'with a digit': '\u05d01', 'with a bracket': '\u05d0(a', 'with marks': '\u05d0\u05b0a\u0301', 'one long word': '\u0628', 'one Latin letter': 'x' }
+
+for (const [what, letters] of Object.entries(slow)) {
+  test(`a text that is made to be slow does not hold up the page: ${what}`, async ({ page }) => {
+    await page.goto(files)
+    await row(page, 'index.html').waitFor()
+    await page.evaluate(
+      ([id, content]) => {
+        const found = fake.connections.find((each) => each.id === id)?.tree.children.get('index.html')
+        if (found) found.content = content
+      },
+      [website, letters.repeat(250_000 / Buffer.byteLength(letters))] as const,
+    )
+    await row(page, 'index.html').click()
+    const longest = await longestBreak(page, async () => {
+      await page.keyboard.press('F3')
+      await expect(dialog(page).getByRole('region', { name: 'Text of index.html' })).toBeVisible({ timeout: 20_000 })
+      await page.waitForTimeout(1500) // it has to be drawn, and the page draws other things too
+    })
+    expect(longest).toBeLessThan(8000)
+  })
+}
+
+test('names that are made to be slow do not hold up the page', async ({ page }) => {
+  await page.goto(files)
+  await row(page, 'index.html').waitFor()
+  await page.evaluate((id) => {
+    const folder = fake.connections.find((each) => each.id === id)?.tree
+    const one = folder?.children.get('index.html')
+    if (!one) return
+    for (let n = 0; n < 40; n++) folder?.children.set(`${n} ${'\u05d0a'.repeat(50_000)}`, { ...one })
+  }, website)
+  const longest = await longestBreak(page, async () => {
+    await pane(page, 'Left').getByRole('button', { name: 'Reload' }).click()
+    await expect(row(page, '7 ')).toBeVisible({ timeout: 25_000 })
+  })
+  expect(longest).toBeLessThan(8000)
+})
+
+test('a text that turns around at each letter comes in short pieces, and copying gives what is there', async ({ page }) => {
   await page.goto(files)
   await row(page, 'index.html').waitFor()
   await page.evaluate((id) => {

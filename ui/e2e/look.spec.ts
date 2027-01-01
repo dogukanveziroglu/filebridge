@@ -51,7 +51,8 @@ test('files of somebody else are shown, and never act', async ({ page, context }
     await expect(dialog(page)).toContainText('This picture has 100,000 × 100,000 pixels, and a browser would need too much memory for it.')
     await leave(page)
     await look(page, 'half.png')
-    await expect(dialog(page)).toContainText('The browser cannot show this picture. The file is damaged, or it is something else than it says.')
+    // WebKit shows as much as it has got, and here that is nothing.
+    await expect(dialog(page)).toContainText(/^Preview: half\.png.*(The browser cannot show this picture|There is nothing to see in this picture)\. The file is damaged, or /)
     await leave(page)
   })
 

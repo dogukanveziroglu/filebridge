@@ -1,4 +1,5 @@
 import { navigate } from '../app/router'
+import { toast } from '../components/Toast'
 import { FakeEngine } from './engine'
 import { addEncrypted, addJobs, addLinks, addTransfers, addUnsent, addVault, addVolumes } from './scenario'
 import { onService, ServicePage } from './ServicePage'
@@ -23,8 +24,8 @@ export async function start() {
   fake.run()
   fake.drafts.pause = 700
   fake.drafts.page = window.location.origin + servicePath
-  // For the console: fake.offline = true, fake.endSessions(), fake.drafts.expire(), fake.info.warnings.push('...')
-  Object.assign(window, { fake })
+  // For the console: fake.offline = true, fake.endSessions(), fake.drafts.expire(), fake.info.warnings.push('...'), toast({ text: '...' })
+  Object.assign(window, { fake, toast })
   const query = new URLSearchParams(window.location.search)
   // Another address of the same tab keeps it.
   if (query.get('jobs') === 'on') sessionStorage.setItem('fake.jobs', 'on')

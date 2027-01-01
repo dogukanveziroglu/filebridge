@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Spinner } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Loading } from '../../components/States'
@@ -47,6 +47,8 @@ export function PreviewBox({ connection, server, rows, version, onReload }: Look
 }
 
 function Glimpse({ name, glance }: { name: string; glance: Glance }) {
+  // Once for each text, and not each time that the screen is drawn again.
+  const pieces = useMemo(() => (glance.kind === 'text' ? inPieces(visibleLines(textOf(glance))) : []), [glance])
   if (glance.kind === 'picture') return <Picture name={name} glance={glance} />
   if (glance.kind === 'text') {
     return (
@@ -54,7 +56,7 @@ function Glimpse({ name, glance }: { name: string; glance: Glance }) {
         {/* It has the focus for whoever scrolls with the keys. React writes it as text, whatever it says. */}
         {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
         <pre tabIndex={0} role="region" aria-label={`Text of ${visibleText(name)}`} dir="auto" className={styles['text']}>
-          {inPieces(visibleLines(textOf(glance))).map((piece, n) => (
+          {pieces.map((piece, n) => (
             <span key={n} className={styles['piece']}>
               {piece}
             </span>
@@ -74,10 +76,20 @@ function Glimpse({ name, glance }: { name: string; glance: Glance }) {
 /** The longest side of what is drawn. More does not fit on a screen, and would only need memory. */
 const mostDrawn = 2560
 
+/** Whether nothing was drawn. WebKit unpacks also what is damaged, as far as it gets, and says nothing about it. */
+function isBlank(context: CanvasRenderingContext2D, { width, height }: HTMLCanvasElement): boolean {
+  const step = 256
+  for (let top = 0; top < height; top += step) {
+    const { data } = context.getImageData(0, top, width, Math.min(step, height - top))
+    if (new Uint32Array(data.buffer).some((pixel) => pixel !== 0)) return false
+  }
+  return true
+}
+
 /** Draws a picture. An animated one stays still. */
 function Picture({ name, glance }: { name: string; glance: Glance }) {
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [state, setState] = useState<'unpacking' | 'drawn' | 'damaged'>('unpacking')
+  const [state, setState] = useState<'unpacking' | 'drawn' | 'blank' | 'damaged'>('unpacking')
   useEffect(() => {
     let isOver = false
     const draw = (picture: ImageBitmap | null) => {
@@ -87,8 +99,9 @@ function Picture({ name, glance }: { name: string; glance: Glance }) {
         const scale = Math.min(1, mostDrawn / Math.max(picture.width, picture.height))
         element.width = Math.max(1, Math.round(picture.width * scale))
         element.height = Math.max(1, Math.round(picture.height * scale))
-        element.getContext('2d')?.drawImage(picture, 0, 0, element.width, element.height)
-        setState('drawn')
+        const context = element.getContext('2d')
+        context?.drawImage(picture, 0, 0, element.width, element.height)
+        setState(context && isBlank(context, element) ? 'blank' : 'drawn')
       }
       picture.close()
     }
@@ -97,10 +110,12 @@ function Picture({ name, glance }: { name: string; glance: Glance }) {
       isOver = true
     }
   }, [glance])
-  if (state === 'damaged') {
+  if (state === 'damaged' || state === 'blank') {
     return (
       <p role="status" className={styles['why']}>
-        The browser cannot show this picture. The file is damaged, or it is something else than it says.
+        {state === 'damaged'
+          ? 'The browser cannot show this picture. The file is damaged, or it is something else than it says.'
+          : 'There is nothing to see in this picture. The file is damaged, or the picture is transparent everywhere.'}
       </p>
     )
   }

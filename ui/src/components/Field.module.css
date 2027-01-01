@@ -47,6 +47,8 @@
 
 .control[aria-invalid='true'] {
   border-color: var(--danger);
+  /* Below it stands what is wrong. WebKit scrolls to what gets the focus, and not a pixel further. */
+  scroll-margin-block: 40px;
 }
 
 .control:disabled {

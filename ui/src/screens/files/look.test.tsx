@@ -151,6 +151,20 @@ test('how much of a text is shown is counted in the bytes of the file', () => {
   expect(glanceText({ ...glance, format: 'UTF-8', size: 500_000 })).toBe('The beginning of the text, in UTF-8: 393 kB of 500 kB.')
 })
 
+test('a picture in which nothing was drawn says so', async () => {
+  let drawn = 0
+  const context = { drawImage: () => {}, getImageData: (_x: number, top: number, width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4).fill(top > 0 ? drawn : 0) }) }
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as GPUCanvasContext)
+  show({ 'half.png': file(5), 'late.png': file(6) })
+  await look('half.png')
+  await says('There is nothing to see in this picture. The file is damaged, or the picture is transparent everywhere.')
+  expect(open).toBe(0)
+  // Its first lines are transparent, and further down it is not.
+  drawn = 9
+  await user.click(within(dialog()).getByRole('button', { name: 'Next' }))
+  await within(dialog()).findByRole('img', { name: 'Picture late.png' })
+})
+
 test('one picture is unpacked at a time, and none that nobody looks at any more', async () => {
   const waiting: (() => void)[] = []
   vi.stubGlobal('createImageBitmap', async (blob: Blob) => {

@@ -35,8 +35,8 @@ const columns: readonly Column<Row>[] = [
     ),
   },
   { id: 'folder', title: 'Is in', width: 'minmax(90px, 1.2fr)', from: 340, render: ({ folder }) => <Name>{folder}</Name> },
-  { id: 'ends', title: 'Works until', width: '116px', render: ({ ends }) => (ends === null ? 'Without an end' : formatTime(ends)) },
-  { id: 'made', title: 'Made', width: '116px', from: 640, render: ({ created_at: made }) => formatTime(made) },
+  { id: 'ends', title: 'Works until', width: '136px', render: ({ ends }) => (ends === null ? 'Without an end' : formatTime(ends)) },
+  { id: 'made', title: 'Made', width: '136px', from: 640, render: ({ created_at: made }) => formatTime(made) },
 ]
 
 /** Every link that filebridge has made and that still works, on all connections, the newest first. */
