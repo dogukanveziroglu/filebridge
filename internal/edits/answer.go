@@ -205,7 +205,7 @@ func (s *Service) renews(ctx context.Context, e *edit, n now, to changes.New) er
 	if err != nil {
 		s.drop(snap)
 		if wire.CodeOf(err) == wire.CodeExists {
-			return wire.Errorf(wire.CodeInUse, "a program of this computer has saved %q in a mounted folder too, and that is not at the server yet; wait until it was sent", to.At.Path)
+			return wire.Errorf(wire.CodeInUse, "%q is still in use in a mounted folder. Close it there and try again once the last save has reached the server.", to.At.Path)
 		}
 		return err
 	}

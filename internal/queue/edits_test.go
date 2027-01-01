@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -39,6 +40,7 @@ type editBench struct {
 	boot   string            // which start of this computer it is
 	leads  map[string]string // where links lead
 	opened []string
+	inUse  atomic.Int64 // the change whose file a program still has open in the mounted folder
 }
 
 // On Windows the temporary disk used for the queue database in CI can be changed by another account.
@@ -191,6 +193,9 @@ func (b *editBench) hears(all sharedSpool, news changes.News) {
 	gone := news.Files
 	_ = b.db.WriteTogether(func(tx *sql.Tx) error {
 		for _, change := range news.Changes {
+			if change == b.inUse.Load() {
+				continue
+			}
 			more, err := changes.Left(tx, change)
 			if err != nil {
 				return err
@@ -879,7 +884,7 @@ func TestEditBesideAVolume(t *testing.T) {
 		b.put(there, "a", "first")
 		e := b.opensFile("a", false)
 		b.files.set(func() { b.files.servers[there].down = errUnreachable })
-		b.savesInFolder("from the folder")
+		b.savesInFolder("from the folder", false)
 		b.writes(e.File, "from the edit")
 		b.is(e.ID, wire.EditAsks, wire.QuestionChanged)
 		b.files.set(func() { b.files.servers[there].down = nil })
@@ -892,13 +897,51 @@ func TestEditBesideAVolume(t *testing.T) {
 		b.files.set(func() { b.files.servers[there].down = errUnreachable })
 		b.writes(e.File, "waits")
 		time.Sleep(10 * time.Second)
-		b.savesInFolder("the folder goes on with it") // it has seen what waits, and replaces that
+		b.savesInFolder("the folder goes on with it", false) // it has seen what waits, and replaces that
 		b.files.set(func() { b.files.servers[there].down = nil })
 		time.Sleep(5 * time.Minute)
 		if files, _ := b.server(); files["a"] != "the folder goes on with it" {
 			t.Errorf("the server has %q", files)
 		}
 		b.is(e.ID, wire.EditAsks, wire.QuestionChanged)
+	})
+}
+
+// The save is at the server, but a program still has the file open in the mounted folder. After it closes the file,
+// the same answer sends the newest save of the edit and the version that the person saw goes to the trash.
+func TestEditAnswerWhileTheFolderHasTheFileOpen(t *testing.T) {
+	inEditBench(t, func(t *testing.T, b *editBench) {
+		b.put(there, "a", "first")
+		e := b.opensFile("a", false)
+		b.savesInFolder("from the folder", true)
+		b.writes(e.File, "from the edit")
+		e = b.waits(e.ID, "asking about the sent file", func(e wire.Edit) bool {
+			return e.Question == wire.QuestionChanged && e.Theirs != nil && e.Theirs.Size != nil && *e.Theirs.Size == int64(len("from the folder"))
+		})
+		if err := b.db.Read(t.Context(), func(tx *sql.Tx) error {
+			c, err := changes.Get(tx, b.inUse.Load())
+			if err == nil && (c.State != wire.ChangeOpen || c.Whole != 0 || c.Next != 0 || c.Fetched == 0) {
+				return fmt.Errorf("the file was not sent and left open: %+v", c)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		answer := wire.EditAnswer{Question: wire.QuestionChanged, Choice: wire.ChoiceMine, Seen: e.Theirs}
+		_, err := b.edits.Answer(t.Context(), e.ID, answer, nil)
+		if wire.CodeOf(err) != wire.CodeInUse || !strings.Contains(err.Error(), "Close") || !strings.Contains(err.Error(), "last save") {
+			t.Errorf("while the file is open: %v", err)
+		}
+		before := time.Now()
+		b.writes(e.File, "the newest save")
+		b.waits(e.ID, "asking about the next save too", func(now wire.Edit) bool {
+			return now.Question == wire.QuestionChanged && now.Theirs != nil && now.SavedAt != nil && now.SavedAt.After(before)
+		})
+		b.wants("while open", map[string]string{"a": "from the folder"}, "first")
+		b.edits.Told(changes.News{Changes: []int64{b.inUse.Swap(0)}})
+		b.answers(e.ID, answer)
+		b.is(e.ID, wire.EditOpen, "")
+		b.wants("after the close", map[string]string{"a": "the newest save"}, "first", "from the folder")
 	})
 }
 
@@ -911,7 +954,7 @@ func TestEditThatAVolumeTakesOver(t *testing.T) {
 		b.files.set(func() { b.files.servers[there].down = errUnreachable })
 		b.writes(e.File, "waits")
 		time.Sleep(10 * time.Second)
-		b.savesInFolder("from the folder")
+		b.savesInFolder("from the folder", false)
 		b.somebodySaves("a", "by somebody else")
 		b.files.set(func() { b.files.servers[there].down = nil })
 		time.Sleep(5 * time.Minute)
@@ -1039,7 +1082,7 @@ func TestEditWithAnotherNameIsAnotherFile(t *testing.T) {
 }
 
 // savesInFolder is a program that saves the file "a" in a mounted folder.
-func (b *editBench) savesInFolder(text string) {
+func (b *editBench) savesInFolder(text string, keepOpen bool) {
 	b.t.Helper()
 	var c changes.Change
 	all := sharedSpool{b.spool, b.files, b.files.era}
@@ -1073,6 +1116,9 @@ func (b *editBench) savesInFolder(text string) {
 		b.t.Fatal(err)
 	}
 	f.Close()
+	if keepOpen {
+		b.inUse.Store(c.N)
+	}
 	var gone []int64
 	err = b.db.Write(b.t.Context(), func(tx *sql.Tx) (err error) {
 		gone, err = changes.Whole(tx, c.N, changes.Version{N: n, Size: int64(len(text)), MTime: f.Time(), ClosedAt: new(time.Now())}, time.Now())

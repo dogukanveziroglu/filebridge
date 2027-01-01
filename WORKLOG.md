@@ -2429,3 +2429,9 @@
 - **Done**  Recognize the exact HTTP transport error in a URL error. Keep unrelated server messages unchanged. Check the saved offset after the active upload releases its byte count. Test the 400 ms inactivity limit with a controlled clock and verify all 60,000 WebDAV entries separately. Bring in the S3 test server fix from 5b36a3b79.
 - **Result**  The S3 regression reproduced the classification error and passed afterwards. Both directions of the interrupted S3 and OpenSSH transfers passed. The changed listing tests, 64 S3 deletion scenarios, the two-request regression, policy and import checks passed.
 - **Files**  internal/rcl, internal/rcl/transfer and internal/acceptance/half_test.go
+
+## 2027-01-01 19:49 — Keep both versions while a mounted writer holds the file
+- **Found**  A mounted program can keep a file open after its last save has reached the server. The editor correctly refused a replacement but reported that the file had not been sent.
+- **Done**  Explain when to close the file and try again. Check the refusal with an open row whose contents are already at the server. While the Mac still holds the file, check both copies on each refusal and keep the original server version for the answer.
+- **Result**  The queue regression, edit tests with the race detector and the FUSE acceptance test passed on Linux. Native macOS still needs the full run.
+- **Files**  internal/edits/answer.go, internal/queue/edits_test.go and internal/acceptance/editsmore_test.go

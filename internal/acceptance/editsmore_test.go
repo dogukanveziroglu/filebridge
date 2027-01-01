@@ -55,14 +55,30 @@ func TestVolumeBesideAnEdit(t *testing.T) {
 	if left := e.sent(); len(left) > 0 {
 		t.Fatalf("not sent: %+v", left)
 	}
-	save(t, is.File, "by the edit, which has not seen that")
+	const mine = "by the edit, which has not seen that"
+	saved := save(t, is.File, mine)
 	asks := e.untilEdit(is.ID, "asking", func(is wire.Edit) bool { return is.Question == wire.QuestionChanged && is.Theirs != nil })
 	if got, err := os.ReadFile(filepath.Join(dir, "plan.txt")); err != nil || string(got) != "by a program in the folder" {
 		t.Errorf("without a question, the server has %q, %v", got, err)
 	}
-	e.answerEdit(is.ID, wire.EditAnswer{Question: wire.QuestionChanged, Choice: wire.ChoiceMine, Seen: asks.Theirs})
-	e.untilEdit(is.ID, "sent", func(is wire.Edit) bool { return is.State == wire.EditOpen })
-	reads("by the edit, which has not seen that")
+	// On a Mac the NFS writer may still own the file even after the queue has sent every byte. The answer must not
+	// replace anything then. Keep the original Seen so that a further change at the server would still fail the test.
+	answer := wire.EditAnswer{Question: wire.QuestionChanged, Choice: wire.ChoiceMine, Seen: asks.Theirs}
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(250 * time.Millisecond) {
+		var result wire.Edit
+		err := e.do(http.MethodPost, "/v1/edits/"+is.ID+"/answer", answer, &result)
+		if err == nil {
+			break
+		}
+		if !isMac || wire.CodeOf(err) != wire.CodeInUse || !strings.Contains(err.Error(), "mounted folder") || time.Now().After(deadline) {
+			t.Fatalf("the answer %q: %v", answer.Choice, err)
+		}
+		if readFile(t, is.File) != mine || readFile(t, filepath.Join(dir, "plan.txt")) != "by a program in the folder" {
+			t.Fatal("a refused answer changed one of the copies")
+		}
+	}
+	e.untilSent(is.ID, saved)
+	reads(mine)
 
 	// A program in the folder gives the file another name while the edit has it open, and deletes it.
 	if err := os.Rename(inFolder, filepath.Join(v.Place, "renamed.txt")); err != nil {
