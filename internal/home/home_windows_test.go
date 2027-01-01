@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -29,13 +30,26 @@ func TestReadRuntimeWhileAnotherProgramHasItOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	opens := func(access, share, flags uint32) (windows.Handle, error) {
+		return windows.CreateFile(path, access, share, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL|flags, 0)
+	}
 	synctest.Test(t, func(t *testing.T) {
-		h, err := windows.CreateFile(path, windows.GENERIC_READ, 0, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+		held, err := opens(windows.GENERIC_READ|windows.GENERIC_WRITE, 0, 0) // and nobody else, as a program that looks for viruses
 		if err != nil {
 			t.Fatal(err)
 		}
-		held := os.NewFile(uintptr(h), dirs.runtimeFile())
-		defer held.Close()
+		lets := sync.OnceFunc(func() {
+			if err := windows.CloseHandle(held); err != nil {
+				t.Errorf("somebody else has closed the file that is held: %v", err)
+			}
+		})
+		defer lets()
+		const all = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+		for name, flags := range map[string]uint32{"a file": 0, "a file or a folder": windows.FILE_FLAG_BACKUP_SEMANTICS} { // the second is how Go does it
+			if h, err := opens(windows.GENERIC_READ, all, flags); err == nil {
+				t.Errorf("Windows opens %s that somebody has for himself, closed again with %v", name, windows.CloseHandle(h))
+			}
+		}
 
 		// If the file stays busy the error must reach the caller. It does not mean that no engine runs.
 		start := time.Now()
@@ -46,7 +60,7 @@ func TestReadRuntimeWhileAnotherProgramHasItOpen(t *testing.T) {
 			t.Fatalf("waited %v for a file that stays busy", took)
 		}
 
-		time.AfterFunc(20*time.Millisecond, func() { held.Close() })
+		time.AfterFunc(20*time.Millisecond, lets)
 		if got, err := dirs.ReadRuntime(); err != nil || got != want {
 			t.Fatalf("after the file was released: %v, got the expected file: %t", err, got == want)
 		}

@@ -185,22 +185,14 @@ func TestVolumeWithACode(t *testing.T) {
 	_, err := e.list(id, "")
 	wantCode(t, err, wire.CodeCodeRequired)
 	e.signInWithCode(id, codes)
-	args := []string{"--at-start", "--write"}
-	if isMac { // where programs only read so far
-		args = args[:1]
-	}
-	v := e.mounted(id, args...)
+	v := e.mounted(id, "--at-start", "--write")
 	if got := sh(t, v, `cat "$M/there.txt"`); got != "there" {
 		t.Errorf("a program reads %q", got)
 	}
 
 	// A program is just saving when the connection is lost.
 	news := t.TempDir()
-	script := `exec 3>"$M/new.txt"; echo new >&3; touch "$1/begun"; while [ ! -e "$1/lost" ]; do sleep 0.05; done; exec 3>&-`
-	if isMac {
-		script = `touch "$1/begun"; while [ ! -e "$1/lost" ]; do sleep 0.05; done; ls "$M/none" "$M"; true`
-	}
-	saver := programAt(v, script, news)
+	saver := programAt(v, `exec 3>"$M/new.txt"; echo new >&3; touch "$1/begun"; while [ ! -e "$1/lost" ]; do sleep 0.05; done; exec 3>&-`, news)
 	if err := saver.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +227,7 @@ func TestVolumeWithACode(t *testing.T) {
 
 	e.signInWithCode(id, codes)
 	v = e.until(v, wire.VolumeOn)
-	for deadline := time.Now().Add(time.Minute); !isMac; time.Sleep(10 * time.Millisecond) {
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
 		if content, _ := os.ReadFile(filepath.Join(remote, "new.txt")); string(content) == "new\n" {
 			break
 		}
@@ -243,7 +235,7 @@ func TestVolumeWithACode(t *testing.T) {
 			t.Fatal("what was saved does not get to the server")
 		}
 	}
-	if got := sh(t, v, `cat "$M/there.txt" "$M/new.txt"`); got != "therenew\n" && !isMac {
+	if got := sh(t, v, `cat "$M/there.txt" "$M/new.txt"`); got != "therenew\n" {
 		t.Errorf("a program reads %q", got)
 	}
 	if n := server.SignIns(); n != 2 {

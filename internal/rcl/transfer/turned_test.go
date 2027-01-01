@@ -561,8 +561,11 @@ func TestSealedUploadThatArrivesLateWithoutItsSource(t *testing.T) {
 			u := newUpload(t, files, source.at("a"), to.at("a"))
 			u.Turn = turn(0, 1)
 			file := filepath.Join(source.root, "a")
+			var mu sync.Mutex // a request can come while the one before is still at work
 			first, second, isAway := 0, 0, false
 			server.Fail(func(r s3test.Request) s3test.Fault {
+				mu.Lock()
+				defer mu.Unlock()
 				switch {
 				case first == 0 && r.Operation == "PutObject":
 					first = r.Number
@@ -589,9 +592,11 @@ func TestSealedUploadThatArrivesLateWithoutItsSource(t *testing.T) {
 				if err != nil {
 					_ = files.Discard(t.Context(), u)
 				}
+				mu.Lock()
 				if isAway && isBack {
 					_ = os.Rename(file+" away", file)
 				}
+				mu.Unlock()
 			}
 			if plain, ok := password(1).opened(server.Objects()["a"]); !ok || plain != theNew || isBack && err != nil {
 				t.Errorf("before request %d, the source is back %t: %v, and there is %q", before, isBack, err, plain)
