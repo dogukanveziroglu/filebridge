@@ -80,8 +80,9 @@ type lists struct {
 	tidied  int                      // with how many of these the old ones go next. A look at all of them for each folder would cost more than its list
 }
 
-// entrance is when a program was last told that it may open a folder, and when one has last asked for something in it.
-type entrance struct{ yes, walked time.Time }
+// entrance is when a program was last told that it may open a folder, and when one has last asked for something in it. used is when the client has last come with
+// this very handle.
+type entrance struct{ yes, walked, used time.Time }
 
 func newLists() lists {
 	return lists{by: map[nfs3.Handle]*listing{}, entered: map[nfs3.Handle]entrance{}, tidied: mostLists}
@@ -337,21 +338,27 @@ func (h *handler) isIn(handle nfs3.Handle) bool { return h.isEntered(handle) || 
 
 // walks notes that somebody has asked for something in a folder. Whoever was not let in with this handle, or longer ago than the client goes by that, does not go
 // through it. The caller holds the lock.
-func (h *handler) walks(handle nfs3.Handle) {
-	if h.isIn(handle) {
-		is := h.lists.entered[handle]
-		is.walked = time.Now()
-		h.lists.entered[handle] = is
+func (h *handler) walks(handle nfs3.Handle) { h.walksWith(handle, true) }
+
+// walksWith is walks, and isUsed says that the client has come with this handle.
+func (h *handler) walksWith(handle nfs3.Handle, isUsed bool) {
+	if !h.isIn(handle) {
+		return
 	}
+	is := h.lists.entered[handle]
+	if is.walked = time.Now(); isUsed {
+		is.used = is.walked
+	}
+	h.lists.entered[handle] = is
 }
 
 // walksIn is walks for a question that does not say with which handle of a folder a program goes through it: GETATTR of a name that the client knows already. While
 // a program copies a large file, the client asks for nothing else for minutes, and then for the next name with a handle that can be an old one. Without the
 // last list, that name would be an error, and the program would leave it out. The caller holds the lock.
 func (h *handler) walksIn(folder *thing) {
-	h.walks(folder.id)
+	h.walksWith(folder.id, false)
 	for _, other := range folder.others {
-		h.walks(other)
+		h.walksWith(other, false)
 	}
 }
 
@@ -368,7 +375,7 @@ func (h *handler) enters(handle nfs3.Handle) {
 		k.tidied = max(mostLists, 2*len(k.entered))
 	}
 	is := k.entered[handle]
-	is.yes = now
+	is.yes, is.used = now, now
 	k.entered[handle] = is
 }
 
@@ -462,6 +469,11 @@ func (h *handler) mayEnter(ctx context.Context, folder *thing, handle nfs3.Handl
 func (h *handler) openable(ctx context.Context, folder *thing, handle nfs3.Handle) (*nfs3.Attr, error) {
 	h.mu.Lock()
 	isIn := h.isIn(handle)
+	if isIn {
+		is := h.lists.entered[handle]
+		is.used = time.Now()
+		h.lists.entered[handle] = is
+	}
 	h.mu.Unlock()
 	if isIn {
 		if _, err := h.offers(ctx, folder, handle); err != nil {

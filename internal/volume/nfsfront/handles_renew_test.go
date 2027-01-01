@@ -88,6 +88,40 @@ func TestTooManyHandlesOfAFolder(t *testing.T) {
 	})(t)
 }
 
+// Somebody reads a file there all the time. The client does not say with which handle, so all of them count as in use, also those whose programs have ended long
+// ago. One program goes on from name to name with an old one. If that went, the program would leave the next names out.
+func TestHandleOfWhoeverGoesOn(t *testing.T) {
+	inBubble(func(t *testing.T) {
+		v := newMemory("docs/a", "docs/b")
+		m := mounted(t, v)
+		first := m.must("docs").Handle
+		busy := m.loses(v, first)
+		m.want("a program begins", m.opens(busy), nil)
+		file := m.must("docs/b").Handle
+		for current := busy; m.renewed < 3*mostRenewed; {
+			current = m.loses(v, current)
+			for range 3 {
+				m.stat(file)
+				time.Sleep(walksFor / 4)
+			}
+			if _, err := m.handler.Lookup(t.Context(), busy, "a"); err != nil {
+				t.Fatalf("the next name after %d new handles: %v", m.renewed, err)
+			}
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		folder, inUse := m.by[first], 0
+		for _, other := range folder.others {
+			if m.isIn(other) {
+				inUse++
+			}
+		}
+		if len(folder.others) != mostRenewed || inUse < mostRenewed-1 { // nobody has come with the newest one yet
+			t.Errorf("the folder has %d handles besides the first one, and %d count as in use, so this shows nothing", len(folder.others), inUse)
+		}
+	})(t)
+}
+
 // A program copies a large file for minutes, and then goes on with the next name, with the handle from before the folder has lost its list. In all that time, the
 // client has asked only for the attributes of the file. Somebody else looks at the folder, so its last list is still there. An error would leave the name out.
 func TestNextNameAfterALargeFile(t *testing.T) {

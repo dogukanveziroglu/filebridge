@@ -176,13 +176,18 @@ func (h *handler) forgetsOld(all *list.List) {
 
 // renews gives a folder another handle. The client takes it for another folder then, about which it knows nothing. What it has of the old one still works, also
 // for a shell that has stood there for hours and asks for nothing. Nobody hears when that ends, so an old one goes only when there are too many of them: the
-// oldest with which no program can be at work, as far as anybody knows. The first one always stays. The caller holds the lock.
+// oldest with which no program can be at work, as far as anybody knows. In a busy folder that can be none, because the client does not always say with which
+// handle it asks (walksIn). Then the one goes with which it has not come for the longest time. The first one always stays. The caller holds the lock.
 func (h *handler) renews(t *thing) {
 	above := binary.BigEndian.Uint64([]byte(t.id))
 	h.renewed++ // and not one for each folder: if it was forgotten since the last time, the client would get that handle again
 	t.handle = h.handleOf(above, fmt.Sprint(h.renewed, " after ", t.node.File), 0)
 	for len(t.others) >= mostRenewed {
-		i := max(0, slices.IndexFunc(t.others, func(old nfs3.Handle) bool { return !h.isIn(old) }))
+		i := slices.IndexFunc(t.others, func(old nfs3.Handle) bool { return !h.isIn(old) })
+		if i < 0 {
+			used := func(handle nfs3.Handle) time.Time { return h.lists.entered[handle].used }
+			i = slices.Index(t.others, slices.MinFunc(t.others, func(a, b nfs3.Handle) int { return used(a).Compare(used(b)) }))
+		}
 		delete(h.by, t.others[i])
 		delete(h.lists.entered, t.others[i])
 		t.others = slices.Delete(t.others, i, i+1)

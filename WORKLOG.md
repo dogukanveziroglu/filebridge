@@ -1854,3 +1854,9 @@
 - **Done**  The test waits for its web server before it replaces the file, and a lock guards the counters.
 - **Result**  Both passed several times with the race detector. Windows vet passed, and the native run there is pending.
 - **Files**  internal/rcl/transfer/open_test.go and internal/rcl/transfer/turned_test.go
+
+## 2027-01-01 22:07 — A program at work keeps its handle of a folder, also in a busy one
+- **Found**  While somebody reads a file in a folder, all its old handles count as in use, because the client does not say with which one it asks. After 33 times without a list, the oldest went although a program was going from name to name with it. That program would have left the next names out.
+- **Done**  The front notes when the client has last come with each handle. If all count as in use, the one goes that was used the longest time ago. There are still 32 at most, and the first one always stays.
+- **Result**  The new test fails without the change. The tests of handles, lists and folders passed with the race detector.
+- **Files**  internal/volume/nfsfront/handles.go, internal/volume/nfsfront/list.go and docs/design/volumes.md
