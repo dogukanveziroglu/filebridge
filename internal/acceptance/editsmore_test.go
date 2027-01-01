@@ -255,11 +255,20 @@ func TestOpenCommand(t *testing.T) {
 	dir, desk := t.TempDir(), t.TempDir()
 	said := filepath.Join(desk, "said")
 	bin := filepath.Join(desk, "bin")
-	for name, script := range map[string]string{
-		"xdg-open": `printf 'open|%s\n' "$*" >>'` + said + `'`,
+	programs := map[string]string{
+		"xdg-open": `[ "$#" = 1 ] && printf 'open|%s\n' "$1" >>"$OPEN_LOG"`,
 		"xdg-mime": `case "$2:$3" in filetype:*) echo image/jpeg ;; default:*) echo my.desktop ;; esac`,
-		"edit":     `printf 'edit|%s\n' "$*" >>'` + said + `'`,
-	} {
+		"edit":     `[ "$#" = 1 ] && printf 'edit|%s\n' "$1" >>"$OPEN_LOG"`,
+	}
+	if isMac {
+		bin = filepath.Dir(program) // see writeOverlay
+		programs = map[string]string{"open": `case "$#:$1" in
+			1:/*) printf 'open|%s\n' "$1" >>"$OPEN_LOG" ;;
+			2:-t) printf 'edit|%s\n' "$2" >>"$OPEN_LOG" ;;
+			*) exit 1 ;;
+		esac`}
+	}
+	for name, script := range programs {
 		put(t, bin, map[string]string{name: "#!/bin/sh\n" + script + "\n"})
 		if err := os.Chmod(filepath.Join(bin, name), 0o700); err != nil {
 			t.Fatal(err)
@@ -271,29 +280,39 @@ func TestOpenCommand(t *testing.T) {
 	id := e.addTrusted(testssh.Start(t, testssh.Config{Dir: dir}))
 	run := func(args ...string) (string, int) {
 		c := e.command(args...)
-		c.Env = append(slices.Clone(e.env), "DISPLAY=:none", "WAYLAND_DISPLAY=", "XDG_DATA_DIRS="+filepath.Join(desk, "share"), "XDG_DATA_HOME="+desk, "INVOCATION_ID=", "PATH="+bin+":"+os.Getenv("PATH"))
+		c.Env = append(slices.Clone(e.env), "OPEN_LOG="+said, "DISPLAY=:none", "WAYLAND_DISPLAY=", "XDG_DATA_DIRS="+filepath.Join(desk, "share"), "XDG_DATA_HOME="+desk, "INVOCATION_ID=", "PATH="+bin+":"+os.Getenv("PATH"))
 		out, _ := c.CombinedOutput()
 		return string(out), c.ProcessState.ExitCode()
 	}
+	opened := 0
 	for name, want := range map[string]string{"photo $(x).jpg": "open|", "page.html": "edit|", "Notes.desktop": "edit|", "setup.exe": "", "photo.jpg": ""} {
+		refused := "filebridge starts none"
+		if isMac && name == "page.html" {
+			want, refused = "", "TextEdit would show this page"
+		}
+		if want != "" {
+			opened++
+		}
 		_ = os.Remove(said)
 		out, code := run("open", id+":"+name)
 		got, _ := os.ReadFile(said)
-		isRight := want == "" && len(got) == 0 && code == 1 && strings.Contains(out, "filebridge starts none") ||
+		isRight := want == "" && len(got) == 0 && code == 1 && strings.Contains(out, refused) ||
 			want != "" && code == 0 && strings.HasPrefix(string(got), want) && strings.HasSuffix(strings.TrimSpace(string(got)), "/"+name)
 		if !isRight {
 			t.Errorf("%s: code %d, started %q: %s", name, code, got, out)
 		}
 	}
 	var all wire.Edits
-	if err := e.do(http.MethodGet, "/v1/edits", nil, &all); err != nil || len(all.Edits) != 3 {
+	if err := e.do(http.MethodGet, "/v1/edits", nil, &all); err != nil || len(all.Edits) != opened {
 		t.Errorf("open are %+v, %v: a copy of a program is left, or one is missing", all, err)
 	}
 	out, code := run("open", "--read", id+":photo $(x).jpg")
 	if code != 0 || !strings.Contains(out, "Opened to read") {
 		t.Errorf("open --read: %d, %s", code, out)
 	}
-	if out, _, code := e.run("", "open", id+":page.html"); code != 1 {
-		t.Errorf("without a desktop: %d, %s", code, out)
+	c := e.command("open", id+":photo $(x).jpg")
+	c.Env = append(slices.Clone(e.env), "SSH_CONNECTION=test")
+	if out, _ := c.CombinedOutput(); c.ProcessState.ExitCode() != 1 || !strings.Contains(string(out), "there is no desktop here") {
+		t.Errorf("without a desktop: %d, %s", c.ProcessState.ExitCode(), out)
 	}
 }

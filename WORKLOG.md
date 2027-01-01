@@ -2382,3 +2382,9 @@
 - **Done**  Unregister the Windows tray window class when the icon exits. Exercise two starts and report an early exit. Verify the notification history with the same owner and permission checks as the engine. Check extensionless names through the real validation path and cover replacing an open file as well as replacing it after the reader closes.
 - **Result**  Focused race and normal checks passed on Linux. Windows package compilation and vet passed. The real Windows desktop still needs CI.
 - **Files**  internal/tray, internal/desktop and internal/edits
+
+## 2027-01-01 18:48 — Check the resumed backup and the actual open command on each desktop
+- **Found**  The next backup could start while the engine still verified three.txt. On a Mac the test PATH left the real /usr/bin/open in use and the test expected an HTML page to open in TextEdit.
+- **Done**  Check that two paused nights keep one transfer, wait for its completion, and compare the contents before the next copy. Give the Mac test binary a private opener in the build overlay. Check the arguments, the refusal of HTML on a Mac and the absence of a desktop over SSH.
+- **Result**  TestCopyEveryNight and TestOpenCommand passed on Linux with the policy and import checks. The real Mac behavior still needs CI.
+- **Files**  internal/acceptance/nights_test.go, engine_test.go and editsmore_test.go
