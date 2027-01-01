@@ -1776,3 +1776,9 @@
 - **Done**  Ask for the file's attributes on the second connection before sending all 200 reads. The test still checks every response, and the separate saturation test still requires the retry reply.
 - **Result**  All 40 local repeats passed. Both NFS packages passed the race detector. The policy checks and targeted acceptance checks passed. Windows execution is for CI.
 - **Files**  internal/nfs3/server_test.go
+
+## 2027-01-01 19:02 — Keep the checked sign-in through the opening of a cloud connection
+- **Found**  An edit between checking a Google Cloud Storage sign-in and opening the backend could leave the first token read empty. The backend can then try the account of the computer. A shared Azure key with a workload identity field and an empty Google key file beside a valid sign-in were refused.
+- **Done**  Give a custom Google endpoint the checked credentials for the initial read only. Later reads still respect changes and renewals. Match the order in which Azure chooses its account, shared key and managed identity.
+- **Result**  Three new Azure cases, the empty file with a sign-in and the concurrent change test reproduced the problems before the fixes. The focused token and policy tests passed with the race detector. The policy package and acceptance import checks passed.
+- **Files**  internal/policy/transport.go and policy_test.go, internal/rcl/guard.go, storage.go, guard_test.go and gcloud_test.go
