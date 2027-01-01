@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import { clipboard } from './desktop'
 
 // Preview and details, with the fake engine: with the keys alone, in a window and beside the lists, in narrow windows, in light and dark, and
 // with files that want to be a part of the page.
@@ -153,6 +154,34 @@ test('names that are made to be slow do not hold up the page', async ({ page }) 
     await expect(row(page, '7 ')).toBeVisible({ timeout: 25_000 })
   })
   expect(longest).toBeLessThan(8000)
+})
+
+test('two names with the same long beginning can be told apart, copied and renamed', { tag: '@clipboard' }, async ({ page }) => {
+  await page.goto(files)
+  await row(page, 'index.html').waitFor()
+  const stem = 'a'.repeat(4096)
+  await page.evaluate(
+    ([id, start]) => {
+      const folder = fake.connections.find((each) => each.id === id)?.tree
+      const one = folder?.children.get('index.html')
+      if (!folder || !one) throw new Error('the example file is missing')
+      for (const end of ['first', 'second']) folder.children.set(`${start}${end}.txt`, { ...one })
+    },
+    [website, stem] as const,
+  )
+  await pane(page, 'Left').getByRole('button', { name: 'Reload' }).click()
+  const which = (end: string) => pane(page, 'Left').getByRole('row', { name: new RegExp(`^a+…a*${end}\\.txt`) })
+  await which('second').click()
+  await page.keyboard.press('ControlOrMeta+c')
+  expect(await clipboard(page)).toBe(`${stem}second.txt`)
+  await page.keyboard.press('F2')
+  const field = dialog(page).getByRole('textbox')
+  await expect(field).toHaveValue(`${stem}second.txt`)
+  await field.fill('renamed.txt')
+  await page.keyboard.press('Enter')
+  await expect(row(page, 'renamed.txt')).toBeVisible()
+  await expect(which('second')).toHaveCount(0)
+  await expect(which('first')).toBeVisible()
 })
 
 test('a text that turns around at each letter comes in short pieces, and copying gives what is there', async ({ page }) => {

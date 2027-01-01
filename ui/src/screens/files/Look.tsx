@@ -6,7 +6,7 @@ import { useConnections } from '../../engine/hooks'
 import { type Glance, pictureOf, textOf } from '../../engine/preview'
 import type { Location } from '../../engine/types'
 import { formatBytes } from '../../lib/format'
-import { inPieces, sentence, visibleLines, visibleText } from '../../lib/text'
+import { inPieces, sentence, visibleLines, visibleName, visibleText } from '../../lib/text'
 import { Notice, SignIn } from './Contents'
 import { glanceText, infoParts, type Line, manyLines, whyNoDetails, whyNoPreview } from './lookWords'
 import styles from './Look.module.css'
@@ -55,7 +55,7 @@ function Glimpse({ name, glance }: { name: string; glance: Glance }) {
       <figure className={styles['figure']}>
         {/* It has the focus for whoever scrolls with the keys. React writes it as text, whatever it says. */}
         {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-        <pre tabIndex={0} role="region" aria-label={`Text of ${visibleText(name)}`} dir="auto" className={styles['text']}>
+        <pre tabIndex={0} role="region" aria-label={`Text of ${visibleName(name)}`} dir="auto" className={styles['text']}>
           {pieces.map((piece, n) => (
             <span key={n} className={styles['piece']}>
               {piece}
@@ -79,50 +79,63 @@ const mostDrawn = 2560
 /** Whether nothing was drawn. WebKit unpacks also what is damaged, as far as it gets, and says nothing about it. */
 function isBlank(context: CanvasRenderingContext2D, { width, height }: HTMLCanvasElement): boolean {
   const step = 256
-  for (let top = 0; top < height; top += step) {
-    const { data } = context.getImageData(0, top, width, Math.min(step, height - top))
-    if (new Uint32Array(data.buffer).some((pixel) => pixel !== 0)) return false
+  try {
+    for (let top = 0; top < height; top += step) {
+      const { data } = context.getImageData(0, top, width, Math.min(step, height - top))
+      if (new Uint32Array(data.buffer).some((pixel) => pixel !== 0)) return false
+    }
+  } catch {
+    return false // A browser can allow drawing and refuse to give the pixels back. Show what was drawn.
   }
   return true
+}
+
+const pictureProblems = {
+  damaged: 'The browser cannot show this picture. The file is damaged, or it is something else than it says.',
+  blank: 'There is nothing to see in this picture. The file is damaged, or the picture is transparent everywhere.',
+  unavailable: 'The browser cannot draw this picture.',
 }
 
 /** Draws a picture. An animated one stays still. */
 function Picture({ name, glance }: { name: string; glance: Glance }) {
   const canvas = useRef<HTMLCanvasElement>(null)
-  const [state, setState] = useState<'unpacking' | 'drawn' | 'blank' | 'damaged'>('unpacking')
+  const [state, setState] = useState<'unpacking' | 'drawn' | keyof typeof pictureProblems>('unpacking')
   useEffect(() => {
     let isOver = false
     const draw = (picture: ImageBitmap | null) => {
       if (!picture) return
       const element = canvas.current
-      if (!isOver && element) {
+      try {
+        if (isOver || !element) return
         const scale = Math.min(1, mostDrawn / Math.max(picture.width, picture.height))
         element.width = Math.max(1, Math.round(picture.width * scale))
         element.height = Math.max(1, Math.round(picture.height * scale))
         const context = element.getContext('2d')
-        context?.drawImage(picture, 0, 0, element.width, element.height)
-        setState(context && isBlank(context, element) ? 'blank' : 'drawn')
+        if (!context) return setState('unavailable')
+        context.drawImage(picture, 0, 0, element.width, element.height)
+        setState(isBlank(context, element) ? 'blank' : 'drawn')
+      } catch {
+        setState('unavailable')
+      } finally {
+        picture.close()
       }
-      picture.close()
     }
     pictureOf(glance, () => !isOver).then(draw, () => !isOver && setState('damaged'))
     return () => {
       isOver = true
     }
   }, [glance])
-  if (state === 'damaged' || state === 'blank') {
+  if (state !== 'unpacking' && state !== 'drawn') {
     return (
       <p role="status" className={styles['why']}>
-        {state === 'damaged'
-          ? 'The browser cannot show this picture. The file is damaged, or it is something else than it says.'
-          : 'There is nothing to see in this picture. The file is damaged, or the picture is transparent everywhere.'}
+        {pictureProblems[state]}
       </p>
     )
   }
   return (
     <figure className={styles['figure']}>
       <div className={styles['frame']}>
-        <canvas ref={canvas} role="img" aria-label={`Picture ${visibleText(name)}`} hidden={state !== 'drawn'} />
+        <canvas ref={canvas} role="img" aria-label={`Picture ${visibleName(name)}`} hidden={state !== 'drawn'} />
         {state === 'unpacking' && <Loading>Unpacking…</Loading>}
       </div>
       <figcaption>{glanceText(glance)}</figcaption>

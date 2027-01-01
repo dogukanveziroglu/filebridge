@@ -436,6 +436,21 @@ test('a name cannot pretend to be another one', () => {
   expect(screen.getByText('invoice\\u202efdp.exe').tagName).toBe('BDI')
 })
 
+test('names with the same long beginning keep their different ends in the list and its tips', () => {
+  const start = 'a'.repeat(4096)
+  const { container } = render(
+    <>
+      <Name>{`${start}1.txt`}</Name>
+      <Name>{`${start}2\u2066.doc`}</Name>
+    </>,
+  )
+  const names = [...container.querySelectorAll('bdi')]
+  for (const text of [names.map((one) => one.textContent), names.map((one) => one.getAttribute('data-tip'))]) {
+    expect(text[0]).toMatch(/…a*1\.txt$/)
+    expect(text[1]).toMatch(/…a*2\\u2066\.doc$/)
+  }
+})
+
 test('unknown progress has no number, and 99.9 percent is not done', () => {
   const { rerender } = render(<ProgressBar label="Copy" value={null} />)
   const bar = screen.getByRole('progressbar', { name: 'Copy' })

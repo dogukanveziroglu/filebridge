@@ -49,12 +49,29 @@ function withCodes(text: string, stays = ''): string {
  * those in sight would hold up the page for half a minute.
  */
 const mostShown = 4096
+const nameEnd = 64
+const letters = new Intl.Segmenter()
+
+/** The whole text as one line, for the clipboard. A line break in a name must not start another line there. */
+export const visibleLine = (text: string): string => withCodes(text)
 
 /** Text from outside, safe to show. Everything that is not dangerous stays as it is, and what is far too long ends with "…". */
-export function visibleText(text: string): string {
-  const all = withCodes(text.slice(0, mostShown))
-  if (text.length <= mostShown && all.length <= mostShown) return all
-  return `${all.slice(0, mostShown).replace(/[\ud800-\udbff]$/, '')}…` // no half of a letter
+export const visibleText = (text: string): string => shortened(text, false)
+
+/** Two names can differ only at the end. Leave room for that in a tooltip and in a question about a file. */
+export const visibleName = (name: string): string => shortened(name, true)
+
+function shortened(text: string, keepEnd: boolean): string {
+  // One more letter tells where the last one ends, even for an emoji made of several parts.
+  const all = visibleLine(text.slice(0, mostShown + 2))
+  if (all.length <= mostShown) return all
+  if (!keepEnd) return `${all.slice(0, letters.segment(all).containing(mostShown)?.index ?? mostShown)}…`
+  // Take both ends from the name itself so that a code is never cut in half. Skip the first letter of the tail:
+  // it can begin in the middle of one.
+  const end = text.slice(-nameEnd - 1)
+  const first = letters.segment(text.slice(0, nameEnd + 2)).containing(nameEnd)?.index ?? nameEnd
+  const last = letters.segment(end).containing(0)?.segment.length ?? 1
+  return `${visibleLine(text.slice(0, first))}…${visibleLine(end.slice(last))}`
 }
 
 /** The same for a text with several lines, however long it is. The ends of the lines and the tabs in it stay what they are. */
@@ -87,7 +104,10 @@ export function inPieces(text: string): string[] {
     else if (fromRight(sign) || isMark(sign)) word++
     const isRight = fromRight(sign) || (fromLeft(sign) ? false : wasRight)
     const isTurn = isRight !== wasRight
-    if (signs === mostSigns || (isTurn && turns === mostTurns) || (word > longWord && signs >= partOfWord && !isMark(sign))) {
+    const limit = word > longWord && !isMark(sign) ? partOfWord : mostSigns
+    const beforeTurn = isTurn ? mostTurns : Infinity
+    // Taking off a line need not take off a single turn, so check what is left before adding the next sign.
+    while (signs >= limit || turns >= beforeTurn) {
       const last = line.end > start ? line : { end: at, signs, turns }
       pieces.push(text.slice(start, last.end))
       start = last.end

@@ -64,6 +64,14 @@ test('names and paths have one line each, in the order of the list', () => {
   expect(listText(rows.slice(0, 1), 'paths', 'my-bucket')).toBe('web/b.txt')
 })
 
+test('the clipboard keeps the ends of names and paths that are too long for the screen', () => {
+  const start = 'a'.repeat(4096)
+  const rows = toRows([entry(`${start}1.txt`), entry(`${start}2\n\u2066.txt`)])
+  const names = [`${start}1.txt`, `${start}2\\x0a\\u2066.txt`]
+  expect(listText(rows, 'names')).toBe(names.join('\n'))
+  expect(listText(rows, 'paths', '/srv')).toBe(names.map((name) => `/srv/web/${name}`).join('\n'))
+})
+
 test('a few words say what some rows are', () => {
   const folder = entry('photos', { kind: 'folder' })
   expect(whatText(toRows([entry('a\nb')]))).toBe(String.raw`"a\x0ab"`)

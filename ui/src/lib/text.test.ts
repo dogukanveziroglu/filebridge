@@ -38,6 +38,8 @@ test('a name that is much too long is cut off, and never in the middle of a lett
   expect(visibleText('a'.repeat(4096))).toBe('a'.repeat(4096))
   expect(visibleText('a'.repeat(250_000))).toBe(`${'a'.repeat(4096)}…`)
   expect(visibleText(`${'a'.repeat(4095)}\u{1f469}`)).toBe(`${'a'.repeat(4095)}…`)
+  expect(visibleText(`${'a'.repeat(4093)}👩‍💻`)).toBe(`${'a'.repeat(4093)}…`)
+  expect(visibleText(`${'a'.repeat(4095)}e\u0301`)).toBe(`${'a'.repeat(4095)}…`)
   expect(visibleText('\u202e'.repeat(4000))).toBe(`${String.raw`\u202e`.repeat(4000).slice(0, 4096)}…`)
 })
 
@@ -53,6 +55,11 @@ test('a text comes in pieces that are not long, that end with a line if they can
 })
 
 test('a text that turns around often comes in shorter pieces, and one in Hebrew does not', () => {
+  // If the only line in reach is empty, cutting it off has left all the turns in the rest.
+  const afterEmpty = `\n${'\u05d0a '.repeat(2000)}`
+  const after = inPieces(afterEmpty)
+  expect(after.join('')).toBe(afterEmpty)
+  expect(Math.max(...after.map((piece) => piece.length))).toBeLessThanOrEqual(64 * 3)
   // Letters, digits, brackets that go along with what is before them, and letters beyond the first 65,536.
   for (const each of ['\u05d0a', '\u05d01', '\u05d0(a', '\u0628 a ', '\u{1e900}\u{1d400}', '\u05d0\u05b0a\u0301']) {
     const pieces = inPieces(each.repeat(5000))

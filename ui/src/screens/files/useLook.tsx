@@ -6,7 +6,7 @@ import { plural } from '../../lib/format'
 import { isMac } from '../../lib/keys'
 import { useMediaQuery } from '../../lib/media'
 import { readSetting, writeSetting } from '../../lib/storage'
-import { visibleText } from '../../lib/text'
+import { visibleName } from '../../lib/text'
 import { DetailsBox, type Looked, PreviewBox } from './Look'
 import styles from './Look.module.css'
 import type { Side } from './place'
@@ -110,7 +110,7 @@ export function useLook(panes: Record<Side, PaneState>, active: Side, focusList:
   return { show, window, aside }
 }
 
-const titleOf = (rows: readonly Row[]) => (rows.length === 1 ? visibleText(rows[0]?.entry.name ?? '') : rows.length === 0 ? 'Nothing is selected' : plural(rows.length, 'thing'))
+const titleOf = (rows: readonly Row[]) => (rows.length === 1 ? visibleName(rows[0]?.entry.name ?? '') : rows.length === 0 ? 'Nothing is selected' : plural(rows.length, 'thing'))
 
 /** The two buttons go through the list behind the window, and so do the arrow keys on them. */
 function LookWindow({

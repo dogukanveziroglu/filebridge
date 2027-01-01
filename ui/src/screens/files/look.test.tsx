@@ -36,7 +36,8 @@ beforeEach(async () => {
     open++
     return { width: 6000, height: 3000, close: () => open-- }
   })
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  const context = { drawImage: () => {}, getImageData: () => ({ data: new Uint8ClampedArray([1, 1, 1, 255]) }) }
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as GPUCanvasContext)
 })
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -163,6 +164,23 @@ test('a picture in which nothing was drawn says so', async () => {
   drawn = 9
   await user.click(within(dialog()).getByRole('button', { name: 'Next' }))
   await within(dialog()).findByRole('img', { name: 'Picture late.png' })
+})
+
+test('a picture is closed even if the browser cannot draw it or read it back', async () => {
+  const context = {
+    drawImage: () => {},
+    getImageData: () => {
+      throw new Error('cannot read pixels')
+    },
+  }
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValueOnce(null).mockReturnValue(context as unknown as GPUCanvasContext)
+  show({ 'first.png': file(5), 'second.png': file(6) })
+  await look('first.png')
+  await says('The browser cannot draw this picture.')
+  expect(open).toBe(0)
+  await user.click(within(dialog()).getByRole('button', { name: 'Next' }))
+  await within(dialog()).findByRole('img', { name: 'Picture second.png' })
+  expect(open).toBe(0)
 })
 
 test('one picture is unpacked at a time, and none that nobody looks at any more', async () => {

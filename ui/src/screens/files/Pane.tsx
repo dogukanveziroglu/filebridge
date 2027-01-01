@@ -16,7 +16,7 @@ import { useKeptFocus } from '../../lib/focus'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
 import { isMac, keysText } from '../../lib/keys'
 import { readSetting, writeSetting } from '../../lib/storage'
-import { visibleText } from '../../lib/text'
+import { visibleName, visibleText } from '../../lib/text'
 import { AddFolder } from '../encrypted/AddFolder'
 import { NewEncrypted } from '../encrypted/NewEncrypted'
 import { OpenEncrypted } from '../encrypted/OpenEncrypted'
@@ -886,7 +886,7 @@ function AskName({
     const { name, kind } = what.entry
     others.delete(name)
     return (
-      <NameDialog {...common} title={`Rename "${visibleText(name)}"`} label="New name" confirm="Rename" name={name} isFile={kind !== 'folder'} />
+      <NameDialog {...common} title={`Rename "${visibleName(name)}"`} label="New name" confirm="Rename" name={name} isFile={kind !== 'folder'} />
     )
   }
   const folder = place?.path ? nameOf(place.path) : server

@@ -2332,3 +2332,8 @@
 - **Checked**  The new queue regression restarts with an unsent edit during a pause. A resume sends the local change or waits for a decision when the server has changed. Both cases passed with the race detector, as did the migration regressions. The first integrated UI passed 2,203 tests, type checks, lint and a production build.
 - **Review**  Included the fix for a marker left on a disconnected disk and the next occurrence of a repeated time in autumn from 4238cc433. The targeted speed, queue, API and policy tests passed.
 - **Files**  internal/queue, internal/speed, internal/state, internal/edits, cmd/filebridge, ui
+
+## 2027-01-01 17:46 — Full names on the clipboard and prompt browser events
+- **Done**  Integrated the reviewed WebKit changes from bc59c40f5. Preserve the full value in clipboard actions, show both ends of long names, finish failed image previews and send the first keep-alive promptly after a resync.
+- **Result**  Type checks, lint, 602 affected UI tests, the build and the API package passed. Three focused Chromium tests passed on the review branch. Local WebKit still requires two system libraries.
+- **Files**  internal/api, ui/src, ui/e2e/fake.look.spec.ts

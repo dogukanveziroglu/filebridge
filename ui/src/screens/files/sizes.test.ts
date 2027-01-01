@@ -178,6 +178,7 @@ test('the title has the verb of the button, and a name shows what is hidden in i
   const one = picked(entry('a\u202eb'))
   expect(titleFor(one, 'delete')).toBe(String.raw`Move "a\u202eb" to the trash?`)
   expect(titleFor(one, 'rename')).toBe(String.raw`Rename "a\u202eb"?`)
+  expect(titleFor(picked(entry(`${'a'.repeat(4096)}last.txt`)), 'delete')).toContain('last.txt" to the trash?')
   expect(titleFor(picked(entry('a'), entry('b')), 'move')).toBe('Move 2 entries?')
   expect(countingText(one, size({ objects: 0 }))).toBe(String.raw`Counting what is in "a\u202eb"…`)
   expect(countingText(one, size())).toBe(String.raw`Counting what is in "a\u202eb"… 600 files so far.`)

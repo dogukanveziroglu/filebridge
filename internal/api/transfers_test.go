@@ -467,6 +467,11 @@ func TestResync(t *testing.T) {
 				if m := r.next(t); m.event != wire.EventResync || m.data != "" || m.id != fmt.Sprint(run, "-", maxEvents+1) {
 					t.Errorf("got %+v", m)
 				}
+				// WebKit needs another write to see the request to reload, even when the stream is quiet.
+				begin := time.Now()
+				if line, err := r.ReadString('\n'); err != nil || line != ":\n" || time.Since(begin) != afterEvent {
+					t.Errorf("after resync: got %q, %v after %v, want a comment in %v", line, err, time.Since(begin), afterEvent)
+				}
 				f.queue.changed(wire.Transfer{ID: "t_new"}) // later events follow
 				if m := r.next(t); m.event != wire.EventTransfer || !strings.Contains(m.data, "t_new") {
 					t.Errorf("after resync: got %+v", m)

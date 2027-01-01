@@ -138,7 +138,7 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		text.Reset()
-		if len(missed) > 0 {
+		if !ok || len(missed) > 0 { // resync is an event too
 			pause = afterEvent
 		}
 		var soon <-chan time.Time
