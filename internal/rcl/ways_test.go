@@ -46,7 +46,7 @@ var waysOfContent = map[string]string{
 	"small.go readSmallOnSFTP ReadAt":               "the small files of a vault, which are a part of its list",
 	"small.go SmallFiles sendDAV":                   "the small files of a vault, which are a part of its list",
 	"transfer/erase_smb.go list Open":               "a list",
-	"transfer/ftp_upload.go Put Put":                "counted while the source is read",
+	"transfer/ftp_upload.go Put Update":             "counted while the source is read",
 	"transfer/mark.go finishMarker OpenBack":        "a marker with a line of text",
 	"transfer/mark.go finishMarker Put":             "a marker with a line of text",
 	"transfer/mark.go Mark Put":                     "a marker with a line of text",

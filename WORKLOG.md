@@ -2731,6 +2731,19 @@
 - **Also**  The tools for that put the tests onto the wrong disk twice: where something is mounted, and on Windows, where only the queue may have the second disk, because everybody may rename and delete there.
 - **Files**  tests in internal/acceptance, internal/engine, internal/rcl, internal/rcl/transfer and internal/volume/nfsfront, scripts/repeat.sh and .github/workflows/ci.yml
 
+## 2027-01-01 23:47 — A file without a size goes to WebDAV servers with its length again
+- **Found**  Since uploads over WebDAV make no folder any more, a file of which nobody knows the size went out without a length to every kind of server. Nextcloud, SharePoint, Infinite Scale and unknown ones got that too, although rclone keeps such a file on this computer first for them. A server that wants the length answered 411, so the copy never worked.
+- **Done**  The target for WebDAV streams only where rclone does.
+- **Result**  `TestSources` copies such a file to a server that refuses it without its length. It failed with 411 before, and passes now. Real servers of these kinds were not tried.
+- **Files**  internal/rcl/transfer/newfiles.go, internal/rcl/transfer/upload_test.go
+
+## 2027-01-01 23:47 — No rename makes the folder again when its disk has gone
+- **Found**  Only the last rename of an upload left the folder alone. A replacement over FTP and WebDAV made it again on the disk below, with the trash in it, and so did a marker that is written to its end over WebDAV, and a hidden file that is discarded over FTP. A move over FTP, SFTP and WebDAV even put the file or the folder there. Besides, the last rename over SFTP had begun to share its connection: as long as the server was slow with it, everybody else waited, and a lost connection stayed in use.
+- **Done**  Moves and replacements send the plain rename after their own look at the new name, over WebDAV without the request for the folder. The marker and the hidden file go the way of uploads. A rename over SFTP has its connection for itself, as in rclone.
+- **Result**  The new tests take the folder away before every single request of these steps, on all kinds of servers. Before, 10 of 13 steps and 9 moments of a replacement failed, and the look beside a slow rename got no answer. Now all pass, and so do all tests of moves, replacements, uploads, markers and the trash, and the real queue on real backends with the race detector.
+- **Next**  Behind another connection, such as `crypt`, `union` or `chunker`, rclone still makes the folder. The native runs on a Mac and on Windows are pending.
+- **Files**  internal/rcl/infolder.go, internal/rcl/replace.go, internal/rcl/transfer, internal/acceptance/imports_test.go, docs/design/engine.md
+
 ## 2027-01-01 23:48 — A folder on a Mac comes back although the second process is late
 - **Found**  In the repeated tests on a Mac, the folder of one killed engine did not come back with the next one: the process that answers for a crashed engine had not started within ten seconds, because the computer had too much to do. That counted as "cannot be mounted", which nobody tries again, and not as "late", which is tried again at the start. At a sign-in every program is late, so this can happen to people.
 - **Done**  It is late now, with "Try it again", and a volume that has to come back is tried again after 5, 10, 20 seconds and so on.

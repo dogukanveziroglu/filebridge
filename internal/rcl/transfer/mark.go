@@ -119,7 +119,7 @@ func finishMarker(ctx context.Context, to *rcl.Backend, last fs.Object) error {
 	if !strings.HasPrefix(markText, string(found)) {
 		return errNotSame(last.Remote())
 	}
-	_, err = toFTP(to.Fs).Put(ctx, strings.NewReader(markText), newMarker(last.Remote()))
+	_, err = evenly(to.Fs, false).Put(ctx, strings.NewReader(markText), newMarker(last.Remote()))
 	return err
 }
 

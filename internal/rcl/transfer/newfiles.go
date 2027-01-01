@@ -11,6 +11,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 
 	"github.com/rclone/rclone/backend/smb"
+	"github.com/rclone/rclone/backend/webdav"
 	"github.com/rclone/rclone/fs"
 )
 
@@ -30,13 +31,33 @@ func newFiles(ctx context.Context, to *rcl.Backend, old string, shuts iofs.FileM
 	return evenly(to.Fs, src.comes)
 }
 
-// evenly returns the target for an upload that sends what is there, see rcl.InPieces. It is another one only for the backends that read with a
-// large buffer, and no lens is one.
+// evenly returns the target for an upload that sends what is there, see rcl.InPieces, and that goes into a folder which is there. It is another one only for the
+// backends that read with a large buffer or would make the folder, and no lens is one.
 func evenly(f fs.Fs, comes bool) fs.Fs {
-	if server, ok := f.(*smb.Fs); ok {
+	switch server := f.(type) {
+	case *smb.Fs:
 		return smbTarget{server, comes}
+	case *webdav.Fs:
+		return davTarget{server}
 	}
 	return toFTP(f)
+}
+
+// davTarget makes no folder for a file, see rcl.InItsFolder.
+type davTarget struct{ *webdav.Fs }
+
+func (t davTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
+	return t.Fs.Put(rcl.InItsFolder(ctx, t.Fs, src.Remote()), in, src, options...)
+}
+
+// Features has PutStream, which rclone takes if nobody knows the size, only if that of rclone has it. Most kinds of servers want to know the length first, and for
+// these rclone keeps such a file on this computer until it knows that.
+func (t davTarget) Features() *fs.Features {
+	features := *t.Fs.Features()
+	if features.PutStream != nil {
+		features.PutStream = t.Put
+	}
+	return &features
 }
 
 const smallOnSMB = 256 << 10

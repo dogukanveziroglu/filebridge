@@ -31,7 +31,8 @@ func toFTP(f fs.Fs) fs.Fs {
 type ftpTarget struct{ *ftp.Fs }
 
 func (t ftpTarget) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
-	return t.Fs.Put(ctx, t.untilClosed(ctx, in), src, options...)
+	o := rcl.NewOnFTP(t.Fs, src.Remote())
+	return o, o.Update(ctx, t.untilClosed(ctx, in), src, options...)
 }
 
 // untilClosed returns the file for an upload. The server can take as long to read the rest and to close the connection as rclone waits

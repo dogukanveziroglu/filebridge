@@ -787,7 +787,7 @@ func (r *renaming) isTaken(ctx context.Context) (bool, error) {
 		if isInOperation(r.to) {
 			return false, nil
 		}
-		if !isFTP(r.b) { // here, DirMove does not look at such links either, and the server may replace one
+		if !isFTP(r.b) { // the server may replace a link that leads nowhere
 			return r.b.Has(ctx, r.to)
 		}
 	}
@@ -840,11 +840,26 @@ func (r *renaming) send(ctx context.Context) (verdict, error) {
 		if v, err := r.checkLink(ctx); err != nil {
 			return v, err
 		}
+		// Not Move of rclone, which replaces files. DirMove renames them too, and looks right before, but then it makes the folder again if that has just
+		// gone with its disk, and the thing would go there.
+		rename := r.b.RenameOnSFTP
+		look := func() (bool, error) { return r.b.Has(ctx, r.to) }
+		if isFTP(r.b) {
+			rename = r.b.RenameOnFTP
+			look = func() (bool, error) { kind, err := r.b.KindOnFTP(ctx, r.to); return kind != "", err }
+		}
+		if isTaken, err := look(); err != nil {
+			return unsent, err
+		} else if isTaken {
+			return taken, queue.ErrExists
+		}
 		if err := r.begin(ctx); err != nil {
 			return unclear, err
 		}
-		// Not Move, which replaces files. DirMove renames them too, and looks right before.
-		err := r.b.Fs.Features().DirMove(ctx, r.b.Fs, r.from, r.to)
+		isSent, err := rename(ctx, r.from, r.to)
+		if !isSent {
+			return unsent, err
+		}
 		return verdictOf(r.b, err), err
 	}
 	return r.elsewhere(ctx)
@@ -917,6 +932,7 @@ func (r *renaming) elsewhere(ctx context.Context) (verdict, error) {
 	ctx, end := r.files.runtime.Outlive(ctx)
 	defer end()
 	ctx, watched := rcl.WatchMove(ctx)
+	ctx = rcl.InItsFolder(ctx, r.b.Fs, r.to) // or the thing would go to the disk below if that of the folder has just gone
 	var err error
 	if file != nil {
 		_, err = features.Move(ctx, file, r.to)

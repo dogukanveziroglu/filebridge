@@ -161,7 +161,15 @@ func TestSources(t *testing.T) {
 	}))
 	t.Cleanup(stream.Close)
 	web := connect(t, "http", "", map[string]string{"url": stream.URL})
-	targets := map[string]*target{"local": disk, "sftp": sftp, "webdav": webDAV(t, nil), "memory": memory(t), "s3": s3Bucket(t, nil, nil)}
+	// Many servers and proxies take no file without its length. rclone knows which ones do, and keeps such a file here first for all others.
+	dav := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
+		isStream := r.Method == http.MethodPut && r.ContentLength < 0
+		if isStream {
+			w.WriteHeader(http.StatusLengthRequired)
+		}
+		return isStream
+	})
+	targets := map[string]*target{"local": disk, "sftp": sftp, "webdav": dav, "memory": memory(t), "s3": s3Bucket(t, nil, nil)}
 	for name, from := range targets {
 		from.write("from "+name, content)
 	}
