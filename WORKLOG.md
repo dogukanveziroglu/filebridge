@@ -1797,3 +1797,9 @@
 - **Found:** Samba takes a port that another server of the same user has already, without an error, and each of the two gets some of the connections. A test missed half of its folders until the other one ended.
 - **Done:** Each server of the tests gets a port that no other one has had. A transfer that fails in a test of the engine says why.
 - **Files:** `internal/acceptance/realservers_test.go`, `internal/engine/passphrase_test.go`
+
+## 2027-01-01 17:49 — A second trip through the same link on ProFTPD
+- Reproduced the failure from #42 on ProFTPD 1.3.9. In the MLSD listing of `docs/in/up/in/up`, ProFTPD called `.` a symbolic link but gave it the same `unique` value as `docs`.
+- The walk accepts that value only for a single `.` entry that matches a known ancestor. A `cdir` entry still takes precedence. A different link number alone proves nothing.
+- All 14 cases of `TestIsSameFolder` passed on Linux, including real ProFTPD, vsftpd, Apache, Samba and OpenSSH. The focused FTP and walk tests also passed with the race detector.
+- Files changed in `internal/rcl/same.go` and `internal/rcl/same_test.go`.

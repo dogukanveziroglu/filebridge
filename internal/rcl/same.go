@@ -59,8 +59,8 @@ func (b *Backend) IsSameFolder(ctx context.Context, above, below string) (isSame
 		}
 		c := &FTPConnection{ctx: ctx, conn: conn}
 		var one, other string
-		if one, err = c.unique(b.FTPPath(from)); err == nil && one != "" {
-			other, err = c.unique(b.FTPPath(to))
+		if one, err = c.unique(b.FTPPath(from), ""); err == nil && one != "" {
+			other, err = c.unique(b.FTPPath(to), one)
 		}
 		putFTPConnection(f, &conn, err)
 		isSame, isKnown = one == other, err == nil && one != "" && other != ""
@@ -157,9 +157,8 @@ func isSameOnSMB(share *smb2.Share, above, below string) (isSame, isKnown bool, 
 	return isSame, isSame, nil
 }
 
-// unique returns what an FTP server says so that programs can tell two folders apart, or "". Only the list of a folder has its own: what is said about a
-// link can be that of the link.
-func (c *FTPConnection) unique(path string) (string, error) {
+// unique returns the identity of the folder itself from its listing, or "". The caller passes the known identity of an ancestor in above, if any.
+func (c *FTPConnection) unique(path, above string) (string, error) {
 	if hasFacts, _ := c.HasFacts(); !hasFacts {
 		return "", nil
 	}
@@ -167,10 +166,28 @@ func (c *FTPConnection) unique(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return ftpFolderID(lines, above), nil
+}
+
+func ftpFolderID(lines []string, above string) string {
+	var dot string
+	dots := 0
 	for _, line := range lines {
-		if facts, _ := CutFTPFacts(line); strings.EqualFold(facts["type"], "cdir") {
-			return facts["unique"], nil
+		facts, name := CutFTPFacts(line)
+		if strings.EqualFold(facts["type"], "cdir") {
+			return facts["unique"]
+		}
+		// After following the same link twice ProFTPD can call "." a link and still give the number of its target.
+		// A different number could belong to the link itself, so only a match with a known folder proves anything.
+		if name == "." {
+			dots++
+			if strings.EqualFold(facts["type"], "OS.unix=symlink") {
+				dot = facts["unique"]
+			}
 		}
 	}
-	return "", nil
+	if dots == 1 && dot == above {
+		return dot
+	}
+	return ""
 }
