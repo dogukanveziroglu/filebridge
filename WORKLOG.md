@@ -2348,3 +2348,8 @@
 - **Result**  The review covered 72 local sequences and 1,440 cases with a concurrent change. The metadata-only model chose a wrong version in 482 cases and the guarded model in none. This work changes documentation only.
 - **Files**  docs/design/offline.md, docs/design/volumes.md, docs/design/engine.md, docs/coverage.md
 - **Open**  Test the plan with the actual queue and lost replies. The first implementation step is to keep complete listings and copies of opened files.
+
+## 2027-01-01 17:50 — ProFTPD folder identity in the desktop candidate
+- **Done**  Carried 2b5866243 into the desktop build. A repeated link to an ancestor counts only when the dot entry identifies that same known ancestor.
+- **Result**  The original failure from the Windows drive PR was reproduced on ProFTPD 1.3.9. All 14 cases passed on the fixed branch, along with targeted race checks.
+- **Files**  internal/rcl/same.go, internal/rcl/same_test.go
