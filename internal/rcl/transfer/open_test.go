@@ -1842,7 +1842,7 @@ func TestFTPServerWithAnAnswerThatFitsToNothing(t *testing.T) {
 			t.Run(name+", "+what, func(t *testing.T) {
 				t.Parallel()
 				config := config
-				config.second = answers.second
+				config.second, config.isBroken = answers.second, new(atomic.Bool)
 				config.before = func(command, _ string) string {
 					if command == "NOOP" {
 						return answers.ready
@@ -1853,8 +1853,9 @@ func TestFTPServerWithAnAnswerThatFitsToNothing(t *testing.T) {
 				at.write("film", content)
 				seen := look(t, files, at.at("film"))
 				for range 2 {
+					config.isBroken.Store(false)
 					s, _, err := files.Open(t.Context(), at.at("film"), seen, 1<<20)
-					if name != "without sizes" { // the next question about the file needs the same connection
+					if name != "without sizes" && config.isBroken.Load() { // the next question about the file needs the same connection
 						if wire.CodeOf(err) != wire.CodeRemoteError {
 							t.Errorf("open: %v", err)
 						}

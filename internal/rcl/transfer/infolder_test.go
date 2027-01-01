@@ -23,7 +23,7 @@ import (
 // folder was made again then, it would be on the disk below, and the next time the disk could not come back to its place.
 func TestUploadWhoseFolderGoes(t *testing.T) {
 	t.Parallel()
-	for name, server := range map[string]func(t *testing.T) *target{
+	servers := map[string]func(t *testing.T) *target{
 		"ftp":    func(t *testing.T) *target { return ftpServer(t, ftpConfig{}) },
 		"webdav": func(t *testing.T) *target { return webDAV(t, nil) },
 		"a folder of a dav": func(t *testing.T) *target {
@@ -31,8 +31,11 @@ func TestUploadWhoseFolderGoes(t *testing.T) {
 			must(t, os.Mkdir(filepath.Join(root, "usb"), 0o700))
 			return webDAVIn(t, root, "usb", nil)
 		},
-		"sftp": func(t *testing.T) *target { to, _ := sftpOn(t, testssh.Config{}); return to },
-	} {
+	}
+	if system.GOOS != "windows" { // the server of the tests knows no paths of Windows
+		servers["sftp"] = func(t *testing.T) *target { to, _ := sftpOn(t, testssh.Config{}); return to }
+	}
+	for name, server := range servers {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source, files, to := localDisk(t), New(runtime), server(t)

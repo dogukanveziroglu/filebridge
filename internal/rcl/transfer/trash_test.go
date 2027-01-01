@@ -182,18 +182,18 @@ func TestTrashWithoutADot(t *testing.T) {
 	}
 }
 
-// Things that are deleted together go into one folder at the same moment, and before each rename, rclone asks for that folder once more. Some
-// servers say that it is locked while they are at the first of these requests.
+// Some servers say that a folder is locked while they are at another request for it. Things that are deleted together go into one folder at the same moment, and before
+// each rename, rclone would ask for that folder once more. Nobody asks for it now, see rcl.InItsFolder. But two programs can make the same one.
 func TestDeletedAtOnceOverWebDAV(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
-	atWork, refused := map[string]bool{}, 0
+	atWork, asked, refused := map[string]bool{}, 0, 0
 	at := webDAV(t, func(_ string, w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != "MKCOL" {
 			return false
 		}
 		mu.Lock()
-		if atWork[r.URL.Path] {
+		if asked++; atWork[r.URL.Path] {
 			refused++
 			mu.Unlock()
 			w.WriteHeader(http.StatusLocked)
@@ -214,8 +214,9 @@ func TestDeletedAtOnceOverWebDAV(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	asked = 0
 	var all sync.WaitGroup
-	for name, kind := range map[string]wire.EntryKind{"a": wire.File, "folder": wire.Folder} { // with more of them, rclone waits for longer by itself
+	for name, kind := range map[string]wire.EntryKind{"a": wire.File, "folder": wire.Folder} {
 		all.Go(func() {
 			if err := files.Move(t.Context(), newMove(at, "docs/"+name, folder+"/"+name, kind)); err != nil {
 				t.Errorf("%s: %v", name, err)
@@ -228,6 +229,18 @@ func TestDeletedAtOnceOverWebDAV(t *testing.T) {
 			t.Errorf("%s is still at its place", name)
 		}
 	}
+	if asked != 0 {
+		t.Errorf("the server was asked %d times for a folder that is there", asked)
+	}
+
+	for range 2 { // with more of them, rclone waits for longer by itself
+		all.Go(func() {
+			if err := files.MakeFolder(t.Context(), at.at("docs/new")); err != nil {
+				t.Errorf("one that two programs make: %v", err)
+			}
+		})
+	}
+	all.Wait()
 	if refused == 0 {
 		t.Error("the server has refused nothing, so this proves nothing")
 	}

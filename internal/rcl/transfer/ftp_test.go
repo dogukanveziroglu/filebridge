@@ -87,8 +87,10 @@ type ftpConfig struct {
 	// server, zone before UTC.
 	hasMinutes bool
 	zone       time.Duration
-	// second is what it says after its answer to whoever does not want the rest of a file.
-	second string
+	// second is what it says after its answer to whoever does not want the rest of a file, and isBroken that there was somebody like that. If all of it has
+	// found room on the way, there is nobody.
+	second   string
+	isBroken *atomic.Bool
 }
 
 // ftpServer serves a folder the way vsftpd does: it has no commands that describe one file,
@@ -201,6 +203,9 @@ func serveFTP(c net.Conn, root string, config ftpConfig) {
 		if err != nil {
 			if command == "STOR" && config.keepsWhole {
 				_ = os.Remove(onDisk(argument))
+			}
+			if config.isBroken != nil {
+				config.isBroken.Store(true)
 			}
 			if say("451 failed"); command == "RETR" && config.second != "" {
 				say("%s", config.second)

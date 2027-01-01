@@ -45,10 +45,11 @@ unfinished copy there, and while something is in the trash of the connection. Wi
 the unfinished copy and the trash stay on the server, and filebridge can neither put anything back
 nor delete it for good.
 
-It is always refused while other connections lead through this one or are built on it, while
-a folder of this computer shows it, and while one of its files is open in a program: see "filebridge edits". Such folders that are unmounted are taken off the list too, and the
-lock files of office programs in them, which are only on this computer, are deleted. So are links to files taken
-off the list, but those go on working.
+It is always refused while other connections lead through this one or are built on it,
+while a folder of this computer shows it, and while one of its files is open in a program:
+see "filebridge edits". Such folders that are unmounted are taken off the list too, and the
+lock files of office programs in them, which are only on this computer, are deleted. So are
+links to files taken off the list, but those go on working.
 
 Without the password of an encrypted folder, nobody can read its files any more. So the command asks whether you
 have it. Without a terminal or with --json, add --yes.`,
