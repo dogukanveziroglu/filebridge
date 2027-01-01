@@ -41,7 +41,11 @@ def writer(first, then): # it does the first thing, and the second one before it
     if child == 0: w = first(); os.write(done, b"x"); os.read(goes, 1); then(w); os.kill(os.getpid(), signal.SIGKILL)
     os.read(did, 1)
     return lambda: (os.write(go, b"x"), os.waitpid(child, 0))
-def sent(text): until(lambda: os.path.exists(there) and open(there).read() == text and not states())
+def content(path): # or None, also in the moment in which the server has taken the old file away and the new one has not its name yet
+    try:
+        with open(path) as f: return f.read()
+    except FileNotFoundError: return None
+def sent(text): until(lambda: content(there) == text and not states())
 def says(does):
     try: print(does())
     except OSError as e: print(e.strerror)

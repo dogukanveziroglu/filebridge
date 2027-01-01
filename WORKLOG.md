@@ -1913,3 +1913,7 @@
 - **Done**  The front notes when the client has last come with each handle. If all count as in use, the one goes that was used the longest time ago. There are still 32 at most, and the first one always stays.
 - **Result**  The new test fails without the change. The tests of handles, lists and folders passed with the race detector.
 - **Files**  internal/volume/nfsfront/handles.go, internal/volume/nfsfront/list.go and docs/design/volumes.md
+
+## 2027-01-01 22:17 — A test waits through the moment in which the server replaces a file
+- **Found**  A program of a test looked whether a file is at the server and then read it. In between, the server had taken the old one away, and the new one had not its name yet. **Done**  It asks again then.
+- **Files**  internal/acceptance/volumeopen_test.go
