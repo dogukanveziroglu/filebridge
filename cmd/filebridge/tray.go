@@ -239,7 +239,7 @@ func (a *app) runIcon(ctx context.Context, unattended, hadEngine bool) error {
 			return err == nil && s.On && s.Problem == ""
 		},
 	}
-	options := tray.Options{Asks: tray.Asks{Click: core.Click, Opens: core.Opens, Press: core.Press, Told: core.Told, Shown: func() {
+	options := tray.Options{Asks: tray.Asks{Click: core.Click, Refresh: core.Refresh, Opens: core.Opens, Press: core.Press, Told: core.Told, Shown: func() {
 		if !unattended {
 			say(a.out, "%s\n", iconSays)
 			unattended = true

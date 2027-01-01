@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
@@ -357,6 +358,40 @@ func TestEngineThatIsExpected(t *testing.T) {
 	b.fail = errors.New("filebridge did not start: \x1b[1m no room")
 	close(b.hold)
 	b.shows("(filebridge did not start: \\x1b[1m no room)\n(filebridge is not running)")
+}
+
+// AppKit can ask for the menu many times while an accessibility client inspects it, before it ever opens.
+func TestMenuUpdatesBeforeItOpens(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		icon := &seen{}
+		c := &Core{Icon: icon, wake: make(chan struct{}, 1)}
+		c.state.Engine = Running
+		const note = "“NAS” stays, because it is used by vim"
+		c.says(note)
+		c.draw()
+		check := func(want bool) {
+			t.Helper()
+			v, _ := icon.now()
+			if strings.Contains(lay(v.Lines), note) != want || (v.Mark == MarkNeedsYou) != want {
+				t.Fatalf("want the note and its mark: %v, got %s\n%s", want, v.Tip, lay(v.Lines))
+			}
+		}
+		for range 3 {
+			c.Refresh()
+			select {
+			case <-c.wake: // still ask for any new servers
+			default:
+				t.Fatal("the menu was not refreshed")
+			}
+			time.Sleep(2 * readsFor)
+			check(true)
+		}
+		c.Opens()
+		check(true)
+		time.Sleep(2 * readsFor)
+		c.Opens()
+		check(false)
+	})
 }
 
 func TestClicks(t *testing.T) {

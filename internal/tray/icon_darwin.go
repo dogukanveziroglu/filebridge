@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/png"
 	"os"
+	"reflect"
 	"runtime"
 	"sync"
 	"time"
@@ -154,8 +155,8 @@ func (b *barIcon) Run(end <-chan struct{}) error {
 		{Cmd: sel("news:"), Fn: func(objc.ID, objc.SEL, objc.ID) { b.update() }},
 		{Cmd: sel("end:"), Fn: func(objc.ID, objc.SEL, objc.ID) { b.stop() }},
 		{Cmd: sel("clicked:"), Fn: func(_ objc.ID, _ objc.SEL, line objc.ID) { b.Asks.Click(int32(objc.Send[int](line, sel("tag")))) }},
-		{Cmd: sel("menuNeedsUpdate:"), Fn: func(objc.ID, objc.SEL, objc.ID) { b.opens() }},
-		{Cmd: sel("menuWillOpen:"), Fn: func(objc.ID, objc.SEL, objc.ID) { b.isOpen = true }},
+		{Cmd: sel("menuNeedsUpdate:"), Fn: func(objc.ID, objc.SEL, objc.ID) { b.prepare() }},
+		{Cmd: sel("menuWillOpen:"), Fn: func(objc.ID, objc.SEL, objc.ID) { b.isOpen = true; b.Asks.Opens() }},
 		{Cmd: sel("menuDidClose:"), Fn: func(objc.ID, objc.SEL, objc.ID) { b.isOpen = false }},
 	})
 	if err != nil {
@@ -201,13 +202,16 @@ func (b *barIcon) stop() {
 	b.app.Send(sel("postEvent:atStart:"), event, true)
 }
 
-// opens makes the lines of a menu that somebody is about to see.
-func (b *barIcon) opens() {
+// AppKit asks for updates also when System Events reads the menu. Only menuWillOpen means that a person can see a note.
+func (b *barIcon) prepare() {
+	if b.isOpen {
+		return
+	}
 	select {
 	case <-b.news:
 	default:
 	}
-	b.Asks.Opens()
+	b.Asks.Refresh()
 	select {
 	case <-b.news:
 	case <-time.After(freshWait):
@@ -260,6 +264,9 @@ func pictureOf(m Mark) objc.ID {
 }
 
 func (b *barIcon) build(v View) {
+	if reflect.DeepEqual(b.shown.Lines, v.Lines) {
+		return // keep the items that an accessibility client may be reading or clicking
+	}
 	b.shown = v
 	b.menu.Send(sel("removeAllItems"))
 	b.fill(b.menu, v.Lines)

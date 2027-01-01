@@ -2405,3 +2405,9 @@
 - **Done**  Carry the three fixes through ac8a7f1ee into the desktop build, preserving the guard process, outstanding writes, drive notifications and interactive SFTP sign-in.
 - **Result**  The focused mount, unmount, handle renewal and sign-in tests passed with the race detector on Linux. Policy and acceptance import checks and Darwin arm64 vet passed.
 - **Files**  internal/volume, internal/volume/nfsfront, internal/policy and internal/rcl
+
+## 2027-01-01 19:05 — Keep notices through accessibility menu updates
+- **Found**  Refresh requests from macOS could mark a notice as seen before the menu was opened and remove it three seconds later.
+- **Done**  Refresh menu contents separately from opening the menu. Preserve unchanged items while an accessibility client reads them.
+- **Result**  TestMenuUpdatesBeforeItOpens failed before the change and passed afterwards. Focused race tests passed on Linux. Darwin and Windows vet passed. The Mac desktop test still needs CI.
+- **Files**  cmd/filebridge/tray.go and internal/tray

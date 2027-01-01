@@ -370,7 +370,12 @@ func (c *Core) draw() {
 }
 
 // Opens says that somebody is opening the menu.
-func (c *Core) Opens() {
+func (c *Core) Opens() { c.refresh(true) }
+
+// Refresh asks for the latest lines without assuming that somebody has seen them.
+func (c *Core) Refresh() { c.refresh(false) }
+
+func (c *Core) refresh(opening bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.wake == nil {
@@ -379,7 +384,9 @@ func (c *Core) Opens() {
 	switch {
 	case c.state.Note == "":
 	case c.seen.IsZero():
-		c.seen = time.Now()
+		if opening {
+			c.seen = time.Now()
+		}
 	case time.Since(c.seen) > readsFor:
 		c.state.Note = ""
 		c.draw()

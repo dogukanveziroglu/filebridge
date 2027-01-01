@@ -80,6 +80,8 @@ type Action struct {
 type Asks struct {
 	// Click is for a line with this number.
 	Click func(id int32)
+	// Refresh asks for the latest lines before the menu opens, also for accessibility.
+	Refresh func()
 	// Opens says that somebody is opening the menu.
 	Opens func()
 	// Press is a click on the icon itself, on a desktop that opens no menu for that.
