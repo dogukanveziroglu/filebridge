@@ -185,6 +185,9 @@ func (c *conn) read() {
 			return
 		}
 		slots := c.s.slots
+		if !c.isKnown.Load() && c.s.knows(record) {
+			c.isKnown.Store(true)
+		}
 		if !c.isKnown.Load() {
 			slots = c.slots
 		}
@@ -206,6 +209,21 @@ func (c *conn) read() {
 			c.serve(record, false)
 		})
 	}
+}
+
+// knows reports whether a call comes from somebody who has a handle that is right, as far as the handler can say it at once.
+func (s *Server) knows(record []byte) bool {
+	k, ok := s.handler.(Knower)
+	if !ok {
+		return false
+	}
+	in := &decoder{left: record}
+	q, refused, err := readQuestion(in)
+	if err != nil || refused != nil || q.program != programNFS || q.version != 3 || q.number == 0 || q.number >= uint32(len(procedures)) {
+		return false
+	}
+	h := in.handle() // each call but NULL begins with one
+	return !in.isBad && k.Knows(h)
 }
 
 // serve answers a call. With isTooMuch there are too many already, and it only tells the client to ask again.

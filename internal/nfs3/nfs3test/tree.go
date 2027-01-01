@@ -144,6 +144,13 @@ func (t *Tree) Mount(ctx context.Context, _ *nfs3.Caller, path string) (nfs3.Han
 	return root.handle, nil
 }
 
+// Knows implements nfs3.Knower.
+func (t *Tree) Knows(h nfs3.Handle) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.all[h] != nil
+}
+
 func (t *Tree) Unmounted(path string) {
 	if t.Before != nil {
 		_ = t.Before(context.Background(), "Unmounted", path)

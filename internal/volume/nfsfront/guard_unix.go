@@ -50,6 +50,7 @@ func pairOfSockets() (ours *net.UnixConn, theirs *os.File, err error) {
 	return c.(*net.UnixConn), theirs, nil
 }
 
+// sendsWith sends a line and a file together. It is os.ErrClosed if somebody has closed the file, and then nothing was sent.
 func sendsWith(c *net.UnixConn, line []byte, file *os.File) error {
 	raw, err := file.SyscallConn() // Fd would let every Accept of the engine wait in the system
 	if err != nil {
@@ -57,7 +58,8 @@ func sendsWith(c *net.UnixConn, line []byte, file *os.File) error {
 	}
 	n := 0
 	if controlErr := raw.Control(func(fd uintptr) { n, _, err = c.WriteMsgUnix(line, unix.UnixRights(int(fd)), nil) }); controlErr != nil {
-		return controlErr
+		// Only a closed file is an error here. What Control says of it has the text of os.ErrClosed, and is another one (read: os/rawconn.go).
+		return &os.PathError{Op: "send", Path: file.Name(), Err: os.ErrClosed}
 	}
 	if err == nil && n < len(line) {
 		_, err = c.Write(line[n:])

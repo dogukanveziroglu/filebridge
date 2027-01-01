@@ -504,6 +504,38 @@ func TestGuardIsKilled(t *testing.T) {
 	}
 }
 
+// A mount goes before its line is sent, as when an unmount comes right after the mount, and its socket is closed by then. That is no reason to end the guard: nobody
+// would answer for the other mounts until the next one is there.
+func TestGuardWithoutTheLineOfAMountThatHasGone(t *testing.T) {
+	t.Parallel()
+	b := newGuardBench(t)
+	_, other, server := b.mounts()
+	pid := b.pid()
+	s, err := listen(b.folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	file, err := s.Listener.(*net.UnixListener).File()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &kept{guarded: guarded{From: "<" + s.path + ">:/word", Path: s.path}, socket: file, files: map[nfs3.Handle]nfs3.Attr{}, conns: map[int]*os.File{}, given: make(chan error, 1)}
+	b.mu.Lock() // nobody sends anything between the two
+	b.keeper.mounts[m.From] = m
+	b.guard.gets(m)
+	b.keeper.forgets(m.From)
+	b.mu.Unlock()
+	_, _, next := b.mounts() // returns when a guard has all that was said before
+	if now := b.pid(); now != pid {
+		t.Errorf("the guard was the process %d, and is %d now", pid, now)
+	}
+	b.ends(server, next)
+	if _, err := b.client(other).Write(t.Context(), "h", 0, []byte("text"), nfs3.Unstable); err != nfs3.ErrIO {
+		t.Errorf("a write in the other mount after the end of the engine: %v", err)
+	}
+}
+
 // Without mounts there is no guard, also if the engine goes on.
 func TestGuardGoesWithTheLastMount(t *testing.T) {
 	t.Parallel()

@@ -7,98 +7,107 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/nfs3"
 )
 
-// Each recovery grants access to a fresh handle. An old walk can still be
-// in progress when all the later clients have stopped using the folder.
-func TestRenewedHandlesExpire(t *testing.T) {
-	inBubble(func(t *testing.T) {
-		m := mounted(t, newMemory("docs/a", "docs/b"))
-		id := m.must("docs").Handle
-		renew := func() nfs3.Handle {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			folder := m.by[id]
-			m.renews(folder)
-			return folder.handle
-		}
-		busy := renew()
-		m.want("begin the walk", m.opens(busy), nil)
-		var old []nfs3.Handle
-		for range 32 {
-			current := renew()
-			m.want("open after recovery", m.opens(current), nil)
-			old = append(old, current)
-			time.Sleep(walksFor / 2)
-			m.mu.Lock()
-			m.walks(busy)
-			m.mu.Unlock()
-		}
-		for range int(enteredFor/(walksFor/2)) + 1 {
-			time.Sleep(walksFor / 2)
-			m.mu.Lock()
-			m.walks(busy)
-			m.mu.Unlock()
-		}
-		current := renew()
-		m.mu.Lock()
-		folder := m.by[id]
-		if folder == nil || m.by[busy] != folder || m.by[current] != folder || len(folder.others) != 2 {
-			t.Errorf("expected the original, the busy handle and the current one, got %d handles", len(m.by))
-		}
-		for _, alias := range old {
-			if _, entered := m.lists.entered[alias]; entered || m.by[alias] != nil {
-				t.Error("an expired renewal is still cached")
-				break
-			}
-		}
-		m.mu.Unlock()
-		if names, err := m.names(busy, true, 1); err != nil || len(names) != 2 {
-			t.Fatalf("could not finish the walk: %v, %v", names, err)
-		}
-		m.want("use the new handle", m.opens(current), nil)
-	})(t)
+// loses lets the folder docs lose its list while somebody has it open with a handle. It returns the handle that everybody gets then who goes there by its name.
+func (m *mount) loses(v *memory, in nfs3.Handle) nfs3.Handle {
+	m.Helper()
+	time.Sleep(2 * time.Second)
+	m.want("open the folder", m.opens(in), nil)
+	time.Sleep(2 * time.Second) // the list is not new any more
+	v.fail("list docs", hostDown)
+	next := m.must("docs").Handle
+	v.fail("list docs", nil)
+	if next == in {
+		m.Fatal("no fresh handle after losing the list")
+	}
+	return next
 }
 
-// GETATTR of a cached file has the same handle through every renewal of
-// its folder. Only one of the old handles is still used to walk the folder.
-func TestFileAttributesDuringFolderRenewals(t *testing.T) {
+// A shell stands in a folder for hours and asks for nothing. Meanwhile, the folder loses its list again and again, and others come and go.
+func TestHandleOfWhoeverStandsInAFolder(t *testing.T) {
 	inBubble(func(t *testing.T) {
 		v := newMemory("docs/a", "docs/b")
 		m := mounted(t, v)
-		id := m.must("docs").Handle
-		m.want("open the folder", m.opens(id), nil)
-		file := m.must("docs/a").Handle
-		var idle, busy nfs3.Handle
-		current := id
-		for i := range 12 {
+		shell := m.loses(v, m.must("docs").Handle)
+		m.want("the shell goes there", m.opens(shell), nil)
+		for current := shell; m.renewed < 10; {
+			time.Sleep(time.Hour)
+			current = m.loses(v, current)
+		}
+		if _, err := m.handler.GetAttr(t.Context(), shell); err != nil {
+			t.Errorf("the folder in which the shell stands: %v", err)
+		}
+		if _, err := m.handler.Lookup(t.Context(), shell, "a"); err != nil {
+			t.Errorf("a name in it: %v", err)
+		}
+		if names, err := m.names(shell, true, 1); err != nil || len(names) != 2 {
+			t.Errorf("its list: %v, %v", names, err)
+		}
+	})(t)
+}
+
+// However often a folder loses its list, it does not get more and more handles. Those go first with which nobody can be at work.
+func TestTooManyHandlesOfAFolder(t *testing.T) {
+	inBubble(func(t *testing.T) {
+		v := newMemory("docs/a", "docs/b")
+		m := mounted(t, v)
+		first := m.must("docs").Handle
+		busy := m.loses(v, first)
+		m.want("a program begins", m.opens(busy), nil)
+		for current := busy; m.renewed < 3*mostRenewed; {
 			time.Sleep(walksFor / 2)
-			v.fail("list docs", hostDown)
-			v.fail("look docs/a", hostDown)
-			if busy != "" {
-				m.stat(busy) // the client checks the folder before each name
+			if _, err := m.handler.Lookup(t.Context(), busy, "a"); err != nil {
+				t.Fatal(err)
 			}
-			m.stat(file) // only the last complete list can answer
-			next := m.must("docs").Handle
-			if next == current {
-				t.Fatal("no fresh handle after losing the list")
-			}
-			current = next
-			v.fail("list docs", nil)
-			v.fail("look docs/a", nil)
-			m.want("open after recovery", m.opens(current), nil)
-			switch i {
-			case 0:
-				idle = current
-			case 1:
-				busy = current
+			current = m.loses(v, current)
+		}
+		folder := m.by[first]
+		if len(folder.others) != mostRenewed || len(m.by) != mostRenewed+3 { // and the first one, the folder of the volume, and a
+			t.Errorf("the folder has %d handles besides the first one, and there are %d in all", len(folder.others), len(m.by))
+		}
+		for handle := range m.lists.entered {
+			if m.by[handle] != folder {
+				t.Error("somebody is in a folder with a handle that nobody knows any more")
 			}
 		}
-		m.mu.Lock()
-		if _, entered := m.lists.entered[idle]; entered || m.by[idle] != nil || m.isIn(id) {
-			t.Error("a file kept an unused folder handle alive")
+		for what, handle := range map[string]nfs3.Handle{"the first one": first, "the busy one": busy} {
+			if names, err := m.names(handle, true, 1); err != nil || len(names) != 2 {
+				t.Errorf("%s: %v, %v", what, names, err)
+			}
 		}
-		m.mu.Unlock()
-		if names, err := m.names(busy, true, 1); err != nil || len(names) != 2 {
-			t.Fatalf("could not finish the old walk: %v, %v", names, err)
+
+		// A program can be at work with each of them.
+		for m.renewed < 5*mostRenewed {
+			for _, handle := range folder.others {
+				m.want("open the folder", m.opens(handle), nil)
+			}
+			m.loses(v, folder.handle)
+		}
+		if len(folder.others) != mostRenewed || m.by[first] != folder || m.by[folder.handle] != folder {
+			t.Errorf("the folder has %d handles besides the first one", len(folder.others))
+		}
+	})(t)
+}
+
+// A program copies a large file for minutes, and then goes on with the next name, with the handle from before the folder has lost its list. In all that time, the
+// client has asked only for the attributes of the file. Somebody else looks at the folder, so its last list is still there. An error would leave the name out.
+func TestNextNameAfterALargeFile(t *testing.T) {
+	inBubble(func(t *testing.T) {
+		v := newMemory("docs/a", "docs/b")
+		m := mounted(t, v)
+		old := m.must("docs").Handle
+		m.want("the copy begins", m.opens(old), nil)
+		file := m.must("docs/a").Handle
+		current := m.loses(v, old)
+		m.want("somebody else looks at it", m.opens(current), nil)
+		for range 300 {
+			m.stat(file)
+			m.stat(current)
+			time.Sleep(time.Second)
+		}
+		v.fail("list docs", hostDown)
+		v.fail("look docs/b", hostDown)
+		if _, err := m.handler.Lookup(t.Context(), old, "b"); err != nil {
+			t.Errorf("the next name while the server is away: %v", err)
 		}
 	})(t)
 }

@@ -285,6 +285,39 @@ func TestTheConnectionBreaksDuringAChange(t *testing.T) {
 	}
 }
 
+// After a break the client sends everything at once that has no answer yet, and the first of that can be a large write that has to wait for a disk. Nobody else may
+// wait for it: the client of macOS gives a call 24 seconds, and then the programs of all of them hear an error.
+func TestLargeWriteComesFirst(t *testing.T) {
+	s, w, old, root, file := mounted(t, nfs3.Limits{}, "Write")
+	ends := make(chan error, 1)
+	go func() { _, err := old.Write(t.Context(), file, 0, make([]byte, 128<<10), nfs3.FileSync); ends <- err }()
+	w.waitFor(t, "Write", 1)
+	record := old.Last()
+	old.Close()
+	if err := <-ends; err == nil {
+		t.Fatal("the write has an answer")
+	}
+	c := s.client(t)
+	if err := c.WriteRaw(marked(record)); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := c.Lookup(ctx, root, "a"); err != nil {
+		t.Errorf("a look behind it: %v", err)
+	}
+	if _, _, err := c.Rename(ctx, root, "a", root, "c"); err != nil {
+		t.Errorf("a rename behind it: %v", err)
+	}
+	close(w.holds["Write"])
+	if got := again(t, c, record); got != nfs3.OK {
+		t.Errorf("the write: %v", got)
+	}
+	if n := w.counted("Write"); n != 1 {
+		t.Errorf("the handler was asked %d times", n)
+	}
+}
+
 // Another user of the computer can know everything that is in the call of the system. So the answer to that is not for them, at no moment.
 func TestTheAnswerToAMountIsForOne(t *testing.T) {
 	tree := nfs3test.NewTree(nil)

@@ -239,6 +239,12 @@ type Gate interface {
 	May(by *Caller, procedure string) bool
 }
 
+// A Knower is a Handler that can say whether a handle is right without asking anybody. Whoever shows one over a new connection is the client, also before there is
+// an answer. After a break the client sends everything at once that has none yet, and the first of that can have to wait for long.
+type Knower interface {
+	Knows(h Handle) bool
+}
+
 // ReadOnly answers every call that would change something. A Handler for a volume in which programs can only read has it inside.
 type ReadOnly struct{}
 

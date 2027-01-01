@@ -106,7 +106,10 @@ type handler struct {
 	finishers chan struct{}
 }
 
-var _ nfs3.Handler = (*handler)(nil)
+var (
+	_ nfs3.Handler = (*handler)(nil)
+	_ nfs3.Knower  = (*handler)(nil)
+)
 
 // NewHandler returns what answers the client for a view, and the path to mount. The handler is also an io.Closer, for when the mount has gone.
 func NewHandler(v volume.View, m volume.Mount) (nfs3.Handler, string) {

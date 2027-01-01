@@ -82,9 +82,8 @@ type lists struct {
 	tidied  int                      // with how many of these the old ones go next. A look at all of them for each folder would cost more than its list
 }
 
-// entrance records permission to open a folder, activity inside it and
-// the last GETATTR of the folder itself through this handle.
-type entrance struct{ yes, walked, checked time.Time }
+// entrance is when a program was last told that it may open a folder, and when one has last asked for something in it.
+type entrance struct{ yes, walked time.Time }
 
 // changes notes what a program has put at a name, or with nil that nothing is there any more. The caller holds the lock.
 func (l *listing) changes(name string, now *volume.Node) {
@@ -381,19 +380,13 @@ func (h *handler) walks(handle nfs3.Handle) {
 	}
 }
 
-// GETATTR of a cached name does not say which handle of its folder the
-// client used. On an old walk the client also checks the folder itself
-// before each name (attributes count for a second). A file alone must
-// not keep every old handle alive. The caller holds the lock.
+// walksIn is walks for a question that does not say with which handle of a folder a program goes through it: GETATTR of a name that the client knows already. While
+// a program copies a large file, the client asks for nothing else for minutes, and then for the next name with a handle that can be an old one. Without the
+// last list, that name would be an error, and the program would leave it out. The caller holds the lock.
 func (h *handler) walksIn(folder *thing) {
-	visit := func(handle nfs3.Handle) {
-		if handle == folder.handle || time.Since(h.lists.entered[handle].checked) < walksFor {
-			h.walks(handle)
-		}
-	}
-	visit(folder.id)
+	h.walks(folder.id)
 	for _, other := range folder.others {
-		visit(other)
+		h.walks(other)
 	}
 }
 
@@ -515,11 +508,6 @@ func (h *handler) isBelow(folder *thing) bool { return folder != h.root }
 func (h *handler) openable(ctx context.Context, folder *thing, handle nfs3.Handle) (*nfs3.Attr, error) {
 	h.mu.Lock()
 	isIn := h.isIn(handle)
-	if isIn {
-		is := h.lists.entered[handle]
-		is.checked = time.Now()
-		h.lists.entered[handle] = is
-	}
 	h.mu.Unlock()
 	if isIn {
 		if _, err := h.offers(ctx, folder, handle); err != nil {

@@ -148,6 +148,11 @@ func (k *keeper) keeps(from string, s *socket) error {
 func (k *keeper) leaves(from string) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	k.forgets(from)
+}
+
+// forgets is leaves for a caller that holds the lock.
+func (k *keeper) forgets(from string) {
 	m := k.mounts[from]
 	if m == nil {
 		return

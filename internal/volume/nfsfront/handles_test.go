@@ -97,6 +97,16 @@ func TestForgottenHandles(t *testing.T) {
 	if n := len(m.by); n > 2*m.atMost+1 {
 		t.Errorf("%d handles are known", n)
 	}
+	// The server asks for that before it lets anybody wait, so it says nothing of a list and asks for none.
+	if v.fail("list docs", wire.Errorf(wire.CodeRemoteUnreachable, "x")); !m.handler.Knows(m.top) || !m.handler.Knows(docs) || !m.handler.Knows(handles[0]) {
+		t.Error("the handles of the client count as those of a stranger")
+	}
+	v.fail("list docs", nil)
+	for _, wrong := range []nfs3.Handle{"", "x", nfs3.Handle(make([]byte, handleSize)), "x" + handles[0][1:], handles[0][1:]} {
+		if m.handler.Knows(wrong) {
+			t.Errorf("%q counts as a handle of the client", wrong)
+		}
+	}
 	for i, h := range handles {
 		if got, err := m.read(h, 0, 100); got != fmt.Sprint("content ", i) || err != nil {
 			t.Errorf("%d: %q, %v", i, got, err)

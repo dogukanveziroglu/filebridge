@@ -2424,6 +2424,12 @@
 - **Result**  Five editor programs, six save methods, the focused SFTP and listing tests, policy checks and acceptance import checks passed. The Windows queue and Darwin transfer packages passed vet.
 - **Files**  internal/queue/edits_test.go, internal/rcl/ways_test.go and internal/rcl/transfer/newfiles_test.go
 
+## 2027-01-01 19:45 — Drain pending S3 requests before advancing the test clock
+- **Found**  The S3 test could move its clock forward by two minutes while a second delete had reached the HTTP server but was still waiting to enter the handler. A controlled delay reproduced the missing object during restoration.
+- **Done**  Wait for the old erase reservation and accepted connections before proceeding. Cover two concurrent deletes after a batch refusal.
+- **Result**  All 64 erase scenarios and the additional regression passed on Linux, including with the race detector. The delayed 503 case passed separately. The service returned ErrAtWork as expected. Policy and acceptance imports and Darwin arm64 vet passed.
+- **Files**  internal/rcl/transfer/meanwhile_store_test.go and store_front_test.go
+
 ## 2027-01-01 19:49 — Recognize a lost HTTP connection and check transfer progress after an interruption
 - **Found**  S3 reported a closed idle connection during a part upload as a generic error. A transfer could already be waiting for the server while its last upload still showed a live byte count. A busy CI runner could spend most of the short network timeout processing an entire WebDAV response.
 - **Done**  Recognize the exact HTTP transport error in a URL error. Keep unrelated server messages unchanged. Check the saved offset after the active upload releases its byte count. Test the 400 ms inactivity limit with a controlled clock and verify all 60,000 WebDAV entries separately. Bring in the S3 test server fix from 5b36a3b79.
@@ -2448,9 +2454,63 @@
 - Let the test WebDAV server close range reads before simulating the gateway completing the rename. A delayed close reproduced a removal while the file was open. All errors, the exact count of moves and both restart paths remain checked.
 - Linux sign-in, S3, SFTP and gateway regressions passed with the race detector. Windows vet passed for transfer. The native Windows run is pending.
 
+## 2027-01-01 21:05 — An old handle of a folder works for as long as somebody can have it
+- **Done:** A folder on a Mac that loses its list gets another handle, and the old one went after two minutes without a question. So a shell that stood there was told "Stale NFS file handle" after the next outage, and a program that had copied a large file could miss the next name without an error. Now none goes because it is old: a folder keeps the first one and the last 32 others.
+- **Result:** two new tests fail on the code before, and the one for the limit too, which had 70 handles; the whole package passes with the race detector on Linux.
+- **Files:** `internal/volume/nfsfront/{handles,list}.go`, `handles_renew_test.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** none.
+
+## 2027-01-01 21:05 — A mount is over when the folder below it is gone too
+- **Done:** After `umount NAS && rmdir NAS`, or when the disk with the folder is away, nobody can ask the folder any more whether something is mounted on it. That counted as "still mounted" for ever: the volume could neither be mounted nor unmounted until the engine was started again. Now these two errors say that nothing is there.
+- **Result:** the new test fails on the code before, for both errors. That a deleted folder and a dead disk answer like this was read in the sources of HFS+ and of the kernel.
+- **Files:** `internal/volume/nfsfront/mounted.go`, `front_test.go`, `internal/volume/place_darwin_test.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** `TestCoverOfAFolderThatIsDeleted` has to run on a Mac: nobody has read what APFS says.
+
+## 2027-01-01 21:05 — A program signs in to a Google endpoint of its own again
+- **Done:** A connection with `client_credentials` and another `endpoint` was refused with "nobody has signed in", because the values that the guard fixes for the backend did not have that option. It never falls back to the account of this computer, so it may open, also beside an empty key file.
+- **Result:** three new cases fail on the code before; `env_auth` beside it is still refused.
+- **Files:** `internal/rcl/guard.go`, `gcloud_test.go`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:05 — A late mount is about this computer and not about the server
+- **Done:** While nobody knew whether a late mount was there, `filebridge mounts` and the screens said "Waiting: the server does not answer". They say now what macOS has not done. After the mount has gone, the reason does not say any more that it may still be there.
+- **Result:** the new test fails on the code before, in both places.
+- **Files:** `internal/volume/{service,mount}.go`, `service_test.go`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:14 — The screens say it too when a Mac has not mounted a folder
+- **Done:** A folder of which nobody knows whether it is mounted was "Waiting: this computer cannot show servers as folders" on the screens, beside others that work. Now they say that this computer has not mounted it as it should.
+- **Result:** the new line in the test fails on the text before; typecheck, lint and all 1,984 tests of the screens pass.
+- **Files:** `ui/src/screens/connections/volumeWords.ts`, `volumeWords.test.ts`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:14 — A Mac test deletes the folder right after the unmount
+- **Done:** `TestMacSomebodyElseUnmounts` has a third case, `umount` and `rmdir` in one command, which is what the front has to notice without the folder.
+- **Result:** only vetted here, because it needs a Mac.
+- **Files:** `internal/volume/nfsfront/front_darwin_test.go`
+- **Next / open issue:** it runs with the mounts of the Mac job in the CI.
+
+## 2027-01-01 21:18 — A mount that goes at once does not end the guard of the others
+- **Done:** The engine sends the socket of each mount to its guard. If the mount had gone before its line was sent, the socket was closed, and the engine ended the guard: the raw access of Go to a closed file fails with an error that is not `os.ErrClosed`, so the exception for that never counted. Until the next guard was there, nobody would have answered for an engine that crashes. The error is now `os.ErrClosed` where it is made.
+- **Result:** the new test fails on the code before, with another process as the guard. `TestGuard` could fail like that too, with "connection refused", because its end closes the sockets while lines are on their way.
+- **Files:** `internal/volume/nfsfront/{guard_unix,keeper}.go`, `guard_test.go`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:18 — Nobody hears that a mount is there when its folder was just let go
+- **Done:** The raw access of Go to a closed file fails with an error that cannot be compared with `os.ErrClosed`. The folder below a mount now says `fs.ErrClosed` after its end, as on Linux, and the front takes that for a mount that has gone. Before, whoever looked in that moment heard that it is still there, and a mount was taken for done.
+- **Result:** the new test fails on the code before. The two calls of macOS were only vetted here.
+- **Files:** `internal/volume/own_darwin.go`, `place_darwin_test.go`, `internal/volume/nfsfront/mounted.go`, `front_test.go`
+- **Next / open issue:** `TestOpenOwnOnAMac` has to run on a Mac.
+
 ## 2027-01-01 21:20 — A name on a Mac is free two seconds after its last program
 - **Found**  NFS has no close, and the front kept each reader for ten minutes. For the core that was a program which still had the file open, so an edit could not send its next save there although everything had been sent. That happened after a read before the save, after a read in another folder of the same server, and after a read of what was just on its way.
 - **Done**  The core tells the front when the content of an open file has come to this computer (`Access.Here`), and then an unused reader is closed after two seconds. Readers are closed beside the lock of the front, because that can have to wait for whoever writes the file, and the end of a mount waits for them. An answer about an edit waits up to five seconds for the folder.
 - **Done**  The log says how long a program had to wait for an answer. Three programs on a busy Mac got none within 24 seconds while 32 groups of tests with real mounts ran side by side. Now it is eight, with the same cases and time limits.
 - **Result**  The three tests with an NFS client, a server and the real queue fail without the change and pass with it. So do the waiting answer and the FUSE acceptance test, which takes no refusal any more on a Mac. Packages of the front, the core and the editor passed, those of the front with the race detector. The native run on a Mac is pending.
 - **Files**  internal/volume/nfsfront, internal/volume/writer.go, internal/edits/answer.go, internal/acceptance/editsmore_test.go and scripts/test.sh
+
+## 2027-01-01 21:32 — A large write on a new connection holds up nobody else
+- **Found**  After a few seconds without an answer, the NFS client of macOS comes with a new connection and sends everything again that is still open. If the first of that was a write of more than 64 KiB, the server read nothing behind it until that write was done. The other programs heard ETIMEDOUT. That fits what three of six programs saw on a busy Mac.
+- **Done**  A right handle makes a connection known at once, and not only the first good answer. The handler says so without asking anybody. Calls with a wrong handle keep the limits of a stranger.
+- **Result**  The new test had no answer to a look and a rename behind such a write, and has both now. The packages of the server and the handle tests of the front passed with the race detector. The native run on a Mac is pending.
+- **Files**  internal/nfs3/server.go, internal/nfs3/proto.go and internal/volume/nfsfront/handles.go

@@ -3,6 +3,7 @@ package nfsfront
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"sync"
@@ -112,7 +113,10 @@ func (m *macMount) isGone(all []line) bool {
 	}
 	covered, err := m.front.os.isCovered(m.below)
 	if err != nil {
-		return false // a failed check says nothing about the mount
+		// That says nothing about the mount, unless the folder below it is gone too: somebody has deleted it right after the unmount (ENOENT), or its disk is away
+		// (EBADF). Nothing can be mounted there then, and the same question would fail for ever (read: hfs_vnop_getattr, dead_vnops.c).
+		// fs.ErrClosed: this front has just let go of the folder, which it does only after the mount.
+		return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EBADF) || errors.Is(err, fs.ErrClosed)
 	}
 	if !covered {
 		return true
