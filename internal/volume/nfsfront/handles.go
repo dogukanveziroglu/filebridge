@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/nfs3"
@@ -254,12 +255,24 @@ func (h *handler) forgetsThing(t *thing) {
 	}
 }
 
-// renews gives a folder another handle. The client takes it for another folder then, about which it knows nothing. What it has of the old one still works. The
-// caller holds the lock.
+// renews gives a folder a new handle without invalidating any walk still in progress.
+// The caller holds the lock.
 func (h *handler) renews(t *thing) {
 	above := binary.BigEndian.Uint64([]byte(t.id))
 	h.renewed++ // and not one for each folder: if it was forgotten since the last time, the client would get that handle again
 	t.handle = h.handleOf(above, fmt.Sprint(h.renewed, " after ", t.node.File), 0)
+	// Keep the original handle and its last complete list. A renewed handle
+	// can expire only after both the client's ACCESS and the last walk expire.
+	t.others = slices.DeleteFunc(t.others, func(old nfs3.Handle) bool {
+		if h.isIn(old) {
+			return false
+		}
+		if h.by[old] == t {
+			delete(h.by, old)
+			delete(h.lists.entered, old)
+		}
+		return true
+	})
 	t.others = append(t.others, t.handle)
 	h.by[t.handle] = t
 }

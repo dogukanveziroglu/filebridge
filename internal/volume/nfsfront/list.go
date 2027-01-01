@@ -486,6 +486,9 @@ func (h *handler) mayEnter(ctx context.Context, folder *thing, handle nfs3.Handl
 	case err != nil:
 		return 0, nil, err
 	}
+	if h.by[handle] != folder { // a new lookup can retire the old handle while offers waits
+		return 0, nil, nfs3.ErrStale
+	}
 	h.enters(handle)
 	return may | nfs3.AccessRead, h.attr(folder), nil
 }
@@ -529,6 +532,15 @@ func (h *handler) goesTo(ctx context.Context, folder *thing) (nfs3.Handle, *nfs3
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	// A slow lookup can outlive the folder in the cache. Do not renew an
+	// evicted entry or return its obsolete attributes. Only the original id
+	// can be reconstructed from a listing if there is no current handle.
+	if current := h.by[folder.id]; current != folder {
+		if current != nil {
+			return current.handle, nil
+		}
+		return folder.id, nil
+	}
 	if (err != nil || isOld && !h.isOnlySilent(folder)) && folder.handle == handle {
 		h.renews(folder)
 	}

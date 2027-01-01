@@ -2353,3 +2353,9 @@
 - **Done**  Carried 2b5866243 into the desktop build. A repeated link to an ancestor counts only when the dot entry identifies that same known ancestor.
 - **Result**  The original failure from the Windows drive PR was reproduced on ProFTPD 1.3.9. All 14 cases passed on the fixed branch, along with targeted race checks.
 - **Files**  internal/rcl/same.go, internal/rcl/same_test.go
+
+## 2027-01-01 18:00 — Expire old folder handles on renewal
+- **Found**  After a series of disconnections and successful reopens, the folder remembered handles long after their access and walks expired. A delayed renewal could also put an evicted folder back into the lookup table.
+- **Done**  Remove inactive aliases when a folder gets a new handle. Retain its original id, full listing and active walks. A late lookup uses the current handle or the recoverable original id. A delayed access check cannot authorize a retired handle.
+- **Result**  Both new regressions failed before the change. The expiry, eviction and active walk cases passed with the race detector in the read-only and writable builds. Go vet passed for the NFS front on Linux, Darwin and Windows.
+- **Files**  internal/volume/nfsfront/handles.go, list.go and handles_renew_test.go
