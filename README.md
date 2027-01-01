@@ -38,8 +38,9 @@ What it can do now:
 - show a server or a service as a folder of this computer, or as a drive with a letter on Windows, so that every program can
   read what is there, and also save there if you want that,
 - start by itself when you sign in to the computer, with these folders,
-- show with an icon in the menu bar or in the tray whether something is still on its way or needs you, and open these
-  folders from its menu,
+- show with an icon in the menu bar or in the tray whether something is still on its way or needs you, open these
+  folders from its menu, and say with a notification when something is done or needs you,
+- make everything wait with one click, for an hour, until the morning or until you go on,
 - make a link with which others can open a file in S3, for up to 7 days,
 - list the old versions of a file, which S3 or Nextcloud has kept or filebridge itself has replaced, and save each
   of them to this computer,
@@ -287,6 +288,27 @@ restart.
 An object store other than S3, such as Backblaze B2 or Azure, gets a large file in parts of many megabytes, each of
 them as fast as the line can. There the limit holds over time, and not in each second.
 
+### Pausing everything
+
+In a train with a bad line, in a hotel that counts megabytes, or when you see that the wrong folder is just being deleted: press the two bars
+at the bottom of the screens, or choose *Pause everything* in the menu of the icon. It lasts for an hour, until the morning (08:00), or until
+you press *Go on*, which is then on each page and in the menu. At a terminal it is `filebridge pause`, also with `--for 2h` or
+`--until 06:30`, and `filebridge resume`.
+
+- **What waits:** every copy, move and deletion, every comparison, and what programs save in the folders of "A server as a folder of this
+  computer". Nothing of it is lost and nothing counts as failed. A large file goes on where it was, as after every pause; what a program has
+  saved is sent from its beginning.
+- **What goes on:** lists, previews and downloads that you ask for yourself, and **what programs open, rename and delete in these folders**. A
+  program that had to wait for hours would stand still, and your desktop with it. So if a file manager is just deleting the wrong folder there,
+  stop it in the file manager. If you want nothing at all on the line, unmount the folders.
+- **It lasts over a restart** of the engine and of the computer. So do not forget it: the icon has two bars, each page says it, and after a
+  day a notification does too.
+- **Programs go on saving,** and their files stay on this computer. Their room is limited ("Saving in such a folder"). When four fifths of it
+  are used, filebridge says so.
+- What you have paused by itself before stays paused afterwards.
+- **A script** does not wait for the end of a pause: `cp`, `mv`, `run` and the others end at once with the exit code 6. What they have
+  begun stays in the list and goes on by itself.
+
 ### In the background, and when you sign in
 
 `engine run` needs its terminal. This starts the engine in the background, says when it is ready or why it is not, and lets
@@ -342,7 +364,7 @@ how things are, with a mark and not with a colour:
 
 - **no mark:** nothing is on its way,
 - **an arrow:** something is still copied, sent or compared, so do not turn the computer off yet,
-- **two bars:** you have paused what is left,
+- **two bars:** you have paused everything, or all that is left,
 - **an exclamation mark:** something needs you, such as a file that could not be sent or a server that wants you to sign in,
 - **crossed out:** filebridge does not run.
 
@@ -361,7 +383,23 @@ takes one away, but never while a program uses it. Nothing in this menu deletes 
 - **Windows 11** puts each new icon behind the small arrow beside the clock. Drag it out from there if you want to see it all the time.
 - **Over SSH and on a computer without a screen**, no icon comes. If you never want one, set the variable `FILEBRIDGE_TRAY=off`,
   on Linux and macOS also where you use `engine at-sign-in on`, and on Windows for your user.
-- **It pauses nothing.** Transfers and jobs can be paused one by one on the screens, but not yet everything at once.
+- ***Pause everything*** makes all transfers, comparisons and saved files wait, see "Pausing everything".
+
+#### Notifications
+
+While no page of filebridge is in front of you, the icon tells with a notification:
+
+- what needs you, such as a sign-in, files that could not be sent, or a pause that has lasted for a day,
+- that something is done which took longer than a minute, but not a comparison that a script has begun,
+- that the server of a mounted folder has not answered for five minutes, and when it is back.
+
+They are few: what comes at the same time is one notification, and nothing is said twice. **They never have the name of a file.** Those of
+servers and jobs are only in them if you switch that on, because everybody who sees your screen can read them. A click opens the right
+page. Under *Settings*, *Notifications...* you choose between everything, only what needs you, and nothing; at a terminal that is
+`filebridge notify`.
+
+On a Mac there are none yet: macOS takes them only from an app that is signed. And because they come from the icon, a GNOME that shows no
+icon has none either.
 
 ### A server as a folder of this computer
 
@@ -1018,7 +1056,7 @@ somebody has shared with you, it is in the file.
 `backup` has to exist on the server: `cp` copies into a folder and never makes that folder
 itself. It follows the copy to its end and prints what was not copied and why. The exit code is 0 if
 everything was copied, 4 if something was only skipped, 5 if the time of `--give-up-after` was over
-first, and 1 if something has failed. Ctrl+C pauses the copy.
+first, 6 if everything is paused, and 1 if something has failed. Ctrl+C pauses the copy.
 
 A large file that was broken off goes on where it was: after a lost connection, a pause, a stop of the engine, a crash and a restart of
 the computer. That works from this computer to SFTP and SMB servers and to S3, to this computer from these and from FTP, WebDAV and
@@ -1084,6 +1122,8 @@ of filebridge cannot open your connections any more.
 ./filebridge limit --up 2M                  # at most 2 MB/s to all servers together; without anything, what is set
 ./filebridge limit add --up 500k --from 08:00 --to 18:00 --days mon-fri    # other limits for some hours
 ./filebridge limit off --for 1h             # also: limit off, limit on
+./filebridge pause --for 1h                 # everything waits; also: pause, pause --until 08:00, resume
+./filebridge notify needs                   # the icon tells only what needs you; also: all, off, --names
 ./filebridge transfers limit t_abcdefghijkl 1M   # for this one alone; cp --limit does it from the start
 ./filebridge mount c_abcdefghijkl:photos    # as a folder of this computer; also: mounts, unmount NAME
 ./filebridge compare ~/Pictures c_abcdefghijkl:backup/Pictures   # what differs; also: run, runs, jobs
@@ -1140,6 +1180,7 @@ case $code in
    id=$(sed -n 's/^Give it up with: .* //p' ~/backup.log) # a paused copy would be in the way of the next one
    [ -z "$id" ] || filebridge transfers cancel "$id"
    exit 1 ;;
+6) echo "EVERYTHING IS PAUSED, so the backup waits. It goes on by itself after \"filebridge resume\"."; exit 1 ;;
 *) echo "THE BACKUP HAS FAILED ($code):"; tail -n 20 ~/backup.log; exit 1 ;;
 esac
 ```
@@ -1188,6 +1229,7 @@ case $code in
 0) ;; # the copy is like the original
 4) echo "The backup has run, but something needs you:"; tail -n 20 ~/backup.log ;;
 5) echo "THE TIME WAS OVER, and something is missing. The next night goes on with it:"; tail -n 20 ~/backup.log; exit 1 ;;
+6) echo "EVERYTHING IS PAUSED, so the backup waits. It goes on by itself after \"filebridge resume\"."; exit 1 ;;
 *) echo "THE BACKUP HAS FAILED ($code):"; tail -n 20 ~/backup.log; exit 1 ;;
 esac
 ```

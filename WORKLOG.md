@@ -2308,3 +2308,9 @@
 - **Done:** Each is corrected in the commit where it came in. A copy into an encrypted folder does not begin anew any more because its line has broken.
 - **Result:** The tests that failed pass here. The next whole run has to show the rest.
 - **Next:** Files that stay open on a busy Mac.
+
+## 2027-01-01 16:47 — A pause for everything, and notifications
+- **Done:** One gate in the queue and one row in the database make all transfers, runs and saved files wait, for a time, until a time of the day, or until somebody goes on; in the icon, on each page, and as `filebridge pause` / `resume` (exit code 6 for commands that wait). The icon tells with notifications what needs somebody and what is done, on Linux and Windows, without names of files; `filebridge notify` and the settings choose.
+- **Result:** All tests of the touched packages pass, and thousands of random scenarios with pauses. Found and corrected: a sent version given up during a pause, a new end without an event, the dialog of a job refused, and (from before) "in use" for a program that deletes right after a broken-off upload. The Windows balloon has only been checked with `go vet`; the CI part `icon` tries it.
+- **Files:** `internal/queue/everything.go`, `internal/tray/notice*.go`, `internal/volume/room.go`, `docs/design/{engine,tray}.md`
+- **Next / open issue:** no notifications on macOS (signed app) and on GNOME without the icon extension; no pause when a server is full (M66).

@@ -79,6 +79,19 @@ func TestCopyEveryNight(t *testing.T) {
 	line.setCut(true)
 	night("it is off", "3s", 1, "THE TIME WAS OVER, and something is missing:", "gave up after 3 seconds; the transfer was ")
 	line.setCut(false)
+	// Somebody has paused everything and forgets it. Each night says so, and what the first one has begun goes on by itself after that.
+	put(t, home, map[string]string{"Documents/three.txt": noise(300_000)})
+	e.pause()
+	night("a pause", "2m", 1, "EVERYTHING IS PAUSED, so the backup waits.")
+	night("the night after it", "2m", 1, "EVERYTHING IS PAUSED, so the backup waits.")
+	e.goesOnWithAll()
+	for end := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		if got, err := os.ReadFile(filepath.Join(to.root, "laptop/Documents/three.txt")); err == nil && string(got) == readFile(t, filepath.Join(home, "Documents/three.txt")) {
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("after the pause, the backup does not go on: %v", err)
+		}
+	}
 	if err := os.Symlink("one.txt", filepath.Join(home, "Documents/link.txt")); err != nil {
 		t.Fatal(err)
 	}

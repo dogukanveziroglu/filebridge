@@ -44,11 +44,11 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 | Heading | Rows | rclone: full | part | nothing | other | Status: yes | partial | form |
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 70 | 37 |
-| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 14 | 60 | 0 |
-| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 24 | 56 | 0 |
+| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 15 | 60 | 0 |
+| 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 24 | 57 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 7 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 5 | 9 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 60 | 202 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 61 | 203 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -435,20 +435,20 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 | M63 The 15 conflict cases in the Mountain Duck table, one test each | yes ([md-sync]) | - | nothing | no | 3 |
 | M64 Case where we differ on purpose: a file deleted locally but changed on the server is kept on the server | no: it is deleted ([md-sync]) | - | nothing | partial: only in a folder on Linux: a program cannot delete a file that has changed since it has seen it; only tried without the whole program | 3 |
 | M65 New empty files and "untitled folder" are not uploaded until named or filled | yes ([md-issues]) | - | nothing | no | 3? |
-| M66 Error badge or pause depending on the kind of error | yes, table in [md-sync] | - | nothing | partial: only in the list of transfers and at a folder under Connections; no badges in the file manager, and no pause when the server is full | 3 |
+| M66 Error badge or pause depending on the kind of error | yes, table in [md-sync] | - | nothing | partial: in the list of transfers, at a folder under Connections, in the icon and as a notification; no badges in the file manager, and no pause when the server is full | 3 |
 
 ### 2.5 Activity, recent files, notifications
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| M67 Menu bar or tray icon that shows activity and pause | yes ([md-sync]) | - | nothing | partial: the icon shows both, on Linux too, but nothing pauses everything at once: see [design/tray.md](design/tray.md) | 4 |
+| M67 Menu bar or tray icon that shows activity and pause | yes ([md-sync]) | - | nothing | yes: on Linux too; *Pause everything* is for an hour, until the morning or until somebody goes on, see [design/engine.md](design/engine.md) | 4 |
 | M68 Light per bookmark: not connected, connected and idle, working | yes ([md-ui]) | - | part: `vfs/stats` | no | 4 |
 | M69 Sync list with speed, amount done, amount left and pending files | yes, 5 entries ([md-sync]) | - | part: `core/stats`, `vfs/queue` | partial: of a folder only what was not sent yet, without speed and progress | 4 |
 | M70 Activity panel: running tasks, waiting tasks, pending mounts, with cancel | yes, version 5 ([md-ui]) | yes ([cd-browser]) | part: `job/list`, `job/stop`, `core/stats` | partial: in three places: transfers, files that were not sent, and folders that wait, under Connections | 4 |
 | M71 Recent files: the last 20 changes, with kind (deleted, created, uploaded, downloaded, error) | yes ([md-sync]) | - | part: `core/transferred` keeps the last 100 finished transfers (`fs/accounting/stats_groups.go:159`), only in memory | partial: a list of transfers and not of files, with one entry for each hour in a folder; uploads and downloads look the same; nothing of what others change at the server | 4 |
 | M72 Click a recent file to show it; clear the list | yes ([md-sync]) | - | nothing | partial: no click leads from the list to the folder of a file | 4 |
 | M73 Program that changed the file | Windows only ([md-sync]) | - | nothing | no | 6? |
-| M74 Notifications for mounted, unmounted, paused, resumed, file added, deleted, updated, removed from cache, download done, upload done, error, conflict | yes ([md-sync]) | - | nothing | no | 4 |
+| M74 Notifications for mounted, unmounted, paused, resumed, file added, deleted, updated, removed from cache, download done, upload done, error, conflict | yes ([md-sync]) | - | nothing | partial: on Linux and Windows; only few on purpose: what needs somebody, what took longer than a minute and is done, and a folder that is away or back; never for a single file, and none on a Mac without a signed app, see [design/tray.md](design/tray.md) | 4 |
 | M75 Notification when a file is locked by someone else | yes ([locking]) | - | nothing | no | 4 |
 | M76 Choose which notifications to show | yes ([md-prefs]) | yes ([cd-notifications]) | nothing | no | 4 |
 
@@ -794,7 +794,7 @@ Cyberduck's `duck` is a separate download. It runs on macOS, Windows and Linux (
 
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
-| T128 Transfer complete, incomplete, queued; download or upload failed; connection opened or failed | see 2.5 | yes ([cd-notifications]) | nothing | no: see M74 | 4 |
+| T128 Transfer complete, incomplete, queued; download or upload failed; connection opened or failed | see 2.5 | yes ([cd-notifications]) | nothing | partial: a transfer that is done or has files that failed, and a server that wants somebody; not that it is queued or a connection was opened, see M74 | 4 |
 
 ## 4. Features neither product has
 

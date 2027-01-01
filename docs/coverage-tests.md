@@ -129,11 +129,12 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M62: internal/acceptance: `TestReplaceInBrowser`, `TestUpdateCopiesWhatWasChanged`, `TestReplaceAFolder`, `TestFileIsSavedDuringTheUpload`, `TestKilledWhileFilesAreReplaced`
 - M64: internal/queue: `TestVolumeDeletesOnlyWhatItsProgramHasSeen`
 - M66: ui/src/screens/transfers/words.test.ts: `a key that has changed is not taken for a new server`; internal/acceptance: `TestPasswordChangesDuringACopy`, `TestNoSpaceOnTheServer`, `TestVolumeOfAServerInTrouble`
-- M67: internal/tray: `TestMenu`, `TestEvents`, `TestPictures`, `TestCoreFollowsAnEngine`, `TestIconOnTheDesktop`; cmd/filebridge: `TestIconFollowsTheEngine`
+- M67: internal/tray: `TestMenu`, `TestEvents`, `TestPictures`, `TestCoreFollowsAnEngine`, `TestIconOnTheDesktop`, `TestMenuDuringAPause`; cmd/filebridge: `TestIconFollowsTheEngine`, `TestPauseInTheMenu`, `TestCommandsDuringAPause`; internal/queue: `TestPauseForAll`, `TestPauseWithPrograms`, `TestModelWithPauses`; internal/jobs: `TestJoinPauseForAll`; internal/acceptance: `TestPauseWithTheWholeProgram`
 - M69: ui/src/screens/transfers/words.test.ts: `the progress is full only when no file is left`; cmd/filebridge: `TestProgress`, `TestListOfUnsentFiles`; internal/acceptance: `TestCopyInBrowser`
 - M70: ui/src/app/App.test.tsx: `the bar at the bottom sums up the transfers`; ui/src/screens/transfers/transfers.test.tsx: `pause, resume and cancel, which asks first`; internal/acceptance: `TestCopyInBrowser`, `TestVolumeInBrowser`
 - M71: cmd/filebridge: `TestListOfAllOperations`, `TestTransferOfAVolume`; ui/src/screens/transfers/transfers.test.tsx: `an opened transfer shows its files, reads more as needed, and filters them`; internal/acceptance: `TestClearTheListOfTransfers`
 - M72: internal/acceptance: `TestClearTheListOfTransfers`; ui/src/screens/transfers/transfers.test.tsx: `all that ended well is removed at once, and what somebody has to look at stays`
+- M74: internal/tray: `TestNoticeOnce`, `TestNoticeStorms`, `TestNoticeAboutFolders`, `TestNoticeAtTheEnd`, `TestNoticesAtRandom`, `TestNoticesOfDifferentServers`, `TestOneNotice`, `TestNoticeOnTheDesktop`; cmd/filebridge: `TestNotificationOfTheWholeProgram`, `TestNotifyCommand`; internal/engine: `TestPagesInFront`; ui/src/app/Settings.test.tsx: `somebody chooses what the icon tells, and whether it has names in it`
 - M77: internal/acceptance: `TestWebScreensInBrowser`, `TestChangeInBrowser`, `TestCommandLine`, `TestDetailsOfAConnection`, `TestDuplicate`, `TestAnotherServerForAConnection`, `TestKilledWhileAServerMoves`, `TestKilledDuringSaves`, `TestCriterion6FailedSave`
 - M78: internal/connection: `TestCreateLabelAndRoot`, `TestCreateGivesEveryConnectionItsOwnID`; internal/acceptance: `TestCriterion4ConnectionsSurviveARestart`
 - M79: internal/acceptance: `TestDetailsOfAConnection`, `TestWebScreensInBrowser`; ui/src/screens/connections/details.test.tsx: `the search, a group and the orders`
@@ -248,6 +249,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T125: internal/acceptance: `TestVolume`, `TestVolumeAtStart`, `TestVolumeOfAServerInTrouble`; cmd/filebridge: `TestListOfMounts`
 - T126: see L16
 - T127: see L18
+- T128: see M74
 
 ## 4. Features neither product has
 
