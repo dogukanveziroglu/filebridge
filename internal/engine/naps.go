@@ -29,6 +29,7 @@ func noticeNaps(ctx context.Context, asleep func() (time.Duration, error)) (*nap
 	n := &naps{sleeps: make(chan bool)}
 	ctx, n.stop = context.WithCancel(ctx)
 	go func() {
+		defer close(n.sleeps)
 		look := time.NewTicker(napEvery)
 		defer look.Stop()
 		for {

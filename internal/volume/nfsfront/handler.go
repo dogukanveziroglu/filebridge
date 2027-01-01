@@ -141,6 +141,10 @@ func (h *handler) Close() error {
 	for _, f := range h.files.by {
 		f.close(notConnected)
 	}
+	for _, l := range h.lists.by {
+		l.forget.Stop()
+	}
+	h.lists = newLists()
 	for _, t := range h.silly {
 		if t.held != nil {
 			go t.held.Close()

@@ -26,7 +26,7 @@ import (
 	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/lib/encoder"
 	"github.com/rclone/rclone/lib/env"
-	"golang.org/x/oauth2"
+	"github.com/rclone/rclone/lib/oauthutil"
 )
 
 type newFsFunc = func(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, error)
@@ -409,11 +409,23 @@ func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.
 		return nil, err
 	}
 	if file := values["service_account_file"]; file != "" {
-		// If it cannot be read, the backend says so.
-		if key, err := os.ReadFile(env.ShellExpand(file)); err == nil {
+		key, err := os.ReadFile(env.ShellExpand(file))
+		if err == nil {
 			if err := policy.CheckGoogleKey("service_account_file", key); err != nil {
 				return nil, err
 			}
+		}
+		if provider == "google cloud storage" && !policy.StaysAtService(provider, values) && values["service_account_credentials"] == "" {
+			// Without a key, rclone tries anonymous, then env_auth, then access_token. A file read error stops it in every case.
+			if err != nil {
+				return nil, wire.Errorf(wire.CodeOptionInvalid, "cannot read the file in service_account_file").WithField("service_account_file")
+			}
+			anonymous, _ := strconv.ParseBool(values["anonymous"])
+			fromEnv, _ := strconv.ParseBool(values["env_auth"])
+			if len(key) == 0 && !anonymous && (fromEnv || values["access_token"] == "") {
+				return nil, wire.Errorf(wire.CodeOptionInvalid, "the file in service_account_file is empty").WithField("service_account_file")
+			}
+			values["service_account_credentials"] = string(key)
 		}
 	}
 	return values, nil
@@ -497,10 +509,10 @@ func (r *Runtime) mayOpenFolder(root string) error {
 	return r.mayOpen(root)
 }
 
-// isToken reports whether rclone can use a saved sign-in, see GetToken in lib/oauthutil/oauthutil.go.
+// GetToken also understands AccessToken and RefreshToken in old configurations. Let it rewrite only a private copy here.
 func isToken(text string) bool {
-	var token oauth2.Token
-	return json.Unmarshal([]byte(text), &token) == nil && token.AccessToken != ""
+	token, err := oauthutil.GetToken("", configmap.Simple{"token": text})
+	return err == nil && token.AccessToken != ""
 }
 
 // largestPart is how much of a file fits into one packet of SFTP. Our library ends the connection when a larger packet than 256 KiB comes, and so
@@ -524,10 +536,15 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 	// servers of Google.
 	isGoogle := provider == "google cloud storage"
 	isElsewhere := isGoogle && !policy.StaysAtService(provider, values)
-	if file := values["service_account_file"]; isElsewhere && file != "" && values["service_account_credentials"] == "" {
-		if key, err := os.ReadFile(env.ShellExpand(file)); err == nil && len(key) == 0 {
-			return nil, wire.Errorf(wire.CodeOptionInvalid, "the file in service_account_file is empty").WithField("service_account_file")
-		}
+	if isElsewhere && values["service_account_file"] != "" {
+		// A second read could find the file empty. Keep the checked choice for this opening only and never fall back to env_auth.
+		return configmap.Simple{
+			"service_account_file":        "",
+			"service_account_credentials": values["service_account_credentials"],
+			"env_auth":                    "false",
+			"anonymous":                   cmp.Or(values["anonymous"], "false"),
+			"access_token":                values["access_token"],
+		}, nil
 	}
 	// Some backends would ask for "rclone config" then, or say something else that helps nobody.
 	if in, _ := policy.SignInOf(provider); in.Browser && !policy.SignsInOtherwise(values) {
@@ -756,6 +773,13 @@ func partsOfSecret(name, value string) []string {
 		}
 		if json.Unmarshal([]byte(value), &token) == nil {
 			parts = append(parts, token.Access, token.Refresh, token.ID)
+		}
+		// As in GetToken, a malformed old field must not hide a valid token in the current format from this check.
+		if name == "token" {
+			var old struct{ AccessToken, RefreshToken string }
+			if json.Unmarshal([]byte(value), &old) == nil && (old.AccessToken != "" || old.RefreshToken != "") {
+				parts = append(parts, old.AccessToken, old.RefreshToken)
+			}
 		}
 	}
 	return parts

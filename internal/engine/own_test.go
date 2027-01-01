@@ -244,6 +244,37 @@ func TestNobodyWaitsTwiceForALink(t *testing.T) {
 	}
 }
 
+func TestOptionUsesTheParentOfTheLinkTarget(t *testing.T) {
+	notOnWindows(t, "Windows resolves parent components before following links")
+	d := newDisk(t)
+	inside := d.places[0]
+	outside := filepath.Join(d.folder, "docs")
+	for _, test := range []struct {
+		link, target string
+		own          bool
+	}{
+		{outside, inside, true},
+		{inside, outside, false},
+	} {
+		if err := os.MkdirAll(filepath.Join(test.target, "child"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(test.target, "example"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(test.target, "child"), filepath.Join(test.link, "there")); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(test.link)
+		for _, path := range []string{"there/../example", test.link + "/there/../example"} {
+			err := d.files.mayName(path)
+			if test.own && wire.CodeOf(err) != wire.CodeBadRequest || !test.own && err != nil {
+				t.Errorf("path %q in %q, engine file %t: %v", path, test.link, test.own, err)
+			}
+		}
+	}
+}
+
 // Nothing is copied or moved from the folders of the engine or to them, whatever they are called.
 func TestOwnFiles(t *testing.T) {
 	d := newDisk(t)

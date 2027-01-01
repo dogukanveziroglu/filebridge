@@ -185,22 +185,21 @@ func (c *conn) read() {
 			return
 		}
 		slots := c.s.slots
-		if c.isKnown.Load() {
-			select {
-			case slots <- struct{}{}:
-			default:
-				c.serve(record, true)
-				continue
-			}
-		} else {
-			// A stranger can send calls and take no answers. That holds up only the next ones of the same stranger, and one large record is in
-			// memory at most.
-			if len(record) > 64<<10 {
-				c.serve(record, false)
-				continue
-			}
+		if !c.isKnown.Load() {
 			slots = c.slots
-			slots <- struct{}{}
+		}
+		// Never wait here for a call to end. It can itself be waiting for us to notice that the connection has gone.
+		select {
+		case slots <- struct{}{}:
+		default:
+			c.serve(record, true)
+			continue
+		}
+		if slots == c.slots && len(record) > 64<<10 {
+			// Keep only one large record of a stranger in memory, even if it takes no answers.
+			c.serve(record, false)
+			<-slots
+			continue
 		}
 		c.s.running.Go(func() {
 			defer func() { <-slots }()

@@ -201,7 +201,7 @@ func (f *front) Mount(v volume.View, m volume.Mount) (volume.Mounted, error) {
 	return r.macMount, nil
 }
 
-func (f *front) mount(v volume.View, m volume.Mount) (_ *macMount, err error) {
+func (f *front) mount(v volume.View, m volume.Mount) (*macMount, error) {
 	// It is opened before anything is mounted there, because the path leads to the volume afterwards.
 	below, err := volume.OpenOwn(m.Place)
 	if err != nil {
@@ -221,21 +221,6 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *macMount, err error) {
 	handler, path := f.Handler(v, m)
 	now := &macMount{front: f, volume: m.Volume, from: "<" + at.path + ">:" + path, below: below, handler: handler, server: f.Serve(at, handler, f.log),
 		gone: make(chan struct{}), ended: make(chan struct{})}
-	defer func() {
-		if err != nil {
-			now.leaves()
-		}
-	}()
-	// Whoever looks into it meanwhile gets an error, and does not take it for an empty one.
-	if err := below.Chmod(volume.ToMount); err != nil {
-		return nil, wire.Errorf(wire.CodeBadRequest, "The folder %s cannot be changed: %w", m.Place, err)
-	}
-	wait, end := f.os.watch() // before anybody can unmount it
-	defer func() {
-		if err != nil {
-			end()
-		}
-	}()
 	if w, ok := handler.(writing); ok {
 		w.isMounted(func() bool {
 			l, _, err := now.line()
@@ -245,9 +230,26 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *macMount, err error) {
 	_, isWritable := v.(volume.Writable)
 	if w, canTell := handler.(writing); canTell && isWritable && f.keeper != nil { // before any program can write there
 		if err := f.keeper.keeps(now.from, at); err != nil {
+			now.leaves()
 			return nil, wire.Errorf(wire.CodeMountUnavailable, "Programs could not hear of it if filebridge crashed while they save, because a second process does not start: %w", err)
 		}
 		w.isWatched(watching{f.keeper, now.from})
+	}
+	// Whoever looks into it meanwhile gets an error, and does not take it for an empty one.
+	if err := below.Chmod(volume.ToMount); err != nil {
+		now.leaves()
+		return nil, wire.Errorf(wire.CodeBadRequest, "The folder %s cannot be changed: %w", m.Place, err)
+	}
+	now.last.Store(&[]string{m.Place})
+	wait, end := f.os.watch() // before anybody can unmount it
+	undo := func(code wire.Code, reason string) error {
+		// The system can have mounted it even if mount_nfs says otherwise. Keep serving until it has really gone.
+		if err := now.Unmount(true); err != nil {
+			go now.wait(wait, end)
+			return wire.Errorf(code, "%s may still be mounted. %s", m.Place, join(reason, textOf(err)))
+		}
+		end()
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), f.limit)
 	defer cancel()
@@ -264,17 +266,22 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *macMount, err error) {
 		f.log.Error("the folder of a volume is not closed", "volume", m.Volume, "error", err)
 	}
 	if err != nil {
-		isLate := ctx.Err() != nil
-		left := f.away(now.from) // if it had too little time, it can have mounted something all the same
-		if isLate {
-			return nil, wire.Errorf(wire.CodeRemoteTimeout, "%s", join(textOf(notMounted(m.Place, f.limit)), textOf(left)))
+		code := wire.CodeMountUnavailable
+		if ctx.Err() != nil {
+			code = wire.CodeRemoteTimeout
 		}
-		return nil, wire.Errorf(wire.CodeMountUnavailable, "%s", join(whyNot(m.Place, cmp.Or(said, err.Error())), textOf(left)))
+		reason := cmp.Or(strings.TrimSpace(said), err.Error())
+		if left := undo(code, reason); left != nil {
+			return nil, left
+		}
+		if code == wire.CodeRemoteTimeout {
+			return nil, notMounted(m.Place, f.limit)
+		}
+		return nil, wire.Errorf(code, "%s", whyNot(m.Place, reason))
 	}
 	if said != "" { // such as an option that this system does not know
 		f.log.Info("mount_nfs has said something", "volume", m.Volume, "text", said)
 	}
-	now.last.Store(&[]string{m.Place})
 	e, _, err := now.settled()
 	if err == nil && e == nil {
 		err = errors.New("it is not in the table of mounts")
@@ -284,7 +291,10 @@ func (f *front) mount(v volume.View, m volume.Mount) (_ *macMount, err error) {
 		if wire.CodeOf(err) == wire.CodeRemoteTimeout {
 			code = wire.CodeRemoteTimeout
 		}
-		return nil, wire.Errorf(code, "%s has gone right after it was mounted: %s", m.Place, join(textOf(err), textOf(f.away(now.from))))
+		if left := undo(code, ""); left != nil {
+			return nil, left
+		}
+		return nil, wire.Errorf(code, "%s has gone right after it was mounted. %s", m.Place, textOf(err))
 	}
 	now.number = e.number
 	go now.wait(wait, end)

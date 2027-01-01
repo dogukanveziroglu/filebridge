@@ -2337,3 +2337,8 @@
 - **Done**  Integrated the reviewed WebKit changes from bc59c40f5. Preserve the full value in clipboard actions, show both ends of long names, finish failed image previews and send the first keep-alive promptly after a resync.
 - **Result**  Type checks, lint, 602 affected UI tests, the build and the API package passed. Three focused Chromium tests passed on the review branch. Local WebKit still requires two system libraries.
 - **Files**  internal/api, ui/src, ui/e2e/fake.look.spec.ts
+
+## 2027-01-01 17:49 — Bring the Mac folder review into the writable desktop build
+- **Done**  Applied the reviewed changes through 6c1a128dd to the later writable front. Kept the write guard, file version in cached reads, cleanup on close and reconnection support. A regression retries a request on a new connection and cancels another without closing that connection.
+- **Result**  The NFS packages passed with race checks. Focused volume, engine, policy, cloud configuration, front and save tests passed on Linux. The integrated editor and preview had passed in Chromium with SFTP, encrypted folders and the CLI. Both mount acceptance tests passed after enabling their isolated mount namespace.
+- **Open**  The Mac and Windows desktop checks still need the full candidate in CI.
