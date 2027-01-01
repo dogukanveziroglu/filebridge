@@ -298,6 +298,9 @@ func besideMounts(ctx context.Context, disk *local.Fs, dir string, mounts map[st
 			e := withRawPath(wire.Entry{Name: name, Path: remote, Kind: wire.Folder})
 			if !mounts[raw] {
 				info, err := root.Lstat(raw)
+				if errors.Is(err, os.ErrNotExist) {
+					continue // deleted since its name was read, as the local backend takes it too. readFolder looks whether the folder itself is still there
+				}
 				if err != nil {
 					// A missing child says nothing about the existence of the parent.
 					return wire.Errorf(wire.CodeRemoteError, "cannot finish reading %q: %v", dir, err)

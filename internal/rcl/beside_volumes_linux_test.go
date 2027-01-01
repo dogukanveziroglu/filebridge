@@ -41,3 +41,33 @@ func TestEntriesBesideAMount(t *testing.T) {
 		t.Errorf("beside a mount: %+v, ordinary list: %+v", others, want.Entries)
 	}
 }
+
+// Programs make and delete files beside a mount all the time. One that has gone since its name was read is no error of the folder.
+func TestEntriesThatGoBesideAMount(t *testing.T) {
+	ctx, root := listingContext(t), t.TempDir()
+	write(t, root, "docs/", "docs/a.txt", "docs/b.txt")
+	f := open(t, ctx, local.NewFs, root, nil)
+	stop, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_ = os.WriteFile(filepath.Join(root, "docs/c.lock"), nil, 0o600)
+				_ = os.Remove(filepath.Join(root, "docs/c.lock"))
+			}
+		}
+	}()
+	defer func() { close(stop); <-ended }()
+	for range 2000 {
+		var l contents
+		if err := besideMounts(ctx, f.(*local.Fs), "docs", map[string]bool{"NAS": true}, &l); err != nil {
+			t.Fatal(err)
+		}
+		if others := slices.DeleteFunc(l.Entries, func(e wire.Entry) bool { return e.Name == "c.lock" }); len(others) != 2 {
+			t.Fatalf("there is %+v", others)
+		}
+	}
+}
