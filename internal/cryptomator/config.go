@@ -223,6 +223,14 @@ func (v *Vault) Is(ctx context.Context, files Files) error {
 // the vault, also with the passphrase of that day.
 type KeyFiles struct{ Config, Key []byte }
 
+// Look checks the format of saved copies without the passphrase. Only OpenWith can verify their signatures.
+func (f KeyFiles) Look() (Info, error) {
+	if len(f.Config) > mostConfig || len(f.Key) > mostKey {
+		return Info{}, ErrDamaged
+	}
+	return Look(context.Background(), copies(f))
+}
+
 // ReadKeyFiles returns the two files as they are now, once they say that this package can open the vault.
 func ReadKeyFiles(ctx context.Context, files Files) (KeyFiles, Info, error) {
 	kept := &keeper{Files: files}

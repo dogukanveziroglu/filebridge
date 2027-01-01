@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -147,8 +148,8 @@ func TestLifeOfAnEncryptedFolder(t *testing.T) {
 	c.wants("a view", c.ask("GET", at, nil, &view, false), "")
 	c.wants("another password", c.ask("PATCH", at, wire.ConnectionChange{Options: map[string]string{"password": "that nobody has"}, Where: view.Where}, nil, false), wire.CodeOptionDenied)
 	var again wire.Recovery
-	if c.wants("the password again", c.ask("POST", at+"/recovery", nil, &again, true), ""); again != *made.Recovery {
-		t.Errorf("got %+v, want %+v", again, *made.Recovery)
+	if c.wants("the password again", c.ask("POST", at+"/recovery", nil, &again, true), ""); !reflect.DeepEqual(again, *made.Recovery) {
+		t.Error("the recovery information changed")
 	}
 	c.wants("it goes", c.ask("DELETE", at, nil, nil, false), "")
 

@@ -364,7 +364,8 @@ func (s *Service) checkPassword(ctx context.Context, c store.Connection, change 
 	return r, nil
 }
 
-// Recovery implements api.Backend. If rclone cannot write down the name of the folder, the passwords come without a sheet.
+// Recovery implements api.Backend. A vault gives only its protected key files. If rclone cannot write down the name of an encrypted folder,
+// the passwords come without a sheet.
 func (s *Service) Recovery(id string) (wire.Recovery, error) {
 	c := store.Connection{}
 	var err error
@@ -372,6 +373,9 @@ func (s *Service) Recovery(id string) (wire.Recovery, error) {
 		if c, err = s.store.Connection(id); err != nil {
 			return wire.Recovery{}, err
 		}
+	}
+	if c.Type == policy.Vault {
+		return vaultRecovery(c.Vault)
 	}
 	if c.Type != encrypted {
 		return wire.Recovery{}, wire.Errorf(wire.CodeBadRequest, "“%s” is no encrypted folder, so it has no password of its own", cmp.Or(c.Label, id))

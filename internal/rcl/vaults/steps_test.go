@@ -175,7 +175,7 @@ func (w *writer) NewFile(_ context.Context, at wire.Location, content []byte) (w
 		return wire.Entry{}, queue.ErrExists
 	}
 	folder, _ := split(path)
-	temp := folder + "/" + names.Temporary(letters(path), "")
+	temp := join(folder, names.Temporary(letters(path), ""))
 	if err := w.request("write "+temp, func() { w.put(temp, bytes.Clone(content)) }); err != nil {
 		return wire.Entry{}, err
 	}

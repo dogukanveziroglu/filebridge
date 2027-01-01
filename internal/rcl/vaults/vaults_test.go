@@ -37,6 +37,8 @@ type server struct {
 	quick  bool // it reads small files together, as an SFTP server does
 }
 
+func (*server) IsLink(context.Context, wire.Location) (bool, error) { return false, nil }
+
 func (s *server) Small(ctx context.Context, connection string, paths []string, most int64) ([][]byte, error) {
 	if !s.quick {
 		return nil, errors.ErrUnsupported

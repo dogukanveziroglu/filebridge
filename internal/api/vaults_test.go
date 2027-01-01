@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"net/http"
 	"strings"
 	"testing"
@@ -25,6 +26,37 @@ func (v *withVault) Unlock(_ context.Context, id string, with wire.Unlock) (wire
 func (v *withVault) Lock(_ context.Context, id string, anyway bool) (wire.Connection, error) {
 	v.id, v.anyway = id, anyway
 	return wire.Connection{ID: id, Vault: &wire.Vault{Locked: true}}, v.err
+}
+
+const backup = "protected key files"
+
+func (v *withVault) Recovery(id string) (wire.Recovery, error) {
+	v.id = id
+	return wire.Recovery{VaultBackup: []byte(backup)}, v.err
+}
+
+func TestWhoGetsAVaultBackup(t *testing.T) {
+	f := newFixture()
+	v := &withVault{fake: f.fake}
+	f.handler.(*server).Backend = v
+	const path = "/v1/connections/c_vault/recovery"
+	refused := f.do(http.MethodPost, path, "", as(f.session(t)))
+	wantError(t, refused, wire.CodeBadRequest)
+	if v.id != "" {
+		t.Error("a page reached the recovery backend")
+	}
+	got := answer[wire.Recovery](t, f.do(http.MethodPost, path, "", nil), http.StatusOK)
+	if v.id != "c_vault" || string(got.VaultBackup) != backup || got.Password != "" || got.Password2 != "" || got.Sheet != "" {
+		t.Error("a local program did not receive just the backup")
+	}
+	v.err = wire.Errorf(wire.CodeFileInvalid, "the saved key files are damaged")
+	failed := f.do(http.MethodPost, path, "", nil)
+	wantError(t, failed, wire.CodeFileInvalid)
+	for name, text := range map[string]string{"the refusal": refused.Body.String(), "an error": failed.Body.String(), "the log": f.log.String()} {
+		if strings.Contains(text, backup) || strings.Contains(text, base64.StdEncoding.EncodeToString([]byte(backup))) {
+			t.Errorf("%s has the backup", name)
+		}
+	}
 }
 
 // The passphrase of a vault goes into the engine, and comes out of it in no answer and no log. A page may unlock a vault too, or nobody could with one.

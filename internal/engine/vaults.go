@@ -126,6 +126,10 @@ func (w writing) SetTime(ctx context.Context, at wire.Location, seen wire.Entry,
 // belowVaults is how a vault reads what the connection below has.
 type belowVaults struct{ v *inVaults }
 
+func (b belowVaults) IsLink(ctx context.Context, at wire.Location) (bool, error) {
+	return b.v.around.IsLink(ctx, at, "")
+}
+
 func (b belowVaults) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
 	return b.v.around.List(ctx, at)
 }
@@ -206,6 +210,31 @@ func (v *inVaults) canRename(at wire.Location) bool {
 	}
 	c, err := v.store.Connection(id)
 	return err == nil && slices.Contains([]string{"local", "sftp", "ftp", "smb", "webdav"}, c.Type)
+}
+
+// newVaultLimit checks the base before there is a vault connection. An encrypted parent may have room for only 143 characters.
+func (v *inVaults) newVaultLimit(ctx context.Context, at wire.Location) (int, error) {
+	if v.isVault(at) || !v.canRename(at) {
+		return 0, wire.Errorf(wire.CodeCannotWrite, "a new vault needs a local folder or a server that can rename files and folders. Choose a place outside any other vault").WithField("builds_on")
+	}
+	if err := v.around.readOnly(at); err != nil {
+		return 0, err
+	}
+	p, err := v.around.Below(ctx, at, wire.Folder)
+	if err != nil {
+		return 0, err
+	}
+	if p.Parts != nil {
+		return 0, wire.Errorf(wire.CodeCannotWrite, "choose a folder in one of the parts of this connection").WithField("builds_on")
+	}
+	_, longest := p.Names()
+	switch {
+	case longest == 0 || longest >= 220:
+		return 0, nil
+	case longest < 32:
+		return 0, wire.Errorf(wire.CodeCannotWrite, "the server cannot store the file names of a vault in this folder").WithField("builds_on")
+	}
+	return min(140, longest), nil
 }
 
 func errVaultReads(label string) *wire.Error {
@@ -954,7 +983,13 @@ func (c *realCore) Unlock(ctx context.Context, id string, with wire.Unlock) (wir
 	if with.Password == "" {
 		return wire.Connection{}, wire.Errorf(wire.CodeBadRequest, "Type the passphrase of the vault.").WithField(vaults.Passphrase)
 	}
-	if err := c.files.vaults.table.Unlock(ctx, id, with.Password, with.Remember); err != nil {
+	var err error
+	if with.FinishNew {
+		err = c.Service.FinishVault(ctx, id, with.Password, with.Remember)
+	} else {
+		err = c.files.vaults.table.Unlock(ctx, id, with.Password, with.Remember)
+	}
+	if err != nil {
 		return wire.Connection{}, err
 	}
 	if c.queue != nil {
