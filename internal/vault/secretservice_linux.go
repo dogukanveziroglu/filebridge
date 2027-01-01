@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/dogukanveziroglu/filebridge/internal/usersession"
 )
 
 // The Secret Service is the D-Bus interface of GNOME Keyring, KWallet, KeePassXC and others:
@@ -68,6 +70,32 @@ func (secretService) Get(ctx context.Context, name string) ([]byte, error) {
 		return nil, fmt.Errorf("the entry %q of the Secret Service cannot be used: %w", name, err)
 	}
 	return key, nil
+}
+
+// IsOpen implements Looker. It looks only at the keyring in which Put keeps a key. It does not start the service, because the sign-in may be about to do
+// that with the password of the user, and it does not search, because KeePassXC asks the user to unlock everything before it does.
+func (secretService) IsOpen(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, answerLimit)
+	defer cancel()
+	conn, err := dialBus(ctx)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	if conn.Auth(nil) != nil || conn.Hello() != nil {
+		return false
+	}
+	isRunning, isLocked := false, true
+	if conn.BusObject().CallWithContext(ctx, busName+".NameHasOwner", 0, serviceName).Store(&isRunning) != nil || !isRunning {
+		return false
+	}
+	c := &client{conn: conn}
+	collection, err := c.defaultCollection(ctx)
+	if err != nil || collection == nothing {
+		return false
+	}
+	err = c.call(ctx, collection, "org.freedesktop.DBus.Properties.Get", []any{collectionInterface, "Locked"}, &isLocked)
+	return err == nil && !isLocked
 }
 
 // Put implements Source.
@@ -167,10 +195,18 @@ func connect(ctx context.Context) (*client, error) {
 	return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 }
 
+// dialBus connects to the bus on which the vault of the user is. It never starts one of its own: that would be a stray process, and the vault is
+// not there. The bus is looked for at each use, so an engine that cron has started finds it as soon as the user has signed in.
+func dialBus(ctx context.Context) (*dbus.Conn, error) {
+	address, err := usersession.Bus()
+	if err != nil {
+		return nil, err
+	}
+	return dbus.Dial(address, dbus.WithContext(ctx))
+}
+
 func (c *client) start(ctx, life context.Context) (err error) {
-	// Never the variant that starts a bus of its own: it would be a stray process, and the
-	// user's vault is not there.
-	c.conn, err = dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(life))
+	c.conn, err = dialBus(life)
 	if err != nil {
 		return err
 	}

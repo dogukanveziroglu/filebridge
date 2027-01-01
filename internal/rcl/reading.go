@@ -30,8 +30,8 @@ import (
 )
 
 // EntryOf describes an object that the backend has just found or opened. Unlike a listing, it also has the time of a file
-// whose backend needs a question of its own for that, because the object has asked it already. And it has the beginning of 1970, which
-// lists take for "unknown": if the file has had another time before, this one says that it is another file.
+// whose backend needs a question of its own for that, because the object has asked it already. And it has the beginning of 1970, also for a time
+// that says nothing, which lists take for "unknown": if the file has had another time before, this one says that it is another file.
 func (b *Backend) EntryOf(ctx context.Context, o fs.Object, path string) wire.Entry {
 	start := time.Now()
 	entry := newEntry(ctx, b.Fs, o, path[strings.LastIndex(path, "/")+1:], start)
@@ -39,8 +39,8 @@ func (b *Backend) EntryOf(ctx context.Context, o fs.Object, path string) wire.En
 		entry.MTime = modTime(ctx, b.Fs, o, start)
 	}
 	if entry.MTime == nil {
-		if t := o.ModTime(ctx).UTC(); t.Unix() == 0 {
-			entry.MTime = &t
+		if t := o.ModTime(ctx); !t.IsZero() && !SaysTime(t) {
+			entry.MTime = new(time.Unix(0, 0).UTC())
 		}
 	}
 	return entry
@@ -90,6 +90,7 @@ func (b *Backend) IsSingle() bool { return b.Any(isLimited) }
 // second kind, rclone reads the list of the whole folder before it opens a file. Here everything about the file goes over one
 // connection, which belongs to the caller until Done, and which is cut like that of an SFTPFile. So only one thing can be done at a time.
 type FTPFile struct {
+	ctx      context.Context // of the call, for the limits
 	conn     *ftplib.ServerConn
 	giveBack func(err error)
 	path     string // as listings write it
@@ -113,7 +114,7 @@ func (b *Backend) OpenOnFTP(ctx context.Context, path string) (*FTPFile, wire.En
 	if err != nil {
 		return nil, wire.Entry{}, err
 	}
-	file := &FTPFile{conn: conn, giveBack: lendFTP(ctx, f, conn), path: path, remote: b.FTPPath(path), hasFacts: hasExactTimes(f)}
+	file := &FTPFile{ctx: ctx, conn: conn, giveBack: lendFTP(ctx, f, conn), path: path, remote: b.FTPPath(path), hasFacts: hasExactTimes(f)}
 	entry, err := file.Describe()
 	switch {
 	case errors.Is(err, errors.ErrUnsupported):
@@ -179,7 +180,7 @@ func (f *FTPFile) Open(from int64) (io.ReadCloser, error) {
 		return nil, err
 	}
 	f.content = content
-	return ftpContent{f}, nil
+	return Comes(f.ctx, ftpContent{f}), nil
 }
 
 type ftpContent struct{ *FTPFile }
@@ -215,13 +216,25 @@ func (f *FTPFile) Done(err error) { f.giveBack(err) }
 // Below puts other objects in the place of those from which a lens reads a file, which can be behind several lenses. If the file is none
 // of a lens, it changes nothing.
 func Below(o fs.Object, other func(o fs.Object) fs.Object) (isLens bool) {
+	return below(o, other, false)
+}
+
+// below is Below. With isCopy, o is a copy of a file that has to stay as it is, so nothing changes that both have in common.
+func below(o fs.Object, other func(o fs.Object) fs.Object, isCopy bool) (isLens bool) {
 	value := reflect.ValueOf(o)
-	if value.Kind() != reflect.Pointer || value.Elem().Kind() != reflect.Struct {
+	if _, isPaced := o.(*pacedObject); isPaced || value.Kind() != reflect.Pointer || value.Elem().Kind() != reflect.Struct {
 		return false
 	}
 	replaced := func(o fs.Object) fs.Object {
-		if o == nil || Below(o, other) {
+		if o == nil {
 			return o
+		}
+		is := o
+		if isCopy {
+			is = copyOf(o)
+		}
+		if below(is, other, isCopy) {
+			return is
 		}
 		return other(o)
 	}
@@ -233,12 +246,20 @@ func Below(o fs.Object, other func(o fs.Object) fs.Object) (isLens bool) {
 			object := (*fs.Object)(at)
 			*object, isLens = replaced(*object), true
 		case field.Type() == reflect.TypeFor[[]fs.Object]():
-			for i, object := range *(*[]fs.Object)(at) {
-				(*(*[]fs.Object)(at))[i] = replaced(object)
+			objects := (*[]fs.Object)(at)
+			if isCopy {
+				*objects = slices.Clone(*objects)
+			}
+			for i, object := range *objects {
+				(*objects)[i] = replaced(object)
 			}
 			isLens = true
 		case field.Type() == reflect.TypeFor[*upstream.Object]():
-			isLens = Below(*(**upstream.Object)(at), other) || isLens
+			object := (**upstream.Object)(at)
+			if isCopy && *object != nil {
+				*object = new(**object)
+			}
+			isLens = below(*object, other, isCopy) || isLens
 		}
 	}
 	return isLens
@@ -264,7 +285,10 @@ func OpenAlone(ctx context.Context, o fs.Object, options ...fs.OpenOption) (io.R
 	case *ftp.Object:
 		in, err = openFTPObject(ctx, is, from)
 	default:
-		return o.Open(ctx, options...)
+		if isLens(o) { // what it reads from is another one, see underLens in internal/rcl/transfer, and counts by itself
+			return o.Open(ctx, options...)
+		}
+		return Paced(o).Open(ctx, options...)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
@@ -323,7 +347,7 @@ func openFTPObject(ctx context.Context, o *ftp.Object, from int64) (io.ReadClose
 	if err != nil {
 		return nil, err
 	}
-	file := &FTPFile{conn: conn, giveBack: lendFTP(ctx, f, conn), remote: encodingOf(reflect.ValueOf(f)).FromStandardPath(path.Join(f.Root(), o.Remote()))}
+	file := &FTPFile{ctx: ctx, conn: conn, giveBack: lendFTP(ctx, f, conn), remote: encodingOf(reflect.ValueOf(f)).FromStandardPath(path.Join(f.Root(), o.Remote()))}
 	in, err := file.Open(from)
 	if err != nil {
 		file.Done(err)

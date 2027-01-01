@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -149,7 +150,15 @@ func turn(from, to password) *queue.Turn {
 		return stored, nil
 	}}
 	if from != 0 {
-		turned.Open = from.open
+		turned.Open, turned.OpenHead = from.open, sealHead
+		turned.Within = func(begin []byte, at int64) (int64, func(io.Reader) (io.Reader, error), error) {
+			first := at / sealBlock
+			return sealHead + first*(sealBlock+secretbox.Overhead), func(stored io.Reader) (io.Reader, error) {
+				in := &unsealing{in: stored, key: [32]byte{byte(from)}, random: begin[8:sealHead], i: int(first)}
+				_, err := io.CopyN(io.Discard, in, at%sealBlock)
+				return in, err
+			}, nil
+		}
 	}
 	if to != 0 {
 		turned.Head = sealHead
@@ -209,7 +218,7 @@ func TestTurnedUploads(t *testing.T) {
 					}
 					stored, _ := to.read(step.to.Path)
 					got, ok := stored, true
-					want := queue.Receipt{Verified: test.verified, Committed: r.Committed, Size: int64(size), SHA256: sumOf(stored)}
+					want := queue.Receipt{Verified: test.verified, Committed: r.Committed, Size: int64(size), SHA256: sumOf(stored), Shown: r.Shown}
 					if step.seals != 0 {
 						got, ok = step.seals.opened(stored)
 						want.Size, want.Plain = step.seals.size(int64(size)), sumOf(plain)
@@ -217,7 +226,7 @@ func TestTurnedUploads(t *testing.T) {
 					if !ok || got != plain {
 						t.Errorf("%d bytes to %s: %d other ones are there", size, step.to.Path, len(got))
 					}
-					if r != want || r.Content() != sumOf(plain) || most != want.Size {
+					if r != want || r.Shown == nil || *r.Shown.Size != want.Size || r.Content() != sumOf(plain) || most != want.Size {
 						t.Errorf("%d bytes to %s: got %+v, want %+v, and %d bytes at the end", size, step.to.Path, r, want, most)
 					}
 				}
@@ -458,7 +467,7 @@ func TestSealedUploadIsTakenUp(t *testing.T) {
 		next := u
 		next.Item += "x"
 		for _, u := range []queue.Upload{u, next} {
-			if again, err := New(runtime).Upload(t.Context(), u, ignore); err != nil || again != first {
+			if again, err := New(runtime).Upload(t.Context(), u, ignore); err != nil || !reflect.DeepEqual(again, first) {
 				t.Errorf("%s: got %+v, %v; want %+v", name, again, err, first)
 			}
 		}
@@ -552,8 +561,11 @@ func TestSealedUploadThatArrivesLateWithoutItsSource(t *testing.T) {
 			u := newUpload(t, files, source.at("a"), to.at("a"))
 			u.Turn = turn(0, 1)
 			file := filepath.Join(source.root, "a")
+			var mu sync.Mutex // a request can come while the one before is still at work
 			first, second, isAway := 0, 0, false
 			server.Fail(func(r s3test.Request) s3test.Fault {
+				mu.Lock()
+				defer mu.Unlock()
 				switch {
 				case first == 0 && r.Operation == "PutObject":
 					first = r.Number
@@ -580,9 +592,11 @@ func TestSealedUploadThatArrivesLateWithoutItsSource(t *testing.T) {
 				if err != nil {
 					_ = files.Discard(t.Context(), u)
 				}
+				mu.Lock()
 				if isAway && isBack {
 					_ = os.Rename(file+" away", file)
 				}
+				mu.Unlock()
 			}
 			if plain, ok := password(1).opened(server.Objects()["a"]); !ok || plain != theNew || isBack && err != nil {
 				t.Errorf("before request %d, the source is back %t: %v, and there is %q", before, isBack, err, plain)
@@ -612,7 +626,7 @@ func TestSealedUploadIsTakenUpInAnArchive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if again, err := upload(name, name); err != nil || again != first {
+		if again, err := upload(name, name); err != nil || !reflect.DeepEqual(again, first) {
 			t.Errorf("%s once more: got %+v, %v; want %+v", name, again, err, first)
 		}
 	}

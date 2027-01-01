@@ -368,14 +368,14 @@ func (r *Runtime) ListOf(ctx context.Context, p lens.Place, l wire.Listing) (wir
 	return shown, nil
 }
 
-// isStrange reports whether names in a list look encrypted and do not open, and none that does says that the password is right.
+// isStrange reports whether names in a list look encrypted and do not open, or open to noise, and none that opens says that the password is right.
 func isStrange(p lens.Place, l wire.Listing) bool {
 	looks := false
 	for _, e := range l.Entries {
 		if e.Kind != wire.Foreign && p.Proves(e) {
 			return false
 		}
-		looks = looks || e.Kind == wire.Foreign && p.LooksWritten(e.Name)
+		looks = looks || e.Kind == wire.Foreign && p.LooksWritten(e.Name) || e.Kind != wire.Foreign && p.IsNoise(e)
 	}
 	return looks
 }

@@ -6,13 +6,66 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"golang.org/x/sys/windows"
 
 	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
 )
 
 const users = "*S-1-5-32-545"
+
+// A client can look for the engine while Windows still denies a second open of its runtime file.
+func TestReadRuntimeWhileAnotherProgramHasItOpen(t *testing.T) {
+	dirs := testDirs(t)
+	want := example("token")
+	if err := dirs.WriteRuntime(want); err != nil {
+		t.Fatal(err)
+	}
+	path, err := windows.UTF16PtrFromString(dirs.runtimeFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	opens := func(access, share, flags uint32) (windows.Handle, error) {
+		return windows.CreateFile(path, access, share, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL|flags, 0)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		held, err := opens(windows.GENERIC_READ|windows.GENERIC_WRITE, 0, 0) // and nobody else, as a program that looks for viruses
+		if err != nil {
+			t.Fatal(err)
+		}
+		lets := sync.OnceFunc(func() {
+			if err := windows.CloseHandle(held); err != nil {
+				t.Errorf("somebody else has closed the file that is held: %v", err)
+			}
+		})
+		defer lets()
+		const all = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+		for name, flags := range map[string]uint32{"a file": 0, "a file or a folder": windows.FILE_FLAG_BACKUP_SEMANTICS} { // the second is how Go does it
+			if h, err := opens(windows.GENERIC_READ, all, flags); err == nil {
+				t.Errorf("Windows opens %s that somebody has for himself, closed again with %v", name, windows.CloseHandle(h))
+			}
+		}
+
+		// If the file stays busy the error must reach the caller. It does not mean that no engine runs.
+		start := time.Now()
+		if _, err := dirs.ReadRuntime(); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) || errors.Is(err, ErrNoEngine) {
+			t.Fatalf("a file that stays busy: %v", err)
+		}
+		if took := time.Since(start); took <= 0 || took > busyLimit {
+			t.Fatalf("waited %v for a file that stays busy", took)
+		}
+
+		time.AfterFunc(20*time.Millisecond, lets)
+		if got, err := dirs.ReadRuntime(); err != nil || got != want {
+			t.Fatalf("after the file was released: %v, got the expected file: %t", err, got == want)
+		}
+	})
+}
 
 func icacls(t *testing.T, path string, args ...string) {
 	t.Helper()
@@ -180,5 +233,34 @@ func TestTempBelowAJunction(t *testing.T) {
 	}
 	if _, err := os.Stat(dirs.Cache); err != nil {
 		t.Error(err)
+	}
+}
+
+// The folder with what waits to be sent can be a link to one on a larger disk, which is open to everybody at first. That one is closed, and not the link.
+func TestCloseBehindALinkOnWindows(t *testing.T) {
+	const users = "*S-1-5-32-545"
+	base := t.TempDir()
+	real := filepath.Join(base, "other disk")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for what, link := range map[string]func(at string) error{
+		"a link":     func(at string) error { return os.Symlink(real, at) },
+		"a junction": func(at string) error { return exec.Command("cmd", "/c", "mklink", "/J", at, real).Run() },
+	} {
+		at := filepath.Join(base, what)
+		if err := link(at); err != nil {
+			t.Logf("%s: %v", what, err)
+			continue
+		}
+		if out, err := exec.Command("icacls", real, "/grant", users+":(OI)(CI)M").CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		if IsClosed(at) {
+			t.Errorf("%s: a folder that all users can change counts as closed", what)
+		}
+		if err := Close(at); err != nil || !IsClosed(at) || !IsClosed(real) {
+			t.Errorf("%s: %v, closed %t and %t", what, err, IsClosed(at), IsClosed(real))
+		}
 	}
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -65,8 +66,9 @@ func startProcess(t *testing.T, folder string, args ...string) *process {
 func startCommand(t *testing.T, folder string, command *exec.Cmd) *process {
 	t.Helper()
 	p := &process{Cmd: command, done: make(chan struct{})}
-	p.Env = append(os.Environ(), "FILEBRIDGE_TEST_MAIN=1", "FILEBRIDGE_HOME="+folder, "HOME="+t.TempDir(),
-		"DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus") // keeps the vault of the user out
+	p.Env = append(os.Environ(), "FILEBRIDGE_TEST_MAIN=1", "FILEBRIDGE_HOME="+folder, "HOME="+cmp.Or(os.Getenv("FILEBRIDGE_TEST_HOME_OF_USER"), t.TempDir()),
+		"DBUS_SESSION_BUS_ADDRESS="+cmp.Or(os.Getenv("FILEBRIDGE_TEST_BUS"), "unix:path=/nonexistent/bus"), // keeps the vault of the user out
+		iconVariable+"="+cmp.Or(os.Getenv("FILEBRIDGE_TEST_ICON"), "off"))                                  // and nothing appears on his desktop
 	p.Stdout, p.Stderr = &p.out, &p.out
 	testssh.InheritNothing(command)
 	testssh.EndWithTests(command)
@@ -244,7 +246,7 @@ func TestCrashedEngine(t *testing.T) {
 	}
 	status := startProcess(t, folder, "status")
 	status.waitForExit(t, exitError)
-	contains(t, "status", status.out.String(), "no engine is running", "filebridge engine run")
+	contains(t, "status", status.out.String(), "no engine is running", "filebridge engine start")
 	startEngine(t, folder)
 }
 

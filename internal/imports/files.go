@@ -15,6 +15,8 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/sshconfig"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -32,12 +34,14 @@ var (
 	statFile = os.Stat
 	readFile = connection.ReadUsual
 	findAll  = filepath.Glob
+	readDir  = os.ReadDir
 	diskTime = func() <-chan time.Time { return time.After(10 * time.Second) }
 )
 
 // computer is what the service knows about the computer and the user. Tests make their own.
 type computer struct {
 	home, user, name string
+	system           string // as in runtime.GOOS
 	getenv           func(string) string
 	systemSSH        string                  // the folder with the settings for all users, or ""
 	mayOpen          func(path string) error // see Config; nil allows everything
@@ -46,7 +50,7 @@ type computer struct {
 }
 
 func thisComputer() computer {
-	c := computer{getenv: os.Getenv, systemSSH: "/etc/ssh", pause: pause}
+	c := computer{getenv: os.Getenv, system: runtime.GOOS, systemSSH: "/etc/ssh", pause: pause}
 	if runtime.GOOS == "windows" {
 		c.systemSSH = "" // this would be a folder that every user of the computer can make
 	}
@@ -64,8 +68,13 @@ func (c computer) places(source string) ([]string, error) {
 	if !filepath.IsAbs(c.home) {
 		return nil, wire.Errorf(wire.CodeInternal, "the system does not say where the home folder is")
 	}
-	if source == wire.ImportSSH {
+	switch source {
+	case wire.ImportSSH:
 		return []string{filepath.Join(c.home, ".ssh", "config")}, nil
+	case wire.ImportFileZilla, wire.ImportCyberduck, wire.ImportWinSCP:
+		return c.placesOfPrograms(source), nil
+	case wire.ImportFilebridge:
+		return nil, nil
 	}
 	var places []string
 	folders := []string{c.getenv("XDG_CONFIG_HOME"), filepath.Join(c.home, ".config")}
@@ -164,7 +173,7 @@ func distrust(path string, info fs.FileInfo) error {
 }
 
 func tooLarge(what string) error {
-	return wire.Errorf(wire.CodeFileInvalid, "%s is larger than 1 MiB, so it is not a file with settings", what)
+	return wire.Errorf(wire.CodeFileInvalid, "%s is larger than %s, so it is not a file with settings", what, units.Size(maxFile))
 }
 
 // readUsual reads a usual file that is not too large.
@@ -229,7 +238,7 @@ func inTime(path string, ask func()) bool {
 // elsewhere reports whether a path leads to another computer. Windows signs in there as soon as
 // somebody looks at it, and the path can come from a stranger. And the engine must not look into its own volumes, see Config.
 func (c computer) elsewhere(path string) bool {
-	return c.mayOpen != nil && c.mayOpen(path) != nil || runtime.GOOS == "windows" && strings.HasPrefix(filepath.ToSlash(path), "//")
+	return c.mayOpen != nil && c.mayOpen(path) != nil || c.system == "windows" && names.IsNetworkPath(path)
 }
 
 // isFile reports whether a usual file is there. On a disk that does not answer, there can be one, and whoever reads it hears why

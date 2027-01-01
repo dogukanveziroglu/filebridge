@@ -13,6 +13,7 @@ import (
 	"time"
 
 	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
@@ -64,6 +65,9 @@ func (r *Runtime) UseSoon(ctx context.Context, id string, fn func(ctx context.Co
 			return r.limits.call + folderPatience // rclone lists a folder for every question about something in it
 		}
 		return r.limits.call
+	}
+	if _, isKnown := pace.WhoIn(ctx); !isKnown {
+		ctx = pace.With(ctx, pace.Who{IsAwaited: true}) // for its content, if it reads any
 	}
 	return r.useFor(Unhurried(ctx), []string{id}, r.limits.call, limit, func(ctx context.Context, b []*Backend) error { return fn(ctx, b[0]) })
 }
@@ -187,6 +191,9 @@ func (b *Backend) HasAnswered(err error) bool {
 // Any reports whether the backend, or one that it is built on, matches. The features of a
 // wrapper do not tell everything about what is below.
 func (b *Backend) Any(match func(f fs.Fs) bool) bool { return b.opening.any(match) }
+
+// IsAway reports whether something of the backend is not on this computer.
+func (b *Backend) IsAway() bool { return b.opening.sending.goesOut.Load() }
 
 // IsDirect reports whether files are uploaded directly to their final name. That is safe in
 // object stores, where a file appears when it is complete. Everywhere else a half-written
@@ -400,7 +407,7 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 	default:
 		return entry, nil
 	}
-	if t := info.ModTime().UTC(); t.Unix() != 0 { // as in modTime
+	if t := info.ModTime().UTC(); SaysTime(t) {
 		entry.MTime = &t
 	}
 	if runtime.GOOS != "windows" { // see modeOf

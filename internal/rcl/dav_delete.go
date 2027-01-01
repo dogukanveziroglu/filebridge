@@ -150,7 +150,7 @@ func (b *Backend) CheckDAVFile(ctx context.Context, server DAVServer, path strin
 		if prop.Size != nil {
 			found.Size = prop.Size
 		}
-		if t := (*time.Time)(prop.Modified); t != nil && t.Unix() != 0 { // as in modTime
+		if t := (*time.Time)(prop.Modified); t != nil && SaysTime(*t) {
 			found.MTime = t
 		}
 	}

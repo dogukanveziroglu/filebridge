@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dogukanveziroglu/filebridge/internal/address"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -159,7 +160,7 @@ asks first. If a program saves it again before you have answered, nothing is del
 			}
 			if !yes {
 				say(a.errOut, "This deletes what programs have saved in %s, and no server has it: %s, since %s.\n",
-					printPlace(unsentPlace(c)), formatSize(c.Size), c.Since.Local().Format(timeFormat))
+					printPlace(unsentPlace(c)), units.Size(c.Size), c.Since.Local().Format(timeFormat))
 				if err := a.askToErase(ctx); err != nil {
 					return err
 				}
@@ -180,14 +181,29 @@ func (a *app) listUnsent(ctx context.Context) error {
 	if err := a.show(ctx, http.MethodGet, "/v1/changes", nil, &all); err != nil || a.json {
 		return err
 	}
+	// A save can also be only in the copy of a file that is open in a program: one that found no room here, or that was made in a copy to read.
+	var open wire.Edits
+	if _, err := a.call(ctx, http.MethodGet, "/v1/edits", nil, &open); err != nil {
+		return err
+	}
+	isOnlyInCopy := func(e wire.Edit) bool {
+		return e.IsUnsent() && !slices.ContainsFunc(all, func(c wire.Change) bool { return c.Edit == e.ID })
+	}
+	for _, e := range open.Edits {
+		if isOnlyInCopy(e) {
+			say(a.out, "%s is open in a program, and its last save is not at the server. See: %s\n", printPlace(wire.Location{Connection: e.Connection, Path: e.Path}), a.command("edits"))
+		}
+	}
 	if len(all) == 0 {
-		say(a.out, "The servers have everything that programs have saved.\n")
+		if !slices.ContainsFunc(open.Edits, isOnlyInCopy) {
+			say(a.out, "The servers have everything that programs have saved.\n")
+		}
 		return nil
 	}
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
 	say(w, "ID\tSIZE\tSINCE\tFILE\tSTATE\n")
 	for _, c := range all {
-		say(w, "%s\t%s\t%s\t%s\t%s\n", c.ID, formatSize(c.Size), c.Since.Local().Format(timeFormat), printPlace(unsentPlace(c)), stateOfUnsent(c))
+		say(w, "%s\t%s\t%s\t%s\t%s\n", c.ID, units.Size(c.Size), c.Since.Local().Format(timeFormat), printPlace(unsentPlace(c)), stateOfUnsent(c))
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -274,6 +290,9 @@ func stateOfUnsent(c wire.Change) string {
 	if c.Reason != nil {
 		text += ": " + shortReason(c.Reason)
 	}
+	if c.Edit != "" {
+		text += ". The file is open in a program, see: filebridge edits"
+	}
 	return text
 }
 
@@ -324,7 +343,11 @@ func (a *app) sayKept(ctx context.Context, v wire.Volume, with string) error {
 		}
 	}
 	if len(names) > 0 {
-		say(a.errOut, "Only this computer has these files, because of their names, and they are deleted as soon as the %s is removed: %s\n", with, strings.Join(names, ", "))
+		text := strings.Join(names[:min(len(names), mostNames)], ", ")
+		if more := len(names) - mostNames; more > 0 { // a Mac can have one beside each file of a folder
+			text += fmt.Sprintf(" and %d more", more)
+		}
+		say(a.errOut, "Only this computer has these files, because of their names, and they are deleted as soon as the %s is removed: %s\n", with, text)
 	}
 	return nil
 }

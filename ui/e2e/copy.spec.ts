@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import { addKey } from './desktop'
 import { ask, lastCopy, left, open, right, watch } from './engine'
 
 // Copying with the real engine between this computer and an SSH server. TestCopyInBrowser in
@@ -24,13 +25,19 @@ async function grows(page: Page, name: string): Promise<void> {
 }
 
 /** Copies what is selected in a pane, and opens the details of the new transfer. */
-async function copy(page: Page, pane: ReturnType<typeof left>): Promise<void> {
+async function copy(page: Page, pane: ReturnType<typeof left>, how: 'mouse' | 'keyboard' = 'mouse'): Promise<void> {
   const details = lastCopy(page).getByRole('link', { name: 'Show details' })
   // The line belongs to the copy before until the engine has answered.
   const before = (await details.isVisible()) ? await details.getAttribute('href') : null
   await pane.getByRole('button', { name: /^Copy to/ }).click()
-  await expect(details).not.toHaveAttribute('href', before ?? '')
-  await details.click()
+  if (before !== null) await expect(details).not.toHaveAttribute('href', before)
+  await expect(details).toHaveAttribute('href', /^\/transfers\?id=[^&]+$/)
+  await expect(details).toBeVisible()
+  const address = await details.evaluate((link: HTMLAnchorElement) => link.href)
+  if (how === 'keyboard') await details.press('Enter')
+  else await details.click()
+  await expect(page).toHaveURL(address)
+  await expect(state(page)).toBeVisible()
 }
 
 const toFiles = (page: Page) => page.getByRole('link', { name: 'Files', exact: true }).click()
@@ -49,19 +56,19 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
   await test.step('two files and a folder go to the server, while the page is loaded again', async () => {
     await ask('slow')
     await row(left(page), 'notes\\.txt').click()
-    await row(left(page), 'todo\\.txt').click({ modifiers: ['ControlOrMeta'] })
-    await row(left(page), 'Photos').click({ modifiers: ['ControlOrMeta'] })
-    await copy(page, left(page))
+    await row(left(page), 'todo\\.txt').click({ modifiers: [addKey(page)] })
+    await row(left(page), 'Photos').click({ modifiers: [addKey(page)] })
+    await copy(page, left(page), 'keyboard')
     await expect(page.getByRole('heading', { level: 1, name: 'Photos and 2 others' })).toBeVisible()
     await grows(page, 'beach\\.jpg')
     await page.reload()
     await grows(page, 'beach\\.jpg')
     await expect(state(page)).toContainText('Copying')
 
-    await page.getByRole('button', { name: 'Pause' }).click()
+    await page.getByRole('button', { name: 'Pause', exact: true }).click()
     await expect(state(page)).toContainText('Paused')
     await expect(file(page, 'beach\\.jpg')).toContainText('Queued')
-    await page.getByRole('button', { name: 'Resume' }).click()
+    await page.getByRole('button', { name: 'Resume', exact: true }).click()
     await grows(page, 'beach\\.jpg')
     await ask('fast')
     await expect(state(page)).toContainText('Copied, some skipped', whole)
@@ -76,7 +83,7 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
     await expect(left(page).getByText('This folder is empty')).toBeVisible()
     await ask('slow')
     await row(right(page), 'Photos').click()
-    await row(right(page), 'Reports').click({ modifiers: ['ControlOrMeta'] })
+    await row(right(page), 'Reports').click({ modifiers: [addKey(page)] })
     await copy(page, right(page))
     await grows(page, 'beach\\.jpg')
     await ask('new-key')

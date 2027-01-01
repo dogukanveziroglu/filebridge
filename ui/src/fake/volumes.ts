@@ -33,6 +33,8 @@ export class FakeVolumes {
   pause = 0
   /** The programs that use a folder, by the name of the volume. With an empty list, something uses it that nobody can name. */
   readonly users = new Map<string, Program[]>()
+  /** What else has the letter of a drive by now, by the drive. */
+  readonly taken = new Map<string, string>()
   /** Why the system refuses the next mounts, although it has everything for them. */
   refuses: ErrorPayload | null = null
   private readonly around: Around
@@ -63,7 +65,8 @@ export class FakeVolumes {
     if (readOnly !== true) mayWrite(this.around.serversOf(connection))
     const own = name || this.freeName(nameOf(path) || connection.label)
     this.checkName(own)
-    const at = place || `${this.around.support.folder}/${own}`
+    const free = this.around.support.drives?.find((drive) => !this.taken.has(drive) && !this.held.some((other) => other.place === drive))
+    const at = place || (free ?? `${this.around.support.folder}/${own}`)
     this.checkPlace(at)
     const volume: Held = {
       id: `v_new${(++this.count).toString(36).padStart(9, 'a')}`,
@@ -181,7 +184,8 @@ export class FakeVolumes {
   /** As clients see it. Whether it waits is only looked up: the engine asks the server right after a mount, before it answers. */
   private shown(volume: Held): Volume {
     const reason = volume.state === 'on' ? this.outage(volume) : null
-    return structuredClone({ ...volume, ...(reason && { state: 'waiting', reason }), space: null })
+    const network = volume.state === 'on' && isDrive(volume.place) && { network_path: `\\\\filebridge\\${volume.name}` }
+    return structuredClone({ ...volume, ...(reason && { state: 'waiting', reason }), ...network, space: null })
   }
 
   private outage({ connection: id }: Location): ErrorPayload | null {
@@ -219,12 +223,16 @@ export class FakeVolumes {
 
   private checkPlace(place: string, except?: Held): void {
     const refuse = (text: string) => new Failure('bad_request', text, { field: 'place' })
-    if (!place.startsWith('/')) throw refuse('The place must be a whole path, which begins with a slash.')
+    if (this.around.support.drives) {
+      if (!isDrive(place)) throw refuse(`${place} is not the letter of a drive, such as S:.`)
+      if (this.taken.has(place)) throw refuse(`${place} is ${this.taken.get(place)}. Choose another letter.`)
+    } else if (!place.startsWith('/')) throw refuse('The place must be a whole path, which begins with a slash.')
     for (const other of this.held) {
       if (other === except) continue
       if (other.place === place) throw new Failure('exists', `“${other.name}” is at ${place} already.`, { field: 'place' })
       if (isWithin(other.place, place) || isWithin(place, other.place)) throw refuse(`${place} is in the way of “${other.name}”, which is at ${other.place}.`)
     }
+    if (isDrive(place)) return
     const disk = this.around.connections.find((each) => each.type === 'local')?.tree
     const there = disk && find(disk, place.slice(1))
     if (there?.kind === 'file') throw refuse(`${place} is a file. Choose an empty folder.`)
@@ -237,6 +245,8 @@ export class FakeVolumes {
     }
   }
 }
+
+const isDrive = (place: string) => /^[A-Z]:$/u.test(place)
 
 const asFailure = (reason: ErrorPayload | null) =>
   reason ? new Failure(reason.code, reason.message, reason.details, reason.retryable) : new Failure('internal', 'no reason')

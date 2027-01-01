@@ -39,7 +39,6 @@ const reason = (code: Code, retryable = false): ErrorPayload => ({ code, message
 
 // A warning has no code, so the screens go by its words.
 const relocations = Object.values(import.meta.glob<string>('../../../../internal/queue/relocate.go', { query: '?raw', import: 'default', eager: true })).join('')
-const plan = Object.values(import.meta.glob<string>('../../../../internal/queue/plan.go', { query: '?raw', import: 'default', eager: true })).join('')
 
 describe('the state of a transfer', () => {
   test.each<[string, string, Transfer]>([
@@ -161,6 +160,8 @@ describe('why a transfer waits', () => {
     ['remote_unreachable', true, 'The server cannot be reached', 'It goes on by itself when this is over.'],
     ['remote_auth_failed', false, 'The server refused the sign-in', 'If the password was changed at the server, enter the new one under Connections. If a service has ended the sign-in, sign in again there. Then the transfer goes on by itself.'],
     ['wrong_password', false, 'The encrypted folder cannot be used with this password', 'The reason says what to do. The transfer goes on by itself as soon as a check of the connection finds nothing against it. To remove the connection, cancel the transfer first.'],
+    ['locked', false, 'The vault is locked', 'Unlock it with its passphrase. Then the transfer goes on by itself, and so does everything else that waits for this vault.'],
+    ['wrong_vault', false, 'This is another vault now, or none', 'Put the right vault back into its folder, and unlock it once more. Then the transfer goes on by itself. To remove the connection, cancel the transfer first.'],
     ['trust_required', false, 'The server key needs your approval', 'Look at the server key and decide whether you trust it.'],
     ['store_locked', false, 'The connections are locked', 'Unlock the connections, then try again.'],
     ['remote_denied', false, 'Access was refused', 'It does not go on by itself. Solve the problem, then try again.'],
@@ -248,6 +249,8 @@ describe('names', () => {
 describe('the state of a file', () => {
   test.each<[string, string, Parameters<typeof anItem>[0]]>([
     ['neutral', 'Queued', { state: 'queued' }],
+    ['neutral', 'Goes on at 31.2 GB', { state: 'queued', size: 50_000_000_000, bytes: 31_200_000_000, resumed_at: 31_200_000_000 }],
+    ['accent', 'Copying 80%, went on at 31.2 GB', { state: 'copying', size: 50_000_000_000, bytes: 40_000_000_000, resumed_at: 31_200_000_000 }],
     ['accent', 'Copying 50%', { state: 'copying', bytes: 1_000_000 }],
     ['accent', 'Copying 99%', { state: 'copying' }],
     ['accent', 'Copying', { state: 'copying', size: null }],
@@ -614,26 +617,15 @@ describe('something that gets another place in an object store', () => {
     expect(texts(others).filter((text) => said(text.slice(0, 1).toUpperCase() + text.slice(1)))).toEqual([])
   })
 
-  test('that a second copy has a new name is no news, and everything else is', () => {
-    const named = (n: number) => `"${n}.txt" exists already at the target, so the copy is called "${n} (2).txt".`
-    const more = 'Warnings that are not shown here: 3. The list of files has all new names.'
-    const ten = Array.from({ length: 10 }, (_, n) => named(n))
-    const own = { connection: 'local', path: 'a' }
-    const duplicate = (warnings: string[], change: Partial<Transfer> = {}) =>
-      aTransfer({ sources: [{ connection: 'local', path: 'a/1.txt' }, { connection: 'local', path: 'a/2.txt' }], target: own, warnings, ...change })
-    expect(shownWarnings(duplicate([...ten, more]))).toEqual([])
-    expect(statusOf(duplicate([...ten, more]))).toMatchObject({ tone: 'ok', text: 'Copied' })
-    expect(needsALook(duplicate(ten))).toBe(false)
+  test('what somebody has chosen is no warning, and everything else is one', () => {
+    const notes = ['"1.txt" exists already at the target, so the copy is called "1 (2).txt".']
     const loud = 'an unfinished copy of "x" could not be deleted'
-    expect(shownWarnings(duplicate([named(1), loud]))).toEqual([loud])
-    expect(statusOf(duplicate([named(1), loud]))).toMatchObject({ text: 'Copied, with warnings' })
-    // With so many of them, one of the others can be missing.
-    expect(plan).toMatch(/mostWarnings = 50\n/)
-    expect(shownWarnings(duplicate([...ten, ...Array.from({ length: 40 }, () => loud), more]))).toContain(more)
-    // Elsewhere, nobody has asked for another name.
-    for (const target of [{ connection: 'local', path: 'b' }, { connection: 'c_abc', path: 'a' }, { connection: 'local', path: '' }]) {
-      expect(shownWarnings(duplicate([named(1)], { target }))).toEqual([named(1)])
-    }
+    expect(statusOf(aTransfer({ notes }))).toMatchObject({ tone: 'ok', text: 'Copied' })
+    expect(needsALook(aTransfer({ notes }))).toBe(false)
+    expect(problemsOf(aTransfer({ notes }))).toEqual([])
+    expect(statusOf(aDelete({ notes }))).toMatchObject({ tone: 'ok' })
+    expect(shownWarnings(aTransfer({ notes, warnings: [loud] }))).toEqual([loud])
+    expect(statusOf(aTransfer({ notes, warnings: [loud] }))).toMatchObject({ tone: 'warn', text: 'Copied, with warnings' })
   })
 
   test('after a cancellation, the warnings say which things go back, also between two steps', () => {

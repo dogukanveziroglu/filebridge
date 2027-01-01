@@ -342,11 +342,12 @@ func TestVolumeOfAServerThatMoves(t *testing.T) {
 			before.stop()
 		}
 		folder := []string{"/srv", "/srv", "/volume1"}[i]
-		if got := sh(t, v, fmt.Sprintf(`cat "$M/a" && echo x >"$M/new%d"`, i)); got != "in "+folder {
+		looks := here("", `cat "$M/a" >/dev/null 2>&1; `) // the first one who reads another version there can hear that the file is stale
+		if got := sh(t, v, looks+fmt.Sprintf(`cat "$M/a" && echo x >"$M/new%d"`, i)); got != "in "+folder {
 			t.Errorf("%d: %q", i, got)
 		}
 		name := fmt.Sprintf("new%d", i)
-		for deadline := time.Now().Add(time.Minute); server.Tree(folder)[name] != "x\n"; time.Sleep(10 * time.Millisecond) {
+		for deadline := time.Now().Add(wholeIn); server.Tree(folder)[name] != "x\n"; time.Sleep(10 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatalf("%d: %s has %q", i, folder, server.Tree(folder))
 			}

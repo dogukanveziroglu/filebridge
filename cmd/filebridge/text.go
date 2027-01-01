@@ -1,13 +1,18 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/dogukanveziroglu/filebridge/internal/visible"
 )
 
 const timeFormat = "2006-01-02 15:04:05"
@@ -41,47 +46,87 @@ func (a *app) done(text string) {
 	}
 }
 
-// escape makes characters visible that could control the terminal, change the order in which
-// text is shown, or make two different names look the same. Everything else stays as it is.
-// The web screens do it in the same way: see ui/src/lib/text.ts.
-func escape(s string) string {
-	if !strings.ContainsFunc(s, dangerous) {
-		return s
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		switch {
-		case !dangerous(r) || r == utf8.RuneError && size > 1:
-			b.WriteString(s[i : i+size])
-		case r < utf8.RuneSelf || r == utf8.RuneError:
-			fmt.Fprintf(&b, `\x%02x`, s[i])
-		case r > 0xffff:
-			fmt.Fprintf(&b, `\U%08x`, r)
-		default:
-			fmt.Fprintf(&b, `\u%04x`, r)
+// escape makes characters visible that nobody would see, or that could do something to a terminal.
+func escape(s string) string { return visible.Text(s) }
+
+// plainJSON does what escape does for a text in JSON, but in the way of JSON: a program reads the same as before, and a terminal does nothing with
+// the names of a server. JSON itself writes out only the oldest control characters.
+func plainJSON(text []byte) []byte {
+	last := rune(0)
+	var b []byte
+	done := 0 // text[:done] is in b
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRune(text[i:])
+		if r >= 0x7f && visible.IsHidden(last, r) && (r != utf8.RuneError || size > 1) {
+			b = append(b, text[done:i]...)
+			for _, unit := range utf16.Encode([]rune{r}) {
+				b = fmt.Appendf(b, `\u%04x`, unit)
+			}
+			done = i + size
 		}
+		last = r
 		i += size
 	}
-	return b.String()
+	if done == 0 {
+		return text
+	}
+	return append(b, text[done:]...)
 }
 
-// dangerous is also true for the replacement character, because it stands for a byte that
-// is not valid UTF-8. The two joiners are not, because some scripts and many emoji need them.
-func dangerous(r rune) bool {
-	switch r {
-	case '\u200c', '\u200d':
-		return false
-	case utf8.RuneError, '\u2028', '\u2029',
-		'\u115f', '\u1160', '\u3164', '\uffa0', '\u2800': // blank letters and signs
-		return true
+// encode prints a value as JSON.
+func (a *app) encode(value any) error {
+	text, err := json.Marshal(value)
+	if err == nil {
+		_, err = fmt.Fprintf(a.out, "%s\n", plainJSON(text))
 	}
-	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	return err
+}
+
+// called is what starts this program in the lines that it prints for people.
+var called = "filebridge"
+
+// calledAs returns the first word of the command line as somebody can type it again, if the file has another name, such as
+// ./filebridge-darwin-arm64 after a download. Nothing else would start it. PowerShell gives the full path in its place.
+func calledAs(word string) string {
+	here, _ := os.Getwd()
+	return calledIn(here, word)
+}
+
+func calledIn(here, word string) string {
+	folder, name := filepath.Split(word)
+	if name == "" || strings.TrimSuffix(strings.ToLower(name), ".exe") == "filebridge" {
+		return "filebridge"
+	}
+	isFull := filepath.IsAbs(word)
+	if isFull && filepath.Clean(folder) == here {
+		word = "." + string(filepath.Separator) + name
+	}
+	line := quote(word)
+	if runtime.GOOS == "windows" && line != word && isFull {
+		line = "& " + line // PowerShell takes a word in quotes for a text. For cmd, which leaves the word as it was typed, this would be wrong
+	}
+	return line
+}
+
+// calledAnywhere is calledAs for somebody in another folder.
+func calledAnywhere(word string) string {
+	if folder, _ := filepath.Split(word); folder != "" {
+		if full, err := filepath.Abs(word); err == nil {
+			word = full
+		}
+	}
+	return calledIn("", word)
 }
 
 // command returns a command line of this program that works for the same home folder.
-func (a *app) command(args ...string) string {
-	line := "filebridge"
+func (a *app) command(args ...string) string { return a.lineOf(called, args) }
+
+// commandAnywhere is command for the clients of an engine, to which it passes the line on.
+func (a *app) commandAnywhere(args ...string) string {
+	return a.lineOf(calledAnywhere(os.Args[0]), args)
+}
+
+func (a *app) lineOf(line string, args []string) string {
 	if a.home != "" {
 		folder := a.home
 		// The full path, because the engine passes the line on to clients in other folders.
@@ -98,7 +143,8 @@ func quote(s string) string {
 	if runtime.GOOS == "windows" {
 		return quoteOnWindows(s)
 	}
-	if !strings.ContainsAny(s, " \t\n'\"\\$&|;<>()*?[]#~`!") {
+	// {a,b} would be two words, and zsh looks for a program with the name behind a = at the beginning.
+	if !strings.ContainsAny(s, " \t\n'\"\\$&|;<>()*?[]{}#~`!^") && !strings.HasPrefix(s, "=") {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"

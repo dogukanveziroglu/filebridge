@@ -70,6 +70,9 @@ func CheckTransport(provider string, options map[string]string) error {
 			return err
 		}
 	}
+	if err := checkSignInOfComputer(provider, options); err != nil {
+		return err
+	}
 	signIn, _ := SignInOf(provider)
 	for _, name := range slices.Sorted(maps.Keys(options)) {
 		if options[name] == "" || Classify(Option{Provider: provider, Name: name}) != URL {
@@ -168,6 +171,57 @@ func CheckGoogleKey(option string, key []byte) error {
 	return checkAddress(option, content.TokenURI)
 }
 
+// ofService says how the names of the servers for files end at two services.
+var ofService = map[string][]string{
+	"azureblob":            ofAzure,
+	"azurefiles":           ofAzure,
+	"google cloud storage": {".googleapis.com"},
+}
+
+var ofAzure = []string{".core.windows.net", ".storage.azure.net", ".core.usgovcloudapi.net", ".core.chinacloudapi.cn"}
+
+// StaysAtService reports whether a connection to Google Cloud Storage or Azure leads to a server of the service itself. Only there may a sign-in go that
+// this computer has already: the account with which the programs of Google are signed in, or the identity that Azure gives to a computer. Nobody has
+// given that to the connection, and it opens much more than the files of one.
+func StaysAtService(provider string, options map[string]string) bool {
+	if options["endpoint"] == "" {
+		return true
+	}
+	u, err := parseAddress(options["endpoint"])
+	return err == nil && slices.ContainsFunc(ofService[provider], func(end string) bool { return strings.HasSuffix(strings.ToLower(u.Hostname()), end) })
+}
+
+// checkSignInOfComputer refuses another server if a connection says that it signs in like that. For Google, rclone does it also if a connection has no
+// sign-in, see check in internal/rcl/guard.go.
+func checkSignInOfComputer(provider string, options map[string]string) error {
+	instead := "a key of its own"
+	switch provider {
+	case "google cloud storage":
+		// rclone uses the key before env_auth. The guard checks the file and gives the backend the very bytes it read.
+		if !isOn(options["env_auth"]) || isOn(options["anonymous"]) || options["service_account_credentials"] != "" || options["service_account_file"] != "" {
+			return nil
+		}
+		instead = "a sign-in of its own, or switch anonymous on"
+	case "azureblob", "azurefiles":
+		// Both backends use azureblob/auth.NewClient. A shared key takes precedence over use_msi, but env_auth comes first.
+		if !isOn(options["env_auth"]) {
+			if options["account"] != "" && options["key"] != "" {
+				return nil
+			}
+			if !isOn(options["use_msi"]) && options["msi_client_id"] == "" {
+				return nil
+			}
+		}
+	default:
+		return nil
+	}
+	if StaysAtService(provider, options) {
+		return nil
+	}
+	return wire.Errorf(wire.CodeOptionInvalid, "this server does not belong to the service (*%s), and it would get the sign-in that this computer has there; leave endpoint out, or give the connection %s",
+		ofService[provider][0], instead).WithField("endpoint")
+}
+
 // checkAddress accepts https, and http to loopback. It never repeats the address,
 // which can contain a password.
 func checkAddress(name, address string) error {
@@ -257,6 +311,14 @@ func SplitURL(value string) (clean, password string) {
 func HasUser(address string) bool {
 	u, err := parseAddress(address)
 	return err == nil && u.User != nil
+}
+
+// UserIn returns the name of that user, or "".
+func UserIn(address string) string {
+	if u, err := parseAddress(address); err == nil && u.User != nil {
+		return u.User.Username()
+	}
+	return ""
 }
 
 // afterScheme returns the position after "https://" or the like, or 0 if there is none. In

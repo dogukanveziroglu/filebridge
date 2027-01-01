@@ -13,17 +13,19 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/drops"
+	"github.com/dogukanveziroglu/filebridge/internal/edits"
 	imported "github.com/dogukanveziroglu/filebridge/internal/imports"
+	"github.com/dogukanveziroglu/filebridge/internal/jobs"
 	"github.com/dogukanveziroglu/filebridge/internal/links"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/catalog"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/share"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/transfer"
+	"github.com/dogukanveziroglu/filebridge/internal/speed"
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
-	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/walk"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -44,8 +46,17 @@ type realCore struct {
 	front    volume.Front
 	walks    *walk.Service
 	drops    *drops.Service
+	edits    *edits.Service
+	glances  *glances
+	jobs     *jobs.Service
 	sleeper  *sleeper
 	uses     *uses
+	contacts *contacts
+	screens  *lastShown
+	trusted  *trusted
+	speeds   *speed.Service
+	notices  *notices
+	started  chan struct{} // closed when all of these are there, see signedIn
 	// using makes sure that no connection is deleted or led somewhere else while a new transfer or a volume begins to use it.
 	using sync.RWMutex
 	// left is what the last engine has left behind, see volume.CleanUp.
@@ -64,7 +75,7 @@ type imports = *imported.Service
 // dead engine has mounted. own returns the places of the engine itself, which no transfer may touch. home is the folder that the user has
 // chosen for all of them, or empty.
 func startCore(cfg rcl.Config, home, stateDir, mounts string, own func() []string) (core, error) {
-	c, err := startWithFront(fusefront.New(cfg.Logger), cfg, home, stateDir, mounts, own)
+	c, err := startWithFront(newFront(cfg.Logger), cfg, home, stateDir, mounts, own)
 	if err != nil {
 		return nil, err // and no core at all, not even one that is nil
 	}
@@ -72,7 +83,7 @@ func startCore(cfg rcl.Config, home, stateDir, mounts string, own func() []strin
 }
 
 func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts string, own func() []string) (*realCore, error) {
-	c, shown := &realCore{front: front}, &shown{}
+	c, shown := &realCore{front: front, glances: newGlances(), started: make(chan struct{})}, &shown{}
 	cfg.MayOpen, cfg.Spool = shown.mayOpen, spoolFolder(stateDir)
 	forRclone := cfg
 	forRclone.Logger = slog.New(calmer{cfg.Logger.Handler()})
@@ -83,15 +94,29 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	if c.db, err = state.Open(stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	c.contacts, c.screens = newContacts(), openShown(stateDir)
 	if c.uses, err = openUses(context.Background(), c.db); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	if c.trusted, err = openTrusted(context.Background(), c.db); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
+	c.runtime.Remember(c.trusted)
+	if c.speeds, err = speed.Open(context.Background(), c.db, c.runtime.Pacer()); err != nil { // before the first step of the queue
+		return nil, errors.Join(err, c.Close())
+	}
+	if c.notices, err = openNotices(context.Background(), c.db); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
+	c.runtime.SignedIn = c.signedIn
+	c.runtime.Heard = c.contacts.heard
 	files := transfer.New(c.runtime)
 	c.versions = files
 	onDisks := withDrives(files, c.runtime)
 	ours := newOwnFiles(onDisks, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
-	ours.shown, ours.incoming = shown, incomingFolder(home)
+	ours.shown, ours.incoming, ours.open = shown, incomingFolder(home), openFolder(home)
 	c.files = newThrough(ours, onDisks, c.runtime)
+	c.files.vaults.table.Learn, c.runtime.Vaults = c.runtime.LearnPassphrase, c.files.vaults
 	// Before the first step of the queue: whoever looks at the folder of a dead mount gets an error, or waits for another engine.
 	if c.left, err = volume.CleanUp(context.Background(), c.db, mounts, c.front); err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -108,8 +133,16 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 		return nil, errors.Join(err, c.Close())
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
-	c.Service.MayOpen, c.Service.LastUsed, c.Service.Alone, c.Service.Names = shown.mayOpen, c.uses.at, c.alone, rcl.Names{}
-	c.Service.HasDrives = c.runtime.HasDrives()
+	c.Service.LastContact = c.contacts.of
+	c.Service.MayOpen = func(file string) error {
+		if err := shown.mayOpen(file); err != nil { // before any look at it
+			return err
+		}
+		return ours.mayName(file)
+	}
+	c.Service.LastUsed, c.Service.Alone, c.Service.Names = c.uses.at, c.alone, rcl.Names{}
+	c.Service.HasDrives, c.Service.Compared = c.runtime.HasDrives(), c.compared
+	c.Service.Vaults = c.files.vaults.table
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -118,12 +151,35 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	if c.drops, err = c.openDrops(cfg.Logger, ours.incoming, stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
+	if c.edits, err = c.openEdits(cfg.Logger, unsent, ours.open, stateDir); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
+	if err = c.openJobs(cfg.Logger); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
 	c.sleeper = c.newSleeper(cfg.Logger)
 	c.imports = imported.New(imported.Config{
 		Store: cfg.Store, Connections: c.Service, Runtime: c.runtime, Catalog: catalog.Catalog{}, Redactor: cfg.Redactor, MayOpen: shown.mayOpen, MayBuildOn: c.mayBuildOnFolder,
+		CheckStart: func(path string) error { return checkFolder("start", path) },
 	})
+	close(c.started)
 	return c, nil
 }
+
+// Speeds returns the limits for the speed.
+func (c *realCore) Speeds() api.Speeds { return c.speeds }
+
+// Pauses is the pause for everything.
+func (c *realCore) Pauses() api.Pauses { return c.queue }
+
+// Notices are the settings of the notifications.
+func (c *realCore) Notices() api.Notices { return c.notices }
+
+// LastShown keeps what the screens have shown last.
+func (c *realCore) LastShown() api.Shown { return c.screens }
+
+// Contacts says which servers answer.
+func (c *realCore) Contacts() api.Contacts { return c.contacts }
 
 // news is the queue as the connections see it. The volumes have to hear of the same.
 type news struct {
@@ -135,7 +191,9 @@ type news struct {
 func (n news) Changed(connection string, behind ...string) {
 	for _, c := range append([]string{connection}, behind...) {
 		n.core.closedRoots.Delete(c) // a list that began before the change proves nothing about the new password
+		n.core.contacts.forget(c)
 	}
+	n.core.files.vaults.table.Changed()
 	n.Service.Changed(connection, behind...)
 	n.core.volumes.Changed(connection, behind...)
 }
@@ -151,7 +209,7 @@ func (n news) Uses(ctx context.Context, connection string) (wire.Uses, error) {
 		return uses, err
 	}
 	uses.Unsent, err = n.core.volumes.Unsent().Count(ctx, connection)
-	return uses, err
+	return uses, err // without the jobs, whose ids count too, see connection.Service.Compared
 }
 
 // runtimeOf is rclone as the connections see it.
@@ -257,7 +315,11 @@ func (c *realCore) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.Co
 	if err := checkFolders(n.ConnectionChange); err != nil {
 		return wire.ConnectionCopy{}, err
 	}
-	return c.Service.Copy(ctx, id, n)
+	made, err := c.Service.Copy(ctx, id, n)
+	if err == nil {
+		c.trusted.copy(made.Connection.ID, id)
+	}
+	return made, err
 }
 
 func checkFolders(change wire.ConnectionChange) error {
@@ -280,6 +342,33 @@ func (c *realCore) Trust(ctx context.Context, challengeID, decision string) erro
 		c.volumes.Changed("")
 	}
 	return err
+}
+
+// SignIn implements api.SignIns, also for a connection that is built on the one to the server.
+func (c *realCore) SignIn(ctx context.Context, connection string) (wire.ServerSignIn, error) {
+	return c.runtime.SignIn(ctx, c.files.serverAt(wire.Location{Connection: connection}))
+}
+
+func (c *realCore) SignInNow(ctx context.Context, id string) (wire.ServerSignIn, error) {
+	return c.runtime.SignInNow(ctx, id)
+}
+
+func (c *realCore) AnswerSignIn(ctx context.Context, id string, a wire.SignInAnswer) (wire.ServerSignIn, error) {
+	return c.runtime.AnswerSignIn(ctx, id, a)
+}
+
+func (c *realCore) EndSignIn(id string) error { return c.runtime.EndSignIn(id) }
+
+// signedIn lets go on what has waited for a person at the sign-in to an SSH server. The queue begins before the rest of the engine is there, and
+// a phone can ring by itself then.
+func (c *realCore) signedIn(string) {
+	select {
+	case <-c.started:
+	default:
+		return
+	}
+	c.queue.SignedIn()
+	c.volumes.Changed("")
 }
 
 // TakeOver also lets transfers go on that wait for the answer about a server key, which can have come
@@ -309,6 +398,7 @@ type transfers struct {
 
 // behind are the calls of the queue that need a check first. Tests replace them.
 type behind interface {
+	Get(ctx context.Context, id string) (wire.Transfer, error)
 	Create(ctx context.Context, n wire.NewTransfer) (wire.Transfer, error)
 	Restore(ctx context.Context, id string) (wire.Transfer, error)
 	RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error)
@@ -326,7 +416,8 @@ func (t *transfers) Create(ctx context.Context, n wire.NewTransfer) (wire.Transf
 	if err := t.core.mayCreate(ctx, &n); err != nil {
 		return wire.Transfer{}, err
 	}
-	return t.core.uses.made(t.behind.Create(ctx, n))
+	made, err := t.core.uses.made(t.behind.Create(ctx, n))
+	return made, t.ofRun(ctx, err)
 }
 
 // mayCreate has the checks of Create. The caller holds the lock using.
@@ -394,21 +485,30 @@ func (c *realCore) mayCreate(ctx context.Context, n *wire.NewTransfer) error {
 func (t *transfers) Retry(ctx context.Context, id string) (wire.Transfer, error) {
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
-	return t.Service.Retry(ctx, id)
+	if err := t.isNoPart(ctx, id); err != nil {
+		return wire.Transfer{}, err
+	}
+	again, err := t.Service.Retry(ctx, id)
+	return again, t.ofRun(ctx, err)
 }
 
 // Restore implements api.Transfers. No connection is deleted while the new transfer begins to use it.
 func (t *transfers) Restore(ctx context.Context, id string) (wire.Transfer, error) {
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
-	return t.core.uses.made(t.behind.Restore(ctx, id))
+	if err := t.isNoPart(ctx, id); err != nil {
+		return wire.Transfer{}, err
+	}
+	made, err := t.core.uses.made(t.behind.Restore(ctx, id))
+	return made, t.ofRun(ctx, err)
 }
 
 // RestoreTrash implements api.Transfers, like Restore.
 func (t *transfers) RestoreTrash(ctx context.Context, ids []string) (wire.Transfer, error) {
 	t.core.using.RLock()
 	defer t.core.using.RUnlock()
-	return t.core.uses.made(t.behind.RestoreTrash(ctx, ids))
+	made, err := t.core.uses.made(t.behind.RestoreTrash(ctx, ids))
+	return made, t.ofRun(ctx, err)
 }
 
 // Trash refuses connections that do not exist: an empty list would say that nothing was deleted there.
@@ -431,7 +531,8 @@ func (t *transfers) EraseTrash(ctx context.Context, e wire.EraseTrash) (wire.Tra
 			return wire.Transfer{}, err
 		}
 	}
-	return t.core.uses.made(t.behind.EraseTrash(ctx, e))
+	made, err := t.core.uses.made(t.behind.EraseTrash(ctx, e))
+	return made, t.ofRun(ctx, err)
 }
 
 // ForgetEntries implements api.Transfers, like EraseTrash.
@@ -477,17 +578,17 @@ func (t *transfers) Clear(ctx context.Context) (removed int, err error) {
 
 // isWithoutProblem is false for transfers with failures or warnings, and for those that have not ended or were
 // cancelled. An original that has not gone as it was copied is no failed file, so it counts by itself, and so
-// does one of which nobody knows where it is.
+// does one of which nobody knows where it is. A part of a run is not in the list, and the run still has to take its results.
 func isWithoutProblem(t wire.Transfer) bool {
-	return t.State == wire.TransferFinished && t.Files.Failed == 0 && len(t.Warnings) == 0 && (t.Originals == nil || t.Originals.Failed == 0 && t.Originals.Unclear == 0)
+	return !strings.HasPrefix(t.Origin, wire.RunOrigin) && t.State == wire.TransferFinished && t.Files.Failed == 0 && len(t.Warnings) == 0 && (t.Originals == nil || t.Originals.Failed == 0 && t.Originals.Unclear == 0)
 }
 
 func (c *realCore) Warnings() []string {
 	return slices.Concat(c.runtime.Warnings(), c.db.Warnings(), c.warnings, c.volumes.Warnings())
 }
 
-// Close stops the sign-ins, the walks, the drops, the volumes and the transfers first, so that they end in good order, and closes the database
-// last. It also works if the start has failed half-way.
+// Close stops the sign-ins, the walks, the drops, the edits, the runs, the volumes and the transfers first, so that they end in good order, and closes the
+// database last. It also works if the start has failed half-way.
 func (c *realCore) Close() error {
 	within := func(limit time.Duration, end func(context.Context) error) error {
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
@@ -499,6 +600,9 @@ func (c *realCore) Close() error {
 	if c.Service != nil {
 		errs = append(errs, limited(c.CloseDrafts))
 	}
+	if c.speeds != nil {
+		c.speeds.Close()
+	}
 	if c.sleeper != nil {
 		c.sleeper.close()
 	}
@@ -507,6 +611,12 @@ func (c *realCore) Close() error {
 	}
 	if c.drops != nil {
 		errs = append(errs, limited(c.drops.Close))
+	}
+	if c.edits != nil {
+		errs = append(errs, limited(c.edits.Close))
+	}
+	if c.jobs != nil {
+		errs = append(errs, limited(c.jobs.Close))
 	}
 	if c.volumes != nil {
 		errs = append(errs, within(stopLimit+5*time.Second, c.volumes.Close)) // programs have 5 seconds to close what they write
@@ -518,10 +628,14 @@ func (c *realCore) Close() error {
 	if c.uses != nil {
 		c.uses.close()
 	}
+	if c.trusted != nil {
+		c.trusted.close()
+	}
 	if c.db != nil {
 		errs = append(errs, c.db.Close())
 	}
 	if c.files != nil {
+		c.files.vaults.table.Close()
 		c.files.own.close()
 	}
 	return errors.Join(errs...)

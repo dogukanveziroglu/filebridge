@@ -339,7 +339,15 @@ func TestCommitBehindAGateway(t *testing.T) {
 	source.write("a", content)
 	for _, isRestarted := range []bool{false, true} {
 		var moves atomic.Int32
+		var serving sync.RWMutex
 		to := webDAV(t, func(root string, w http.ResponseWriter, r *http.Request) bool {
+			if r.Method == http.MethodGet {
+				serving.RLock()
+				defer serving.RUnlock()
+				handler := &webdav.Handler{FileSystem: webdav.Dir(root), LockSystem: webdav.NewMemLS()}
+				handler.ServeHTTP(w, r)
+				return true
+			}
 			if r.Method != "MOVE" {
 				return false
 			}
@@ -364,9 +372,13 @@ func TestCommitBehindAGateway(t *testing.T) {
 				files = New(runtime)
 			}
 		}
-		// The server comes to its end.
+		// Commit can have the last byte of a range before WebDAV closes the file. On Windows the server
+		// must finish those reads before it can remove the temporary name.
+		serving.Lock()
 		to.write("a", content)
-		if err := os.Remove(filepath.Join(to.root, partial(u))); err != nil {
+		err = os.Remove(filepath.Join(to.root, partial(u)))
+		serving.Unlock()
+		if err != nil {
 			t.Fatal(err)
 		}
 		if err := files.Commit(t.Context(), u, r); err != nil {

@@ -87,11 +87,7 @@ func (system) Open(path string, isNew bool) (diskFile, error) {
 	if isNew {
 		flags |= os.O_CREATE | os.O_EXCL
 	}
-	f, err := os.OpenFile(path, flags, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	return file{f}, nil
+	return openFile(path, flags)
 }
 
 func (system) Sync(folder string) error {
@@ -135,8 +131,8 @@ func (f file) Clone(from diskFile) error {
 
 // orFull returns ErrFull if an error says that there is no room, or that the user may not have more of it. need is what the call wants.
 func orFull(err error, need int64) error {
-	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
-		return &FullError{Missing: max(need, 1), OfDisk: true}
+	if isFull(err) {
+		return &FullError{Missing: max(need, 1), OfDisk: true, Disk: max(need, 1)}
 	}
 	return err
 }

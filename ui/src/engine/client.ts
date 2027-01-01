@@ -1,8 +1,14 @@
 import { EngineError, isAbort } from './errors'
+import { type Glance, readGlance } from './preview'
 import type {
   Address,
+  AskAgain,
+  AtSignIn,
+  AtSignInChange,
   Change,
   Check,
+  Checksum,
+  Choose,
   ClearedTransfers,
   Connection,
   ConnectionChange,
@@ -14,32 +20,46 @@ import type {
   Drop,
   DropFolder,
   DropPiece,
+  Edit,
+  EditAnswer,
+  Edits,
+  EndedEdit,
   Engine,
   Entry,
   EntryKind,
   EraseTrash,
   ErrorBody,
+  Export,
   FileVersions,
   ForgetTrash,
   ForgottenTrash,
   Hello,
   Import,
   ImportChoice,
-  ImportSource,
   Imported,
+  ImportSource,
+  Info,
   ItemState,
+  Job,
+  JobChange,
+  JobCheck,
   LinksAt,
   Listing,
   Location,
+  Lock,
   Look,
   MadeLink,
   NewConnection,
   NewCopy,
   NewDraft,
   NewDrop,
+  NewEdit,
+  OpenEdit,
+  NewExport,
   NewFile,
   NewFolder,
   NewImport,
+  NewJob,
   NewLink,
   NewLook,
   NewSession,
@@ -50,17 +70,38 @@ import type {
   ProviderSummary,
   RestoreTrash,
   RetryChange,
-  SaveVersion,
+  Run,
+  RunEntries,
+  RunEntry,
+  RunGroup,
+  Runs,
   SavedVersion,
+  SaveVersion,
   SendDrop,
+  ServerSignIn,
   Session,
   SharedLink,
+  Shown,
+  NewNotices,
+  Notices,
+  PageInFront,
+  Pause,
+  NewPause,
+  UnsentRoom,
+  Side,
+  SignInAnswer,
   Size,
+  Speed,
+  SpeedLimits,
+  SpeedOff,
+  StartRun,
   Transfer,
   TransferItems,
+  TransferSpeed,
   Trash,
   TrustDecision,
   TypedAddress,
+  Unlock,
   Volume,
   VolumeChange,
   Walk,
@@ -101,6 +142,71 @@ export class EngineClient {
     return this.json('GET', '/v1/engine', { signal })
   }
 
+  atSignIn(signal?: AbortSignal): Promise<AtSignIn> {
+    return this.json('GET', '/v1/at-sign-in', { signal })
+  }
+
+  /** It neither starts nor ends an engine now. */
+  setAtSignIn(body: AtSignInChange): Promise<AtSignIn> {
+    return this.json('PUT', '/v1/at-sign-in', { body })
+  }
+
+  shown(signal?: AbortSignal): Promise<Shown> {
+    return this.json('GET', '/v1/shown', { signal })
+  }
+
+  setShown(body: Shown): Promise<void> {
+    return this.json('PUT', '/v1/shown', { body })
+  }
+
+  speed(signal?: AbortSignal): Promise<Speed> {
+    return this.json('GET', '/v1/speed', { signal })
+  }
+
+  setSpeed(body: SpeedLimits): Promise<Speed> {
+    return this.json('PUT', '/v1/speed', { body })
+  }
+
+  speedOff(body: SpeedOff): Promise<Speed> {
+    return this.json('POST', '/v1/speed/off', { body })
+  }
+
+  speedOn(): Promise<Speed> {
+    return this.json('POST', '/v1/speed/on')
+  }
+
+  notices(signal?: AbortSignal): Promise<Notices> {
+    return this.json('GET', '/v1/notices', { signal })
+  }
+
+  setNotices(body: NewNotices): Promise<Notices> {
+    return this.json('PUT', '/v1/notices', { body })
+  }
+
+  setFront(body: PageInFront): Promise<void> {
+    return this.json('PUT', '/v1/front', { body })
+  }
+
+  pause(signal?: AbortSignal): Promise<Pause> {
+    return this.json('GET', '/v1/pause', { signal })
+  }
+
+  pauseAll(body: NewPause): Promise<Pause> {
+    return this.json('POST', '/v1/pause', { body })
+  }
+
+  resumeAll(): Promise<Pause> {
+    return this.json('DELETE', '/v1/pause')
+  }
+
+  unsentRoom(signal?: AbortSignal): Promise<UnsentRoom> {
+    return this.json('GET', '/v1/changes/room', { signal })
+  }
+
+  setTransferSpeed(id: string, body: TransferSpeed): Promise<Transfer> {
+    return this.json('PUT', path`/v1/transfers/${id}/speed`, { body })
+  }
+
   providers(signal?: AbortSignal): Promise<ProviderSummary[]> {
     return this.list('/v1/providers', signal)
   }
@@ -128,6 +234,16 @@ export class EngineClient {
     return this.json('POST', '/v1/encryption/look', { body, signal })
   }
 
+  /** Opens a vault of Cryptomator. What has waited for it goes on. */
+  unlock(id: string, body: Unlock): Promise<Connection> {
+    return this.json('POST', path`/v1/connections/${id}/unlock`, { body })
+  }
+
+  /** With `anyway`, it goes also while a transfer or a program reads there. */
+  lock(id: string, body: Lock = {}): Promise<Connection> {
+    return this.json('POST', path`/v1/connections/${id}/lock`, { body })
+  }
+
   changeConnection(id: string, body: ConnectionChange): Promise<Connection> {
     return this.json('PATCH', path`/v1/connections/${id}`, { body })
   }
@@ -135,6 +251,11 @@ export class EngineClient {
   /** Makes a second one with the same sign-in. A repeated request makes a third one. */
   copyConnection(id: string, body: NewCopy): Promise<ConnectionCopy> {
     return this.json('POST', path`/v1/connections/${id}/copies`, { body })
+  }
+
+  /** A file with connections, without passwords. The page saves it. */
+  exportConnections(body: NewExport): Promise<Export> {
+    return this.json('POST', '/v1/exports', { body })
   }
 
   /** What somebody means with an address. No server is asked. */
@@ -202,6 +323,29 @@ export class EngineClient {
     return this.json('POST', path`/v1/connections/${id}/check`, { signal })
   }
 
+  /** Forgets the certificates that the user has accepted for a connection. */
+  async distrust(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/connections/${id}/certificates`)
+  }
+
+  /** Begins a sign-in to an SSH server that asks the user something, or joins the one that is on its way. Only when the user has asked for it. */
+  beginSignIn(connection: string): Promise<ServerSignIn> {
+    return this.json('POST', path`/v1/connections/${connection}/sign-in`)
+  }
+
+  /** How far it is. The engine waits up to two seconds for news. */
+  signInNow(id: string): Promise<ServerSignIn> {
+    return this.json('GET', path`/v1/sign-ins/${id}`)
+  }
+
+  answerSignIn(id: string, body: SignInAnswer): Promise<ServerSignIn> {
+    return this.json('POST', path`/v1/sign-ins/${id}/answer`, { body })
+  }
+
+  async endSignIn(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/sign-ins/${id}`)
+  }
+
   async trust(challenge: string, body: TrustDecision): Promise<void> {
     await this.send('POST', path`/v1/trust/${challenge}`, { body })
   }
@@ -230,6 +374,32 @@ export class EngineClient {
   /** The links that filebridge has made and that still work, of one connection or of all, the newest first. */
   links(query: { connection?: string } = {}, signal?: AbortSignal): Promise<MadeLink[]> {
     return this.list('/v1/links', signal, query)
+  }
+
+  /** What a page may show of a file, in the version of a row, or in an old one. Nothing of it stays in the cache of the browser. */
+  async preview(id: string, what: Seen | { path: string; version: string }, signal: AbortSignal): Promise<Glance> {
+    const response = await this.send('GET', path`/v1/connections/${id}/preview`, { query: 'version' in what ? { ...what } : seen(what), signal })
+    let answer: ArrayBuffer
+    try {
+      answer = await response.arrayBuffer()
+    } catch (err) {
+      if (isAbort(err)) throw err
+      throw badAnswer('the answer of the engine was cut off')
+    }
+    const glance = readGlance(answer)
+    if (!glance) throw badAnswer('the answer of the engine is damaged or was cut off')
+    return glance
+  }
+
+  /** Everything that is known about one thing. No file is read for it. The engine takes only the two usual kinds, and finds out every other one itself. */
+  info(id: string, { path: thing, kind }: { path: string; kind: EntryKind }, signal: AbortSignal): Promise<Info> {
+    const query = { path: thing, kind: kind === 'file' || kind === 'folder' ? kind : null }
+    return this.json('GET', path`/v1/connections/${id}/info`, { query, signal })
+  }
+
+  /** Reads the whole file, and ends as soon as nobody waits for the answer. */
+  checksum(id: string, what: Seen, signal: AbortSignal): Promise<Checksum> {
+    return this.json('GET', path`/v1/connections/${id}/checksum`, { query: seen(what), signal })
   }
 
   /** What a service has kept of a file and what filebridge itself has replaced, also of a file that is gone. */
@@ -331,7 +501,7 @@ export class EngineClient {
 
   /** One page of the trash of a connection, or of all of them. `replaced` and `transfer` are as in TrashFilter. */
   trash(
-    query: { connection?: string | null; replaced?: boolean; transfer?: string; cursor?: string | null } = {},
+    query: { connection?: string | null; replaced?: boolean; transfer?: string; run?: string; cursor?: string | null } = {},
     signal?: AbortSignal,
   ): Promise<Trash> {
     return this.json('GET', '/v1/trash', { query: { ...query, replaced: query.replaced?.toString() }, signal })
@@ -350,6 +520,81 @@ export class EngineClient {
   /** Takes entries off the list of the trash. It touches no file. */
   forgetTrash(body: ForgetTrash): Promise<ForgottenTrash> {
     return this.json('POST', '/v1/trash/forget', { body })
+  }
+
+  /** By name, and then the comparisons that nobody has saved, the newest first. An engine without jobs answers with `bad_request`. */
+  jobs(signal?: AbortSignal): Promise<Job[]> {
+    return this.list('/v1/jobs', signal)
+  }
+
+  /** Without a name, it is the comparison of the same two folders again if there is one, with the new options. */
+  createJob(body: NewJob): Promise<Job> {
+    return this.json('POST', '/v1/jobs', { body })
+  }
+
+  /** What a new job could rely on. It asks both servers and changes nothing. */
+  checkJob(body: NewJob, signal?: AbortSignal): Promise<JobCheck> {
+    return this.json('POST', '/v1/jobs/check', { body, signal })
+  }
+
+  changeJob(id: string, body: JobChange): Promise<Job> {
+    return this.json('PATCH', path`/v1/jobs/${id}`, { body })
+  }
+
+  /** Forgets a job with its memory and its runs. It touches no file, also none in the trash. */
+  async deleteJob(id: string): Promise<void> {
+    await this.send('DELETE', path`/v1/jobs/${id}`)
+  }
+
+  /** Asks again about what somebody has once left as it is. */
+  askAgain(id: string, body: AskAgain = {}): Promise<Job> {
+    return this.json('POST', path`/v1/jobs/${id}/ask`, { body })
+  }
+
+  /** Begins to read both folders. A plan that waits is given up for it. */
+  compare(id: string): Promise<Run> {
+    return this.json('POST', path`/v1/jobs/${id}/compare`, { body: { unseen: false } })
+  }
+
+  /** The runs of a job, the newest first. */
+  runs(job: string, cursor: string | null = null, signal?: AbortSignal): Promise<Runs> {
+    return this.json('GET', '/v1/runs', { query: { job, cursor }, signal })
+  }
+
+  run(id: string, signal?: AbortSignal): Promise<Run> {
+    return this.json('GET', path`/v1/runs/${id}`, { signal })
+  }
+
+  /** One page of the plan of a run, folder by folder. */
+  runEntries(
+    id: string,
+    query: { group?: RunGroup; to?: Side; folder?: string; state?: RunEntry['state']; cursor?: string | null } = {},
+    signal?: AbortSignal,
+  ): Promise<RunEntries> {
+    return this.json('GET', path`/v1/runs/${id}/entries`, { query, signal })
+  }
+
+  /** The parts of a run that are at work now. No other list has them. */
+  runParts(id: string, signal?: AbortSignal): Promise<Transfer[]> {
+    return this.list('/v1/transfers', signal, { run: id })
+  }
+
+  choose(id: string, body: Choose): Promise<Run> {
+    return this.json('POST', path`/v1/runs/${id}/choose`, { body })
+  }
+
+  /** From here on, files go and come. `seen` stands for the plan that the user has seen. */
+  startRun(id: string, body: StartRun): Promise<Run> {
+    return this.json('POST', path`/v1/runs/${id}/start`, { body })
+  }
+
+  controlRun(id: string, action: 'pause' | 'resume' | 'cancel'): Promise<Run> {
+    return this.json('POST', path`/v1/runs/${id}/${action}`)
+  }
+
+  /** Ends a run that was cancelled and waits for a server, because that never comes back. */
+  giveUpRun(id: string): Promise<Run> {
+    return this.json('POST', path`/v1/runs/${id}/cancel`, { body: { give_up: true } })
   }
 
   async deleteTransfer(id: string): Promise<void> {
@@ -412,6 +657,31 @@ export class EngineClient {
   /** Deletes one for good, but only the version that the user has seen. */
   async giveUpChange(id: string, version: number): Promise<void> {
     await this.send('DELETE', path`/v1/changes/${id}`, { query: { version: String(version) } })
+  }
+
+  /** The files of servers that are open in programs, the newest first. */
+  edits(signal?: AbortSignal): Promise<Edits> {
+    return this.json('GET', '/v1/edits', signal ? { signal } : {})
+  }
+
+  /** Opens one, or returns the edit that is there. The copy comes later. */
+  newEdit(body: NewEdit): Promise<Edit> {
+    return this.json('POST', '/v1/edits', { body })
+  }
+
+  /** Starts the program of one again, or shows the folder of its copy. */
+  async openEdit(id: string, body: OpenEdit): Promise<void> {
+    await this.send('POST', path`/v1/edits/${id}/open`, { body })
+  }
+
+  /** Does what a person has chosen. After `theirs` and `again`, the answer is another edit. */
+  answerEdit(id: string, body: EditAnswer): Promise<Edit> {
+    return this.json('POST', path`/v1/edits/${id}/answer`, { body })
+  }
+
+  /** Ends one and deletes its copy. With a folder of this computer, the copy goes there, and is not sent any more. */
+  endEdit(id: string, keep: Location | null): Promise<EndedEdit> {
+    return this.json('DELETE', path`/v1/edits/${id}`, keep ? { query: { connection: keep.connection, keep: keep.path } } : {})
   }
 
   /** The open event stream. Read it with readEvents (events.ts). */
@@ -491,6 +761,12 @@ export class EngineClient {
     throw error
   }
 }
+
+/** The version of a file that a row shows. */
+export type Seen = Pick<Entry, 'path' | 'size' | 'mtime'>
+
+/** The engine takes a time only beside a size. */
+const seen = ({ path: file, size, mtime }: Seen): Query => ({ path: file, ...(size !== null && { size: String(size), mtime }) })
 
 interface Request {
   body?: object

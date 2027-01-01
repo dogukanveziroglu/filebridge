@@ -266,7 +266,11 @@ func TestReplaceModel(t *testing.T) {
 	for seed := range uint64(runs) {
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newReplaceModel(t, seed).run() })
+			synctest.Test(t, func(t *testing.T) {
+				m := newReplaceModel(t, seed)
+				defer m.pausesAtRandom(uint64(seed))()
+				m.run()
+			})
 		})
 	}
 }

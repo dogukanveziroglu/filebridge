@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -24,6 +26,7 @@ import (
 	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/lib/encoder"
 	"github.com/rclone/rclone/lib/env"
+	"github.com/rclone/rclone/lib/oauthutil"
 )
 
 type newFsFunc = func(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, error)
@@ -46,6 +49,9 @@ func installGuard() {
 			name = ri.Name
 		}
 		original := ri.NewFs
+		if name == "sftp" {
+			original = newSFTP(original)
+		}
 		ri.NewFs = func(ctx context.Context, remote, root string, m configmap.Mapper) (fs.Fs, error) {
 			r := active.Load()
 			if r == nil {
@@ -83,6 +89,14 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	access.provider = provider
 	o.addAccess(access)
 	managed, err := r.check(ctx, o, provider, options, m)
+	if c, isSaved := r.saved(remote); err == nil && provider == "sftp" && isSaved && r.asksPerson(c) {
+		err = r.openInside(ctx, o, c, managed)
+	}
+	if provider == "google cloud storage" && managed["token"] != "" {
+		// The first read belongs to the check. Later reads must still see renewals and respect a change of sign-in.
+		access.firstToken = managed["token"]
+		delete(managed, "token")
+	}
 	if err == nil {
 		err = access.fits()
 	}
@@ -131,24 +145,52 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 			}
 		}()
 	}
+	id, _, _ := strings.Cut(remote, "{") // see opening.saw
+	servers := tlsServers(provider, id, seen)
+	o.addTLSServers(servers)
+	accepts := r.certificates.acceptedAt(servers)
+	if provider == "s3" {
+		downloads, _ := seen.Get("download_url")
+		o.addDownloads(downloads)
+	}
 	var f fs.Fs
+	var trusted seenAt
 	open := func(managed configmap.Simple) (err error) {
 		// Union and combine open their members in new goroutines, where a fatal error would
 		// end the process. A job of its own for each backend turns it into an error.
 		err = runNestedJob(ctx, func(ctx context.Context) (err error) {
 			explicit, _ := seen.Get("explicit_tls")
-			if on, _ := strconv.ParseBool(explicit); on && provider == "ftp" {
-				// When rclone tries to connect once more, it encrypts from the first byte, which such a server does not understand.
-				// And nobody would learn why the first try has failed.
+			// When rclone tries to connect once more over FTP, it encrypts from the first byte, which such a server does not understand. And
+			// nobody would learn why the first try has failed. Over SMB, it would send a wrong password again, and Windows and many a NAS lock an
+			// account after ten of them. Whoever has asked for the work tries again, but not after a refusal.
+			if on, _ := strconv.ParseBool(explicit); on && provider == "ftp" || provider == "smb" {
 				var ci *fs.ConfigInfo
 				ctx, ci = fs.AddConfig(ctx)
 				ci.LowLevelRetries = 1
 			}
-			f, err = original(ctx, remote, root, managedMapper{m, managed, access})
+			m := managedMapper{m, managed, access}
+			switch {
+			case slices.Contains(sharesTransport, provider):
+				change := func(t *http.Transport) {
+					if accepts.put(t); len(accepts.certificates) == 0 {
+						trusted.watch(t.TLSClientConfig)
+					}
+				}
+				err = withOwnTransport(ctx, change, func(ctx context.Context) error {
+					f, err = original(ctx, remote, root, m)
+					return err
+				})
+			case len(accepts.certificates) > 0, provider == "s3" && len(servers) > 0, provider == "webdav" && root != "": // see findIn
+				f, err = accepts.openWith(ctx, provider, root, func(root string) (fs.Fs, error) { return original(ctx, remote, root, m) })
+			default:
+				f, err = original(ctx, remote, root, m)
+			}
 			if provider == "webdav" {
-				err = digestAtTheRoot(ctx, err, root, managedMapper{m, managed, access})
+				err = digestAtTheRoot(ctx, err, root, m, accepts.put)
 			}
 			if err == nil || err == fs.ErrorIsFile {
+				r.certificates.watchTrust(f, servers)
+				r.paceRequests(o, provider, f)
 				if watchErr := watchLists(provider, f); watchErr != nil {
 					return watchErr
 				}
@@ -171,10 +213,24 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 		// taken before them, so there it has to be the library or the folder that is forbidden.
 		return nil, signInEnded(err, "", withPassword, []*opening{o})
 	}
+	if err == fs.ErrorIsFile && provider == "http" {
+		if err := hasAnswered(ctx, f); err != nil {
+			return nil, err
+		}
+	}
+	if asked := r.newlyAsked(err, []*opening{o}); asked != nil {
+		o.refuse(asked)
+		return nil, asked
+	}
 	if err != nil && err != fs.ErrorIsFile {
 		return nil, err
 	}
 	o.add(f)
+	for _, server := range servers {
+		if shown := trusted.at(server); shown != nil {
+			r.certificates.trusts(server, shown)
+		}
+	}
 	if provider == "sftp" {
 		r.ways.Forgive(remote) // whoever has repaired the sign-in at the server itself has not changed the connection
 	}
@@ -358,27 +414,81 @@ func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.
 		return nil, err
 	}
 	if file := values["service_account_file"]; file != "" {
-		// If it cannot be read, the backend says so.
-		if key, err := os.ReadFile(env.ShellExpand(file)); err == nil {
+		key, err := os.ReadFile(env.ShellExpand(file))
+		if err == nil {
 			if err := policy.CheckGoogleKey("service_account_file", key); err != nil {
 				return nil, err
 			}
+		}
+		if provider == "google cloud storage" && !policy.StaysAtService(provider, values) && values["service_account_credentials"] == "" {
+			// Without a key, rclone tries anonymous, then env_auth, then access_token. A file read error stops it in every case.
+			if err != nil {
+				return nil, wire.Errorf(wire.CodeOptionInvalid, "cannot read the file in service_account_file").WithField("service_account_file")
+			}
+			anonymous, _ := strconv.ParseBool(values["anonymous"])
+			fromEnv, _ := strconv.ParseBool(values["env_auth"])
+			asProgram, _ := strconv.ParseBool(values["client_credentials"]) // then it never asks for the account of this computer
+			if len(key) == 0 && !anonymous && (fromEnv || values["access_token"] == "" && !asProgram && !isToken(values["token"])) {
+				return nil, wire.Errorf(wire.CodeOptionInvalid, "the file in service_account_file is empty").WithField("service_account_file")
+			}
+			values["service_account_credentials"] = string(key)
 		}
 	}
 	return values, nil
 }
 
-// mayOpenFile asks Config.MayOpen for the value of an option, if that is the path of a file.
+// mayOpenFile asks Config.MayOpen and MayName for the value of an option, if that is the path of a file. Every opening comes here, right before
+// rclone or the engine reads the file, and every setup.
 func (r *Runtime) mayOpenFile(provider string, option fs.Option, value string) error {
-	if r.mayOpen == nil || value == "" || policy.Classify(describe(provider, option)) != policy.File {
+	if value == "" || policy.Classify(describe(provider, option)) != policy.File {
 		return nil
 	}
-	path := env.ShellExpand(value)
-	// A ticket of Kerberos can also be written as FILE:/path or DIR:/folder.
-	if kind, rest, _ := strings.Cut(path, ":"); option.Name == "kerberos_ccache" && (kind == "FILE" || kind == "DIR") {
-		path = rest
+	file := fileOf(provider, option.Name, value)
+	if r.mayOpen != nil {
+		if err := r.mayOpen(file); err != nil {
+			return wire.AboutField(err, option.Name)
+		}
 	}
-	return wire.AboutField(r.mayOpen(path), option.Name)
+	if r.MayName == nil {
+		return nil
+	}
+	err := r.MayName(file)
+	if refused, ok := errors.AsType[*wire.Error](err); ok {
+		return wire.Errorf(wire.CodeOptionDenied, "the option %s cannot name this file: %s", option.Name, refused.Message).WithField(option.Name)
+	}
+	return err
+}
+
+// fileOf returns the path that rclone opens for the value of an option. Each backend has its own way to read one, and another file must not be
+// checked than the one that is read.
+func fileOf(provider, name, value string) string {
+	switch {
+	case provider == "oracleobjectstorage":
+		return fileOfOracle(value)
+	case name == "unix_socket":
+		return value
+	case name == "kerberos_ccache": // it can also be written as FILE:/path or DIR:/folder
+		if kind, rest, _ := strings.Cut(value, ":"); kind == "FILE" || kind == "DIR" {
+			return rest
+		}
+		return value
+	}
+	return env.ShellExpand(value)
+}
+
+// fileOfOracle is expandPath of backend/oracleobjectstorage/client.go, but for a ~ alone, with which that one crashes. It knows no variables, and
+// takes a .. out before the system sees it.
+func fileOfOracle(value string) string {
+	value = path.Clean(value)
+	rest, isBelowHome := strings.CutPrefix(value, "~")
+	if !isBelowHome {
+		return value
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return value
+	}
+	return path.Join(home, rest[min(1, len(rest)):])
 }
 
 // mayRead asks for all files of the options of a setup. Some providers read one before a backend is opened, and only
@@ -405,6 +515,12 @@ func (r *Runtime) mayOpenFolder(root string) error {
 	return r.mayOpen(root)
 }
 
+// GetToken also understands AccessToken and RefreshToken in old configurations. Let it rewrite only a private copy here.
+func isToken(text string) bool {
+	token, err := oauthutil.GetToken("", configmap.Simple{"token": text})
+	return err == nil && token.AccessToken != ""
+}
+
 // largestPart is how much of a file fits into one packet of SFTP. Our library ends the connection when a larger packet than 256 KiB comes, and so
 // does OpenSSH. If OpenSSH is asked for more, it sends less, and most of what comes is in vain, see SFTPFile.WriteTo.
 const largestPart = 255 * fs.Kibi
@@ -422,15 +538,37 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 	if readsKeys(provider, options, values) {
 		o.readKeys()
 	}
-	// Some backends would ask for "rclone config" then, or say something else that helps nobody. Google Cloud Storage can still
-	// find credentials of this computer.
-	if in, _ := policy.SignInOf(provider); in.Browser && !policy.SignsInOtherwise(values) {
-		switch token := values[in.Option]; {
-		case token == "" && provider != "google cloud storage":
-			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "nobody has signed in to this connection yet; sign in")
-		case token != "" && !json.Valid([]byte(token)):
-			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "the saved sign-in of this connection is damaged; sign in again")
+	// Google Cloud Storage takes the account of this computer if a connection has no sign-in of its own that is of any use. That is only for the
+	// servers of Google.
+	isGoogle := provider == "google cloud storage"
+	isElsewhere := isGoogle && !policy.StaysAtService(provider, values)
+	var google configmap.Simple
+	signIn := values
+	if isElsewhere {
+		// Another read can find the file empty or the sign-in gone. In either case rclone could use the account of this computer.
+		google = configmap.Simple{
+			"service_account_file":        "",
+			"service_account_credentials": values["service_account_credentials"],
+			"env_auth":                    "false",
+			"anonymous":                   cmp.Or(values["anonymous"], "false"),
+			"access_token":                values["access_token"],
+			"client_credentials":          cmp.Or(values["client_credentials"], "false"),
 		}
+		signIn = google
+	}
+	// Some backends would ask for "rclone config" then, or say something else that helps nobody.
+	if in, _ := policy.SignInOf(provider); in.Browser && !policy.SignsInOtherwise(signIn) {
+		switch token := values[in.Option]; {
+		case token == "" && (!isGoogle || isElsewhere):
+			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "nobody has signed in to this connection yet; sign in")
+		case token != "" && (!json.Valid([]byte(token)) || isElsewhere && !isToken(token)):
+			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "the saved sign-in of this connection is damaged; sign in again")
+		case isElsewhere:
+			google["token"] = token
+		}
+	}
+	if isElsewhere {
+		return google, nil
 	}
 
 	switch provider {
@@ -650,6 +788,13 @@ func partsOfSecret(name, value string) []string {
 		}
 		if json.Unmarshal([]byte(value), &token) == nil {
 			parts = append(parts, token.Access, token.Refresh, token.ID)
+		}
+		// As in GetToken, a malformed old field must not hide a valid token in the current format from this check.
+		if name == "token" {
+			var old struct{ AccessToken, RefreshToken string }
+			if json.Unmarshal([]byte(value), &old) == nil && (old.AccessToken != "" || old.RefreshToken != "") {
+				parts = append(parts, old.AccessToken, old.RefreshToken)
+			}
 		}
 	}
 	return parts

@@ -26,7 +26,7 @@ func TestDropsOnAFullDisk(t *testing.T) {
 		t.Fatal(err)
 	}
 	withDisk := func(c *exec.Cmd) { // which has another folder too
-		const mount = `mount -t tmpfs -o size=1100m,mode=700 tmpfs "$0" && mkdir "$0/drops" "$0/beside" && mount --bind "$0/drops" "$1" && shift && exec "$@"`
+		const mount = `mount -t tmpfs -o size=1030m,mode=700 tmpfs "$0" && mkdir "$0/drops" "$0/beside" && mount --bind "$0/drops" "$1" && shift && exec "$@"`
 		c.Args = append([]string{"sh", "-c", mount, disk, folder, c.Path}, c.Args[1:]...)
 		c.Path = "/bin/sh"
 		c.SysProcAttr = &syscall.SysProcAttr{
@@ -52,15 +52,15 @@ func TestDropsOnAFullDisk(t *testing.T) {
 	}
 	page, to := e.signIn(), wire.Location{Connection: wire.LocalID, Path: target[1:]}
 
-	// 1,100 MiB are there, and 1 GiB of them stays for others.
+	// 1,080 MB are there, and 1 GB of them stays for others.
 	var refused wire.ErrorBody
 	resp := page.do("POST", "/v1/drops", nil, wire.NewDrop{Target: to, Files: 1, Bytes: 80 << 20}, &refused)
-	if resp.StatusCode != 507 || refused.Error.Code != wire.CodeNoRoom || !strings.Contains(refused.Error.Message, "These files have 80.0 MiB, and there is only room for 76.0 MiB") {
+	if resp.StatusCode != 507 || refused.Error.Code != wire.CodeNoRoom || !strings.Contains(refused.Error.Message, "These files have 83.9 MB, and there is only room for 80.0 MB") {
 		t.Errorf("too much: %s %+v", resp.Status, refused.Error)
 	}
 	beside := wire.Location{Connection: wire.LocalID, Path: disk[1:] + "/beside"}
 	resp = page.do("POST", "/v1/drops", nil, wire.NewDrop{Target: beside, Files: 1, Bytes: 40 << 20}, &refused)
-	if resp.StatusCode != 507 || !strings.Contains(refused.Error.Message, "These files need 80.0 MiB, twice their size") {
+	if resp.StatusCode != 507 || !strings.Contains(refused.Error.Message, "These files need 83.9 MB, twice their size") {
 		t.Errorf("too much for a folder on the same disk: %s %+v", resp.Status, refused.Error)
 	}
 

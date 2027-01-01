@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/binary"
@@ -874,6 +875,7 @@ func TestFileFrom1970IsAnotherOne(t *testing.T) {
 	t.Parallel()
 	const size = 3 * volume.FirstPart
 	old, other := strings.Repeat("old\n", size/4), strings.Repeat("NEW\n", size/4)
+	var servingHTTP sync.RWMutex
 	for name, place := range map[string]func(t testing.TB) *target{
 		"disk": localDisk, "OpenSSH": func(t testing.TB) *target { return openSSH(t, nil) }, "webdav": func(t testing.TB) *target { return webDAV(t, nil) },
 		"smb": func(t testing.TB) *target { return smbShare(t, "data", nil) }, "vsftpd": func(t testing.TB) *target { return realFTP(t, "vsftpd", "") },
@@ -881,7 +883,12 @@ func TestFileFrom1970IsAnotherOne(t *testing.T) {
 		"ftp with facts": func(t testing.TB) *target { return ftpServer(t, ftpKinds["proftpd"]) },
 		"http": func(t testing.TB) *target {
 			root := t.TempDir()
-			server := httptest.NewServer(http.FileServer(http.Dir(root)))
+			files := http.FileServer(http.Dir(root))
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				servingHTTP.RLock()
+				defer servingHTTP.RUnlock()
+				files.ServeHTTP(w, r)
+			}))
 			t.Cleanup(server.Close)
 			return onDisk(t, connect(t, "http", "", map[string]string{"url": server.URL}), root)
 		},
@@ -891,8 +898,17 @@ func TestFileFrom1970IsAnotherOne(t *testing.T) {
 			at, files := place(t), patient()
 			replace := func(content string, mtime time.Time) {
 				t.Helper()
+				// The client can have the last byte of a range before FileServer closes the file. Windows refuses the rename until then.
+				if name == "http" {
+					servingHTTP.Lock()
+					defer servingHTTP.Unlock()
+				}
 				at.write("new", content)
-				if err := errors.Join(os.Chtimes(filepath.Join(at.root, "new"), mtime, mtime), os.Rename(filepath.Join(at.root, "new"), filepath.Join(at.root, "file"))); err != nil {
+				from := filepath.Join(at.root, "new")
+				if err := os.Chtimes(from, mtime, mtime); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(from, filepath.Join(at.root, "file")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -2090,8 +2106,21 @@ func TestLensAsksForNothingBehindItsPart(t *testing.T) {
 
 // relay stands between a client and a server, and can end all connections at once, as a server that is started again.
 type relay struct {
-	mu   sync.Mutex
-	open []net.Conn
+	mu    sync.Mutex
+	open  []net.Conn
+	holds bool     // keep back that an FTP server has sent all that is behind the first part of a file
+	late  []func() // send that after all, and end the connection
+	// sees gets every command before the server does, and "" for a new connection.
+	sees func(command string)
+}
+
+func (r *relay) tell(command string) {
+	r.mu.Lock()
+	sees := r.sees
+	r.mu.Unlock()
+	if sees != nil {
+		sees(command)
+	}
 }
 
 // startRelay changes a connection so that it leads through a relay.
@@ -2118,6 +2147,7 @@ func startRelay(t testing.TB, id string) *relay {
 			if err != nil {
 				return
 			}
+			r.tell("")
 			to, err := net.Dial("tcp", server)
 			if err != nil {
 				_ = client.Close()
@@ -2126,15 +2156,54 @@ func startRelay(t testing.TB, id string) *relay {
 			r.mu.Lock()
 			r.open = append(r.open, client, to)
 			r.mu.Unlock()
-			for from, to := range map[net.Conn]net.Conn{client: to, to: client} {
-				go func() {
-					_, _ = io.Copy(to, from)
+			var isRest atomic.Bool // whether the last command but one asks for that
+			go r.pass(client, to, func(command []byte) int {
+				if !bytes.HasPrefix(command, []byte("RETR ")) {
+					isRest.Store(string(command) == fmt.Sprintf("REST %d\r\n", volume.FirstPart))
+				}
+				r.tell(string(command))
+				return len(command)
+			})
+			go r.pass(to, client, func(answers []byte) int {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				end := bytes.Index(answers, []byte("226 ")) // can come together with the one before it
+				if !r.holds || !isRest.Load() || end < 0 {
+					return len(answers)
+				}
+				r.open = slices.DeleteFunc(r.open, func(c net.Conn) bool { return c == client || c == to })
+				last := bytes.Clone(answers[end:])
+				r.late = append(r.late, func() {
+					_, _ = client.Write(last)
+					_ = client.Close()
 					_ = to.Close()
-				}()
-			}
+				})
+				return end
+			})
 		}
 	}()
 	return r
+}
+
+// pass hands on what comes, until less than all of it may pass.
+func (r *relay) pass(from, to net.Conn, passes func(p []byte) int) {
+	p := make([]byte, 64<<10)
+	for {
+		n, err := from.Read(p)
+		if n > 0 {
+			most := passes(p[:n])
+			if _, writeErr := to.Write(p[:most]); err == nil {
+				err = writeErr
+			}
+			if most < n {
+				return
+			}
+		}
+		if err != nil {
+			_ = to.Close()
+			return
+		}
+	}
 }
 
 // cut ends all connections. The client gets the last words before, if there are any.
@@ -2211,6 +2280,59 @@ func TestReadAfterARestart(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A stream gives its connection back as soon as the server has said that the whole file was sent, and that can be the last thing that it says. If
+// several of them end while somebody else asks, all that they give back is dead.
+func TestReadWhileStreamsEnd(t *testing.T) {
+	t.Parallel()
+	content := numbered(volume.FirstPart + volume.MostStored + 1<<20)
+	for when, command := range map[string]string{"while it opens a connection": "", "while it gets the content": "RETR small\r\n"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			at := ftpServer(t, ftpConfig{})
+			server := startRelay(t, at.id)
+			at.write("film", content)
+			at.write("small", "small")
+			files := patient()
+			film, small := look(t, files, at.at("film")), look(t, files, at.at("small"))
+			server.mu.Lock()
+			server.holds = true
+			server.mu.Unlock()
+			var streams []volume.Stream
+			for range 6 { // rclone itself tries three
+				streams = append(streams, openAt(t, files, at.at("film"), film, 0))
+			}
+			for _, s := range streams {
+				if _, err := readAll(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			eventually(t, "all streams wait for the last answer", func() bool {
+				server.mu.Lock()
+				defer server.mu.Unlock()
+				return len(server.late) == len(streams)
+			})
+			var once sync.Once
+			server.mu.Lock()
+			server.holds, server.sees = false, func(now string) {
+				if now == command {
+					once.Do(func() {
+						for _, end := range server.late {
+							end()
+						}
+						time.Sleep(100 * time.Millisecond) // so that they are back; a slower computer only makes the test easier
+					})
+				}
+			}
+			server.mu.Unlock()
+			server.cut("")
+			if got, err := readAll(openAt(t, files, at.at("small"), small, 0)); err != nil || got != "small" {
+				t.Errorf("got %q, %v", got, err)
+			}
+			once.Do(func() { t.Error("the streams have not ended meanwhile") })
+		})
 	}
 }
 
@@ -2506,7 +2628,7 @@ func TestRoom(t *testing.T) {
 		id := connect(t, test.typ, "", map[string]string{test.option: test.value})
 		want := volume.Room{Connection: id, Streams: test.want[0], Lists: test.want[1]}
 		if most, _ := strconv.Atoi(test.value); most > 0 {
-			want.IsLimited, want.Together = true, max(1, most-1)
+			want.IsLimited, want.Together, want.Most = true, max(1, most-1), most
 		}
 		if got := files.Room(wire.Location{Connection: id, Path: "a/b"}); got != want {
 			t.Errorf("%s with %s=%s: got %+v, want %+v", test.typ, test.option, test.value, got, want)
@@ -2541,7 +2663,7 @@ func TestRoom(t *testing.T) {
 	}
 	few := connect(t, "sftp", "", map[string]string{"connections": "4"})
 	union = connect(t, "union", "", map[string]string{"upstreams": dav + ": " + few + ": " + connect(t, "ftp", "", map[string]string{"concurrency": "9"}) + ":"})
-	if got, want := files.Room(wire.Location{Connection: union}), (volume.Room{Connection: union, Streams: 3, Lists: 1, IsLimited: true, Together: 3}); got != want {
+	if got, want := files.Room(wire.Location{Connection: union}), (volume.Room{Connection: union, Streams: 3, Lists: 1, IsLimited: true, Together: 3, Most: 4}); got != want {
 		t.Errorf("a union with limits: got %+v, want %+v", got, want)
 	}
 	// Two that lead to each other cannot be opened, but nobody has to wait for ever because of them.

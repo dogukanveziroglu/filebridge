@@ -1,4 +1,5 @@
 import { visibleText } from '../lib/text'
+import { isAnother } from './jump'
 import { refusesClient } from './signin'
 import type { Code, Connection, Details, ErrorPayload } from './types'
 
@@ -80,8 +81,11 @@ const titles: Record<Code | LocalCode, string> = {
   store_save_failed: 'The change was not saved',
   internal: 'Something went wrong inside filebridge',
   remote_auth_failed: 'The server refused the sign-in',
+  code_required: 'The server wants an answer from you',
   remote_denied: 'Access was refused',
   wrong_password: 'The encrypted folder cannot be used with this password', // also if nothing there shows that it is right
+  locked: 'The vault is locked',
+  wrong_vault: 'This is another vault now, or none',
   remote_error: 'The connection reported an error',
   remote_unreachable: 'The server cannot be reached',
   engine_stopping: 'The engine is stopping',
@@ -92,6 +96,9 @@ const titles: Record<Code | LocalCode, string> = {
   mount_unavailable: 'This computer cannot show servers as folders',
   not_supported: 'That is not possible here',
   no_room: 'There is not enough room on this computer',
+  cannot_open: 'This file is not opened',
+  needs_answer: 'Somebody has to decide something first',
+  paused: 'Everything is paused',
   engine_unreachable: 'The engine cannot be reached',
   bad_answer: 'The answer could not be read',
   not_the_engine: 'Another program answers in place of the engine',
@@ -113,27 +120,34 @@ function isBase(id: string | undefined, connections: readonly Connection[] | nul
  */
 export function errorTitle(error: { code: string; message?: string; details?: Details | undefined }, connections?: readonly Connection[] | null): string {
   // A server that is new to filebridge is normal. One with another key than before is not.
-  const isChanged = error.details?.challenge?.old_fingerprint !== undefined
+  const challenge = error.details?.challenge
+  const isChanged = challenge !== undefined && isAnother(challenge)
+  const change = challenge?.certificate && challenge.old_fingerprint === undefined ? 'is not trusted any more' : 'has changed'
+  const thing = error.details?.challenge?.certificate === undefined ? 'key' : 'certificate'
   const between = error.details?.connection
   const label = connections?.find(({ id }) => id === between)?.label
+  if (error.code === 'locked' && label !== undefined) return `“${visibleText(label)}” is locked`
   if (error.code === 'wrong_password' && label !== undefined) return `“${visibleText(label)}” cannot be used with its password`
   if (label !== undefined && isBase(between, connections)) {
     const name = `“${visibleText(label)}”`
-    if (isChanged) return `The key of ${name} has changed`
-    if (error.code === 'trust_required') return `The key of ${name} needs your approval`
+    if (isChanged) return `The ${thing} of ${name} ${change}`
+    if (error.code === 'trust_required') return `The ${thing} of ${name} needs your approval`
     if (error.code === 'remote_auth_failed') return refusesClient(error) ? `${name} does not accept the client id` : `${name} refused the sign-in`
+    if (error.code === 'code_required') return `${name} wants an answer from you`
     if (error.code === 'remote_unreachable') return `${name} cannot be reached`
     if (error.code === 'remote_timeout') return `${name} did not answer in time`
   } else if (between !== undefined) {
     // Without the list, it can also be the one below a connection that is built on it.
     const server = label === undefined ? 'server on the way' : `jump server “${visibleText(label)}”`
-    if (isChanged) return `The key of the ${server} has changed`
-    if (error.code === 'trust_required') return `The key of the ${server} needs your approval`
+    if (isChanged) return `The ${thing} of the ${server} ${change}`
+    if (error.code === 'trust_required') return `The ${thing} of the ${server} needs your approval`
     if (error.code === 'remote_auth_failed') return `The ${server} refused the sign-in`
+    if (error.code === 'code_required') return `The ${server} wants an answer from you`
     // It can be away, forbid it, or not reach the next one. The message says which.
     if (error.code.startsWith('remote_')) return `The way through the ${server} does not work`
   }
-  if (isChanged) return 'The key of this server has changed'
+  if (isChanged) return `The ${thing} of this server ${change}`
+  if (error.code === 'trust_required' && thing === 'certificate') return 'The certificate of the server needs your approval'
   // The server can have answered everything else, for example when the engine has begun anew.
   if (error.message?.startsWith(waitsText)) return 'Waiting for the last request'
   if (error.code === 'in_use' && error.message?.includes(roomText)) return 'Waiting for other large folders'

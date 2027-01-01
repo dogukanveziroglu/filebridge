@@ -268,10 +268,11 @@ test('of very many warnings only the first ones are there, and the number of the
   put(local('srv/many'), folder({ ...many }))
   const sources = Object.keys(many).map((name) => local(`srv/many/${name}`))
   const rest = expect.stringMatching(/^Warnings that are not shown here: 50\. The list of files has all new names/)
+  const others = 'New names that are not shown here: 50. All of them are in the list of files.'
   const isNew = expect.stringMatching(/^"\d+\.txt" exists already at the target, so the copy is called "\d+ \(2\)\.txt"\.$/)
   const both = await client.createTransfer({ sources, target: there('many') })
   step(30)
-  expect((await client.transfer(both.id)).warnings).toEqual([...Array.from({ length: 10 }, () => isNew), rest])
+  expect(await client.transfer(both.id)).toMatchObject({ warnings: [], notes: [...Array.from({ length: 10 }, () => isNew), others] })
 
   const copy = await client.createTransfer({ sources, target: there('many'), on_conflict: 'replace' })
   step(30)

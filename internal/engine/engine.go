@@ -20,13 +20,13 @@ import (
 	"github.com/gofrs/flock"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
+	"github.com/dogukanveziroglu/filebridge/internal/autostart"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
-	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/webui"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -52,6 +52,10 @@ type Options struct {
 	KeyFiles, Vault vault.Source
 	// InitCommand is the command that creates a store with a key file, for texts to the user.
 	InitCommand string
+	// Program tells the user when it is not the one any more that is installed. See LookAtProgram.
+	Program Program
+	// Self is this engine as the system would start it.
+	Self autostart.Engine
 	// Debug turns on debug logging.
 	Debug bool
 	// Ready, if set, is called once the engine accepts requests.
@@ -87,7 +91,7 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir,
 		return fmt.Errorf("cannot prepare the engine's folders: %w", err)
 	}
 	mounts := filepath.Join(opts.Dirs.Runtime, "mounts.json")
-	unlock, err := lockSoon(ctx, opts.Dirs, func() bool { return volume.FreeDead(mounts, fusefront.New(logger)) })
+	unlock, err := lockSoon(ctx, opts.Dirs, func() bool { return volume.FreeDead(mounts, newFront(logger)) })
 	if err != nil {
 		return err
 	}
@@ -118,7 +122,7 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir,
 		WithoutSecrets: withoutSecrets,
 		InitCommand:    opts.InitCommand,
 	})
-	b := &backend{stop: stop, store: sealed}
+	b := &backend{stop: stop, store: sealed, program: opts.Program}
 	defer func() {
 		if err := b.store.Close(); err != nil {
 			logger.Error("cannot close the store", "error", err)
@@ -144,6 +148,7 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir,
 	}()
 
 	// The user may unlock the vault much later, and nobody but the store learns of it.
+	go b.store.Watch(ctx)
 	go func() {
 		select {
 		case <-b.store.Opened():
@@ -182,6 +187,8 @@ func hasEnded(dirs home.Dirs) bool {
 	return isGone(f.PID)
 }
 
+const runtimeLock = "runtime.lock"
+
 // lock makes sure that there is one engine for each folder with something that only one may change. The folders can be chosen
 // separately. The lock files have different names, because two of them can also be the same folder. The system releases the
 // locks when the process ends, however it ends, so the files themselves are never deleted.
@@ -196,7 +203,7 @@ func lock(dirs home.Dirs) (unlock func(), err error) {
 		dir, file string
 		why       func() string
 	}{
-		{dirs.Runtime, "runtime.lock", func() string {
+		{dirs.Runtime, runtimeLock, func() string {
 			// The first engine may still be starting and have no runtime file yet.
 			if f, err := dirs.ReadRuntime(); err == nil {
 				return fmt.Sprintf(" (process %d)", f.PID)
@@ -251,6 +258,15 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			Services:    b.Services(),
 			Walks:       b.Walks(),
 			Drops:       b.Drops(),
+			Contents:    b.Contents(),
+			AtSignIn:    &atSignIn{engine: opts.Self},
+			Speeds:      b.Speeds(),
+			Pauses:      b.Pauses(),
+			Notices:     b.Notices(),
+			Contacts:    b.Contacts(),
+			Shown:       b.LastShown(),
+			Jobs:        b.Jobs(),
+			Edits:       b.Edits(),
 			Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: rawKey}},
 			Address:     address,
 			Logger:      logger,
@@ -266,7 +282,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 
-	err = opts.Dirs.WriteRuntime(wire.RuntimeFile{
+	file := wire.RuntimeFile{
 		API:           wire.APIVersion,
 		URL:           "http://" + address,
 		Client:        "owner",
@@ -275,11 +291,19 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 		PID:           os.Getpid(),
 		EngineVersion: Version,
 		StartedAt:     b.started,
-	})
-	if err != nil {
+		Config:        opts.Dirs.Config,
+	}
+	if err := opts.Dirs.WriteRuntime(file); err != nil {
 		server.Close()
 		return fmt.Errorf("cannot write the runtime file: %w", err)
 	}
+	looking, enough := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		staysFound(looking, opts.Dirs, file, logger)
+	}()
+	defer func() { enough(); <-done }() // before Run deletes the file
 
 	info := b.Engine()
 	logger.Info("engine started", "address", address, "version", Version, "rclone", info.RcloneVersion, "store", info.Store)
@@ -339,8 +363,11 @@ type core interface {
 	Look(ctx context.Context, n wire.NewLook) (wire.Look, error)
 	Recovery(id string) (wire.Recovery, error)
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
+	Unlock(ctx context.Context, id string, with wire.Unlock) (wire.Connection, error)
+	Lock(ctx context.Context, id string, anyway bool) (wire.Connection, error)
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
 	Address(typed wire.TypedAddress) (wire.Address, error)
+	Export(n wire.NewExport) (wire.Export, error)
 	Delete(id string, force bool) error
 	Check(ctx context.Context, id string) (wire.Check, error)
 	Files(ctx context.Context, id, path string) (wire.Listing, error)
@@ -348,8 +375,10 @@ type core interface {
 	NewFolder(ctx context.Context, id string, n wire.NewFolder) (wire.Entry, error)
 	NewFile(ctx context.Context, id string, n wire.NewFile) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
+	Distrust(id string) error
 	api.Drafts
 	api.Imports
+	api.SignIns
 	Transfers() api.Transfers
 	Volumes() api.Volumes
 	Changes() api.Changes
@@ -357,6 +386,14 @@ type core interface {
 	VolumeSupport() wire.VolumeSupport
 	Walks() api.Walks
 	Drops() api.Drops
+	Contents() api.Contents
+	Speeds() api.Speeds
+	Pauses() api.Pauses
+	Notices() api.Notices
+	Contacts() api.Contacts
+	LastShown() api.Shown
+	Jobs() api.Jobs
+	Edits() api.Edits
 	// StoreOpened is called once the store can be used, at the start or later.
 	StoreOpened()
 	// Warnings returns the problems the user should know about.
@@ -371,6 +408,7 @@ type backend struct {
 	store   *store.Sealed
 	stop    func()
 	started time.Time
+	program Program
 }
 
 // Engine implements api.Backend.
@@ -382,7 +420,7 @@ func (b *backend) Engine() wire.Engine {
 		PID:           os.Getpid(),
 		StartedAt:     b.started,
 		Store:         string(b.store.State()),
-		Warnings:      slices.Concat(b.store.Warnings(), b.core.Warnings()),
+		Warnings:      slices.Concat(b.program.warnings(), b.store.Warnings(), b.core.Warnings()),
 		Volumes:       b.core.VolumeSupport(),
 	}
 }

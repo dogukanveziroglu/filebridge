@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { stay } from '../../app/router'
+import { navigate, stay } from '../../app/router'
 import { type EngineError, toEngineError } from '../../engine/errors'
 import { useEngine } from '../../engine/hooks'
 import type { Address } from '../../engine/types'
@@ -7,6 +7,39 @@ import type { Address } from '../../engine/types'
 /** Whether a text in the field can be an address, and not only a search. Only the engine can read it. */
 export function isAddress(text: string): boolean {
   return /^(~$|~?\/|\\\\)|\S[:@]|^[^\s/]+\.[^\s/.]+(\/|$)/.test(text.trim())
+}
+
+/** Whether a text is the address of a server for certain, such as "sftp://nas.example.com/photos". A path with "//" in it leads nowhere. */
+export function isServerAddress(text: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:\/\/[^/\s]/i.test(text.trim())
+}
+
+// One that was entered on another screen. It never gets into the address of the page, because a password can be in it.
+let handed: string | null = null
+const waiting = new Set<() => void>()
+
+/** Goes to the list of the connections with an address, which opens it or begins a new connection there. */
+export function openAddress(text: string): void {
+  handed = text.trim()
+  navigate('connections', {})
+  for (const take of waiting) take()
+}
+
+/** Takes the address of `openAddress`, also if it has come before the list was there. */
+export function useHandedAddress(onAddress: (text: string) => void): void {
+  const take = useEffectEvent(() => {
+    const text = handed
+    handed = null
+    if (text !== null) onAddress(text)
+  })
+  useEffect(() => {
+    const look = () => take()
+    waiting.add(look)
+    look()
+    return () => {
+      waiting.delete(look)
+    }
+  }, [])
 }
 
 /**

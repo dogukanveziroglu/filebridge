@@ -15,12 +15,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -29,15 +32,39 @@ import (
 // These tests show a server as a folder of this computer, and let the usual programs of the system read there. They follow
 // docs/design/volumes.md, sections 1, 4 and 6.
 
+// isMac is for what macOS says and does in another way than Linux. The front is another one there, and NFS has fewer errors than FUSE: a program hears that
+// something is wrong, and less often what.
+const isMac = runtime.GOOS == "darwin"
+
+// here returns the first of two on Linux, and the second one on a Mac.
+func here[T any](linux, mac T) T {
+	if isMac {
+		return mac
+	}
+	return linux
+}
+
+// isError reports whether an error is the one that programs get on Linux. On a Mac every error will do that is not about a name.
+func isError(err, want error) bool {
+	return errors.Is(err, want) || isMac && err != nil && !errors.Is(err, fs.ErrNotExist)
+}
+
+// asOnLinux are the programs of Linux in terms of those of macOS, for a script. Only those that the scripts use, with what they use of them.
+const asOnLinux = `stat() { if [ "$1" = -c ]; then shift; how=$(echo "$1" | /usr/bin/sed 's/%s/%z/; s/%Y/%m/; s/%y/%Sm/; s/%n/%N/; s/%a/%Lp/'); shift; /usr/bin/stat -t '%F %T' -f "$how" "$@"; else /usr/bin/stat "$@"; fi; }
+sed() { if [ "$1" = -i ]; then shift; /usr/bin/sed -i '' "$@"; else /usr/bin/sed "$@"; fi; }
+sha256sum() { shasum -a 256 "$@"; }
+touch() { if [ "$1" = -d ]; then at=$(echo "$2" | /usr/bin/sed -E 's/^([0-9-]{10}) ([0-9:]{8}).*/\1T\2/; s/^([0-9-]{10})$/\1T00:00:00/'); shift 2; /usr/bin/touch -d "$at" "$@"; else /usr/bin/touch "$@"; fi; }
+`
+
 // startAtHome runs an engine of a user with a home folder, in which volumes are.
-func startAtHome(t *testing.T) (e *engine, home string) {
+func startAtHome(t *testing.T, env ...string) (e *engine, home string) {
 	t.Helper()
 	testssh.NeedMounts(t)
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	e = start(t, "HOME="+home)
+	e = start(t, append(env, "HOME="+home)...)
 	var about wire.Engine
 	if err := e.do(http.MethodGet, "/v1/engine", nil, &about); err != nil {
 		t.Fatal(err)
@@ -93,8 +120,8 @@ func (e *engine) get(v wire.Volume) wire.Volume {
 
 // programAt is a script for which $M is the folder of a volume.
 func programAt(v wire.Volume, script string, args ...string) *exec.Cmd {
-	c := exec.Command("sh", append([]string{"-c", script, "sh"}, args...)...)
-	c.Env = append(os.Environ(), "M="+v.Place, "LC_ALL=C.UTF-8")
+	c := exec.Command("sh", append([]string{"-c", here("", asOnLinux) + script, "sh"}, args...)...)
+	c.Env = append(os.Environ(), "M="+v.Place, "LC_ALL="+here("C.UTF-8", "en_US.UTF-8"), "COPYFILE_DISABLE=1") // the last one is for tar on a Mac
 	testssh.EndWithTests(c)
 	return c
 }
@@ -108,7 +135,7 @@ func sh(t *testing.T, v wire.Volume, script string, args ...string) string {
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	wantEnd(t, c, script, 3*time.Minute)
+	wantEnd(t, c, script, here(3*time.Minute, 8*time.Minute)) // a Mac waits longer for its disk
 	return out.String()
 }
 
@@ -122,7 +149,11 @@ func standsIn(t *testing.T, folder string) *exec.Cmd {
 		t.Fatal(err)
 	}
 	for begin := time.Now(); ; time.Sleep(5 * time.Millisecond) {
-		if name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", c.Process.Pid)); string(name) == "sleep\n" {
+		name, _ := os.ReadFile(fmt.Sprintf("/proc/%d/comm", c.Process.Pid))
+		if isMac {
+			name, _ = exec.Command("ps", "-o", "comm=", "-p", fmt.Sprint(c.Process.Pid)).Output()
+		}
+		if filepath.Base(strings.TrimSpace(string(name))) == "sleep" {
 			return c
 		}
 		if time.Since(begin) > time.Minute {
@@ -157,6 +188,13 @@ func wantEnd(t *testing.T, c *exec.Cmd, what string, limit time.Duration) {
 // isMounted reports whether the system has something at a place or below it.
 func isMounted(t *testing.T, place string) bool {
 	t.Helper()
+	if isMac {
+		table, err := exec.Command("mount").Output() // which asks no file system
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(table), " on "+place)
+	}
 	return strings.Contains(readFile(t, "/proc/self/mountinfo"), " "+place)
 }
 
@@ -196,8 +234,17 @@ func TestVolume(t *testing.T) {
 		t.Errorf("without an answer about the key, the code is %d", code)
 	}
 	wantTexts(t, "the command", errOut, "“NAS” is mounted in "+place+" all the same", "trust")
-	v := e.volumes()[0]
-	if got := sh(t, v, `ls "$M"; ls "$M/.."`); !strings.Contains(got, "Permission denied") || !strings.HasSuffix(got, "NAS\n") {
+	all := e.volumes()
+	if len(all) != 1 {
+		t.Fatalf("there are %d volumes", len(all))
+	}
+	v := all[0]
+	got := sh(t, v, `ls "$M"; ls "$M/.."`)
+	isAbove := strings.HasSuffix(got, "NAS\n")
+	if isMac { // it asks the folder below the mount for "..", and that is closed. An open point of section 12 in docs/design/volumes.md
+		isAbove = strings.Contains(got, "NAS/..: Permission denied")
+	}
+	if !strings.Contains(got, "NAS: Permission denied") && !strings.Contains(got, "NAS': Permission denied") || !isAbove {
 		t.Errorf("a program that looks there gets %s", got)
 	}
 	v = e.until(v, wire.VolumeWaiting)
@@ -216,19 +263,29 @@ func TestVolume(t *testing.T) {
 	wantTree(t, place, want)
 	t.Run("programs", func(t *testing.T) {
 		for name, script := range map[string]string{
-			"cp":    `cp -r --preserve=timestamps "$M/." "$1"`,
-			"tar":   `tar -C "$M" -cf - . | tar -C "$1" --no-same-owner -xf -`,
-			"rsync": `rsync -rt "$M/" "$1/"`, // -a would ask root to give the folders to nobody
+			"cp": here(`cp -r --preserve=timestamps "$M/." "$1"`, `cp -Rp "$M/." "$1"`),
+			// The one that reads can end before the other one has written the zeros behind the last file.
+			"tar": `tar -C "$M" -cf - . | { tar -C "$1" --no-same-owner -xf - && cat >/dev/null; }`,
+			// -a would ask root to give the folders to nobody. The rsync of macOS cuts a long name for its temporary file in the middle of a letter, and the disk
+			// refuses that.
+			"rsync": here(`rsync -rt "$M/" "$1/"`, `rsync -rt --inplace "$M/" "$1/"`),
 			"cat": `cd "$M" && find . -type d -exec mkdir -p "$1/{}" \; &&
 				find . -type f -exec sh -c 'cat "$2" >"$1/$2" && touch -r "$2" "$1/$2"' sh "$1" {} \;`,
 		} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				target := t.TempDir()
+				if isMac {
+					script += `; chmod -R u+w "$1"` // so that the test can delete the folders, which nobody can change in the volume
+				}
 				if got := sh(t, v, script, target); got != "" {
 					t.Errorf("it says %s", got)
 				}
-				wantTree(t, target, want)
+				if name == "tar" && isMac { // it takes letters and accents apart in the names, and the disk takes both for one
+					compareTrees(t, target, composed(readTree(t, target)), composed(want))
+				} else {
+					wantTree(t, target, want)
+				}
 			})
 		}
 	})
@@ -262,6 +319,10 @@ func TestVolume(t *testing.T) {
 	out, _, _ = e.run("", "mounts")
 	wantTexts(t, "the list", out, "NAS", id+":", place, "on")
 	_, errOut, code = e.run("", "unmount", "NAS")
+	// While the mount of an engine that was killed is still there, as in another test, nobody can say on a Mac which program it is.
+	for deadline := time.Now().Add(time.Minute); isMac && strings.Contains(errOut, "nobody can say what") && time.Now().Before(deadline); time.Sleep(time.Second) {
+		_, errOut, code = e.run("", "unmount", "NAS")
+	}
 	wantTexts(t, "an unmount", errOut, fmt.Sprintf("sleep (%d) uses this folder. Close it, or use --force", stands.Process.Pid))
 	_, errOut, codeOfRemoval := e.run("", "mounts", "rm", "NAS")
 	wantTexts(t, "a removal", errOut, "in_use: “NAS” has to be unmounted first. Use: ", " unmount NAS\n")
@@ -284,6 +345,15 @@ func TestVolume(t *testing.T) {
 	if left := readTree(t, home); len(left) != 1 || len(e.volumes()) != 0 || isMounted(t, home) {
 		t.Errorf("after the removal: %v, %+v", left, e.volumes())
 	}
+}
+
+// composed is a tree with all names in the form in which a letter and its accent are one.
+func composed(all tree) tree {
+	is := tree{}
+	for path, text := range all {
+		is[norm.NFC.String(path)] = text
+	}
+	return is
 }
 
 // A server that says nothing costs one program 30 seconds, and all others get an error at once. Nobody has to do anything when it is
@@ -332,7 +402,7 @@ func TestVolumeOfAServerInTrouble(t *testing.T) {
 	seen := make(chan error, 1)
 	go func() { // a file that ends in the middle without an error would be the worst
 		rest, err := io.ReadAll(watching)
-		if !errors.Is(err, syscall.EIO) || !strings.HasPrefix(film[7:], string(rest)) {
+		if !isError(err, syscall.EIO) || !strings.HasPrefix(film[7:], string(rest)) {
 			err = fmt.Errorf("%d bytes and %w", len(rest), err)
 		} else {
 			err = nil
@@ -349,7 +419,7 @@ func TestVolumeOfAServerInTrouble(t *testing.T) {
 	wantEnd(t, killed, "a program that was killed", time.Minute)
 	begin := time.Now()
 	got := sh(t, v, `ls "$M/2"`)
-	if took := time.Since(begin); !strings.Contains(got, "Connection timed out") || took > 50*time.Second {
+	if took := time.Since(begin); !strings.Contains(got, here("Connection timed out", "ls: ")) || strings.Contains(got, "file\n") || took > here(50*time.Second, 90*time.Second) {
 		t.Errorf("the first program gets, after %v: %s", took, got)
 	}
 	select {
@@ -363,7 +433,9 @@ func TestVolumeOfAServerInTrouble(t *testing.T) {
 	e.until(v, wire.VolumeWaiting)
 	begin = time.Now()
 	got = sh(t, v, `for i in 3 4 5; do cat "$M/$i/file"; done; ls -d "$M"; df "$M" >/dev/null`)
-	if took := time.Since(begin); strings.Contains(got, "content") || !strings.Contains(got, v.Place+"\n") || took > 20*time.Second {
+	// On a Mac, the folder of the volume is an error for a while too: nobody can tell a look at it from a program that opens it.
+	isThere := strings.Contains(got, v.Place+"\n") || isMac && strings.Contains(got, v.Place+": Host is down")
+	if took := time.Since(begin); strings.Contains(got, "content") || !isThere || took > 20*time.Second {
 		t.Errorf("the next ones get, after %v: %s", took, got)
 	}
 	out, _, _ := e.run("", "mounts")
@@ -374,7 +446,7 @@ func TestVolumeOfAServerInTrouble(t *testing.T) {
 
 	c.setCut(true)
 	time.Sleep(6 * time.Second)
-	if got := sh(t, v, `cat "$M/6/file"`); !strings.Contains(got, "Host is down") && !strings.Contains(got, "Connection timed out") {
+	if got := sh(t, v, `cat "$M/6/file"`); !strings.Contains(got, here("Host is down", "cat: ")) && !strings.Contains(got, here("Connection timed out", "cat: ")) {
 		t.Errorf("without a connection: %s", got)
 	}
 	e.until(v, wire.VolumeWaiting)
@@ -405,20 +477,21 @@ func TestVolumeFollowsTheServer(t *testing.T) {
 	if got := sh(t, v, `ls "$M" && test ! -L "$M/link" && cat "$M/link"`); got != "a.txt\nb.txt\nback\nlink\none\n" {
 		t.Errorf("the folder has %s", got)
 	}
-	if got := sh(t, v, `find "$M" -type f | wc -l`); !strings.HasSuffix(got, "3\n") || strings.Count(got, "Too many levels of symbolic links") != 1 {
+	if got := sh(t, v, `find "$M" -type f | wc -l`); !strings.HasSuffix(got, "3\n") && !strings.HasSuffix(got, " 3\n") || strings.Count(got, here("Too many levels of symbolic links", "/back: ")) != 1 {
 		t.Errorf("a search through a link that leads back: %s", got)
 	}
-	const nothing, broken = "No such file or directory", "Input/output error"
+	const nothing, broken, closed = "No such file or directory", "Input/output error", "Permission denied"
 	// soon runs a script until it prints something. Before that it may only print one of the others.
 	soon := func(script, want string, before ...string) {
 		t.Helper()
-		for deadline := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		// On a Mac, the last list can count for as long as the client remembers that it may read the folder, and then for a minute "Permission denied".
+		for deadline := time.Now().Add(here(time.Minute, 4*time.Minute)); ; time.Sleep(100 * time.Millisecond) {
 			got := strings.ReplaceAll(sh(t, v, script), v.Place, "")
 			if strings.Contains(got, want) {
 				return
 			}
 			isOld := slices.ContainsFunc(before, func(old string) bool {
-				return got == old || (old == nothing || old == broken) && strings.Contains(got, old)
+				return got == old || (old == nothing || old == broken || old == closed) && strings.Contains(got, old)
 			})
 			if !isOld || time.Now().After(deadline) {
 				t.Fatalf("%s: got %q, want %q", script, got, want)
@@ -432,24 +505,36 @@ func TestVolumeFollowsTheServer(t *testing.T) {
 	if err := os.Rename(filepath.Join(source, "next"), filepath.Join(docs, "a.txt")); err != nil {
 		t.Fatal(err)
 	}
-	soon(`cat "$M/a.txt"`, "one\ntwo\n", "one\n")
+	before := []string{"one\n"}
+	if isMac { // the client had the old one, and says so once
+		before = append(before, "cat: /a.txt: Stale NFS file handle\n")
+	}
+	soon(`cat "$M/a.txt"`, "one\ntwo\n", before...)
 	if err := os.Remove(filepath.Join(docs, "b.txt")); err != nil {
 		t.Fatal(err)
 	}
-	soon(`cat "$M/b.txt"`, nothing, "b")
+	before = []string{"b"}
+	if isMac {
+		before = append(before, "cat: /b.txt: Stale NFS file handle\n")
+	}
+	soon(`cat "$M/b.txt"`, nothing, before...)
 
 	// The folder itself is gone. The volume stays, and never looks like an empty folder, nor like one that somebody has deleted.
 	if err := os.Rename(docs, docs+" 2"); err != nil {
 		t.Fatal(err)
 	}
-	soon(`ls "$M"`, broken, "a.txt\nback\nlink\nnew\n")
+	before = []string{"a.txt\nback\nlink\nnew\n"}
+	if isMac { // where the last list that was whole counts for a minute more, and then nobody else is let in as long as a program can be in the folder
+		before = append(before, "a.txt\nb.txt\nback\nlink\nnew\n", closed)
+	}
+	soon(`ls "$M"`, broken, before...)
 	if now := e.get(v); now.State != wire.VolumeOn {
 		t.Errorf("without its folder it is %+v", now)
 	}
 	if err := os.Rename(docs+" 2", docs); err != nil {
 		t.Fatal(err)
 	}
-	soon(`ls "$M"`, "a.txt\nback\nlink\nnew\n", broken)
+	soon(`ls "$M"`, "a.txt\nback\nlink\nnew\n", broken, closed)
 }
 
 // A mirror of the folder never loses its files because something is missing for a while: not while the volume is off, not after a start of
@@ -494,7 +579,10 @@ func TestVolumeInAMirror(t *testing.T) {
 		t.Fatal(err)
 	}
 	// As long as the last list counts, rsync finds nothing wrong.
-	for deadline := time.Now().Add(time.Minute); !strings.Contains(run(home+"/"), "code 23"); time.Sleep(100 * time.Millisecond) {
+	hasFailed := func(said string) bool {
+		return strings.Contains(said, "code 23") || isMac && !strings.HasSuffix(said, "code 0\n") // that one has another rsync
+	}
+	for deadline := time.Now().Add(time.Minute); !hasFailed(run(home + "/")); time.Sleep(100 * time.Millisecond) {
 		kept("right after the disk has gone")
 		if time.Now().After(deadline) {
 			t.Fatal("rsync does not hear that the disk has gone")
@@ -524,8 +612,9 @@ func TestVolumeInAMirror(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range names {
-		if _, err := os.ReadDir(filepath.Join(v.Place, name.Name())); !errors.Is(err, syscall.EIO) {
-			t.Errorf("a folder on the disk that has gone: %v", err)
+		// On a Mac, the last list can still count, if the server needs a moment for its answer. But a folder is never empty.
+		if all, err := os.ReadDir(filepath.Join(v.Place, name.Name())); !errors.Is(err, syscall.EIO) && !(isMac && err == nil && len(all) == 1) {
+			t.Errorf("a folder on the disk that has gone: %d names, %v", len(all), err)
 		}
 	}
 	if err := os.Rename(disk+" 2", disk); err != nil {
@@ -535,7 +624,7 @@ func TestVolumeInAMirror(t *testing.T) {
 	if _, errOut, code := e.run("", "unmount", "NAS"); code != 0 {
 		t.Fatal(errOut)
 	}
-	if got := run(home + "/"); !strings.Contains(got, "code 23") {
+	if got := run(home + "/"); !hasFailed(got) {
 		t.Errorf("while it is off: %s", got)
 	}
 	kept("while it is off")
@@ -564,7 +653,7 @@ func TestVolumeOfAKilledEngine(t *testing.T) {
 		server.WriteFile("/"+name, strings.Repeat(name, 1<<20))
 	}
 	v := e.mounted(e.addTrusted(server), "--name", "NAS")
-	for round := range 12 {
+	for round := range here(12, 4) { // a program on a Mac needs some seconds until it knows that the engine is dead
 		var readers []*exec.Cmd
 		for range 4 {
 			c := programAt(v, `while cat "$M"/* >/dev/null && ls -l "$M" >/dev/null; do :; done 2>/dev/null`)
@@ -594,12 +683,15 @@ func TestVolumeOfAKilledEngine(t *testing.T) {
 			server.Freeze()
 		}
 		time.Sleep(time.Duration(rand.IntN(300)) * time.Millisecond)
-		e.process.Process.Kill()
+		err := e.process.Process.Kill()
 		stop()
+		if err != nil {
+			t.Fatalf("round %d: cannot kill the engine: %v", round, err)
+		}
 		select {
 		case <-e.done:
 		case <-time.After(time.Minute):
-			t.Fatal("the engine does not end")
+			t.Fatalf("round %d: engine %d does not end", round, e.process.Process.Pid)
 		}
 		for _, c := range readers {
 			wantEnd(t, c, "a program that reads", time.Minute)
@@ -634,7 +726,7 @@ func TestVolumeOfAnEngineKilledWhileItMounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	took := time.Since(begin)
-	const points = 20
+	points := here(20, 8)
 	back := 0
 	for n := range points {
 		if e.get(v).State != wire.VolumeOff {
@@ -645,7 +737,7 @@ func TestVolumeOfAnEngineKilledWhileItMounts(t *testing.T) {
 			client.Raw(t.Context(), http.MethodPost, "/v1/volumes/"+v.ID+"/mount", nil)
 			close(answered)
 		}()
-		time.Sleep(took * time.Duration(n) / (points * 2 / 3))
+		time.Sleep(took * time.Duration(n) / time.Duration(points*2/3))
 		e.process.Process.Kill()
 		<-e.done
 		<-answered
@@ -781,7 +873,7 @@ func TestVolumeAtStart(t *testing.T) {
 		t.Fatal(errOut)
 	}
 	e.stop(syscall.SIGKILL)
-	if _, err := os.ReadDir(now.Place); !errors.Is(err, syscall.ENOTCONN) {
+	if _, err := os.ReadDir(now.Place); !isError(err, syscall.ENOTCONN) {
 		t.Errorf("after the crash: %v", err)
 	}
 	e.launch()

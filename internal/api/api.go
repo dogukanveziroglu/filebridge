@@ -32,10 +32,15 @@ type Backend interface {
 	// Recovery returns the passwords of an encrypted folder. A web session must never get them, and the API sees to that.
 	Recovery(id string) (wire.Recovery, error)
 	Update(ctx context.Context, id string, c wire.ConnectionChange) (wire.Connection, error)
+	// Unlock opens a vault of Cryptomator, and what waits for it goes on. Lock is the opposite, and forgets its keys.
+	Unlock(ctx context.Context, id string, with wire.Unlock) (wire.Connection, error)
+	Lock(ctx context.Context, id string, anyway bool) (wire.Connection, error)
 	// Copy makes a second connection like this one, with its secrets.
 	Copy(ctx context.Context, id string, n wire.NewCopy) (wire.ConnectionCopy, error)
 	// Address says what somebody means with an address, and asks no server.
 	Address(typed wire.TypedAddress) (wire.Address, error)
+	// Export gives connections away as a file without passwords. The client writes it.
+	Export(n wire.NewExport) (wire.Export, error)
 	// Delete refuses while a transfer needs the connection. With force it does not care about
 	// an unfinished copy that would stay there.
 	Delete(id string, force bool) error
@@ -49,9 +54,12 @@ type Backend interface {
 	// NewFile is NewFolder for an empty file.
 	NewFile(ctx context.Context, id string, n wire.NewFile) (wire.Entry, error)
 	Trust(ctx context.Context, challengeID, decision string) error
+	// Distrust forgets the certificates that the user has accepted for a connection. The next use of it asks again.
+	Distrust(id string) error
 
 	Drafts
 	Imports
+	SignIns
 }
 
 // Drafts are connections whose providers ask questions before they can be saved. Each call returns the draft as it is
@@ -83,6 +91,8 @@ type Transfers interface {
 	// List returns the newest first.
 	List(ctx context.Context) ([]wire.Transfer, error)
 	Get(ctx context.Context, id string) (wire.Transfer, error)
+	// Parts returns those that a run has made and not taken back yet, the newest first. Nobody can do anything with them but look.
+	Parts(ctx context.Context, run string) ([]wire.Transfer, error)
 	// Items returns one page. An empty state means all, an empty cursor the first page.
 	Items(ctx context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error)
 	// Chosen returns one page of what the user has chosen, also folders.
@@ -91,6 +101,8 @@ type Transfers interface {
 	Resume(ctx context.Context, id string) (wire.Transfer, error)
 	Cancel(ctx context.Context, id string) (wire.Transfer, error)
 	Retry(ctx context.Context, id string) (wire.Transfer, error)
+	// SetSpeed gives a copy a limit of its own, or takes it away with 0.
+	SetSpeed(ctx context.Context, id string, limit int64) (wire.Transfer, error)
 	Remove(ctx context.Context, id string) error
 	// Clear removes the transfers that have finished without a failure or a warning, and
 	// returns their number.
@@ -113,6 +125,33 @@ type Transfers interface {
 	ForgetEntries(ctx context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error)
 }
 
+// Speeds are the limits for the speed of everything together. The errors are wire.Errors.
+type Speeds interface {
+	Speed() wire.Speed
+	SetSpeed(ctx context.Context, limits wire.SpeedLimits) (wire.Speed, error)
+	// SpeedOff turns the limits off, for some time or until SpeedOn.
+	SpeedOff(ctx context.Context, off wire.SpeedOff) (wire.Speed, error)
+	SpeedOn(ctx context.Context) (wire.Speed, error)
+	// Subscribe calls changed after each change, also after one that comes with the time of the day.
+	Subscribe(changed func(wire.Speed))
+}
+
+// Pauses is the pause for everything. The errors are wire.Errors.
+type Pauses interface {
+	Paused() wire.Pause
+	PauseAll(ctx context.Context, n wire.NewPause) (wire.Pause, error)
+	// ResumeAll ends it, and is no error if there is none.
+	ResumeAll(ctx context.Context) (wire.Pause, error)
+	// SubscribePause calls changed after each change, also when it has ended by itself. It must not wait for anything.
+	SubscribePause(changed func(wire.Pause))
+}
+
+// Contacts knows which servers answer.
+type Contacts interface {
+	// Subscribe calls changed when one begins or stops to do so, and now and then while it goes on. It must not wait for anything.
+	Subscribe(changed func(wire.Contact))
+}
+
 // Credentials belong to one client.
 type Credentials struct {
 	Client    string
@@ -129,6 +168,15 @@ type Config struct {
 	Services    Services
 	Walks       Walks
 	Drops       Drops
+	Contents    Contents
+	AtSignIn    AtSignIn
+	Speeds      Speeds
+	Pauses      Pauses
+	Notices     Notices
+	Contacts    Contacts
+	Shown       Shown
+	Jobs        Jobs
+	Edits       Edits
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -156,20 +204,55 @@ func New(cfg Config) http.Handler {
 	for _, rt := range s.allRoutes() {
 		s.add(rt)
 	}
+	parts := map[string]bool{}                         // their ids, because nothing says of one that is gone what it was. The calls come one after the other
+	all, _ := cfg.Transfers.List(context.Background()) // those of the last engine, of which there need not be any news before they go
+	for _, t := range all {
+		if isPart(t) {
+			parts[t.ID] = true
+		}
+	}
 	cfg.Transfers.Subscribe(
-		func(t wire.Transfer) { s.events.add(t.ID, wire.EventTransfer, s.transfer(t)) },
-		func(id string) { s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id}) })
+		func(t wire.Transfer) {
+			if isPart(t) {
+				parts[t.ID] = true
+				return
+			}
+			s.events.add(t.ID, wire.EventTransfer, s.transfer(t))
+		},
+		func(id string) {
+			if parts[id] {
+				delete(parts, id)
+				return
+			}
+			s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id})
+		})
+	cfg.Speeds.Subscribe(func(is wire.Speed) { s.events.add(wire.EventSpeed, wire.EventSpeed, is) })
+	cfg.Notices.SubscribeNotices(func(is wire.Notices) { s.events.add(wire.EventNotices, wire.EventNotices, is) })
+	cfg.Pauses.SubscribePause(func(is wire.Pause) { s.events.add(wire.EventPause, wire.EventPause, is) })
+	cfg.Changes.SubscribeRoom(func(is wire.UnsentRoom) { s.events.add(wire.EventRoom, wire.EventRoom, is) })
+	cfg.Contacts.Subscribe(func(c wire.Contact) {
+		c.Failure = s.reason(c.Failure)
+		s.events.add("contact "+c.Connection, wire.EventContact, c)
+	})
 	cfg.Volumes.Subscribe(
 		func(v wire.Volume) { s.events.add(v.ID, wire.EventVolume, s.volume(v)) },
 		func(id string) { s.events.add(id, wire.EventVolumeRemoved, wire.RemovedVolume{ID: id}) })
 	cfg.Changes.Subscribe(
 		func(c wire.Change) { s.events.add(c.ID, wire.EventChange, s.change(c)) },
 		func(id string) { s.events.add(id, wire.EventChangeRemoved, wire.RemovedChange{ID: id}) })
+	cfg.Jobs.Subscribe(
+		func(j wire.Job) { s.events.add(j.ID, wire.EventJob, s.job(j)) },
+		func(id string) { s.events.add(id, wire.EventJobRemoved, wire.RemovedJob{ID: id}) },
+		func(r wire.Run) { s.events.add(r.ID, wire.EventRun, s.run(r)) })
+	cfg.Edits.Subscribe(
+		func(e wire.Edit) { s.events.add(e.ID, wire.EventEdit, s.edit(e)) },
+		func(id string) { s.events.add(id, wire.EventEditRemoved, wire.RemovedEdit{ID: id}) })
 	return s
 }
 
 func (s *server) allRoutes() []route {
-	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.walkRoutes(), s.dropRoutes())
+	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.signInRoutes(), s.walkRoutes(), s.dropRoutes(), s.contentRoutes(),
+		s.atSignInRoutes(), s.speedRoutes(), s.pauseRoutes(), s.noticeRoutes(), s.shownRoutes(), s.jobRoutes(), s.editRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

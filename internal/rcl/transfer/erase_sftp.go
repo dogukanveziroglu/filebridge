@@ -163,7 +163,7 @@ func (s *erasingOnSFTP) look(at string) (*onServer, error) {
 	case mode&os.ModeSymlink != 0:
 		found.Kind = wire.Link
 	}
-	if t := info.ModTime(); t.Unix() != 0 {
+	if t := info.ModTime(); rcl.SaysTime(t) {
 		found.MTime = &t
 	}
 	return found, nil

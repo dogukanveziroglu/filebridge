@@ -41,7 +41,7 @@ func TestUpdateDetails(t *testing.T) {
 	want := wire.Connection{ID: "c_1", Label: "Kamera", Type: "test", Root: "/srv", Note: "one\n\ttwo", Groups: []string{"Home", "Yeni", "IŞIK"},
 		Start: "photos/2026", DownloadTo: "/home/anna/In", CreatedAt: got.CreatedAt,
 		Options: map[string]wire.OptionValue{"host": {Value: "a.example"}, "pass": {Set: true}}, Can: []string{}, Where: got.Where,
-		BuildsOn: []wire.Reference{}, UsedBy: []string{}, Servers: []string{"c_1"}}
+		BuildsOn: []wire.Reference{}, UsedBy: []string{}, Servers: []string{"c_1"}, Certificates: []wire.Certificate{}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v, want %+v", got, want)
 	}

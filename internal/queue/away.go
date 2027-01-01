@@ -133,6 +133,9 @@ func (s *Service) forProgram(ctx context.Context, volume string, it item, to wir
 					return err
 				}
 			}
+			if sending, err = restsOf(tx, slices.Concat(below, over), stopped); err != nil || len(sending) > 0 {
+				return err
+			}
 			if it.how == toTrash && it.kind == tree && len(below) > 0 {
 				return wire.Errorf(wire.CodeInUse, "a program has saved %q in this folder", shown(below[0].At))
 			}
@@ -218,6 +221,26 @@ func (s *Service) passes(ctx context.Context, at wire.Location) (Names, error) {
 	rules, err := s.namesAt(ctx, at)
 	return rules, endOf(ctx, err)
 }
+
+// restsOf returns those among some changes of which the rest of an upload that was broken off is still to be deleted at the server, see stopOne. Until then
+// it has the place there. But nobody waits a second time for one of them.
+func restsOf(tx *sql.Tx, some []changes.Change, but []int64) (left []int64, err error) {
+	for _, c := range some {
+		if slices.Contains(but, c.N) {
+			continue
+		}
+		isLeft, err := has(tx, restOfUpload, wire.SpoolID, c.At.Connection, key(c.At.Path, c.IgnoreCase))
+		if err != nil {
+			return nil, err
+		}
+		if isLeft {
+			left = append(left, c.N)
+		}
+	}
+	return left, nil
+}
+
+const restOfUpload = "SELECT 1 FROM uploads WHERE source_connection = ? AND version = 0 AND target_connection = ? AND target_key = ?"
 
 // atWork returns those among some changes with which a step of the queue works, or is about to.
 func atWork(tx *sql.Tx, some []changes.Change) (sending []int64, err error) {
@@ -663,8 +686,7 @@ func stopOne(tx *sql.Tx, change int64) (one stopping, err error) {
 			return one, err
 		}
 	}
-	one.isLeft, err = has(tx, "SELECT 1 FROM uploads WHERE source_connection = ? AND version = 0 AND target_connection = ? AND target_key = ?",
-		wire.SpoolID, c.At.Connection, key(c.At.Path, c.IgnoreCase))
+	one.isLeft, err = has(tx, restOfUpload, wire.SpoolID, c.At.Connection, key(c.At.Path, c.IgnoreCase))
 	return one, err
 }
 

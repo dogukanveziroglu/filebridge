@@ -322,6 +322,32 @@ func TestNoServiceUntilLater(t *testing.T) {
 	testSource(t, source, "key", "other")
 }
 
+// Whether the vault is open is found out without a question to the user, and without a start of the service.
+func TestIsOpen(t *testing.T) {
+	isOpen := func() bool { return (secretService{}).IsOpen(newContext(t)) }
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+filepath.Join(t.TempDir(), "bus"))
+	if isOpen() {
+		t.Error("without a bus")
+	}
+	startBus(t)
+	if isOpen() {
+		t.Error("without a service")
+	}
+	f := (&fakeService{noCollection: true, locked: true, user: "agrees"}).start(t)
+	if isOpen() {
+		t.Error("without a keyring")
+	}
+	f.set(func() { f.noCollection = false })
+	if isOpen() {
+		t.Error("it is locked")
+	}
+	f.set(func() { f.locked = false })
+	if !isOpen() {
+		t.Error("it is open")
+	}
+	f.expect(t, 0)
+}
+
 func TestSilentBus(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "bus")
 	listener, err := net.Listen("unix", path) // connections wait here for ever

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -51,8 +52,13 @@ func TestParsePlaceOnWindows(t *testing.T) {
 			t.Errorf("%q: printed as %q, which is %+v, %v", arg, printPlace(got), again, err)
 		}
 	}
+	for arg, want := range map[string]string{"S:": "S:", `s:\`: "S:", "S:/": "S:", drive + `\none\x`: drive + `\none\x`} { // the place of a volume, and nobody looks for the drive
+		if got, err := placeHere(arg); err != nil || got != want {
+			t.Errorf("%q as a place: %q, %v", arg, got, err)
+		}
+	}
 	for arg, text := range map[string]string{
-		`\\server\share\x`: "a connection of the type SMB", "//server/share": "a connection of the type SMB", `\\?\UNC\server\share`: "a connection of the type SMB",
+		`\\filebridge\NAS\x`: "Choose its connection, or the letter of its drive", `\\server\share\x`: "a connection of the type SMB", "//server/share": "a connection of the type SMB", `\\?\UNC\server\share`: "a connection of the type SMB",
 		`\\.\NUL`: "not on a drive", "": "empty",
 	} {
 		if got, err := a.parsePlace(t.Context(), arg); err == nil || !strings.Contains(err.Error(), text) {
@@ -150,5 +156,45 @@ func TestDriveAsAThing(t *testing.T) {
 	}
 	if got, err := a.parseThing(t.Context(), "local:"+drive); err != nil || got.Path != drive {
 		t.Errorf("the drive in the built-in connection: %+v, %v", got, err)
+	}
+}
+
+// D:*.jpg is on the drive or in the connection D, and rm must not guess. And what is hidden stays, as with del and Remove-Item.
+func TestFilesForASignOnWindows(t *testing.T) {
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(folder)
+	drive := folder[:2]
+	for _, name := range []string{"a.txt", "hidden.txt", "of the system.txt", ".gitignore"} {
+		if err := os.WriteFile(name, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("attrib", "+h", "hidden.txt").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if out, err := exec.Command("attrib", "+s", "of the system.txt").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	for label, isRefused := range map[string]bool{"NAS": false, strings.ToLower(drive[:1]): true} {
+		a := &app{connections: []wire.Connection{{ID: "c_hhhhhhhhhhhh", Label: label}}} // no place here needs the engine
+		got, err := a.matching(t.Context(), []string{drive + "*"})
+		if isRefused {
+			if err == nil || !strings.Contains(err.Error(), "can mean two things") {
+				t.Errorf("beside a connection %s, %s* is %q, %v", label, drive, got, err)
+			}
+			continue
+		}
+		if want := []string{folder + `\.gitignore`, folder + `\a.txt`}; err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s* is %q, %v, and not %q", drive, got, err, want)
+		}
+		if _, err := a.matching(t.Context(), []string{"hid*"}); err == nil || !strings.Contains(err.Error(), "but what is hidden") {
+			t.Errorf("only something hidden: %v", err)
+		}
+		if got, err := a.matching(t.Context(), []string{`\\server\share\*.txt`}); err != nil || len(got) != 1 {
+			t.Errorf("a folder of another computer: %q, %v", got, err)
+		}
 	}
 }

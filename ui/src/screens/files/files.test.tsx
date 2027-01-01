@@ -10,6 +10,7 @@ import type { Connection, NewTransfer, Transfer } from '../../engine/types'
 import type { FakeEngine } from '../../fake/engine'
 import { type FakeFolder, file, find, folder } from '../../fake/tree'
 import { signedIn } from '../../test/engine'
+import { openAddress, useHandedAddress } from '../connections/address'
 import { counts } from '../transfers/samples'
 import styles from './Files.module.css'
 import { describeTransfer, together } from './Lines'
@@ -136,6 +137,153 @@ test('a typed path opens, and one outside of the connection says so', async () =
   await user.type(field, '/srv/backup/photos/{Enter}')
   await row('Right', '2023 Garden')
   expect(document.activeElement).toBe(pane('Right').getByRole('grid'))
+})
+
+test('the address of a server in the path field goes to the connections, and never into the address of the page', async () => {
+  show('local:home', `${backup}:`)
+  await user.click(pane('Left').getByRole('button', { name: /^Type a path/ }))
+  await user.clear(pane('Left').getByRole('textbox', { name: 'Path' }))
+  await user.type(pane('Left').getByRole('textbox', { name: 'Path' }), 'sftp://ada:geheim@nas.example.com/photos{Enter}')
+  await waitFor(() => expect(window.location.pathname).toBe('/connections'))
+  expect(window.location.search).toBe('')
+  const taken: string[] = []
+  const List = () => {
+    useHandedAddress((text) => taken.push(text))
+    return null
+  }
+  render(<List />)
+  expect(taken).toEqual(['sftp://ada:geheim@nas.example.com/photos'])
+  openAddress('smb://nas.example.com/media')
+  expect(taken).toHaveLength(2)
+  render(<List />) // and each is taken once
+  expect(taken).toHaveLength(2)
+})
+
+test('a name that the filter does not find can be looked for in the folders below', async () => {
+  show('local:home', `${backup}:`)
+  await row('Right', 'daily')
+  await user.type(pane('Right').getByPlaceholderText('Filter'), 'garden')
+  await user.click(await pane('Right').findByRole('button', { name: 'Search the folders below too' }))
+  expect((await row('Right', '2023 Garden')).textContent).toContain('photos')
+})
+
+test('as long as there is no server, the files say how one is added', async () => {
+  show('local:home', `${backup}:`)
+  await row('Right', 'daily')
+  expect(screen.queryByRole('button', { name: 'Add a server or a cloud service' })).toBeNull()
+  fake.connections.splice(0, fake.connections.length, ...fake.connections.filter(({ built_in: isBuiltIn }) => isBuiltIn))
+  store.refresh()
+  await user.click(await screen.findByRole('button', { name: 'Add a server or a cloud service' }))
+  expect(window.location.pathname + window.location.search).toBe('/connections?add=')
+})
+
+test('a folder into which files are just copied is not called empty', async () => {
+  node(backup, '').children.set('new', folder({}))
+  show(`${backup}:photos/2023 Garden`, `${backup}:new`)
+  await pane('Right').findByText('This folder is empty')
+  await user.click(await row('Left', 'IMG_0412.jpg').catch(() => pane('Left').getAllByRole('row')[1] as HTMLElement))
+  await user.keyboard('{Control>}a{Enter}{/Control}')
+  await waitFor(() => expect(fake.transfers.list()).not.toHaveLength(0))
+  await waitFor(() => {
+    act(() => fake.transfers.step(0.1))
+    expect(pane('Right').getByText('Something is on its way into this folder')).toBeTruthy()
+  })
+})
+
+test('a new window begins where the last one was, also if the browser has forgotten everything', async () => {
+  const { unmount } = show(documents, `${backup}:photos`)
+  await user.click(await row('Right', '2023 Garden')) // so the right side is the one in use
+  await waitFor(() => expect(fake.lastShown).toEqual({ left: { connection: 'local', path: 'home/user/Documents' }, right: { connection: backup, path: 'photos' }, active: 'right' }), { timeout: 3000 })
+  const kept = fake.lastShown
+  unmount()
+  store.stop()
+  sessionStorage.clear()
+  ;({ fake, store } = await signedIn())
+  fake.lastShown = kept
+  await store.signIn(fake.ticket())
+  show()
+  await row('Right', '2023 Garden')
+  expect(address()).toEqual({ left: documents, right: `${backup}:photos` })
+  // The side that was in use is in use again, and that is what the next window hears.
+  fake.lastShown = { left: null, right: null, active: 'left' }
+  await waitFor(() => expect(fake.lastShown).toEqual(kept), { timeout: 3000 })
+})
+
+test('if the folder of the last window is gone, the one above it is there, and a connection that is gone is no beginning', async () => {
+  fake.lastShown = { left: { connection: 'c_gone', path: 'x' }, right: { connection: backup, path: 'photos/old/older/oldest' }, active: 'left' }
+  store.stop()
+  await store.signIn(fake.ticket())
+  show()
+  await row('Right', '2023 Garden')
+  expect(address()).toEqual({ left: 'local:home/user', right: `${backup}:photos` })
+  // Nobody has to go back through folders that do not exist.
+  expect(pane('Right').getByRole<HTMLButtonElement>('button', { name: 'Back' }).disabled).toBe(true)
+  // Whoever goes to a folder that is not there wants to know that.
+  act(() => navigate('files', { left: 'local:home/user', right: `${backup}:photos/nothing` }))
+  await pane('Right').findByText('This folder does not exist')
+  expect(address()['right']).toBe(`${backup}:photos/nothing`)
+})
+
+test('the list fills while a copy runs, and nothing that somebody has done there is lost', async () => {
+  const names5 = ['a.bin', 'b.bin', 'c.bin', 'd.bin', 'e.bin']
+  node('local', 'srv').children.set('many', folder(Object.fromEntries(names5.map((name) => [name, file(500_000_000)]))))
+  node(backup, '').children.set('new', folder({ 'z.txt': file(3), 'zz.txt': file(3) }))
+  vi.useFakeTimers({ shouldAdvanceTime: true, advanceTimeDelta: 50 }) // before the first look, because the pauses begin at its end
+  show('local:srv/many', `${backup}:new`)
+  await user.click(await row('Left', 'a.bin'))
+  await user.keyboard('{Control>}a{Enter}{/Control}')
+  await waitFor(() => expect(fake.transfers.list()).not.toHaveLength(0))
+  await user.click(await row('Right', 'z.txt'))
+  const looks = vi.spyOn(store.client, 'files')
+  const done = () => fake.transfers.list()[0]?.files.done ?? 0
+  const copyUntil = (count: number) =>
+    act(() => {
+      for (let n = 0; n < 1000 && done() < count; n++) fake.transfers.step(0.5)
+    })
+  node(backup, 'new').children.set('fb-of-a-crash.partial', file(1)) // it looks like the files that are just being copied
+  try {
+    copyUntil(1)
+    await act(() => vi.advanceTimersByTimeAsync(3_500)) // the folder has just been read
+    await waitFor(() => expect(names('Right')).toEqual(['a.bin', 'z.txt', 'zz.txt']))
+    expect(looks).toHaveBeenCalledTimes(1)
+    // The next one comes at once, but the next look waits.
+    copyUntil(2)
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    expect(looks).toHaveBeenCalledTimes(1)
+    await act(() => vi.advanceTimersByTimeAsync(1_500))
+    await waitFor(() => expect(names('Right')).toEqual(['a.bin', 'b.bin', 'z.txt', 'zz.txt']))
+    expect((await row('Right', 'z.txt')).getAttribute('aria-selected')).toBe('true')
+    expect(currentRow('Right')).toContain('z.txt')
+    // A look that fails says nothing: the list is as good as before.
+    looks.mockRejectedValueOnce(new Error('cut off'))
+    copyUntil(3)
+    await act(() => vi.advanceTimersByTimeAsync(3_500))
+    expect(looks).toHaveBeenCalledTimes(3)
+    expect(names('Right')).toEqual(['a.bin', 'b.bin', 'z.txt', 'zz.txt'])
+    expect(pane('Right').queryByRole('alert')).toBeNull()
+    // Nobody looks at the page, so nobody asks the server.
+    const isHidden = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    copyUntil(4)
+    await act(() => vi.advanceTimersByTimeAsync(20_000))
+    expect(looks).toHaveBeenCalledTimes(3)
+    isHidden.mockRestore()
+    act(() => void document.dispatchEvent(new Event('visibilitychange')))
+    await waitFor(() => expect(names('Right')).toEqual(['a.bin', 'b.bin', 'c.bin', 'd.bin', 'z.txt', 'zz.txt']))
+    // After the end, it is read once more, and then nothing asks any more.
+    copyUntil(5)
+    act(() => {
+      for (let n = 0; n < 10 && fake.transfers.list()[0]?.state === 'active'; n++) fake.transfers.step(1)
+    })
+    expect(fake.transfers.list()[0]?.state).toBe('finished')
+    await waitFor(() => expect(names('Right')).toEqual(['a.bin', 'b.bin', 'c.bin', 'd.bin', 'e.bin', 'fb-of-a-crash.partial', 'z.txt', 'zz.txt']))
+    const all = looks.mock.calls.filter(([connection]) => connection === backup).length
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(looks.mock.calls.filter(([connection]) => connection === backup)).toHaveLength(all)
+  } finally {
+    vi.useRealTimers()
+    looks.mockRestore()
+  }
 })
 
 test('the path field stays while the user is in another window, and goes at a click elsewhere', async () => {

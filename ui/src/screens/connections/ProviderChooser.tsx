@@ -98,7 +98,7 @@ function Cards({
           .map(({ type, name, about }) => (
             <li key={type}>
               <button type="button" onClick={() => onChoose(type)}>
-                <Icon name={type === 'crypt' ? 'lock' : icon} />
+                <Icon name={type === 'crypt' || type === 'cryptomator' ? 'lock' : icon} />
                 <strong>{name}</strong>
                 <span>{about}</span>
               </button>

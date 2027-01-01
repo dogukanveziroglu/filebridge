@@ -15,9 +15,11 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/autostart"
 	"github.com/dogukanveziroglu/filebridge/internal/client"
 	"github.com/dogukanveziroglu/filebridge/internal/engine"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
@@ -31,6 +33,8 @@ const (
 	exitUsage          = 2
 	exitAlreadyRunning = 3
 	exitSkipped        = 4 // cp, mv and trash empty have come to their end, and nothing has failed, but something was left out
+	exitGaveUp         = 5 // the time of --give-up-after was over before the end
+	exitPaused         = 6 // everything is paused, and the work goes on by itself after that
 )
 
 // app is one run of the program.
@@ -44,13 +48,15 @@ type app struct {
 
 	home   string // --home
 	json   bool   // --json
+	began  time.Time
 	client *client.Client
 
 	removing  bool // the command removes a connection
 	settingUp bool // the command makes a connection or signs in again, so nobody has to be told how to do that
 	// connections are all of them as they were when a name or an address was looked up, or nil. See saved.
 	connections []wire.Connection
-	about       string // the id of the connection that an error is about, or "" if it can be one of several
+	about       string    // the id of the connection that an error is about, or "" if it can be one of several
+	signedInAt  time.Time // when the user has last answered a server, see answerServer
 }
 
 // usageError is a mistake on the command line.
@@ -74,7 +80,7 @@ func (e staysError) Unwrap() error { return e.error }
 
 // run runs the program and returns its exit code.
 func run(ctx context.Context, args []string, in *os.File, out, errOut io.Writer) int {
-	a := &app{in: in, lines: bufio.NewReader(in), out: out, errOut: errOut}
+	a := &app{in: in, lines: bufio.NewReader(in), out: out, errOut: errOut, began: time.Now()}
 	root := a.rootCommand()
 	root.SetArgs(args)
 	root.SetOut(out)
@@ -87,16 +93,24 @@ func (a *app) rootCommand() *cobra.Command {
 		Use:     "filebridge",
 		Short:   "A client for remote storage",
 		Version: engine.Version,
+		// With so many commands, nobody can see where to begin.
+		Example: "  filebridge engine start                 this comes first: it does the work, in the background\n" +
+			"  filebridge ui                           opens the screens in your browser, where you can do everything\n" +
+			"  filebridge connections add sftp://ada@nas.example.com --label NAS --secret pass\n" +
+			"  filebridge ls NAS:                      what is there; the first time, it asks about the key of the server\n" +
+			"  filebridge cp ~/Pictures NAS:backup     into a folder that is there; \"filebridge mkdir NAS:backup\" makes it",
 		// Errors are printed by report, which escapes them.
 		SilenceErrors:     true,
 		SilenceUsage:      true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	},
-		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.providersCommand(),
-		a.connectionsCommand(), a.encryptCommand(), a.importCommand(), a.lsCommand(), a.findCommand(), a.sizeCommand(), a.trustCommand(),
+		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.trayCommand(), a.notifyCommand(), a.providersCommand(),
+		a.connectionsCommand(), a.encryptCommand(), a.unlockCommand(), a.lockCommand(), a.importCommand(), a.exportCommand(), a.lsCommand(), a.findCommand(), a.sizeCommand(), a.infoCommand(), a.catCommand(), a.editCommand(), a.openFileCommand(), a.editsCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(), a.touchCommand(),
-		a.trashCommand(), a.transfersCommand(), a.shareCommand(), a.linksCommand(), a.versionsCommand(),
-		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand())
+		a.compareCommand(), a.runCommand(), a.jobsCommand(), a.runsCommand(),
+		a.trashCommand(), a.transfersCommand(), a.shareCommand(), a.linksCommand(), a.versionsCommand(), a.limitCommand(), a.pauseCommand(), a.resumeCommand(),
+		a.mountCommand(), a.mountsCommand(), a.unmountCommand(), a.unsentCommand(),
+		a.versionCommand(), a.licencesCommand(), a.completionCommand(), a.manualCommand())
 	root.PersistentFlags().StringVar(&a.home, "home", "", "keep all files of the engine below this `folder` (default $FILEBRIDGE_HOME, or the standard folders of the system)")
 	root.PersistentFlags().BoolVar(&a.json, "json", false, "print the engine's answer as JSON")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
@@ -119,13 +133,24 @@ func (a *app) group(c *cobra.Command, commands ...*cobra.Command) *cobra.Command
 	return c
 }
 
-// usage marks the errors of an argument check as usage errors.
+// usage marks the errors of an argument check as usage errors. The library only counts, as in "accepts 1 arg(s), received 0", which says
+// neither what is missing nor where it goes.
 func usage(check cobra.PositionalArgs) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
-		if err := check(cmd, args); err != nil {
-			return usageError{err}
+		err := check(cmd, args)
+		if err == nil {
+			return nil
 		}
-		return nil
+		if text := err.Error(); strings.HasPrefix(text, "accepts ") || strings.HasPrefix(text, "requires ") {
+			what := "something is missing"
+			if len(args) > 0 && check(cmd, args[:len(args)-1]) == nil {
+				what = shown(args[len(args)-1]) + " is one too many"
+			} else if len(args) > 0 {
+				what = "this does not fit"
+			}
+			err = fmt.Errorf("%s; the command is written like this: %s", what, strings.TrimSuffix(cmd.UseLine(), " [flags]"))
+		}
+		return usageError{err}
 	}
 }
 
@@ -136,19 +161,31 @@ func (a *app) dirs() (home.Dirs, error) {
 	return home.Resolve(os.Getenv("FILEBRIDGE_HOME"))
 }
 
+// engineDirs connects to the engine and returns its folders. They differ from those of dirs if only one of the two was started in a session.
+func (a *app) engineDirs(ctx context.Context) (home.Dirs, error) {
+	dirs, err := a.dirs()
+	if err != nil {
+		return dirs, err
+	}
+	c, dirs, err := client.Find(ctx, dirs)
+	if err == nil {
+		a.client = c
+	}
+	return dirs, err
+}
+
 // call sends a request to the engine and decodes the answer, if one is wanted. It
-// returns the answer as it came.
+// returns the answer as it came, or with --json in a form that a terminal can show.
 func (a *app) call(ctx context.Context, method, path string, body, answer any) ([]byte, error) {
 	if a.client == nil {
-		dirs, err := a.dirs()
-		if err != nil {
-			return nil, err
-		}
-		if a.client, err = client.Connect(ctx, dirs); err != nil {
+		if _, err := a.engineDirs(ctx); err != nil {
 			return nil, err
 		}
 	}
 	data, err := a.client.Raw(ctx, method, path, body)
+	if a.json { // most commands print it as it is
+		data = plainJSON(data)
+	}
 	if err != nil || answer == nil {
 		return data, err
 	}
@@ -207,8 +244,11 @@ func (a *app) report(ctx context.Context, err error) int {
 		// engine in the standard folders.
 		if dirs, err := a.dirs(); err == nil {
 			say(a.errOut, "This is about the folder %s. For an engine with another one, use --home or FILEBRIDGE_HOME.\n", cmp.Or(dirs.Root, dirs.Config))
+			if why := autostart.ReadAttempts(dirs.State).Problem; why != "" {
+				say(a.errOut, "The last start in the background has failed: %s\n", why)
+			}
 		}
-		say(a.errOut, "Start it with: %s\n", a.command("engine", "run"))
+		say(a.errOut, "Start it with: %s\n", a.command("engine", "start"))
 		return exitError
 	}
 	e, ok := errors.AsType[*wire.Error](err)
@@ -217,7 +257,7 @@ func (a *app) report(ctx context.Context, err error) int {
 		return exitError
 	}
 	if a.json {
-		json.NewEncoder(a.out).Encode(wire.ErrorBody{Error: wire.ErrorPayload{
+		_ = a.encode(wire.ErrorBody{Error: wire.ErrorPayload{
 			Code: e.Code, Message: e.Message, Retryable: e.Code.Retryable(), Details: e.Details,
 		}})
 	}
@@ -271,6 +311,22 @@ func (a *app) report(ctx context.Context, err error) int {
 	if e.Details != nil && len(e.Details.Changes) > 0 {
 		a.sayUnsent(ctx, e.Details.Changes)
 	}
+	if e.Details != nil && len(e.Details.Jobs) > 0 {
+		a.sayWhichJobs(ctx, e.Details.Jobs)
+	}
+	if e.Details != nil && e.Details.Run != "" {
+		say(a.errOut, "The run: %s\n", a.command("runs", "show", e.Details.Run))
+		var r wire.Run
+		if _, err := a.call(ctx, http.MethodGet, runPath(e.Details.Run, ""), nil, &r); err == nil {
+			if r.Reason != nil { // such as a password that has not been the right one for three nights
+				say(a.errOut, "It is %s\n", describeRun(r, time.Now()))
+			}
+			if isPaused(r) {
+				say(a.errOut, "Go on with it: %s\n", a.command("runs", "resume", r.ID))
+			}
+		}
+		say(a.errOut, "End it with: %s\n", a.command("runs", "cancel", e.Details.Run))
+	}
 	return exitError
 }
 
@@ -289,6 +345,10 @@ func (a *app) statusCommand() *cobra.Command {
 			say(a.out, "Store:   %s\n", e.Store)
 			if here := a.onlyHere(cmd.Context(), nil); here != "" {
 				say(a.out, "Unsent:  %s\n", here)
+			}
+			var pause wire.Pause
+			if _, err := a.call(cmd.Context(), http.MethodGet, "/v1/pause", nil, &pause); err == nil && pause.Paused {
+				say(a.out, "Paused:  everything%s; go on with: %s\n", untilWhen(pause), a.command("resume"))
 			}
 			for _, w := range e.Warnings {
 				say(a.out, "Warning: %s\n", w)

@@ -4,7 +4,9 @@ package main
 
 import (
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 )
 
@@ -25,7 +27,30 @@ func openCommand(file string) *exec.Cmd {
 	if runtime.GOOS == "darwin" {
 		program = "open"
 	}
-	c := exec.Command(program, file)
+	return withSession(exec.Command(program, file))
+}
+
+func withSession(c *exec.Cmd) *exec.Cmd {
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return c
 }
+
+// folderCommandTells is whether the command below says with its exit code that nothing was opened.
+const folderCommandTells = true
+
+// folderCommand opens a folder in the file manager.
+func folderCommand(place string) *exec.Cmd {
+	if runtime.GOOS != "darwin" {
+		return withSession(exec.Command("xdg-open", place))
+	}
+	if strings.EqualFold(filepath.Ext(place), ".app") || isPackage(place) { // macOS would start what is in it, and that comes from a server
+		return withSession(exec.Command("open", "-R", place)) // shows it in the folder around it
+	}
+	return withSession(exec.Command("open", place))
+}
+
+// trayHere is where an icon is on this computer.
+var trayHere = map[bool]string{true: "menu bar", false: "tray"}[runtime.GOOS == "darwin"]
+
+// ownsWindow is for Windows, where a program can have a terminal that nobody else uses.
+func ownsWindow() bool { return false }

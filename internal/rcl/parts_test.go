@@ -38,8 +38,8 @@ func TestListsOfRclone(t *testing.T) {
 		reflect.TypeFor[chunker.Fs]():     {"nameRegexp": reflect.TypeFor[*regexp.Regexp](), "useMeta": reflect.TypeFor[bool](), "opt": reflect.TypeFor[chunker.Options]()},
 		reflect.TypeFor[ftp.Object]():     {"fs": reflect.TypeFor[*ftp.Fs](), "remote": reflect.TypeFor[string](), "info": reflect.TypeFor[*ftp.FileInfo]()},
 		reflect.TypeFor[ftp.FileInfo]():   {"precise": reflect.TypeFor[bool]()},
-		reflect.TypeFor[ftp.Fs]():         {"fLstTime": reflect.TypeFor[bool]()},
-		reflect.TypeFor[pkgsftp.File]():   {"offset": reflect.TypeFor[int64]()}, // see withoutGaps
+		reflect.TypeFor[ftp.Fs]():         {"fLstTime": reflect.TypeFor[bool](), "fGetTime": reflect.TypeFor[bool]()}, // see grainOf
+		reflect.TypeFor[pkgsftp.File]():   {"offset": reflect.TypeFor[int64]()},                                       // see withoutGaps
 	} {
 		for name, want := range names {
 			if field, _ := in.FieldByName(name); field.Type != want {

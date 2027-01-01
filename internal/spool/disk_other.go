@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows
 
 package spool
 
@@ -7,9 +7,6 @@ import (
 	"os"
 	"time"
 )
-
-// free does not know it here. No volume can be written to on these systems.
-func free(string) (int64, error) { return mostFree, nil }
 
 func room(f *os.File) (int64, error) {
 	info, err := f.Stat()

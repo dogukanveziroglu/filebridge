@@ -122,7 +122,7 @@ test('a file of it is copied, and an original is told apart from that', () => {
 })
 
 test('what a pause costs, and what to do if the target looks otherwise', () => {
-  expect(pauseNote(running())).toBe('Files that are only half copied begin again from the start.')
+  expect(pauseNote(running())).toBe('Files that are only half copied go on where they were, or begin anew if the server cannot do that.')
   expect(pauseNote(atOriginals())).toBeUndefined()
   const gone = away(payload('path_not_found', '"photos" is not in the target folder any more'))
   expect(reasonOf(running(gone))?.next).toBe(

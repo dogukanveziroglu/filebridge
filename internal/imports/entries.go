@@ -221,8 +221,15 @@ func (b *builder) raw(c found.Connection, secrets *redact.Redactor) raw {
 	delete(r.options, "type")
 	maps.DeleteFunc(r.options, func(_, value string) bool { return value == "" }) // to rclone it is the same as none
 	// rclone does not have the type for a server that only leads to others.
-	if typ, ok := b.Catalog.Named(c.Type); ok && (typ != onlyAWay || b.source == wire.ImportSSH) {
+	if typ, ok := b.Catalog.Named(c.Type); ok && (typ != onlyAWay || b.source != wire.ImportRclone) {
 		r.typ = typ
+		if len(c.Typed) > 0 {
+			hidden, err := b.Runtime.ObscureFor(typ, c.Typed, secrets)
+			if err != nil { // the readers leave out what no option can have
+				hidden = nil
+			}
+			maps.Copy(r.options, hidden)
+		}
 		if typ == "koofr" && r.options["provider"] == "" && r.options["endpoint"] == "" {
 			r.options["provider"] = "koofr" // as rclone reads an entry from before it had the option
 		}
@@ -310,7 +317,7 @@ func (b *builder) entry(c raw, through *entry, below []*entry) (*entry, error) {
 	} else if b.coming = append(b.coming, e.coming()); len(e.view.Needs) > 0 && e.view.State == wire.ImportReady {
 		e.view.State = wire.ImportNeeds
 	}
-	e.view.Suggested = e.view.State == wire.ImportReady && !e.has(sameEntry) && !e.has(otherSettings) && !e.has(gitServer) && e.comes()
+	e.view.Suggested = e.view.State == wire.ImportReady && !e.has(sameEntry) && !e.has(otherSettings) && !e.has(gitServer) && !e.has(found.Closed) && e.comes()
 	b.entries = append(b.entries, e)
 	return e, nil
 }
@@ -340,17 +347,27 @@ func (b *builder) fill(e *entry, c raw, below []*entry) error {
 		e.block(found.Unknown, "", "This version of filebridge does not know the service %q.", c.Type)
 		return nil
 	}
-	if !isText(c.Root) {
+	if !b.isValue(c.Root) {
 		e.block(found.BadValue, "", "Its folder is not valid text.")
 		e.view.Root = ""
 	}
 
 	pinned := b.keep(e, c)
+	for _, n := range c.Lacks {
+		// A file from a stranger must not ask for something that is no option, or that no form has.
+		if b.canAsk(c.typ, n.Field) && e.lacks(n.Field) {
+			e.need(n.Code, n.Field, "%s", n.Message)
+		}
+	}
+	b.keepWords(e, c.Connection)
 	b.checkPassword(e)
 	b.buildOn(e, c, below)
 	b.checkSignIn(e)
+	b.checkServers(e)
 	if isSSH(c.typ) {
-		e.at = b.placeOf(c.typ, e.options, e.way())
+		if e.at = nowhere; !e.blocked() { // or a small file could have a thousand servers one behind the other, each with the names of all before it
+			e.at = b.placeOf(c.typ, e.options, e.way())
+		}
 		b.checkSSH(e, c.Connection)
 		if !c.OwnList && !b.computer.hasOwnList(c.options["known_hosts_file"]) {
 			if err := b.findServerKey(e, c.KnownAs, pinned); err != nil {
@@ -386,6 +403,37 @@ func (b *builder) checkWay(e *entry, key string) {
 	}
 }
 
+// canAsk reports whether somebody can be asked for an option: for a password, an address, or a name with which people sign in.
+func (b *builder) canAsk(typ, name string) bool {
+	class, known := b.form(typ).classes[name]
+	return known && (class == policy.Secret || class == policy.URL || class == policy.Plain) && !policy.RunsOnServer(typ, name)
+}
+
+// checkServers refuses a way that filebridge itself would refuse later, so that one entry does not keep all others from being saved. A file of
+// filebridge can name anything as the way, and one of ssh only what ssh can do.
+func (b *builder) checkServers(e *entry) {
+	for _, name := range []string{"host", "socks_proxy", "http_proxy"} {
+		if isSSH(e.view.Type) && len(e.options[name]) > mostAddress {
+			e.block(found.BadValue, name, "The address in %s is longer than one can be.", name)
+		}
+	}
+	if e.through == nil || e.blocked() {
+		return
+	}
+	if _, canHaveOne := b.form(e.view.Type).classes[jumpOption]; !canHaveOne {
+		e.block(found.Jump, jumpOption, "It is reached through “%s”, and filebridge does that only for servers with SFTP.", e.through.view.Label)
+		return
+	}
+	if err := b.Connections.CheckWay(e.coming(), b.coming); err != nil {
+		message, _ := asError(err)
+		e.block(found.Jump, jumpOption, "%s", message)
+	}
+}
+
+// Each entry has the addresses of all servers on its way, and their users. A thousand entries can go over one server, so none of them may be
+// as long as the file. No name of a server has more than 253 bytes. For users, a hash takes the place of what is longer.
+const mostAddress, mostAccount = 1000, 1000
+
 // placeOf returns where the options of an SSH connection lead, over a way or directly.
 func (b *builder) placeOf(typ string, options map[string]string, way place) place {
 	address, err := b.Runtime.ServerAddress(options)
@@ -396,6 +444,10 @@ func (b *builder) placeOf(typ string, options map[string]string, way place) plac
 	if way != (place{}) {
 		at.address += " via " + way.address
 		at.account += " via " + way.account
+	}
+	if len(at.account) > mostAccount {
+		sum := sha256.Sum256([]byte(at.account))
+		at.account = hex.EncodeToString(sum[:])
 	}
 	return at
 }
@@ -439,8 +491,8 @@ func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
 				continue
 			}
 		}
-		if !isText(value) {
-			e.block(found.BadValue, name, "The value of %s is not valid text.", name)
+		if !b.isValue(value) {
+			e.block(found.BadValue, name, "The value of %s is not valid text, or has a line break in it.", name)
 			continue
 		}
 		if typ == "sftp" && name == "host_keys" && pinned != nil {
@@ -482,7 +534,7 @@ func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
 				e.need(missing, "pass", "The other program asks for the password each time. Enter it here.")
 				continue
 			}
-			e.note(found.LeftOut, name, "%s", whyLeftOut(class, name, value))
+			e.note(found.LeftOut, name, "%s", whyLeftOut(class, typ, name, value))
 		case policy.Block:
 			if class == policy.Reference { // the reader has taken out those that filebridge can follow
 				e.block(found.BuiltOn, name, "It is built on another connection in a way that filebridge does not know.")
@@ -497,6 +549,49 @@ func (b *builder) keep(e *entry, c raw) (pinned ssh.PublicKey) {
 	return pinned
 }
 
+// keepWords takes over what a person has chosen for a connection beside its options.
+func (b *builder) keepWords(e *entry, c found.Connection) {
+	if c.Note != "" {
+		note, err := connection.CleanNote(c.Note)
+		if err != nil {
+			message, _ := asError(err)
+			e.note(found.LeftOut, "", "Its comment is left out: %s.", message)
+		}
+		e.view.Note = note
+	}
+	var more int
+	if e.view.Groups, more = connection.GroupsOf(c.Folder); more > 0 {
+		e.note(found.LeftOut, "", "It is in more groups than a connection can have. %d of them are left out.", more)
+	}
+	if e.view.Type == onlyAWay {
+		return // it has no folders
+	}
+	if start := b.Connections.FromServer(e.view.Type, c.Start); start != "" {
+		var err error
+		if b.CheckStart != nil {
+			err = b.CheckStart(start)
+		}
+		if err != nil || !found.Readable(start) || !filepath.IsLocal(filepath.FromSlash(start)) || strings.Contains("/"+start+"/", "//") {
+			e.note(found.LeftOut, "", "The folder in which it begins is left out, because filebridge cannot open a folder with this path.")
+			start = ""
+		}
+		e.view.Start = start
+	}
+	if c.DownloadTo == "" {
+		return
+	}
+	// Whoever chooses this folder can choose one from which this computer starts programs.
+	folder, ok := b.Connections.DownloadFolder(b.computer.fromHome(c.DownloadTo))
+	switch {
+	case !b.own:
+		e.note(found.LeftOut, "", "The folder for downloads is left out, because only a file at its usual place can choose one: %s", found.Shown(c.DownloadTo))
+	case !ok:
+		e.note(found.LeftOut, "", "The folder for downloads is left out, because it is no folder of this computer: %s", found.Shown(c.DownloadTo))
+	default:
+		e.view.DownloadTo = folder
+	}
+}
+
 // isGone reports whether a file is not on this computer, for a path that says exactly where it would be.
 func (c computer) isGone(path string) bool {
 	path = c.expand(path)
@@ -507,7 +602,14 @@ func (c computer) isGone(path string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-func whyLeftOut(class policy.Class, name, value string) string {
+func whyLeftOut(class policy.Class, typ, name, value string) string {
+	// Neither would be about one certificate: the first takes all of them, and the second every one that somebody has signed.
+	if _, option, isGlobal := strings.Cut(name, "."); name == "no_check_certificate" || isGlobal && (option == "no_check_certificate" || option == "ca_cert") {
+		if policy.AsksAboutCertificate(typ) {
+			return name + " is left out: filebridge always checks the certificate of a server. If this computer does not trust it, filebridge asks you at the first contact, and your answer counts for that certificate and this connection."
+		}
+		return name + " is left out: filebridge always checks the certificate of a server, and makes no exception for this kind of connection. If this computer does not trust it, add the one who has signed it to those that it trusts."
+	}
 	switch class {
 	case policy.Managed:
 		if name == "known_hosts_file" || name == "host_keys" || name == "pin_host_key" || name == "host_key_algorithms" {
@@ -644,6 +746,8 @@ func (b *builder) lookUp(e *entry) (a alike) {
 			if hasName(c.Label, e.name) {
 				a.changed, a.settings = c, differ
 			}
+		case e.lacksUser() && c.Label != e.name: // two people have two folders at one server, and only the name could tell which this is
+			a.similar = c
 		case b.sameAccount(e, c.Options):
 			if a.same == nil {
 				a.same = c
@@ -656,6 +760,9 @@ func (b *builder) lookUp(e *entry) (a alike) {
 	}
 	return a
 }
+
+// lacksUser reports whether somebody has to enter who signs in.
+func (e *entry) lacksUser() bool { return slices.ContainsFunc(e.view.Needs, policy.NamesUser) }
 
 // leadsThere returns the id of a saved connection that leads to the servers behind an entry, or "".
 func (b *builder) leadsThere(e *entry, a alike) string {
@@ -710,7 +817,7 @@ func (b *builder) compare(e *entry) {
 	}
 	for _, other := range b.entries {
 		// One that lacks something must not stand in for one that has everything.
-		if other.blocked() || len(other.view.Needs) > len(e.view.Needs) {
+		if other.blocked() || len(other.view.Needs) > len(e.view.Needs) || e.lacksUser() {
 			continue
 		}
 		if differ, elsewhere := b.difference(e, other.view.Type, other.view.Root, other.options, other.way()); !elsewhere && len(differ) == 0 && b.sameAccount(e, other.whole()) {
@@ -813,6 +920,13 @@ func (b *builder) difference(e *entry, typ, root string, options map[string]stri
 	if typ != e.view.Type || root != e.view.Root || way.account != e.way().account {
 		return nil, true
 	}
+	// An address that somebody has to enter can be any other one too.
+	if slices.ContainsFunc(e.view.Needs, func(name string) bool {
+		class := b.form(typ).classes[name]
+		return class != policy.Secret && !policy.NamesUser(name) && policy.SaysWhere(class, typ, name)
+	}) {
+		return nil, true
+	}
 	// A sign-in can end with the choice of a folder, so an entry without one does not lead elsewhere because of that.
 	open := isAnybodys(typ, e.options)
 	// ssh tries several keys, and which of them an import takes depends on what the agent has at the time.
@@ -821,6 +935,7 @@ func (b *builder) difference(e *entry, typ, root string, options map[string]stri
 		for name := range some {
 			switch one := e.options[name]; {
 			case typ == crypt && !b.counts(name, e.options["filename_encryption"]):
+			case slices.Contains(e.view.Needs, name): // the user in a file without names, for which the callers have rules of their own
 			case name == "client_id" && one != options[name] && (isOn(e.options["client_credentials"]) || isOn(options["client_credentials"])):
 				return nil, true // it says who signs in, and not only which program asks
 			case b.sameValue(typ, name, one, options[name]), open && one == "" && policy.TellsApart(name):
@@ -1024,6 +1139,12 @@ func shortened(text string, most int) string {
 		return strings.TrimSpace(string(r[:most]))
 	}
 	return text
+}
+
+// isValue reports whether a value can be one of an option. In a file of rclone, no value has a line break. In the files of the others, one
+// could bring a second command along for a server that takes a command in each line, such as one with FTP.
+func (b *builder) isValue(value string) bool {
+	return isText(value) && (!hasSites(b.source) || found.Readable(value))
 }
 
 // isText reports whether the store can keep a value.

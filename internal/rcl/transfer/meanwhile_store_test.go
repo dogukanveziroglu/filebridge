@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
@@ -676,6 +677,44 @@ var eraseSettings = []struct {
 	}, true},
 }
 
+// The store refuses a batch, so two deletions go out together. When a ends the engine, the HTTP server has already
+// read the request for b/c but the store has not seen it. It must reach the store before the test advances the clock.
+func TestEraseInAStoreWithTwoInFlight(t *testing.T) {
+	g, server := objectStore(t, nil)
+	f := &front{server: server}
+	server.Set(func(w *s3test.Switches) { w.RefusesMany = true })
+	began, ended := make(chan struct{}), make(chan struct{})
+	f.start(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/photos/a"):
+			defer close(ended)
+			select {
+			case <-began:
+			case <-time.After(5 * time.Second):
+				t.Error("the other request has not begun")
+			}
+		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/photos/b/c"):
+			close(began)
+			select {
+			case <-ended:
+				time.Sleep(50 * time.Millisecond) // let the next engine start if nothing waits for this request
+			case <-time.After(5 * time.Second):
+				t.Error("the first request has not ended")
+			}
+		}
+		f.ServeHTTP(w, r)
+	}))
+	g = connectAgain(t, g, server, map[string]string{"endpoint": f.url})
+	l := &tardiness{server: server, late: 3, after: 3} // after the refused batch and the marker of the folder
+	eraseWhile(t, g, f, l, wire.Folder, true, true, false)
+	if l.what != "DeleteObject "+inTrash+"/photos/a" {
+		t.Errorf("the late request was %s", l.what)
+	}
+	if _, ok := server.Objects()["photos/b/c"]; ok {
+		t.Error("the way back began while a deletion was still on its way")
+	}
+}
+
 func TestEraseInAStoreWhileARequestHappens(t *testing.T) {
 	for n := range len(eraseSettings) * 2 * 2 * 2 {
 		p := picks(n)
@@ -711,6 +750,7 @@ func eraseWhile(t *testing.T, g *target, f *front, l *tardiness, kind wire.Entry
 	server.Fail(l.request)
 	files, asks, isOver, why := New(runtime), false, false, error(nil)
 	starts := func() {
+		eventually(t, "the end of the erase", func() bool { return !files.isBusy(idOfName(g.id, inTrash)) })
 		f.rest(t)
 		ctx, cancel = context.WithCancel(t.Context())
 		files, asks = New(runtime), true

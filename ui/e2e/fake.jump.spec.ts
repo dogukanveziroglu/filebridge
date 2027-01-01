@@ -23,7 +23,7 @@ test('with the keys alone: a new server behind a new one, and both keys', async 
   await page.getByRole('textbox', { name: 'Server (required)' }).focus()
   await page.keyboard.type('mail.internal.example')
   await through(page).focus()
-  await page.keyboard.type('Another')
+  await page.keyboard.press('A') // for “Another server”; the focus goes on at once, and more letters would end up there
   const box = page.getByRole('group', { name: 'Server in between' })
   await expect(box.getByRole('textbox', { name: 'Server (required)' })).toBeFocused()
   await page.keyboard.type('bastion.example.com')
@@ -162,7 +162,7 @@ for (const width of [360, 320]) {
     await expect(page.getByRole('listitem', { name: 'Database server' }).getByRole('button', { name: 'Review the key' })).toBeVisible()
     await expect(page.getByRole('button', { name: 'Enter the password of “Old gateway”' })).toBeVisible()
     expect(await tooWide(page)).toEqual([])
-    await page.getByRole('button', { name: 'Review the key' }).last().click()
+    await page.getByRole('listitem', { name: 'Database server' }).getByRole('button', { name: 'Review the key' }).click()
     await expect(page.getByRole('dialog', { name: 'Is this db.internal.example:22?' })).toBeVisible()
     expect(await tooWide(page)).toEqual([])
     await page.getByRole('button', { name: 'Do not connect' }).click()

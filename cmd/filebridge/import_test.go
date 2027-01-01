@@ -232,7 +232,7 @@ func TestImportInScripts(t *testing.T) {
 		shown       []string
 	}{
 		{name: "all that is ready", args: []string{"--all"}, want: []wire.ChosenEntry{nas, drive},
-			shown: []string{"Imported 2 connections:\n  c_nas  nas\n  c_my drive  my drive\n", "connections check c_nas\n", "SHA256:nas", "Ciphers are left out", "built on another"}},
+			shown: []string{"Imported 2 connections:\n  c_nas  nas\n  c_my drive  my drive\n", "connections check c_nas\n", "SHA256:nas", "Ciphers are left out", "built on another", "This leaves out what has something missing. Without --all, the command asks for that"}},
 		{name: "without the keys", args: []string{"--all", "--no-server-keys"}, want: []wire.ChosenEntry{{Key: "nas"}, drive}},
 		{name: "one", args: []string{"--only", "nas"}, want: []wire.ChosenEntry{nas},
 			shown: []string{"Imported 1 connection:\n", "SHA256:nas", "Ciphers are left out", "!built on another", "!box1"}},
@@ -440,7 +440,7 @@ func TestImportOfAnotherFile(t *testing.T) {
 		{"the name wins", variable, []string{"rclone", named}, content, "From " + named + "\n"},
 		{"the variable is not for SSH", variable, []string{"ssh"}, "", "From \n"},
 		{"the largest", "", []string{"rclone", largest}, strings.Repeat("#", api.MaxImport), "From "},
-		{"too large", "", []string{"rclone", larger}, "-", "the file has more than 1.0 MiB"},
+		{"too large", "", []string{"rclone", larger}, "-", "the file has more than 1.05 MB"},
 		{"empty", "", []string{"rclone", empty}, "-", "the file is empty: " + empty},
 		{"missing", "", []string{"rclone", folder + "/none"}, "-", "cannot read the file: open " + folder + "/none"},
 		{"missing in the variable", folder + "/none", []string{"rclone"}, "-", "cannot read the file that RCLONE_CONFIG names: open " + folder + "/none"},

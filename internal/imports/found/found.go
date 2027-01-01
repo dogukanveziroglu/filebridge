@@ -3,6 +3,9 @@
 package found
 
 import (
+	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,6 +25,14 @@ type Connection struct {
 	// obscured, and the provider's description of an option says whether it is one.
 	Options map[string]string
 	Hidden  map[string]string
+	// Typed are passwords as somebody has typed them, of a program that does not use rclone's form.
+	Typed map[string]string
+	// Lacks are the options that the file does not have, although the connection needs them, and why: mostly passwords that the
+	// program keeps somewhere else, or asks for each time.
+	Lacks []Note
+	// Note is what the user has written about it. Start is the folder that the program shows first, relative to Root, as the server
+	// has its name. DownloadTo is a folder of this computer. A file from somebody else must not choose that one.
+	Note, Start, DownloadTo string
 	// KeyFiles are the private keys that the program tries for a server with SSH, in its order, and Certificates the ones that
 	// it has for some of them. The rules after the reader choose, because only they look into files.
 	KeyFiles, Certificates []string
@@ -41,6 +52,52 @@ type Connection struct {
 	// Through is the key of the connection over which the program reaches the server, or "" if it goes there directly.
 	Through string
 	Notes   []Note
+}
+
+// ErrInvalid is for a file that is not one of the program. LineError says where.
+var ErrInvalid = errors.New("this is no such file")
+
+// ErrPassword means that the program has locked the passwords in the file with one of its own, and that this one is missing or wrong.
+var ErrPassword = errors.New("the passwords in the file are locked, and this does not open them")
+
+// LineError is ErrInvalid with the number of the line. It never repeats the line, which can have a secret.
+type LineError struct{ Line int }
+
+func (e LineError) Error() string { return ErrInvalid.Error() }
+func (e LineError) Unwrap() error { return ErrInvalid }
+
+// MaxConnections is how many of one file come.
+const MaxConnections = 1000
+
+// maxKey is the length of the longest key in bytes.
+const maxKey = 1000
+
+// Keys are those of a file so far.
+type Keys map[string]bool
+
+// Free returns a key for an entry: its name with the folders in which the program shows it, and a number if there are several.
+func (k Keys) Free(folder []string, name string) string {
+	var b strings.Builder
+	for i, part := range append(slices.Clip(folder), name) {
+		if b.Len() > maxKey { // a thousand entries can be in one folder, whose name is as long as a file can be
+			break
+		}
+		if i > 0 {
+			b.WriteByte('/')
+		}
+		b.WriteString(strings.TrimSpace(Shown(part[:min(len(part), 4*maxKey)])))
+	}
+	key := b.String()
+	if key == "" {
+		key = "Without a name"
+	}
+	key = strings.ToValidUTF8(key[:min(len(key), maxKey)], "")
+	one := key
+	for n := 2; k[one]; n++ {
+		one = fmt.Sprintf("%s (%d)", key, n)
+	}
+	k[one] = true
+	return one
 }
 
 // Folder is a folder on which a connection is built.
@@ -78,4 +135,34 @@ const (
 	NotDecided  = "not_decided"      // a condition that only ssh could decide
 	LeftOut     = "left_out"         // an option that filebridge does not take over
 	OwnPassword = "password_as_text" // a password that is not in the form in which the program writes it
+	Missing     = "missing"          // a value that somebody has to enter
+	Encrypted   = "encrypted_now"    // the program connects without encryption, or can fall back to that, and filebridge does not
+	Account     = "account"          // whose account it is, where only a sign-in can say that to filebridge
+	Closed      = "read_only"        // the other program only reads there
 )
+
+// LeaveOut adds a note about something of the program that does not come.
+func (c *Connection) LeaveOut(field, format string, args ...any) {
+	c.Notes = append(c.Notes, Note{Code: LeftOut, Field: field, Message: fmt.Sprintf(format, args...)})
+}
+
+// Block says why the connection cannot be taken over.
+func (c *Connection) Block(code, field, format string, args ...any) {
+	c.Notes = append(c.Notes, Note{Code: code, Field: field, Message: fmt.Sprintf(format, args...), Blocks: true})
+}
+
+// Ask says that somebody has to enter an option.
+func (c *Connection) Ask(field, format string, args ...any) {
+	c.Lacks = append(c.Lacks, Note{Code: Missing, Field: field, Message: fmt.Sprintf(format, args...)})
+}
+
+// Shown returns a text of the file as a message can repeat it: without what nobody can read. The rules after the reader shorten the message,
+// but only after they have taken the secrets out: nobody would find half of one.
+func Shown(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == utf8.RuneError {
+			return -1
+		}
+		return r
+	}, s)
+}

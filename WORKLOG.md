@@ -1687,3 +1687,994 @@
 - **Result:** All of `internal/rcl` and the tests for replacing, uploads and versions pass on Windows; each new test fails there without its correction. The note about plan9, js and wasip1 was wrong: rclone itself does not build there.
 - **Files:** `internal/rcl/access_windows.go`, `internal/rcl/newfile.go`, `internal/rcl/door.go`, `internal/queue/{away,volume_core}_test.go` | **PR:** #40
 - **Next / open issue:** When programs can save on a drive of Windows, somebody has to decide what a file that a program wants to be private gets there.
+
+## 2026-12-31 20:58 — The engine starts only where the disk keeps its folders closed
+- **Done:** after the engine has closed its folders for others, it looks whether they are closed. If the disk keeps no permissions, such as a share that is mounted with one mode for everything, FAT, or an external disk of a Mac that ignores who owns what, it does not start, and says which folder it is and what helps. A client believes no `engine.json` that others can read. A recovery sheet on such a disk is written, with a notice.
+- **Result:** tried with the built program on a disk that says yes to every mode and keeps none: the engine does not start and changes nothing, and after the folder was moved, its connections are there. The standard folders on a usual disk were never concerned.
+- **Files:** `internal/home`, `cmd/filebridge/encrypt.go`, `docs/design/engine.md`, `README.md`
+- **Next / open issue:** the test for a Mac (`TestDiskThatIgnoresOwnership`) runs only in the CI. A stick that only one user can reach is refused too.
+
+## 2026-12-31 21:52 — What the design promises about security, one promise at a time
+- **Done:** No option of a connection names a file of the engine. The sign-in that this computer has at Google or Azure goes only to their servers. An import knows both marks of Windows in front of a path. `--json` writes control characters as codes. The engine starts only where the disk keeps its folders closed.
+- **Result:** The new tests for the corrections fail without them. All of `internal/rcl` (415), policy, imports and connection pass. The parts for a Mac and for Windows wait for the CI.
+- **Files:** `internal/rcl/guard.go`, `internal/engine/own.go`, `internal/policy/transport.go`, `internal/imports/files.go`, `internal/names/windows.go`, `cmd/filebridge/text.go`, `docs/design/engine.md`
+- **Next / open issue:** a saved connection to Google with `env_auth` and an address of its own is refused now, and the message says what helps.
+
+## 2027-01-01 02:25 — Two corrections for what is there already
+- **Found:** a wrong password went to an SMB server three times with each command, and Windows and many a NAS lock an account after ten. And if the disk of a server was away for a moment, just while a try looked whether its rename had happened, a copy that was complete was made a second time or said to have failed.
+- **Done:** each new connection over SMB is tried once by the library, and again by whoever has asked for the work, but not after a refusal. A complete copy is given up only after its disk was asked twice.
+- **Result:** counted in the log of Samba, one refusal for each list and not three. With idle connections that were broken, and with one or two new ones lost, all commands do the same as before.
+- **Files:** `internal/rcl/guard.go`, `internal/queue/copy.go`, `internal/acceptance/guardedservers_linux_test.go`, `docs/design/engine.md`
+
+## 2027-01-01 16:05 — A line that breaks over SFTP is not the end of a file
+- **Found:** The library for SFTP says "connection lost: EOF", and that error has `io.EOF` in it. So a download whose line broke said that its source had changed, and used up one of its attempts. A mounted folder said that the file was too short.
+- **Done:** Whoever reads content compares with `io.EOF` itself. A test reads the code of all packages that talk to servers, and allows the other way only where somebody asks whether a connection has ended.
+- **Result:** Both say that the server is away, and wait for it. The new tests fail without the correction.
+- **Files:** `internal/rcl/transfer/{source,open,versions,writable}.go`, `internal/rcl/newfile.go`, `internal/rcl/lens/content.go`, `internal/volume/read.go`, `internal/policy/ends_test.go`
+
+## 2026-12-31 00:13 — Servers as folders on a Mac: the first state
+- **Done:** a server for NFS 3 of our own (`internal/nfs3`), a front that answers the client of macOS out of a volume (`internal/volume/nfsfront`), and the mount with `mount_nfs`, without a driver and without root. Programs can only read. A random test (`TestWholeModel`) runs all of it without a Mac: a client that behaves as the source of Apple's says, over the core and an SFTP server that is slow, silent or cut.
+- **Found by it:** some SFTP servers look for the name again when they are asked about an open file. A program could get the old content of a file that had just been replaced, on Linux too.
+- **Found on a real Mac,** in the CI: the kernel asks for the mount as root, and `retrans=1` counts as none. `find` and `rsync` of macOS do not look at an error at the end of a list, so `rsync --delete` emptied its mirror when the server lost its disk (settled at 03:10).
+- **Files:** `internal/nfs3/`, `internal/volume/nfsfront/`, `internal/volume/{place,own,dead}_darwin.go`, `internal/engine/{front_darwin,naps}.go`, `docs/design/volumes.md` (section 12)
+
+## 2026-12-31 00:40 — Servers as folders on a Mac: the first hostile reader
+- **Found and corrected,** each with a test that fails without it: a weak file that somebody opened later was a mix of two versions; a second `ls -l` of 200,000 files asked for the whole list for each file, and every list stayed in memory for a minute; a list with a gap could end as if it were whole; a stranger who takes no answers had all the memory for reads.
+- **Found, and settled at 03:10:** macOS tells every user the handle of a mount, so with a port everybody on the Mac could read the volume. While one call waits for a slow server, the client takes all that it remembers for true, however old it is.
+- **Files:** `internal/volume/nfsfront/`, `internal/nfs3/server.go`
+
+## 2026-12-31 03:10 — Servers as folders on a Mac: the empty mirror, the socket, slow servers
+- **Decided:** the engine listens at a socket in a closed folder and not at a port, because another user could read the volume with the handle that macOS tells everybody. The error of a folder comes when a program opens it, and whoever has it open gets the last whole list with all its names: `find` and `rsync` do not look at the error of a list, and `getattrlistbulk` leaves out every name whose lookup fails. A call hears "ask again" only once, because macOS trusts its memory while a server is slow. A dead mount goes at once (`deadtimeout=1`).
+- **Result:** the tests on a real Mac pass (run 52866585409).
+- **Files:** `internal/volume/nfsfront/{front,socket,list,handler}.go`, `docs/design/volumes.md` (section 12)
+
+## 2026-12-31 04:18 — Servers as folders on a Mac: the second hostile reader
+- **Found and corrected:** names of a large folder were left out silently after 30 seconds of an outage: of 400,000 names, with the server gone after 5 seconds, 242,675 were missing without a word, and now none. A folder with more than 50,000 names drove out the list of one in which a program was. The sweep of dead sockets could delete the socket of a live engine through a link of another user.
+- **Found, and settled below:** in an empty folder of the user, `rsync --delete` emptied a mirror and ended with 0, nine seconds after the engine was killed (runs 52869139910 and 52872415838).
+- **Files:** `internal/volume/nfsfront/{list,socket}.go`
+
+## 2026-12-31 05:12 — Servers as folders on a Mac, on top of everything else
+- **Decided:** on a Mac filebridge makes the folder of a volume itself. One that is there already is refused, also an empty one, when a volume is made, gets another place or is mounted, and nothing of it is changed. A folder counts as one of the engine if its row, its path and its mode say so, so one that somebody has replaced or opened with `chmod` is his. Linux stays as it is, because there the dead mount stays and says an error.
+- **Found and corrected,** each on a real Mac: an access list opens a closed folder, and a new one can get it from the folder above; on exFAT and FAT no folder can be closed; at each mount the closed folder could be read for a moment, and was empty then. The front also knows two newer errors: a wrong password of an encrypted folder, and a name that is too long for one.
+- **Joined:** the branch stands on the encrypted folders, renames, times and Windows. People swap files of one server that is mounted in up to five ways (encrypted folders, an alias, a `combine`), and every folder on the Mac shows it.
+- **Result:** the tests on a real Mac pass (run 52881783037): 996 of the core, 326 of the front and its server for NFS, and 47 with the whole program. The mirror that runs while an engine is killed keeps everything; macOS took the mount away after 9 seconds. On Linux the packages volume (392 tests) and fusefront (111) pass, and all 1,980 tests of the screens.
+- **Whole CI** (run 52884565032): the job with mounted folders on macOS passes. Two rules of the repository had failed and are corrected since, without another run there: which packages start programs (`exec_packages.txt`), and that only `internal/rcl` imports rclone.
+- **Later (07:03):** the whole CI once more on the newest state (run 52894354723). In one part, two tests of the front had taken a Mac that stood still for some seconds for a fault: the look for the programs that use a folder needed longer than the five seconds that it has, and an unmount that is tried again for a second got only two tries. Both know that now. The second rename over a file, which was busy in the run before, is explained and corrected above.
+- **Open:** for programs of root a closed folder is an empty one, as on Linux. Saving, and what Finder does with many files that have no size.
+- **Files:** `internal/volume/{place,own_darwin,mount,service}.go`, `internal/volume/nfsfront/{front,errors}.go`, `internal/acceptance/volumeown_darwin_test.go`, `cmd/filebridge/mount.go`, `ui/src/screens/connections/VolumeDialog.tsx`, `README.md`, `docs/design/volumes.md`, `docs/coverage.md`
+
+## 2026-12-31 18:49 — Servers as folders on a Mac: every line read once more
+- **Found:** if a list came with a gap while a program was in the folder, names such as `._x` and `.hidden` were left out without an error, and `rsync --delete` deleted its copies (seen on a real Mac, run 52984576059). The table of mounts is without a mount while somebody only tries to unmount it, and the front closed its server then. Parts of a weak file that were kept for a program that had given up could be mixed with a newer version. A folder that was forgotten because of 100,000 others could get an old handle or an old time.
+- **Done:** all of that is corrected, each with a test. Three texts are true on a Mac now: who has unmounted a folder, where the error of an incomplete list comes, and why a place is not free yet. A place typed in other letters no longer counts as moved.
+- **Result:** the front's tests pass on a real Mac (run 52992187601), and so do 2,000 random scenarios with gaps on Linux.
+- **Files:** `internal/volume/nfsfront/{handler,handles,read,attr,mounted,front}.go`, `internal/volume/{mount,service,list,own_darwin,place_darwin}.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** the sharper test for the unmount (`TestMacWhileSomebodyUnmounts`) has not run on a Mac yet. A command with a path in such a folder does not find a name whose accents the server writes in the other form.
+
+## 2027-01-01 16:33 — Sizes and searches read a folder that only looks like one above it
+- **Found:** Somebody who has copied a folder into itself, or has folders of one name in each other, got a size that was too small, and the answer said that it was all. Such a folder was taken for a link that leads back, also on this computer.
+- **Done:** The server is asked whether the two are one folder: by the links on the way over SFTP, by the numbers of its files over SMB, and by `unique` over FTP. If they are, it is left out without a word. If not, it is read. Only where nobody can tell, such as over WebDAV, it is left out and named as not read.
+- **Result:** A folder with two copies of itself has 4 of 4 files, and not 1. A link that leads back still changes nothing, also at a real Samba server. Not tried: Windows servers, and the real ProFTPD here.
+- **Files:** `internal/rcl/same.go`, `internal/walk/`, `internal/engine/walks.go`, `docs/design/browser.md`
+
+## 2027-01-01 16:43 — A wrong password that opens the only name by chance
+- **Found:** `TestLifeOfAnEncryptedFolder` failed once in the CI of the main branch. With a wrong password, one name in 254 opens to signs that nobody can read. If it is the only name in the folder, the list showed it, and did not say that the password is wrong. Every change was refused all the same.
+- **Done:** Such a name is a reason to look whether the password fits, like one that does not open. A real file with such a name is shown as before.
+- **Result:** The new test fails without the correction.
+- **Files:** `internal/rcl/look.go`, `internal/rcl/lens/place.go`, `docs/design/lenses.md`
+
+## 2026-12-31 23:38 — The tests, shared out again
+- **Found:** the parts of the queue took between 13 and 26 of their 30 minutes, and with new tests one was cut off. The list of how long each test takes was old, and some of the longest were not in it. The tests of the engine came near their 25 minutes beside those of other packages.
+- **Done:** new numbers from four runs at GitHub, a computer of its own for the engine, and a limit of 45 minutes, because the same part takes twice as long on some of these computers.
+- **Files:** `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-31 07:06 — Windows: which way a server is a folder, and the first front
+- **Done:** tried on GitHub's Windows Server 2025 (the kernel of Windows 11 24H2) how Windows could show a server, wrote the decision into section 13 of the design, and built the smallest front for reading, `internal/volume/winfspfront`. Nothing uses it yet.
+- **Decided:** a drive with a letter, through the driver WinFsp, which an administrator installs once. What decided is whether a program takes a folder for empty when the engine is gone. Cloud Files shows every folder that nobody has opened yet as empty and without an error, and with ProjFS `robocopy /MIR` took 25 of 27 files out of a mirror and called it a success. An SMB server of our own needs nothing installed, but only the newest Windows can use it, and it needs NTLM, which Microsoft wants to switch off.
+- **Found on the way:** a folder of WinFsp in place of a letter copies nothing with `robocopy /MIR`, and ends with 0. Without an answer of the front, a deletion had no error and the file stayed. An engine that is killed while it waits for its own drive never ends, so the front never lets it wait. git started to trust the folders of the server until they belonged to nobody. For Windows, ı is no I.
+- **Result:** the 20 tests of the front pass on GitHub's Windows in the new part `drives` of the CI (run 52898575026), with the real core over a server in memory. The server goes, the engine stands still or is killed at twelve moments, another user tries the drive, and `robocopy /MIR` never loses a file. The race detector found nothing in the first seven, and then the time was over.
+- **Open:** the place is a folder everywhere else in the program; names with a colon; the Explorer with a person in front of it; Windows 10 and 11 themselves; saving. Section 13 has the list.
+- **Files:** `internal/volume/winfspfront/`, `docs/design/volumes.md`, `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-31 08:35 — Windows: a server as a drive that people can use
+- **Done:** a volume is a drive with a letter on Windows, in the service, the database, the API, the commands and the screens. The engine uses the front, says what WinFsp is and where it comes from if it is missing or older than 2.2, and finds it without a new start. Programs can only read so far.
+- **Decided:** without a choice, a drive gets the last free letter, from `Z:` on. It keeps the letter, and if something else has it at the next start, the drive stays off and says so. A letter that Windows keeps for a shared folder is refused, and one that it keeps for a disk is only given to somebody who asks for it. A folder in the place of a letter is refused. A volume from the list of another computer gets the usual place of this system with its first mount.
+- **Names:** `a:b` is shown as `a：b`, a name that is too long is cut, and of two names that differ only in case the second one gets a number. filebridge itself finds the right file for each of them, also when it copies from the drive.
+- **The engine never asks its own drives:** a path is followed as Windows does it, through links, `subst`, short names and `\\filebridge\…`. rclone looks at a drive as soon as it opens it, so the names on a drive are found out without that.
+- **Result:** on GitHub's Windows Server 2025, 12 tests with the whole program pass, and the 23 of the front (runs 52905198090, 52907471449, 52909724208 and 52911266712). `robocopy /MIR` ran 32 times while the engine was killed 15 times, and lost nothing; no program takes the drive for empty with a server that is slow, silent, away or without its disk. An engine that was running before the installation of WinFsp has shown a drive after it, also after an old version. On Linux, the volume, engine and command tests pass, and those of the screens.
+- **Found on the way:** the front folded each name again for each comparison, 0.23 seconds for 50,000 names, and that once a second while programs open files there. It is 0.03 now. An administrator whose program uses the right for backups can read the drive of another user, as every file on a disk. Windows lets nobody take the letter away from a running engine, and makes no junction to the drive. `net use T: \\filebridge\NAS` ends with the error 64. `tar -C S:\ .` fails at the beginning of every drive, also of a disk.
+- **Found in the last run** (52911875478), in which 6 of the 12 tests with the whole program failed for this one reason: an engine that is killed between two steps of WinFsp leaves its letter behind, with nothing there. The next one took it for the drive of another engine, and the letter was lost until the user signs out. No program found an empty drive. It is corrected (`isDead`, `TestLetterThatWasLeftBehind`), but **the correction has not run on Windows**, because the ten runs for this job were used up.
+- **Open:** a run of the part `drives` with that correction; Windows 10 and 11 themselves, an ordinary user, and the Explorer; sleep; an engine that starts with the computer; saving. Section 13 of the design has the list.
+- **Files:** `internal/volume/{letters,service,mount,place,volume}.go`, `internal/volume/winfspfront/`, `internal/engine/{front_windows,sleep_windows,own,volumes}.go`, `internal/rcl/{names,drives}.go`, `cmd/filebridge/{mount,mount_help}.go`, `ui/src/screens/connections/`, `internal/acceptance/{drive,drives}_windows_test.go`, `docs/design/volumes.md`, `README.md`, `docs/coverage.md`
+
+## 2026-12-31 17:15 — Drives on Windows: read line by line before the review
+- **Found:** a copy of a file that had changed at the server could be cut to its old size without an error while another program still had the old version open, and programs that map a file could find the old content. `\\filebridge\NAME` could lead to another server after a restart. In a list with a gap, a name could lead to the file that differs from it in case. Old versions were looked up under the typed name. The runtime file could stay when somebody read it, so `engine stop` waited 70 seconds for an engine that had ended. Programs that ask for every right could not read, and times before 1678 and after 2262 were wrong.
+- **Done:** the driver keeps no size and no time of a file, and is told when a file has changed. Whoever opens the new version while a program holds the old one hears that it is in use. Names that Windows cannot have exactly always carry their number. The end of the engine waits up to 5 seconds for readers of its runtime file. Each correction has a test that fails without it.
+- **Result:** the part `drives` is green on a real Windows. 2 GiB from a server in memory take 2 to 3.4 seconds.
+- **Open:** times outside of 1678 to 2262 are still wrong for copies to a Windows disk.
+- **Files:** `internal/volume/winfspfront`, `internal/engine/versions.go`, `internal/home/home.go`, `scripts/test.sh`, `docs/design/volumes.md`, `README.md`
+
+## 2027-01-01 16:20 — Two servers of the tests never share a port
+- **Found:** Samba takes a port that another server of the same user has already, without an error, and each of the two gets some of the connections. A test missed half of its folders until the other one ended.
+- **Done:** Each server of the tests gets a port that no other one has had. A transfer that fails in a test of the engine says why.
+- **Files:** `internal/acceptance/realservers_test.go`, `internal/engine/passphrase_test.go`
+
+## 2026-12-31 08:32 — The engine starts in the background, and when the user signs in
+- **Done:** `engine start` starts an engine in the background and says when it is ready or why it is not. `engine at-sign-in on | off` and a switch on the screens let the system start it at each sign-in, without an administrator: a unit of the user for systemd, a file for the autostart of the desktop where there is no systemd, an agent of launchd, and the key `Run` of Windows. Folders with `--at-start` are there again then.
+- **Decided:** what filebridge has not made as it is, it never changes or deletes; a checksum in each file shows that. An engine that no person watches never makes its home folder, because the disk with it can come later, and it gives up after five crashes. On Windows it is the registry and not a task, because a task without a window has no keys for the store.
+- **Found and corrected on the way:**
+  - The keyring can open after the engine has started. Nobody but the next request noticed that, so folders and transfers waited. The engine looks by itself now, without a question to the user, and at a sign-in it waits a moment before it asks.
+  - Without systemd, the runtime folder is deleted at the sign-out while the engine goes on, and nobody could find or stop it any more. It writes its file again now.
+  - Windows ended the engine in the middle at the sign-out. It has a window now that nobody sees, and so it is asked.
+  - `engine stop` could wait for more than a minute on Windows and then say that the engine still runs (seen once in the CI): the engine could not delete its runtime file while the command was just reading it. It tries again now.
+- **Tried with real systems:** Linux with a new user who signs in and out over SSH, launchd on a Mac, Windows Server 2022 and 2025, and there a second user with a real sign-in over Remote Desktop. Paths with spaces, quotes, `%`, `$` and letters of other languages, a program that was moved, one that crashes at each start, an engine that was stopped by hand or killed. By hand in a container: a folder of a server that is there again after the sign-in, files that a program saves while the session ends, lingering with a new start of the computer, no systemd (GNOME's reader and `dex`).
+- **Result:** the part `sign-in` of the CI passes on Linux, macOS and Windows (runs 52907641651 and 52909992886), and so do the parts `others`, `rcl-rest` and `people` beside it, with 1,983 tests of the screens. The run between them (52908783905) has the `engine stop` that waited. In the last run, three tests of narrow windows failed because of a second button at the top; the start is in one menu with the colours now, and all 47 tests of these files pass here, but that was not in the CI again.
+- **Open:** a sign-in at the screen of a Mac or of a Linux desktop, and the switch for background programs in the settings of macOS. On Windows nothing starts the engine again after a crash.
+- **Files:** `internal/autostart/`, `internal/engine/{found,atsignin}.go`, `internal/vault/patient.go`, `internal/store/sealed.go`, `cmd/filebridge/{start,atsignin,session_windows}.go`, `ui/src/app/Settings.tsx`, `docs/design/engine.md` (section 10), `README.md`
+
+## 2026-12-31 09:52 — Drives of Windows and the start at the sign-in: the hostile reader
+- **Found and corrected,** each with a test that fails without it:
+  - On Windows and without systemd, nothing waited for a home folder on a disk that comes after the sign-in. An engine that ran made its lost home folder again, empty.
+  - With systemd, a home folder with `${…}` or `$$` in its path became another one, and a start right after a failed one was refused. On a full disk, launchd would have tried it without an end.
+  - `unmount` named programs that had ended long ago, because Windows keeps files that were in their memory. Another user could find out which names a server has. A volume with a dot at the end of its name was not found on the network. Old versions through the drive were looked for under the name as typed.
+- **Texts:** a script that mirrors should use `\\filebridge\NAS`, because a stick can get the letter while the engine is away.
+- **Result:** no way was found to lose a file or to make a drive look empty. On Windows Server 2025 the package of the front and 11 tests with the whole program pass (run 52917633155). The real sign-ins pass on Linux, macOS and Windows (run 52916252892).
+- **Open:** another user can still cause requests to a server through the network path. Windows 10 and 11, the Explorer, sleep, and a drive after a real sign-in.
+- **Files:** `internal/volume/winfspfront/`, `internal/autostart/system_linux.go`, `internal/engine/{found,versions}.go`, `cmd/filebridge/{start,mount_help}.go`, `README.md`, `docs/design/{volumes,engine}.md`
+
+## 2026-12-31 08:58 — Taking over from FileZilla, Cyberduck, Mountain Duck and WinSCP, and giving connections away
+- **Done:** the page and the commands take over the sites of FileZilla, the bookmarks of Cyberduck and Mountain Duck, and the sites in a file of WinSCP, with folders or labels as groups, comments, start folders and key files. Passwords in a file come along: from FileZilla also behind a master password, from WinSCP not. Those of Cyberduck are asked for. A connection can be exported as a file without a secret, and that file taken over again.
+- **Decided:** a chosen file needs no name of its program. What a file from somebody else says about folders of this computer, keys of servers and commands stays out. FTP without encryption comes as FTP with TLS. A key of PuTTY is left out with the command that makes a usual one, and the server asks for a password. What an exported connection needs comes along, and the answer names it.
+- **Tried with the programs themselves,** in namespaces of their own: FileZilla 3.69.6, the library of Cyberduck 9.7.0 and WinSCP 6.5.5 in Wine have written files for the tests. That corrected three mistakes: the public key of FileZilla has no `=` at its end, WinSCP reads letters without a mark in another way, and three names of protocols were missing.
+- **Found while breaking it,** each with a test: a user name with a line break would have been a second command for an FTP server; half of a password could stay in a message that was cut; a Nextcloud of a user with a mail address was refused at a port of its own, and its address would have been cut in an export without user names; a file of 1 MiB with nothing but small texts took 1.5 seconds.
+- **Result:** the packages of the engine that changed, the commands, and all 1,989 tests of the screens pass on Linux. Nothing was run on Windows or a Mac.
+- **Open:** connections without their password (`later`), lists of addresses, dropping files on the page, the registry of WinSCP, and an alias of `~/.ssh/config` in a bookmark. No file of Mountain Duck or FileZilla Pro was tried.
+- **Files:** `internal/imports/`, `internal/connection/export.go`, `cmd/filebridge/{import,export}.go`, `ui/src/screens/connections/{Import*,ExportDialog}.tsx`, `docs/design/connections.md`, `docs/coverage.md`
+
+## 2026-12-31 09:36 — A hostile look at the imports, the exports and the vaults
+- **Done:** the commits about imports, exports and the format of Cryptomator were read as by somebody who assumes a fault, with random and mutated files, and with rules taken away one by one.
+- **Found and corrected, each with a run:** without user names, an encrypted folder of one person was built on the connection of another one at the same server; a file of 600 KB took 1 GB of memory; a file with only a server on the way ended the request; `set_env` was in an export, and so was a token in the place of a name in an address; an impossible way kept all others from being saved; a key file of a vault could ask for 640 MiB; a SOCKS user with a colon became part of the password; three sentences were not true, one of them about PuTTYgen on Windows.
+- **Decided:** a connection that lacks its user is the same as a saved one only if that has the same name. The design of the vaults says two more things: the trash counts when a folder is erased, and a folder must not go into itself, because the server does not notice.
+- **Result:** the packages that changed pass on Linux. 11 of 14 rules that no test noticed have one now.
+- **Open:** an address that is itself a secret goes into an export; the README says so.
+- **Files:** `internal/imports/`, `internal/connection/{export,imported,keyfile}.go`, `internal/policy/imports.go`, `internal/cryptomator/key.go`, `docs/design/{connections,cryptomator}.md`
+
+## 2026-12-31 15:45 — Second look at the start at the sign-in and at the import
+- **Found:** with the start switched on and the disk with the home folder away, `at-sign-in on` made an empty home in its place. The start could be switched on for a program that was moved while it runs. A unit that has to wait was taken for one that has ended, and a silent session bus held everything up. Of WinSCP, an FTP site behind a proxy for FTP came without the proxy, and the only key that a tunnel accepts was dropped without a word. A bookmark that is only read came with `--all`. Private servers of Amazon got a wrong region, ports of Azure and B2 were lost, an emptied folder of bookmarks ended the request with a panic, and very long folder names took 10 seconds.
+- **Done:** each of them is corrected, with a test that fails without it. Guards that no test had noticed have one now, such as for a link of somebody else and for a state folder whose disk is away. The design says the new rules.
+- **Result:** the tests of the changed parts pass on Linux, and everything builds for macOS and Windows. The question to Windows for the variables of a session is only compiled so far. The waiting unit was tried with a stand-in for systemd, and the proxy for FTP with a file made after the documentation of WinSCP.
+- **Files:** `internal/autostart/`, `cmd/filebridge/atsignin.go`, `internal/imports/`, `internal/connection/details.go`, `ui/src/screens/connections/imports.ts`, `docs/design/engine.md`, `docs/design/connections.md`
+
+## 2026-12-31 07:51 — Vaults of Cryptomator: the format and the design
+- **Done:** `internal/cryptomator` reads and writes the format of Cryptomator's vaults: format 8 with both ciphers, and format 7. It has the two key files, names in both directions with the short ones, the places of folders, links, and contents from any place on. It makes new vaults and changes passphrases. Nothing uses it yet. It was written from the public documentation and the RFCs, and nobody has read the source of Cryptomator for it.
+- **Decided:** `docs/design/cryptomator.md`. A thing never has two names in a vault, not even between two requests, because the apps delete a folder with everything in it. The trash is one for the whole vault and beside `d`, because the apps delete what is in the place of a folder, and a trash of ours with it. Ids of folders are read again before each change. The work is cut into reading, writing, new vaults, object stores.
+- **Tried with cryptomator-cli 0.7.1** on GitHub (runs 52899707442, 52900354234, 52900865968, 52901571814, 52902619165). It opens and reads our vaults, with both ciphers and with short names from 50 characters on, writes into them, and opens them with a passphrase that we have changed. We read what it has made and changed. 42 operations were stopped after each request, and the program sees the old or the new state each time.
+- **Found by that:** `dirid.c9r` has the id of its own folder, not of the one above, as the documentation can be read. The program renames files of sync conflicts as soon as it lists a folder. It makes a folder with an old id that it remembers, and then two names lead to one content. It does not check the version in the key file of format 8, and it takes a passphrase as it was typed.
+- **Result:** the package passes with the race detector, and five fuzz tests ran for 90 seconds each on GitHub (last run). The only thing that failed in that run was a test that explores what the program does; it is not in the repository. Each of 35 deliberate mistakes in the code is noticed by a test. After the last run came a function for the ids in the trash and texts, which were only tried here.
+- **Open:** the recovery key in words is not public, so it is not built. Format 7 has no public example to compare with. The apps for desktops and phones were not tried.
+- **Files:** `internal/cryptomator/`, `docs/design/{cryptomator,lenses,engine}.md`
+
+## 2026-12-31 10:27 — Servers with a certificate of their own
+- **Done:** if this computer does not trust the certificate of a server, filebridge asks once, as about an SSH key: for exactly this certificate, one address and one connection. For FTP with TLS, WebDAV, web pages, S3 and Swift, in the commands and on the screens. A yes can be seen and taken back. An import leaves `ca_cert` and `no_check_certificate` out and says that filebridge will ask.
+- **How:** FTP, Swift, Azure and Proton Drive shared one TLS setup in the process; each opening has its own now. WebDAV, HTTP and S3 are opened without a request, and then their transport is changed. One place replaces the check of the TLS library: it does the same check, and then compares every byte with the accepted certificate.
+- **Decided:** no `ca_cert`, which would take everything that the accepted one has signed, for every address. No exception for Seafile, for a server to which another one sends us on, and over a proxy of the environment: the error says what helps. After a refusal the engine looks at the certificate once more, so somebody who shows another one for a moment causes no lasting question.
+- **Found by the tests:** the library of AWS tries a refused certificate for ten seconds, and rclone took the root of a web page for a file then. A wrong passphrase of an SSH key also begins with "x509:".
+- **Result:** rcl (with the race detector), engine, commands, store, API and all 1,982 tests of the screens pass; vsftpd, ProFTPD, Apache and MinIO work after one yes. Of 14 rules that were taken out one by one, each makes a test fail. Of rcl/transfer, `TestReadAfterARestart/ftp,_which_says_so` failed once with "broken pipe" and not in 450 more runs; it has no TLS, and its smb part has done that before.
+- **Open:** macOS and Windows decide about certificates themselves, and only their CI will show whether the reasons have the same words there. Client certificates (P133). No real Swift.
+- **Files:** `internal/certificate/`, `internal/rcl/{certificates,transports,guard}.go`, `internal/store/`, `cmd/filebridge/trust.go`, `ui/src/components/TrustDialog.tsx`, `docs/design/engine.md` (section 6)
+
+## 2026-12-31 11:43 — A second look at servers with a certificate of their own
+- **Done:** somebody who had not written it tried to break it, and corrected seven faults. The worst: FTP does not say whose certificate was refused, so with two servers in one step, of which one takes no more connections, the question could show the certificate of the other one, and the yes was saved for the wrong server. Names in a certificate could be whole sentences in the voice of filebridge, and push the SHA-256 and the warning out of sight. The other five were wrong words or addresses, such as a false alarm if a server writes about the certificate of another one.
+- **New:** if this computer has trusted a server until now and does not any more, somebody else can answer there. The question says so, says what to try first, and wants the word "replace", on the screens, at the terminal, and from a transfer or a volume that waits. If the certificate has only run out and has the same key, a button is enough. A certificate that nobody can read has words of its own, comes without new tries, and makes no file of a web page. "And N more" names, all addresses when a yes is taken back, and words for `download_url`.
+- **Decided:** the engine does not go by the last use of a connection, because a transfer that never reached its server counts there. It notes what the TLS library has accepted by itself, in a new table, with the address as a hash. An older engine can still open the connections.
+- **Result:** no way was found to send something before the yes, or to use a yes for another connection. rcl, engine, store and all 2,000 tests of the screens pass, and real vsftpd, ProFTPD, Apache and MinIO work. Each of 17 new rules makes a test fail when it is taken out.
+- **Open:** a new connection to a server that another one has trusted gets the usual question.
+- **After the first run on GitHub (12:08):** the test of the guards of real servers shows now that nothing but the beginning of TLS goes to a server before the yes, also not in secret, and also for an encrypted folder. Who is trusted is still for the system to say, but what is wrong with a certificate is read from the certificate itself, because Windows calls nearly everything an unknown authority and a Mac names one reason at most. A test with the whole program asks the check of the system on all three systems, with seven certificates, one of them for 30 years as many NAS systems make them. On Windows and on a Mac, `SSL_CERT_FILE` in the environment does not take the place of the system: Go 1.27 does that, and other programs set it for themselves.
+- **Files:** `internal/certificate/`, `internal/rcl/{certificates,transports,guard}.go`, `internal/engine/trusted.go`, `internal/state/schema.go`, `cmd/filebridge/trust.go`, `ui/src/components/TrustDialog.tsx`, `docs/design/engine.md` (section 6)
+
+## 2026-12-31 17:05 — Read again: vaults of Cryptomator, and servers with a certificate of their own
+- **Found:** 5 faults in the package for vaults and 12 around certificates, by asking at each changed line "and if not?". The worst: a source whose connection was lost could be sealed as a whole file, if its error had io.EOF in its chain or came with the last bytes. And if the answer to a new passphrase was lost, people heard that it had failed, while the old one opened nothing any more.
+- **Done:** both corrected, and a new passphrase never makes scrypt easier. The question about a certificate no longer claims who has signed it, because anybody can write a name there, and it does not call a reason usual that is not. A web page that does not answer is no file. Errors no longer blame the wrong server if it was a proxy, a service in the same step, a redirect, or something that an FTP or SFTP server has only written about. After a lost answer, the screen does not claim that a certificate still counts.
+- **Result:** no way was found to send something before the yes, or to use a yes for another connection, address or proxy. The packages cryptomator, certificate and rcl and all 2,005 tests of the screens pass, also the certificates in a browser and with two volumes. Real FTP servers, Apache, MinIO and cryptomator-cli were not run this time.
+- **Open:** an accepted certificate also counts after it was called back; whoever hears of that takes the yes back. With Swift and a storage_url of its own, "trusted before" is mostly not noted for the server of the files.
+- **Files:** `internal/cryptomator/{content,key,create}.go`, `internal/certificate/certificate.go`, `internal/rcl/{certificates,guard,lost}.go`, `ui/src/engine/store.ts`, `ui/src/screens/connections/ConnectionRow.tsx`, `docs/design/engine.md` (section 6)
+
+## 2026-12-31 11:00 — A limit for the speed
+- **Done:** a limit for what goes out and one for what comes in, for everything together; other ones for some hours and days of the week; one for a single transfer, also while it runs. All of them can be off for an hour, or until somebody turns them on. In the menu *Settings*, on the page *Transfers*, and with `filebridge limit`, `transfers limit` and `cp --limit`. A limit holds at once and after a restart.
+- **Decided:** our own limiter (`internal/pace`), not that of rclone: there everybody waits in one line, nobody can leave it early, and a file counts for itself. Whoever waits for something (a program, what it has saved) gets four fifths beside the copies, and each file or stream has a fair share, however many connections it has. Only content counts; lists, sign-ins and other questions never wait. Content counts below every lens, and what is sent in the body of the requests. Object stores other than S3 are an exception, because their last look at a name has to come right before the end of a file goes. The lowest limits are 10 kB/s out and 50 kB/s in.
+- **Found on the way, each with a test:** rclone fills up to 1 MiB before it hands anything on, so with 50 kB/s for four copies a server heard nothing until such a part was full, and a copy stood still for whoever looked. The engine reads ahead itself now. Uploads in parts were shown as sent when they were only read. Through a lens, the wait for a limit would have counted as a time without the server, and after three of these a proof fails. The first run on GitHub found two more. The search for the clients of a backend went into the store of all connections while others wrote there, so only named fields are read now. And after a pause in a download, rclone asked for the file again, which over FTP left a connection open for good.
+- **Tried:** 26 rules were taken away one by one, and each time a test failed. Ten copies with 2 MB/s have 2.00 MB/s on the line over WebDAV, SFTP and S3 in parts; 300 kB that a program saves beside them take 0.2 seconds; a change to 0.5 MB/s holds within the first second; a pause takes a millisecond. In a mounted folder, a file of 30 kB opens in 0.7 seconds beside four downloads with 50 kB/s.
+- **Result:** all tests of `internal/{rcl,rcl/transfer,queue,engine,api,policy}`, of the commands and of the screens pass on Linux, and 86 tests of the whole program about content, with mounted folders. Without a limit, a copy is as fast as before.
+- **Open:** a Mac and Windows were only compiled. No online service was tried; a made-up OneDrive counts what comes in parts. To object stores other than S3, a part of a file goes out at once. Over FTP, what is on its way when a connection is closed in the middle does not count. Cutting a large file to a new size without opening it still gets 30 seconds, also with a slow limit.
+- **Files:** `internal/{pace,speed}/`, `internal/rcl/pace.go`, `internal/rcl/transfer/{ahead,source,upload}.go`, `internal/api/speed.go`, `cmd/filebridge/limit.go`, `ui/src/app/{Speed.tsx,limits.ts}`, `docs/design/engine.md` ("A limit for the speed")
+
+## 2026-12-31 17:20 — The speed limits, read line by line
+- **Found:** seven faults. Limits that could not be saved held all the same until the next start. An upload to Jottacloud or Mail.ru of content that the service has already stood still at its end for the time of the whole file, and later files went out at full speed; a small `.json` at kDrive had that second effect too. The limit of one transfer did not hold for uploads to Koofr. A copy from an SMB server that is 100 to 250 ms away was several times slower than it can be, also without a limit. Over SMB, a limit for one way slowed the other. The warning about a damaged database did not say that the limits are gone. A move within a server took a limit that nothing keeps, and a tiny number meant "no limit".
+- **Done:** all seven corrected, each with a test that fails without it. `TestQuestionsDoNotWait` asks only when somebody is in the line.
+- **Result:** at 150 ms for a request, 64 MiB over SMB take less than 12 s instead of 77 s (with the clock of a test). 300 random scenarios of the limiter: nobody waits for ever, and no limit is exceeded. All tests of `speed`, `pace`, `state`, `rcl`, `rcl/transfer`, `queue` and the commands pass on Linux. No online service was tried.
+- **Files:** `internal/speed/speed.go`, `internal/rcl/pace.go`, `internal/rcl/transfer/{ahead,newfiles,upload}.go`, `internal/queue/service.go`, `internal/state/state.go`, `cmd/filebridge/limit.go`, `docs/design/engine.md`
+
+## 2026-12-31 13:40 — The limits for the speed, read by somebody who assumes that something is wrong
+- **Done:** seven faults corrected, each with a test. Without a limit: downloads over SMB asked for 32 KiB at a time, so with 10 ms to the server they had a twentieth of their speed; a copy into an encrypted folder could not be renamed if its proof was older than ten seconds; a copy ended after ten minutes if its service collects a large part or takes the hash of the whole file first. With a limit: a large copy got almost nothing beside many small files; SMB stayed at 3 MB/s with every higher limit. The hours of the day stayed in the old time zone until a restart, and of two changes at the same moment one was lost.
+- **Result:** 32 MB over SMB with 10 ms: 0.5 s, as before the limits (10 s in between). Without a limit, a large copy needs up to about 10 % more processor time than before and mostly less memory; 50 downloads at once need about a third more. Small files are the same. The entry of 11:00 says that a copy is as fast as before; for SMB that was wrong.
+- **Open:** SMB files of about 500 kB are still 15 to 20 % slower with 10 ms. The time zone on Windows is only compiled.
+- **Files:** `internal/pace/pace.go`, `internal/rcl/{pace,reading}.go`, `internal/rcl/transfer/{ahead,upload,source}.go`, `internal/queue/copy.go`, `internal/speed/`, `docs/design/engine.md`
+
+## 2026-12-31 11:38 — A read right after a restart of the server
+- **Done:** a server that is started again leaves dead connections behind, and whoever comes first does not hear of it. That held for the question about a file, but not for the request for its content right after it, and not if several streams gave back dead connections one after the other. Then a program heard "broken pipe" once, although the server was there. Both are asked again now.
+- **How it was seen:** `TestReadAfterARestart` failed about once in 500 runs. With streams that end three milliseconds later it failed in every round.
+- **Result:** `TestReadWhileStreamsEnd` gives six dead connections back at the two moments that count, and fails without each half of the correction. A server that says that it is full is still asked only once; one that ends each new connection without a word, four times in place of two.
+- **Also:** vsftpd ends a connection with TLS by a text without TLS ("500 OOPS: ..."). That counted as an error of the server and cost a file one of its attempts; now the transfer waits, as after every lost connection. Seen once on GitHub (run 52932967036), and not again in 8 rounds here.
+- **Files:** `internal/rcl/{dead,errors}.go`, `internal/rcl/transfer/open.go`
+
+## 2026-12-31 13:15 — The tests can only read what is on this computer
+- **Done:** `scripts/alone.sh` makes every disk of the computer, and those that it has mounted from others, readable only for the tests. What stays: the folders for temporary files, the caches, the modules of Go and the working copy. It costs 0.05 seconds for each package.
+- **Why:** a new test gave "/" to the function of the tests that encrypts all files of a folder where they are. The rights of root stopped it at the first name, so nothing was changed.
+- **Found by it at once:** `TestLinksOfTheEngine` made a folder for a volume in the real home folder. It has one of its own now.
+- **Result:** `TestTestsOnlyReadThisComputer` names every place that a test could still write to, and fails with the script as it was. The small packages, the mounts and most of `internal/acceptance` pass. The CI does not use the script: there each part has a computer of its own.
+- **Files:** `scripts/alone.sh`, `internal/policy/alone_linux_test.go`, `internal/engine/services_test.go`
+
+## 2026-12-31 13:31 — A file with a time after the year 9999
+- **Done:** one file with a time before the year 0 or after 9999 made the list of its whole folder fail with "internal error", because JSON has no such years. Such a time counts as unknown now, like the start of 1970, everywhere a time comes in.
+- **Found by:** the hostile reader of the preview. A disk that is damaged can show such times, and so can the metadata of an object in S3.
+- **Files:** `internal/rcl/listing.go` (`SaysTime`)
+
+## 2026-12-31 12:18 — Preview and details of files
+- **Done:** F3 shows a picture or the beginning of a text in the page, and Alt+Enter everything that is known about a file, in a window or in a column beside the lists that follows the selection. Old versions have a preview too. `filebridge info PATH [--hash]` and `filebridge cat PATH` do the same on the command line.
+- **Decided:** the owner has agreed to pictures and texts of a server on the page. The engine decides by the bytes: PNG, JPEG, GIF and WebP are pictures, HTML, SVG and scripts are text, and everything else only says what it is. The design wanted pictures with an address (`blob:`). They are drawn instead, because such an address can be opened as a page that belongs to filebridge, and the policy of the page stays as it was. A web session gets previews and never a whole file. For the details there is a route of their own and no method of the queue.
+- **What it costs:** 256 KiB of a large file, 192 KiB in an encrypted folder, and a picture up to 20 MiB, in one or two requests. Copies and programs in mounted folders go first where an option limits the connections.
+- **Tried:** hostile files of each kind over SFTP, OpenSSH, FTP, SMB, WebDAV, S3 and in encrypted folders, with the bytes counted; a page of somebody else in Chromium, with the token and without each layer of protection; 23 rules taken away one after the other, and a test notices each. A JPEG with 2,000 passes in 315 kB keeps Chromium busy for six seconds, so there is a limit for that.
+- **Found on the way:** `encryptFolder` of the acceptance tests encrypts whatever folder it gets. A new test had given it `/`, and only the rights of `/bin`, the first name there, have stopped it: nothing was changed. It takes only temporary folders now, and that test has another form. `TestCheckOfWhatIsBuiltOnOneServer` says in about 5 of 100 runs on a busy computer that a wrong password was sent twice, also without this work.
+- **Result:** the packages `preview`, `api`, `engine` and `volume` pass, the tests of `transfer`, `queue` and the commands for what has changed, the previews with the built program, all 2,004 tests of the screens, and the browser tests of the file screens with the fake engine and of previews and browsing with the real one, on Linux.
+- **Open:** two files side by side, progress of a checksum, a look on Windows and a Mac, Firefox and Safari. Nobody knows how many connections a server allows without an option for it, so there a preview can take one before a copy.
+- **Files:** `internal/preview/`, `internal/engine/contents.go`, `internal/api/contents.go`, `internal/rcl/info.go`, `internal/volume/guest.go`, `cmd/filebridge/{info,cat}.go`, `ui/src/screens/files/{Look,useLook}.tsx`, `docs/design/browser.md`
+
+## 2026-12-31 13:20 — The preview, read as somebody who means harm
+- **Done:** tried with a real engine and a real browser to make a file act as a part of the page, to look into the files of the engine, and to hold up the page. Eight faults corrected: hidden passes of a JPEG, a WebP with 400,000 pictures, a text that turns around at each letter, large pictures unpacked at the same time, signs that nobody can see, metadata of a stranger that looked like ours in `info`, a wrong share of UTF-16 texts, and "Next" without a word for screen readers.
+- **Result:** nothing in a file acts, and the page gets nothing of the engine's own files. What held up Chromium for 6 s to more than a minute is refused or takes less than half a second. The tests of the packages that changed and of the screens pass; vsftpd, ProFTPD, Firefox and WebKit were not tried here.
+- **Open:** with one allowed connection and a slow server, a copy waits up to 10 s for what a preview has already asked for.
+- **Files:** `internal/preview`, `internal/api/contents.go`, `cmd/filebridge/{info,text}.go`, `ui/src/lib/text.ts`, `ui/src/engine/preview.ts`, `ui/src/screens/files/Look.tsx`
+
+## 2026-12-31 17:21 — The preview and the details, read line by line
+- **Found:** three faults, all in the details. The page could not show those of a symbolic link, a pipe or a device. Through a chunker or a union of hashers over a disk or SFTP, the whole file was read for them, up to 13 times. A file with a time of reading outside the years 0 to 9999 had none.
+- **Done:** all three corrected, each with a test that fails without it. The fake engine refuses the same kinds as the real one now.
+- **Result:** nothing was found by which a file acts as a part of the page, or by which another file or version is shown. All tests of `rcl`, `api`, `engine`, `preview` and all 2,033 tests of the screens pass on Linux.
+- **Open:** over a disk or SFTP, the hash that a chunker or a compress has noted itself is not shown any more; the button for the checksum is there.
+- **Files:** `internal/rcl/info.go`, `internal/rcl/info_{unix,windows}.go`, `ui/src/engine/client.ts`, `ui/src/fake/engine.ts`
+
+## 2026-12-31 12:55 — SSH servers that want a one-time code
+- **Done:** a server that wants more than a password or a key, such as a one-time code or a yes on the phone (Duo), asks the user in its own words: on the page with *Sign in*, and at a terminal in every command, or with `connections sign-in ID`. One sign-in is enough for copies, lists, volumes, searches and the trash. Servers on the way to another one can ask too. A code goes only to the server that asks, and nobody keeps it.
+- **How:** the engine signs in itself (`internal/rcl/way`), and rclone gets channels in that one connection, through an SSH server in this process. If the server allows no more sessions, an idle channel gives its place and gets another one with its next request. A connection with a code stays for 12 hours without a user, and through 90 seconds of silence.
+- **Decided:** the saved password goes only to a question that is certainly about it, in about 35 languages, and every other question to a person. Only a person begins a sign-in. Everything else gets `code_required` at once, without a connection to the server, and waits. A wrong code is sent once, and nothing tries again by itself. SFTP connections are opened with `NewFsWithConnection` of rclone, because its `NewFs` answers each question with the password; a test compares what a server sees.
+- **Counted at the server:** ten transfers, a list, a search and a deletion at the same time: one sign-in, at most 10 sessions at the same time. After the connection was lost, and in the next engine, all of them wait and the server hears nothing; after another code they go on, with no attempt used up.
+- **Found on the way:** with the race detector, a walk through the fields of a backend for the speed limit read our own settings while others wrote them. It does not go there any more.
+- **Result:** all tests of `internal/{rcl,rcl/way,rcl/transfer,engine,api,connection,policy,store,walk}`, of the commands and of the screens (2,014) pass on Linux, and those of the whole program about SSH servers, also in a browser and with the sshd of OpenSSH. Each of 26 rules that were taken away one by one is noticed by a test.
+- **Open:** no real server with PAM, Duo, FreeIPA, privacyIDEA, Synology or QNAP was tried: the questions are from the source or the documentation of these. At the very first contact with a server that also takes a password alone, PAM can get the password as the code once. macOS and Windows were only compiled.
+- **Files:** `internal/rcl/way/{question,person,inside,auth,way}.go`, `internal/rcl/{person,signins}.go`, `internal/wire/signin.go`, `internal/api/signins.go`, `cmd/filebridge/code.go`, `ui/src/components/CodeDialog.tsx`, `docs/design/engine.md` (section 5, "Servers that want a person")
+
+## 2026-12-31 14:30 — SSH servers that want a code: read by somebody hostile
+- **Done:** eleven findings about the sign-in with a code; ten are corrected in the program, and for one the design was wrong. The worst: with more than ten connections at once, everything on that connection hung for ever after a minute without use, because a channel without a place at the server could never be closed.
+- **Also:** an idle channel goes over to the next request (0 new sessions for 70 requests in place of 70, 41 ms in place of 143 on a line of 40), and places are given in order. "Dynamic password" and similar questions do not get the saved password. A user name or "approved users" does not make a server want a code. A no before the question ends the sign-in. At a terminal, no code is lost or shown when a question ends while somebody types.
+- **Result:** `internal/rcl/way` (45, with the race detector), `internal/rcl` (467), 90 tests of the command and both of the whole program about codes pass. Servers without a question see the same connections and attempts as before.
+- **Open:** with `MaxSessions 1` or `2`, several copies within one server stand still for 20 seconds at a time. No real server with PAM or Duo was tried. The hidden input on macOS and Windows was only compiled.
+- **Files:** `internal/rcl/way/{inside,question,auth,person}.go`, `internal/rcl/signins.go`, `cmd/filebridge/{code,longlines_*,hidetyping_*}.go`, `docs/design/engine.md`
+
+## 2026-12-31 17:41 — SSH servers that want a code: read line by line
+- **Found:** thirteen faults. The worst: the saved password went alone to "Password:" when only the text above asked for a token code too; after a code for a server on the way, what waited for it stood still if the sign-in at the next one was given up; an empty packet of a server let a request hang for ever; a server that rings a phone without a word had 15 seconds and not three minutes.
+- **Done:** all are corrected. A sign-in that is cancelled before the engine has named it ends too, on the page and at the terminal. A server on the way to one with a code has as much time for a sign of life as that one. A sign-in over a connection that is still there asks for a sign of life first. A yes on a phone that has rung by itself lets everything go on. The page shows the address of the server that asks. Two texts said more than the program knew.
+- **Result:** all tests of `internal/{rcl,rcl/way,api,queue,policy,engine}`, of the commands and of the screens (2,038) pass on Linux, and those of the whole program about a code for everything and a volume. Not run: the test in a browser, macOS and Windows (only compiled).
+- **Open:** at the very first contact, with nobody there, a server that rings a phone without a word looks like a dead one, and each retry can ring again. With an SSH agent, each backend that is opened leaves a connection to the agent behind, as in rclone. No real server with PAM or Duo was tried.
+- **Files:** `internal/rcl/way/{way,auth,person,question,inside}.go`, `internal/rcl/{jump,signins,errors}.go`, `internal/engine/core.go`, `cmd/filebridge/code.go`, `ui/src/components/CodeDialog.tsx`, `docs/design/engine.md`
+
+## 2026-12-31 14:20 — What a program reads while another one appends
+- **Found:** `TestReadAfterAWrite` failed once on GitHub: one read was not the beginning of the file. The test says now what was wrong: 14 zeros in place of the last two lines ("42712 bytes, and byte 42698 is another one", the size at that moment was 42712). A program that follows a log would have lost these lines, and nobody would have told it.
+- **Why:** the last page that Linux has of a file is full of zeros behind the end. `filemap_read` (`mm/filemap.c`) takes the page and then the size. `fuse_change_attributes_i` (`fs/fuse/inode.c`) takes a new size first and forgets the page afterwards, so a second program that only looks at the file is enough. After an append past the cache (`fuse_direct_write_iter`) it is the other way round, and then a read has to be held up between its two steps. That is what the test had met. Our answers were right.
+- **How often:** with the test alone, one of 1.4 million reads on GitHub (one of 394 rounds). With somebody who looks at the file all the time, up to 8 of 100 reads that bring something new, and every run of the test.
+- **Done:** whoever opens a file to read it while it grows gets it without the cache of the kernel: none of 5 million such reads was wrong. What a program appends goes through the cache if no other volume can write there, which helps those who had the file open before: 4 of 1.1 million such reads were wrong in place of 1,900 of 765,000. With another volume, the answers about the size of such a file go out one after the other, with 2 ms for each: one of 24,000 in place of 2 of 100. The test has two programs now that look at the file, and fails every time without the change.
+- **Costs:** 100,000 appended lines take one second as before, also beside a reader. Only those that read a growing file in pieces of 4 KiB notice something (about 25 µs for each). Other files are as fast as before.
+- **Tried, and no good:** a write that waits for those who read (50 times slower), telling the kernel to forget the page, and answers that end at a page. The design says why.
+- **Open:** zeros are still possible, but unlikely, for a program that had the file open before, for one that opens it to write too, through a mapping or `splice`, and with a kernel before 6.6. The front for a Mac cannot have this today, because a changed file is another file there. It can as soon as programs save there.
+- **Also:** `TestVolumeWithALargeFile` failed in two of the runs on GitHub, and that had nothing to do with this: what it compares with was wrong, the plain disk. `tail` gives the pages of a file away without a copy. If the next program cuts the file before the test has taken them, the last bytes are zeros, on every disk and also without filebridge. The shell takes all of what `tail` says first now. And the test says which line is another one, what a program had asked for, and which bytes it has read. `TestNameOfAVolumeIsNoOption` looked at the table of mounts twice, and failed if another test had mounted or unmounted something in between.
+- **Result:** all tests about volumes, 24 times on GitHub on twelve computers, in a namespace and outside of one: only that last test failed, once, before its correction.
+- **Files:** `internal/volume/fusefront/{write,node}_linux.go`, `internal/volume/{volume,writable}.go` (`Node.IsHere`), `docs/design/volumes.md` (section 11, "Reading what grows")
+
+## 2026-12-31 11:22 — Saving in a folder on a Mac
+- **Done:** programs can save, rename and delete in a folder on a Mac, with the rules of Linux. The client for NFS says nothing of an open and a close, so the front asks the kernel which program has a file open. A second process, `filebridge engine guard`, answers with an error when the engine has crashed.
+- **Learned on a real Mac and in the source of the client.** Six things decide the design:
+  - A `COMMIT` is no close: the client also sends one by itself, after five seconds. So a version is whole when no program has the file open for writing any more.
+  - The client tells nobody about an error of `COMMIT`, so every write waits for the disk of this computer.
+  - "Not there" is a success for the client after a rename, so a rename never says that.
+  - It tells the error of a write once, often only at the close. Setting the time of a file uses it up. `echo` in a shell, `vim`, `sed -i`, `rsync` of macOS and `mv` from another disk overlook some.
+  - An unmount with force throws away what the client has, and a close after that says that all is well. So programs have two seconds before it, and whoever begins something new waits.
+  - A crash of the engine is such an unmount too, after eight or nine seconds. Without the second process, a program that closed three files then heard one error, and that two were fine (run 52915495299).
+- **Lost while engines were killed and ended all the time, found and corrected,** each with a test that fails without it:
+  - A program closed its files after the dead mount had gone. That is what the second process is for.
+  - A program emptied a file, and what it wrote came later than 0.3 seconds, or the engine ended just then: an empty file took the place of the good one.
+  - A program had just asked to open a file when the engine ended, so nobody saw it, and the unmount with force came while it wrote.
+  - The client gave up a write that had no answer for forty seconds, and its program heard an error. The file went to the server all the same, with zeros in place of what was missing.
+  - Somebody else saw that the mount had gone before the one who had unmounted it, and a whole file counted as half.
+- **Also corrected:** `mv` from another disk deleted its original on a full disk, so a new file is refused there at once. `ls` left out names without a word when the whole folder had just gone at the server.
+- **Result on the real Mac** (runs 52925414676 and 52928264124): 15,914 saves while engines were killed and ended, none lost without an error, and six that `mv` and `vim` overlooked. The tests with folders are in two halves, of 13 to 14 and of 10 to 18 minutes. The first one has passed whole twice (runs 52923234248 and 52925414676). **The second one has not passed whole yet:** in each of three runs, two to four of its 43 tests failed, and only one of them twice (`TestVolumeIsLikeADisk`). The reasons are corrected, the last ones without another run there, except two: on a slow Mac a program can hear "Host is down", and see section 12, "What is open on macOS", point 11.
+- **Without a Mac:** a client that writes as the source says, over a real connection that breaks: nothing was lost in any of the random scenarios.
+- **Open:** if both processes are killed at the same moment, it is as without the second one. `mv` and `vim` lose what they save in the moments of a crash, because they overlook the error. Attributes such as tags stay on the Mac. A part of a large file cannot be changed if it takes more than 44 seconds to fetch all of it. If others unmount the folder with force, what the client has not sent is gone.
+- **Files:** `internal/volume/nfsfront/{write,pen,guard,programs_darwin,mounted}.go`, `internal/volume/{writing,pairs,unsent,service}.go`, `internal/acceptance/{volumeguard,volumewriting,volumeprograms_darwin,volumeoutages}_test.go`, `scripts/test.sh`, `docs/design/volumes.md` (section 12), `README.md`, `docs/coverage.md`
+
+## 2026-12-31 13:25 — Saving on a Mac, read by somebody who wants to break it
+- **Done:** nine ways to lose, cut or mix a file corrected: the guard left before a program had heard its error; a slow look gave the old size, so a program read a part; a write that was given up let the rest into the good version; a disk or an engine that stands still, and a program of root, ended with a part at the server; a late disk error was told nobody; names were missing in a folder that had just gone.
+- **Result:** 19,834 saves with killed engines on a real Mac, 0 lost without an error, 4 overlooked by `mv`. `mounts-1-of-2` passed twice. `mounts-2-of-2` passed whole once; its other copy showed the fault of the guard, whose correction has only run on Linux.
+- **Files:** `internal/volume/nfsfront`, `internal/volume/overlay.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** see the entry of 2026-12-31 18:39.
+
+## 2026-12-31 18:39 — Saving on a Mac: engines that stand still, and empty folders
+- **Done:** a folder that loses its list goes on for whoever is in it, and only new programs hear "Permission denied"; the last list never speaks for a version that is over; who uses a folder comes from the kernel and not from `lsof`; the guard takes over from an engine that stands still while programs save, holds nobody up when it hangs, and knows its version. An engine that goes on after that changes nothing any more.
+- **Found on the way and corrected,** each with a test that needs no Mac: an engine that went on emptied a file that had just been saved (6 of 4,248 saves); the guard gave the error of a write to whoever asked for the attributes (two of three closes fine, 14 of 14 times; later 1 of 6,683 saves); after one write that was too late, every line of a log was an error; a file that was made while the folder went stayed open in the list for ever; the half of a program that was killed at once took the place of the good file when its end was told late.
+- **Result:** on a real Mac (run 52985840038) `mounts-1-of-2` passed twice in a row, and 4,661 saves with killed, ended and stopped engines lost nothing. `mounts-2-of-2` passed twice in a row in the two rounds before (52966780275, 52977828887) and once in this one. Its other copy failed in two tests: one did not wait for the names of conflicts, and is corrected but has not run on a Mac since; in the other one, the folder was "busy" for a moment when the test deleted it.
+- **Files:** `internal/volume/nfsfront` (`keeper.go`, `guard.go`, `list.go`), `docs/design/volumes.md` (section 12), `README.md`
+- **Next / open issue:** why the folder can still be busy right after the end of an engine (once in about twelve runs). Both processes killed or stopped at the same moment, see section 12.
+
+## 2026-12-31 20:40 — Saving on a Mac, read line by line
+- **Found:** an empty file, one full of zeros or a half could take the place of a good one: after a program was killed or had heard an error while its file was being emptied (the client then puts the old size back), after a time that was refused, when the guard was faster than an unmount, and when the end of a killed program was told late or during a look. The same rename or `chmod` within 20 seconds after one that was given up did nothing and said that all was well. `COMMIT` said yes before the disk had a version that was just becoming whole. A rename over an open file could delete the good one while it waited. After one "Resource busy", later versions of somebody else were replaced without a word.
+- **Done:** a file is whole only if nobody has given up a call for it, no write was refused, and no program that has perhaps written it was killed or lost. What a step has done is an answer only until something else happens at that name. A warning counts for one version. The guard is replaced if nothing reaches it. The made-up client puts the size back and ends programs as macOS does.
+- **Result:** nearly every correction has a test that fails without it. Not shown by a run: that a program is remembered for longer than a minute, that a deletion or a rename is not tried again after the guard has taken over, and that a program which has become one of root has not ended. On a real Mac, the old code left 13 zeros in place of a good file (run 52996895290), and the new one keeps it, 3 of 3 times (run 53006512214). 1,776 saves with killed, ended and stopped engines, none lost without an error, one overlooked (run 53002369599). In the second half of `mounts`, 48 tests passed and one for reading failed (run 53006512214).
+- **Files:** `internal/volume/nfsfront` (`pen.go`, `write.go`, `handler.go`, `keeper.go`, `mounted.go`, `programs_darwin.go`), `docs/design/volumes.md` (section 12), `README.md`, `scripts/test.sh`
+- **Next / open issue:** a program that is killed before anybody has seen it here can still leave a half: within 50 ms, or five seconds if it changes a file without emptying it.
+
+## 2026-12-31 22:18 — Saving on a Mac: times, slow mounts, and programs that end
+- **Found:** A saved file had another time for a moment when the server got it, so editors said that somebody else had changed it, and vim in a script saved nothing. A mount that took longer than 12 seconds stayed off. An unmount gave up after one slow look at the programs. A place had only 3 seconds to answer. A whole file could be `interrupted` if its program ended slowly, or before anybody could ask how it ends. The disk here had no limit for what waits to be sent.
+- **Done:** What programs have saved keeps its time. A mount and an unmount have 25 seconds, and a mount that takes longer comes back by itself. An unmount tries again after each look. A place has 21 seconds on a Mac. The front waits while a program closes its files. The room that is left on the disk is known. Tests with `tar`, another disk and many programs at once go by what a slow Mac does.
+- **Result:** On a real Mac, 2 of 5 documents looked changed before and none after. With everything together, the first half of the tests with folders passed whole, and the second one in 2 of 3 runs (run 53020295998).
+- **Files:** `internal/volume/{core,overlay,writer,place,mount,service}.go`, `internal/volume/nfsfront/{attr,front,mounted,pen,programs_darwin,programs_other}.go`, `internal/spool/free_darwin.go`, their tests, `docs/design/volumes.md`
+- **Next / open issue:** Once, three closes 5.3 seconds after a crash said that all was well, and nothing was there. Once, `rm` right after a rename of its folder over WebDAV said "Stale NFS file handle". Why a Mac sometimes mounts nothing for more than ten seconds is not known.
+
+## 2026-12-31 23:28 — Saving on a Mac: an error that the system took
+- **Found:** `launchd` lets all disks write what they have every half minute, and takes the errors of files without telling anybody. After a crash of the engine, a program could close its file and hear that all is well, although nothing of it was there.
+- **Done:** the second process refuses a write only after 0.3 seconds, when that has gone on. The test over WebDAV tries once more to delete a file whose handle is stale.
+- **Result:** on real Macs, 2 of 3,000 closes after a crash were lost without a word before, and none of 3,000 after (53024185428, 53027856512). The second half of the tests with folders passed whole twice.
+- **Files:** `internal/volume/nfsfront/guard.go`, `internal/acceptance/volumewriting_test.go`, `docs/design/volumes.md`
+- **Next / open issue:** on a full disk, a program can still miss its error in that moment (34 of 2,400). Why a handle was stale once, right after a rename of its folder over WebDAV, is not known.
+
+## 2027-01-01 17:04 — A saved file on a Mac no longer stays "open" because of another server
+- **Done:** Each question to the kernel about a program has a limit (1 s, 3 s for all of them), with one pending question of a kind about each; the pause between two looks is 5 s at most. Programs that wait for a silent server no longer keep an unmount from naming the one in the way.
+- **Result:** If a program with a file at a silent server starts another one while somebody asks about it, macOS says nothing about it until that server answers (run 53142337380). Saving beside that: 49.0 s before, 1.04 s now; the unmount: 10.03 s without a name before, 5.0 s with it now (run 53143931241). That this was the cause of the two open files in run 53057203817 follows from its times and was not seen again.
+- **Files:** `internal/volume/nfsfront/{looks,pen,programs_darwin,mount_darwin}.go`, `docs/design/volumes.md` section 12, `scripts/test.sh`
+- **Next / open issue:** `TestVolumeWithACode` failed once on a fast Mac (run 53143931241), probably because a list still counted.
+
+## 2026-12-31 18:45 — The first hour of somebody who has just installed filebridge
+- **Done:** Used the whole program as a person with a NAS and a laptop: screens, commands, mounted folder, encrypted folder, plug pulled, engine killed. Corrected what was small: the first step at the first start, plain words for errors of servers and for the fields of a server, a double click that shows a file, addresses in the path field, sentences that were not true, beginner's words in the commands, a tested script for a nightly backup in the README.
+- **Result:** Nothing was lost in any step. One fault corrected: the search for the password of an encrypted folder kept a core busy for 30 seconds after it had found it. One open: an engine that cron starts on a desktop has no way to the keyring and stays without connections.
+- **Files:** `internal/rcl/{search,plainly}.go`, `ui/src/screens/{files,connections}`, `cmd/filebridge`, `README.md`
+- **Next / open issue:** `cp` waits without end if the server is away (an option to give up), the screens open at the first connection and not where the person was, a new port after each start of the engine.
+
+## 2026-12-31 21:15 — Saving on the drive of a server on Windows
+- **Done:** programs save, rename and delete on a drive with `--write`, by the rules of Linux. A version is whole when Windows has let go of the file, a killed program is known by its exit code, and a deletion happens while its program can still hear an error. What is saved in the place of a private file stays private.
+- **Found on the way and corrected:** the spool had never been used on Windows (sent files could not be deleted, no room stayed free, a full disk was not recognized, a spool behind a link ended the start), and every program counted as still running. A new file went to the server empty if its program was killed before its first write.
+- **Result:** on a real Windows, `drives-saving` passed whole twice (53009308289, 53012125203). 527 saves with killed and ended engines and 861 from two computers, none lost. In `drives`, two new tests failed at first. They are corrected and their package passed whole (53014336431), but the part has not run again as a whole.
+- **Files:** `internal/volume/winfspfront/{programs,write}.go`, `internal/spool/disk_windows.go`, `internal/acceptance/{drivesaving,driveprograms}_windows_test.go`, `scripts/test.sh`, `docs/design/volumes.md` (section 13)
+- **Next / open issue:** the Explorer by hand, Notepad, Word, Windows 10 and 11. On a Mac, the spool does not keep 1 GiB free (`internal/spool/disk_other.go`).
+
+## 2026-12-31 23:10 — Saving on Windows, read line by line
+- **Found:** half a file or one full of zeros could take the place of a good one: after a program was ended with 0 (Python in a virtual environment, what Node.js starts, every job that goes away), when the drive went while a program still had its closed file in its memory, and when a program was killed whose file was also in the memory of a reader. A temporary file stayed at the server if its name was taken, or was sent if the drive went. A deletion that ended with an error had happened. A private file could come back open to others. A flush of the drive said yes and did nothing. A file that a scanner had open counted in the spool until the next start. A test of the core never ended if the clock of Windows had not moved.
+- **Done:** the front looks whether a program has ended itself, asks Windows for the memory of a file before it counts as whole, and keeps it as interrupted if that does not come. A deletion waits for the close of others. The spool tries again what could not go.
+- **Result:** each correction has a test that fails without it, or was shown with the old code on a real Windows (53016834000). Both parts passed whole with the new code (53026770307): 224 saves with killed engines and 360 from two computers, none lost. 19 kinds of programs that end with 0 are all taken for done. The corrected test of the core has only run on Linux since.
+- **Files:** `internal/volume/winfspfront`, `internal/spool/folder.go`, `internal/volume/write_away_test.go`, `docs/design/volumes.md` (section 13), `README.md`, `scripts/test.sh`
+- **Next / open issue:** if two programs change one file in their memory and one is killed, what the other one closes counts as whole. Not tried: a state folder on a disk that Windows cannot name (RAM disks).
+
+## 2026-12-31 20:20 — Seven things that a new user stumbles over
+- **Done:** `--give-up-after 4h` for every command that waits for a transfer (paused, exit code 5). Commands from cron find the engine of the desktop, and an engine from before the sign-in gets its key as soon as somebody signs in. The list of a folder fills while a copy runs. A connection says "Works", "Does not answer now" or "Not used yet" from its last use. A new window begins in the folders of the last one, also after a crash. A new name with "keep both" is a note and no warning. Sizes have 1000 bytes in a kB everywhere.
+- **Found on the way:** the script for a nightly backup in the README could not work on a desktop, because cron looked for the engine in another folder. And a paused copy with `--update` blocks the next one at the same place, so the script cancels it now.
+- **Decided:** the last folders are kept by the engine (`shown.json`), because its port changes with each start and the browser then forgets everything. The room for what waits is 10 GB, with 1 GB left free (before: GiB). `find --larger 10M` still counts with 1024.
+- **Result:** the tests of the screens (2,059), of the commands and of `internal/{engine,rcl,api,policy,volume,spool,drops,imports,vault,store}` pass. The README script was run with a server that was off, slow, and gone in the middle of a file.
+- **Files:** `cmd/filebridge/wait.go`, `internal/usersession`, `internal/units`, `internal/engine/{contacts,shown}.go`, `internal/queue/plan.go`, `ui/src/screens/files/usePane.ts`, `ui/src/screens/connections/lastUse.ts`, `README.md`, `docs/design/engine.md`
+- **Next / open issue:** `TestVolumeReplacesNothingThatPeopleHaveBrought` failed once in `internal/queue` and not again in 60 runs of that case; the cause is not known. macOS and Windows were only compiled.
+
+## 2026-12-31 04:13 — The ground for comparing and syncing two folders
+- **Done:** the design and the rules stand on the newest state. The tables (migration 16), types, routes, parts in the queue and three new questions to the servers are there, translated through all layers. What nobody has filled yet says so, and nobody can reach any of it (`hasJobs`).
+- **Corrected in the rules:** a file of somebody else in an encrypted folder counted as one of ours, and a mirror would have deleted it. Nobody is offered to replace a folder in which something cannot go. Two empty files are the same.
+- **Decided:** renames also in the modes that delete nothing; a file against a folder in `copy` needs somebody; a part is known by `transfers.origin`; two rounds of work, for five and for three people.
+- **Result:** queue 937, engine 240 and 1,988 tests of the screens pass, and 300,000 new worlds of the model.
+- **Files:** `docs/design/sync.md`, `internal/{compare,jobs,queue,engine,api,state,wire}`, `ui/src/engine/types.ts`
+
+## 2026-12-31 18:58 — Comparing two folders: the rules, the servers and the parts, read line by line
+- **Found:** six faults. On Linux, a stick or a share that ignores case, and an SFTP server that does, counted as one that tells `Docs` and `docs` apart: after a new name in another case, the second run put the whole folder at the target into the trash. A cancelled run whose target never came back stood at "working" for ever. A deletion that happened late was "done" although nobody could look at what had gone. Also a walk without an end over a damaged table, and two sentences that were not true for a bucket.
+- **Done:** the folder itself is asked whether it ignores case. Ten minutes after a pause or a cancellation, the rest of an unfinished copy does not hold the run any more, and its notes say where that is. The table of the folders refuses a circle. Each correction has a test.
+- **Result:** the packages `compare`, `state`, `policy`, `rcl` and `rcl/transfer` pass, and so do `queue` and `jobs`, whose last changes were run again only with their own tests. The tests of jobs in `engine` and four acceptance tests of jobs pass.
+- **Files:** `internal/rcl/cases*.go`, `internal/rcl/transfer/facts.go`, `internal/queue/{part,plan,relocate}.go`, `internal/jobs/work.go`, `internal/state/schema.go`, `docs/design/sync.md`
+- **Next / open issue:** a WebDAV server that ignores case is not asked. A cancelled run still waits for a rename without an answer, also if the server never comes back. The check that two sides are not one folder does not know such disks yet.
+
+## 2026-12-31 05:50 — Comparing two folders, round one: five parts side by side
+- **The look and the memory:** `look`, `remember` and `forgetLeft`. A look goes on wherever the engine has ended. It reads no folder through a link that leads back or by another way to the other side, follows disks that mount on access, and writes no line for a place on another disk. One million files in 20,000 folders: 5 to 13 s for the first look, at most 103 MiB (fakes, no network).
+- **The parts in the queue:** `AddPart`, `TakePart`, `Reach` and the checks before and after something goes. A part goes exactly to the places of the plan. Whatever is not as planned fails once with `changed`, and nothing of a part goes on before `Use`. A random model found three faults on the way: a file saved while the run was looking went to the trash, a file in an object store was compared only by its size, and a deletion that the server did late said `done` although it had taken a newer version.
+- **The servers:** `Facts`, `Disks` and `Detail`. Lists have stamps and hashes without one request more, `Receipt.Shown` says what the next list will show, and long lists say how far they are. A redirect to a sign-in page counted as "gone" at first; a test found it.
+- **The service:** the loop that takes a run through its stages, all requests about jobs and runs, and the check of a new job. A run goes on after the engine has ended at any moment, waits for its turn beside a job that changes the same folder, and begins only with the plan that somebody has seen and with an answer to each brake.
+- **The plan:** groups, steps, renames, links, folders that go as a whole, numbers and brakes, reading two files, and cleaning up after old runs. A choice settles the same rows again in its transaction. A million rows: 50 s to settle, 2.2 s for one choice.
+- **Result:** the tests of each part pass, each with its own random model, and rules broken on purpose are noticed.
+- **Open:** online services have no `Detail`, so mirrors from there never delete. What only runs on macOS and Windows, Apache and the real FTP servers have to be shown by the CI.
+- **Files:** `internal/jobs/`, `internal/queue/part.go` and what it calls, `internal/rcl/{disks*,stamps,news,detail}.go`, `internal/rcl/transfer/{facts,disks,detail,upload}.go`
+
+## 2026-12-31 07:58 — Comparing two folders: the five parts together
+- **Done:** all parts are on one branch. `TestMeet` plays with everything that is real, and with a small stand-in for the work, which comes in round two: random edits at both sides, also during a run, lists that fail or hide names, a clock that is off, a crash before any transaction, pauses, and people who choose. The sides are folders of this computer, SFTP, WebDAV and an S3 server of the tests.
+- **Found and corrected,** each with a test:
+  - A brake that held deletions let the files go on that need the place of a held one, so each of them failed.
+  - "Leave it" for a file against a folder, in the mode `copy`, ended with an internal error. A group that was left out did not come back with its folder.
+  - Beside an object store, the plan did not say that the target has a folder of its own, and a folder with an empty one in it could never make room for a file.
+  - A copy whose folder had become a file was tried for 35 s and then failed with a wrong reason.
+  - A choice in a plan of a million rows took more than a minute, because SQLite went through all folders each time.
+  - What a list lacks was told to nobody. A run without a person stopped each night because of a brake that was only left from an earlier run.
+  - A file with a new name never reached a server that cannot rename it. On a server that does a rename as a copy, each run would have copied everything again.
+  - A volume below a folder counted as another disk.
+- **New in the answers:** how many names each pattern has left out, how many files of a system go along with a folder, and for how long a slow folder has been read.
+- **Result:** 900 worlds pass in the final state and 600 right before the last tidying, after about 9,000 on the way. No content was lost in any of them. All tests of `compare` (28), `jobs` (108), `queue` (976), `rcl` (416), `rcl/transfer` (967) and `engine` (240) pass. With the stand-in in the place of the work, questions 1 to 8 of the join pass too. `TestProgramDeletesAChangeInTurn`, `TestNothingReadableGetsIntoAnEncryptedFolder` and `TestSendInTheWay` in `internal/queue` fail now and then on a busy computer. They did so before round one as well.
+- **Open:** the work itself, the engine, the commands and the screens (round two). `TestMeet` has not run on macOS and Windows yet.
+- **Files:** `internal/jobs/{paths,rows,meet_*}.go`, `internal/queue/part.go`, `internal/compare/patterns.go`, `internal/wire/jobs.go`, `docs/design/sync.md`
+
+## 2026-12-31 09:31 — Comparing two folders, read by two hostile readers
+- **Found in the plan and corrected:** eleven faults. The worst: if somebody worked in the original while both folders were read, a second connection to it was not recognised any more, and a mirror could plan to delete its own original. "Keep them for now" did not hold a folder whose name is not UTF-8, and nobody could hold more than about 1,000 emptied folders. A held brake was forgotten after one night in which the folders could not be read. In the mode `copy`, files were renamed out of a folder behind a link.
+- **Found in the parts and the servers, and corrected:** seven faults. A part changed files behind a link that had come after the plan. After an outage, a long list or a large file that a run reads kept the server shut for everybody else. A store with empty pages, and a folder of this computer without an end, were read for ever. A link that leads nowhere was renamed and counted as the file.
+- **Also:** a choice among many files with one size and time took minutes, a renamed large folder was settled slowly, and to open a folder in a large plan took half a minute.
+- **Result:** no way to lose a content was found; where links came closest, the old files were in a trash in the wrong folder. The tests of jobs, queue, rcl, rcl/transfer and engine pass, and 250 worlds of `TestMeet`.
+- **Open:** whether the row of a folder that stays is shown depends on how often the plan was settled. Where a server does not say what is a link (WebDAV, some FTP), a new link on the way is an accepted risk.
+- **Files:** `internal/jobs/{look,requests,settle*}.go`, `internal/queue/{part,move,replace,service}.go`, `internal/rcl/{lost,news}.go`, `docs/design/sync.md`
+
+## 2026-12-31 11:00 — Comparing two folders: the work itself
+- **Done:** the work of a run (`work.go`) and the look right before and after each step (`checks.go`). The stand-in of the tests is gone. The design is corrected where the work does it otherwise.
+- **Result:** questions 1 to 8 pass and always run now. About 1,800 random worlds pass with the real work, 300 of them on the final code. All tests of `internal/jobs` (141) and `internal/engine` (246) pass. With 19 rules broken one at a time, a test failed for each but one: that condition was not needed. A list made while the disk of the original was away was believed for a minute after the disk was back; corrected, with a test.
+- **Files:** `internal/jobs/{work,checks}.go`, `internal/engine/jobs_work_test.go`
+- **Next / open issue:** if a disk below the root of the target goes away during the copies, nobody notices it until the next run.
+
+## 2026-12-31 19:18 — Comparing folders: the look, the plan and the requests read line by line
+- **Found:** 22 faults. The two worst made the next start begin with an empty database: opening the report of an earlier run with a renamed file, and a choice in a page that is closed too early. A held brake let go in a night in which a disk was away, a list proved nothing or a server did not answer, and the next run deleted all of it without a question. Two sides on a disk without case could be one folder inside of the other. A run said "done" although a server had not said whether a folder is a link, and "needs you" although somebody had answered. A plan had steps that its target can never do. A script threw away a plan in which somebody had made choices.
+- **Done:** All corrected, with tests. A run with `--yes` leaves a plan with choices alone for a day, and says how to begin or to end it. Of each job the newest 500 runs stay, those of the last 30 days, and the older ones that somebody or the next plan still asks for; the list says if others were there.
+- **Result:** All tests of `internal/jobs`, `internal/state`, `internal/api`, `internal/policy` and the commands pass, and those of the engine and the screens about jobs. The built program compares folders between all kinds of servers, and goes on with the runs of the version before. Not tried: a real store that cannot replace, and a real Samba 4.17 to 4.19.
+- **Files:** `internal/jobs`, `internal/state/schema.go`, `internal/wire/jobs.go`, `cmd/filebridge/{compare,runs}.go`, `ui/src/screens/jobs/{RunsDialog.tsx,words.ts}`, `docs/design/sync.md`, `README.md`
+- **Next / open issue:** A cancelled run whose server never comes back has no end yet (`docs/design/sync.md`, "What is open").
+
+## 2026-12-31 10:12 — Comparing two folders, round two: the engine and the commands
+- **Done:** the engine says which folders no job can have and what no run reads, in whatever way the path is written, keeps the connection of a job from being deleted or led elsewhere, and shows the parts of a run without letting anybody touch them. New commands `compare`, `run`, `jobs` and `runs`, and `trash --run`.
+- **Two dangerous faults corrected:** a mirror would have emptied an encrypted folder in its target file by file, and a target that is itself a link into the original was not refused.
+- **Result:** engine 261, `cmd/filebridge` 357, jobs 116, api 72 and connection 116 tests pass. Question 9 passes with a stand-in for the work.
+- **Files:** `internal/engine/jobs.go`, `internal/connection/`, `internal/api/routes.go`, `internal/jobs/{check,settle_ask,sides}.go`, `cmd/filebridge/{compare,jobs,runs}.go`
+
+## 2026-12-31 10:28 — Comparing two folders: the screens and their fake engine
+- **Done:** "Compare…" in Files, the page Jobs with the look, the plan, its questions and groups, the work and the report, the dialog of a job, and what a connection says that still has jobs. The fake engine compares two folders by the rules of the real one. The store no longer forgets a call for new lists that comes right after the last answer.
+- **Result:** 2,063 tests of the screens and the types and linter pass; all 137 browser tests passed before the last small corrections, and those of jobs again after them. Also driven with the program itself: deletions, putting back, a pause, an end in the middle, and a server that refuses the password.
+- **Files:** `ui/src/screens/jobs/`, `ui/src/fake/{jobs,compare,patterns}.ts`, `ui/src/engine/`, `ui/e2e/fake.jobs.spec.ts`
+- **Next / open issue:** no route lists what somebody has left as it is; the totals of a run count what a brake holds.
+
+## 2026-12-31 13:50 — Comparing two folders: all of it together, with the built program
+- **Done:** the three parts of round two are one branch, and people can reach it: `hasJobs` is gone. `internal/acceptance/jobs_test.go` compares folders between this computer, OpenSSH, Samba, vsftpd, Apache, an object store and an encrypted folder, with random trees and edits, kills, pauses, cancels, networks that are cut or stand still, and disks that are pulled out; the same once in the browser and once with the commands. A part of its own in the CI. README, coverage list and engine design say what works now.
+- **Found and corrected,** each with a test:
+  - A file with an accent in its name never got its new version from an FTP server into an object store.
+  - An old name stayed at the target, and nobody said why, although somebody had found out by reading that the new one was there already.
+  - When the disk of the original went during the copies, each file that was left failed by itself. The run looks at its disks before each part now, and waits.
+  - One broken connection of an FTP server ended a whole run, or left a folder out of it. A run asks once more now.
+  - An encrypted folder that somebody sets up in the target after the plan is left alone.
+  - A plan says the mode with which it was made, also if the job has another one by now. A wrong pattern is named without an error code in front of it.
+- **Result:** all tests of `internal/{jobs,queue,engine,connection,api,client}` and `cmd/filebridge`, the 2,061 of the screens and all browser tests with the fake engine pass. Every pair of the seven kinds passes with kills, pauses and trouble, twice each; 250 worlds of `TestMeet` and 1,500 random plans pass. 10,000 small files over SFTP: 13 s, and 0.1 s for a look that finds nothing.
+- **Next / open issue:** vsftpd ends some uploads of a megabyte over TLS with 426 in every try, also those of a plain copy; nobody knows why yet. Nothing of this has run on macOS and Windows. Then slice 2, both directions.
+- **Files:** `internal/acceptance/jobs*_test.go`, `internal/jobs/{checks,work,settle_fold,requests}.go`, `internal/queue/part.go`, `internal/engine/jobs.go`, `scripts/test.sh`, `.github/workflows/ci.yml`, `docs/`, `README.md`
+
+## 2026-12-31 14:35 — Comparing two folders, read by somebody who believes no sentence of it
+- **Done:** twelve findings about what the plan, the waiting run and the report say, eleven corrected here. The worst: in the mode that everybody begins with, a full backup had "0 files", and 400 folders counted as 400 files; a comparison that never came to its end said "There is no difference"; "Put back the 2 deleted files" put old versions into a bucket beside the new files; the arrow keys gave the third answer to a question at once.
+- **Also:** the most common mistake, one folder too high, is noticed in both modes. Files that nobody can tell apart are named before they are replaced. A run says which server it waits for.
+- **Result:** the tests of jobs, API, commands and queue about this pass, all pairs of servers with two worlds each, and 2,066 tests of the screens. Nothing was deleted or replaced that the plan had not named, and no secret was shown.
+- **Files:** `cmd/filebridge/{compare,runs}.go`, `internal/jobs/{settle,settle_brakes,service,work}.go`, `internal/queue/versions.go`, `ui/src/screens/jobs/`, `docs/design/sync.md`
+
+## 2026-12-31 14:37 — Comparing two folders, read by somebody who wants to lose a file
+- **Done:** a mirror no longer empties its own original through a second connection, also beside servers that show no times or hide names; if the target is a folder in the original, the run is stopped. A deletion asks for both Unicode forms of the last name alone. The one real loss was older than this work, in a bucket, and has an entry of its own.
+- **Tried:** 16 worlds with a second program and kills over this computer, OpenSSH, Samba and Apache, 15 more with names that are one for one server and two for another, 28 with a database that was put back, four jobs at once, mounted folders at either side, exchanged disks, full disks, and a trash that nobody can write.
+- **Open:** if another disk is mounted at the place of the target during the copies, unfinished copies stay on the first one. Not tried: a jump of the clock of this computer, a kill at each single step, an encrypted folder while a second program works in it.
+- **Files:** `internal/jobs/{look,checks}.go`, `docs/design/sync.md`
+
+## 2026-12-31 15:40 — Comparing two folders, on top of all other work
+- **Done:** the ten commits stand behind certificates, one-time codes, limits for the speed, drives, renames over a file and the preview, and were tried with each of these.
+- **Found and corrected,** each with a test:
+  - A server that wants a code: `run` and `runs start` in a script waited for ever without a word, and the job did not say that it needs somebody. Now the command ends with what to do, the page has *Sign in*, and the run goes on after that.
+  - While a part is at work, a run between two servers says for which one it waits.
+  - `transfers limit` could give a limit to one part of a run, which was over with that part. It is refused, with the reason.
+  - On Windows, a file whose folder had become a file since the plan failed with the words of the disk and not with "changed since the comparison". The same for its folder at the target.
+  - A run into a bucket was stopped with "seems to be the folder" of the original, although only the name of one folder was the same, if the target did not let anybody read that. The folder is left alone now. Found by 1 of 400 random worlds.
+  - A time after the year 9999 beside an object in S3 made that file the newer one. It counts as unknown, as everywhere.
+- **CI:** the random worlds of `internal/jobs` kept the part `others` beyond its 30 minutes on Linux. They have a part of their own, `compare`, and the longest tests of the parts of a run are shared out by their time. On macOS, `rcl-rest` runs beside programs now, and without the race detector, because `others` was too long there too.
+- **Decided:** `jobs rm` refuses a job whose run was paused in the middle of its work, as the page does. If the disk of this computer is full, requests and runs say so in the words of the queue.
+- **Windows and macOS:** the feature ran there for the first time. But for the folder that had become a file, only tests were wrong: how a command is quoted, a disk that ignores case, and a folder that the tests with Apache have already. That was repeated here on such a disk in memory (`tmpfs` with `casefold`), with 60 worlds and all tests of jobs.
+- **Held:** certificates of either side, also one that changes during the work; the limits for all transfers; a program that renames a file over one that a run wants to replace or to delete; lists with something that no entry names.
+- **Result:** the whole packages `compare`, `jobs`, `queue`, `engine`, `rcl`, `rcl/transfer`, `api`, `connection`, `client` and the commands pass on Linux, all acceptance tests of jobs, 2,109 tests of the screens, the browser tests of jobs, and 600 new worlds of `TestMeet`. The CI ran on all three systems, and what failed there because of this work is corrected.
+- **Open:** a real online service, a look at the page on a Mac and on Windows. Then slice 2, both directions, and slice 3, the schedule.
+- **Files:** `internal/jobs/{look,service,requests,work}.go`, `internal/queue/{copy,schedule,service}.go`, `internal/engine/jobs.go`, `internal/rcl/transfer/detail.go`, `cmd/filebridge/compare.go`, `ui/src/screens/jobs/`, `internal/acceptance/jobs_waits_test.go`
+
+## 2026-12-31 18:54 — Comparing folders: the engine, the commands and the page, read line by line
+- **Found:** An answer such as "Leave it" was lost if nothing else was left to do in a plan, and the next run of a script deleted the file. A file that is missing at an object store after a failed copy, a pause or an early end was not named. "Nothing was different" was said although something was, and the notes of a run were not in its report. Questions held from an earlier run said things that are not true any more. A part of a run that was in the way was named by an id that no list has. Open panes and the trash kept old lists after a run.
+- **Done:** A plan without work has an end ("End without changes"), and `runs choose` names the command for it. The page and the commands name what is missing at the target and how to put it back. The texts say only what is known. Errors name the run and not its part. Paths can be typed in both forms of a letter with an accent. A check in the acceptance tests that could never be true is one now.
+- **Result:** All tests of the commands, the engine and the screens pass, and those that compare folders with the built program, also in a browser. Pairs with Apache and vsftpd, and macOS and Windows, are left to the CI.
+- **Files:** `cmd/filebridge/{compare,runs}.go`, `internal/engine/{jobs,core}.go`, `ui/src/screens/{jobs,files,trash,unsent}`, `internal/acceptance/jobs_test.go`, `docs/design/sync.md`, `README.md`
+- **Next / open issue:** "They are the same" still counts as something that needs somebody (`internal/jobs/service.go`). A run with `--yes` replaces a plan in which somebody is still choosing.
+
+## 2026-12-31 20:10 — Comparing folders: a cancelled run whose server never comes back
+- **Found:** A run that was cancelled while a server had not answered waited for ever, and neither its job nor the connection could go. A cancelled deletion in a bucket counted as done if its copies could not be taken back, although the originals were all there. A failed step offered to put something back from the trash of which nobody knew whether it was there. `compare --yes` changed the options of a comparison without a name before it was refused.
+- **Done:** Somebody can end such a run without waiting, on the page ("End it without waiting") or with `runs cancel RUN --give-up` and `jobs rm NAME --give-up`. The question says which server is silent since when, and what can still happen there. Each such step has failed then, with where to look; an old version stays in the trash as unclear. Nothing that the server does later counts as ours. Nothing is given up by itself, and a script needs `--give-up --yes`. A script that is refused changes nothing. The title of a held question about replacements no longer says more than its text.
+- **Result:** A server that goes away at every point of nine kinds of steps, answers that come after the end, an engine that ends in between, and the built program with a server that is stopped for good. The whole packages `queue`, `jobs`, `api`, `state` and the commands pass, the tests of the engine about jobs, and `npm run check` with 2,137 tests. Browser tests, macOS and Windows are left to the CI.
+- **Files:** `internal/queue/{giveup,part,move,relocate}.go`, `internal/jobs/{requests,service,work}.go`, `internal/api/jobs.go`, `internal/state/schema.go`, `cmd/filebridge/{runs,jobs,compare}.go`, `ui/src/screens/jobs/`, `ui/src/fake/jobs.ts`, `docs/design/sync.md`
+- **Next / open issue:** The note about an unfinished copy names a part of its file name, which is not right for a bucket: there the file is complete or not there at all.
+
+## 2026-12-31 21:05 — Comparing folders, used by seven people
+- **Done:** Went through Compare as seven people would, in the browser and at the terminal, and corrected what misled them. `run`, `compare` and `runs start` have `--give-up-after`; the next `--yes` goes on with what one night has left paused.
+- **Result:** An empty NAS folder was the original by itself and the end said "Done"; now the original is the folder here, and an empty one is named (exit code 4). Buttons and reports say what is replaced and where files come back. Screen tests, commands, jobs and policy pass; the whole acceptance package has not run.
+- **Files:** `ui/src/screens/jobs/`, `cmd/filebridge/{compare,runs,jobs,wait}.go`, `internal/wire/jobs.go` (`Run.pausing`), `docs/design/sync.md`, `README.md`
+- **Next / open issue:** `needs_you` for an empty original in the engine; `trash restore --run`; files that are seconds old are missing in `look.equal`.
+
+## 2026-12-31 23:36 — The night after a server that stood still
+- **Done:** a run that goes on looks at once at what a server has not answered (`queue.TryAgain`), as a transfer does. `TestJobsEveryNight` goes by what has happened and not by the clock, and `TestJobsPausedAndCancelled` until something was paused. Two disk tests know the numbers of disks in memory.
+- **Result:** the failures on Ubuntu and on a Mac were the test, which froze its network one night too late. The next night needs 0.9 s after a server that stood still, and not 31. The two minutes for a request that can still arrive stay.
+- **Files:** `internal/queue/part.go`, `internal/jobs/requests.go`, `internal/acceptance/{jobs,jobs_waits}_test.go`, `internal/rcl/disks_linux_test.go`, `docs/design/sync.md`
+
+## 2026-12-31 21:35 — Comparing folders: disks without a UUID, and what people asked for
+- **Done:** A disk without a UUID is known by its own number, folder or address, or the run knows that nobody can tell it and asks. An empty original needs somebody, with one question. New: `trash restore --run`, Compare for the selected folder with "Make …", names in place of ids.
+- **Result:** Before, a run without a person deleted three of five files in the copy, because another disk in memory had the same name; two disks each of three kinds stop now. Screens, commands, jobs and policy pass; macOS and Windows are only compiled.
+- **Files:** `internal/rcl/disks*.go`, `internal/jobs/settle_brakes.go`, `internal/compare/brakes.go`, `cmd/filebridge/{trash,names,compare,jobs}.go`, `ui/src/screens/jobs/CompareDialog.tsx`, `docs/design/sync.md`
+- **Next / open issue:** run the disk tests on a Mac and on Windows; real CIFS and NFS mounts; "Undo this run" in the next slice.
+
+## 2026-12-31 21:52 — Security, the parts that came later
+- **Done:** exports, the start at the sign-in and trusted keys write JSON for a terminal without control characters too. New tests: nothing leaves TLS after a redirect, and only this computer reaches the API. The design says what lies on this computer in plain text, and that other users of a Mac cannot look into a folder there.
+- **Result:** both promises were kept; now a test would say if not.
+- **Files:** `cmd/filebridge/{text,export,atsignin,trust}.go`, `internal/rcl`, `internal/engine`, `docs/design/{engine,volumes}.md`
+
+## 2026-12-31 22:30 — Limits for what a server says
+- **Done:** A list in XML ends with an error if there is more than 1 MiB about one name or more than 5 million entries, before it is read as a whole, also for the first question about the root of a WebDAV connection. rclone gets only the links of a web page. An S3 server says at most 8 MiB besides files and lists, and an FTP server 1 MiB before TLS begins, when we look at its certificate. The design says what has no limit yet, and that a server on this computer can show the files of the engine.
+- **Result:** All 504 tests of `internal/rcl` pass; builds for Linux, macOS and Windows. Generated lists of 600,000 files in the form of Apache and Nextcloud come whole over WebDAV with about 1.7 GB; the web page of Apache needs 0.6 GB instead of 2.1.
+- **Files:** `internal/rcl/{bounds,lost,transports,guard,parts,certificates}.go`, `docs/design/engine.md`
+- **Next / open issue:** some answers are read as a whole by the libraries, and only they can change that.
+
+## 2026-12-31 23:16 — What the first hours have changed, read line by line
+- **Found:** a message about one argument too many repeated a password. New names were not cleaned of secrets any more since they are notes. A folder that nobody may read was called an empty original. `trash restore --run` ended with 0 although something could not come back. A row said "Works" after a refused sign-in, and a corrected connection got the failure of its old address. A NAS that is off, a computer without a network and a key of the SSH agent had sentences that blamed something else. An engine of another version was "no engine". Long names of servers did not wrap in the plan and its questions.
+- **Done:** each has a correction and a test. A look says how many folders nobody could read. What began before a connection was changed says nothing about it any more. The first backup script of the README runs as a test, and the README says what happens after a break in the middle of a file. The test about giving up waits two hours instead of a day, and the CI knows how long it takes.
+- **Result:** all tests of the changed packages and of the screens pass. Nothing of this has run on macOS and Windows yet.
+- **Files:** `cmd/filebridge/{app,compare,info,names,trash}.go`, `internal/{api,client,engine,jobs,rcl,wire}`, `internal/acceptance/{nights,jobs_waits}_test.go`, `ui/src/engine/store.ts`, `ui/src/screens/{connections,jobs}`, `README.md`, `docs/design/engine.md`
+
+## 2027-01-01 00:10 — All features together, on Linux, a Mac and Windows
+- **Done:** the CI ran with everything that waits here (53032812738). What failed was corrected in the commit where it belongs: tests that still expected the old units or names, two that trusted the clock of a fast computer, one that did not know that the disk of a Mac ignores case, and a harmless race on the drive of Windows, which read a value that it did not use.
+- **Result:** saving in folders on a Mac and on drives of Windows passed whole in it, and so did all tests of the queue.
+- **Files:** `internal/volume/winfspfront/programs.go`, tests in `internal/{acceptance,engine,rcl/transfer,volume/winfspfront}`
+
+## 2027-01-01 00:23 — An icon in the menu bar and in the tray
+- **Done:** `filebridge tray`, a client of its own that shows whether something is on its way, is paused, needs somebody or does not run. Its menu opens, mounts and unmounts folders and leads to the screens. It comes with `engine start` and at the sign-in where there is a screen, and ends with the engine. Linux over the bus, Windows with `Shell_NotifyIcon`, macOS with `NSStatusItem`, without a toolkit, cgo or a new dependency. Nothing in the menu deletes, overwrites or gives anything up.
+- **Result:** on a real Windows Server 2025 and a real macOS 26.7 the icon was there, each click did what it says, and it came back after the Explorer was ended. With the panel of Xfce the picture, the tip and the menu are right. The start at the sign-in still passes on all three systems.
+- **Files:** `internal/tray/`, `internal/testdesktop/`, `internal/visible/`, `cmd/filebridge/tray.go`, `internal/autostart/`, `internal/client/client.go`, `docs/design/tray.md`, `scripts/test.sh` (part `icon`)
+- **Next / open issue:** a pause for everything (the design says what it takes); notifications; KDE and GNOME were not tried.
+
+## 2027-01-01 01:14 — The icon in the tray, read line by line
+- **Found:** the icon could say that all is well when it was not: after a *Quit* that failed, with connections that could not be read, with a folder that waits for a person, and on Windows when the Explorer was busy. With a job and a paused transfer, its tip was invalid text, and a panel on Linux got no picture. Icons stayed behind after short scripts and after a sign-out, and a hidden one could come back. `filebridge tray` said that the icon is there when its lock could not be taken.
+- **Done:** all of that is corrected. An icon that comes with an engine goes with it, also if it has never seen it (`--beside-engine`). Without a panel, it looks every five seconds whether its screen is still there. Once an hour it asks for everything, because a job that is late is no event. A click never uses force, also not for a folder that it has just made in vain. `FILEBRIDGE_TRAY=off` is written down for the sign-in on Linux and macOS.
+- **Result:** the new tests fail without the corrections; the one for a Windows older than 1703 has none. The desktop test passes on Windows and on a Mac, there also with a program for Intel, and the real starts at the sign-in pass on all three systems.
+- **Files:** `internal/tray`, `internal/client/client.go`, `internal/autostart`, `cmd/filebridge/{tray,mount}.go`, `docs/design/{tray,engine}.md`, `README.md`
+
+## 2027-01-01 02:20 — All features together, with the icon
+- **Found:** the CI with the icon in it (53047427923) found four things. Two were in the program: if somebody set the rights of a file on a Mac, gave up, set others and set the first ones again, the last step could be left out and said to be done; and an engine whose folders were taken away at just that moment made empty ones in their place. The others were in tests.
+- **Done:** a step makes older ones old also while their answer is on its way. An engine that runs makes only its runtime folder again.
+- **Files:** `internal/volume/nfsfront/{handler,write,pen}.go`, `internal/home/home.go`, `internal/engine/found.go`
+
+## 2027-01-01 02:07 — The first hour on a real Mac and a real Windows
+- **Done:** somebody used the program as a person would, on the computers of GitHub. Corrected: Finder copies and deletes whole folders and shows the name of the disk; a wrong SMB password goes out once and not three times; the keys of a Mac in the menus; `~` in path fields; commands that work as they are printed, and `*.jpg` on Windows; the build of the screens on a Mac and on Windows. The NFS server has one table of who may ask for what.
+- **Result:** on a Mac, 18 commands of root in a mounted folder are refused, and Finder works (53052282923). The client names the user who has opened a file, not the program that writes. Safari could not be judged there: that computer shows every page empty. The WebKit of Playwright paints all screens.
+- **Files:** `internal/volume/nfsfront/rights.go`, `internal/nfs3/server.go`, `internal/rcl/guard.go`, `ui/src/lib/keys.ts`, `cmd/filebridge/text.go`, `README.md`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** the screens in a real Safari; a signature for both systems; WebKit in the CI; a mapped file and an fsync by root on a Mac were not tried.
+
+## 2027-01-01 02:47 — The first hour on a Mac and on Windows, read line by line
+- **Found:** On Windows, a pattern could take files of a drive in place of a connection with that letter, left out `IMG_1.JPG`, took hidden files, and said nothing about a folder that it could not read. Printed commands broke for a second download with `(1)` in its name and for names with braces. One test failed on every Mac. On a Mac, the space bar opened and closed the preview while it was held. Root can read the tags and comments of files in a mounted folder, which the design had denied.
+- **Done:** Patterns follow the rules of `del`. Printed lines are quoted for bash, zsh, PowerShell and cmd, and the engine passes on one that works in every folder. The keys of the Finder work only on a Mac. The design says what root gets, and what was tried with files that are given to programs of others.
+- **Result:** The tests of the commands pass on Linux, macOS and Windows, and all tests of the screens pass. A wrong password goes to SFTP, FTP, WebDAV and SMB servers once per command. Open: tags for folders on a Mac, and a tag that could not be set once.
+- **Files:** `cmd/filebridge/{place,text,cp,mv,size,engine,hidden_*}.go`, `ui/src/components/VirtualList.tsx`, `ui/src/screens/files/`, `internal/volume/nfsfront/rights.go`, `docs/design/volumes.md`, `README.md`
+
+## 2027-01-01 00:59 — A copy goes on with half a file
+- **Done:** a large file that was broken off goes on where it was, after a lost line, a pause, a stop of the engine, a crash and a restart of the computer (T35, T36): to this computer from SFTP, SMB, FTP, WebDAV, S3 and services with hashes of their own; to SFTP and SMB from all of these; to S3 from this computer; out of and into an encrypted folder. The queue keeps the row of an upload between two tries (a new migration). "Goes on at 31.2 GB" on the page, in the commands and in the API.
+- **Decided:** the proof at the end stays as it is. What is on this computer is read again as a whole, a source at a server is compared at up to 16 places, and any doubt means a new beginning with a note why. A half keeps nobody from a name. Into an encrypted folder nothing goes on after a crash, because no two contents may get one random number.
+- **Found and corrected:** parts of an upload to S3 stayed in the bucket after a crash and cost money; a file failed after three short breaks although earlier tries had brought something; the bar went back to 0; a half was given up when another disk was at its place.
+- **Result:** the tests of the queue, the connections, the engine, the commands and the screens; a model of 15 ways; OpenSSH, Samba, vsftpd, ProFTPD, MinIO and Versity with a broken line and `kill -9`.
+- **Files:** `internal/queue/{half,copy,files}.go`, `internal/rcl/{half,newfile,kept_parts}.go`, `internal/rcl/transfer/{resume,source,upload,newfiles}.go`, `internal/state/schema.go`, `docs/design/resume.md`
+- **Next / open issue:** uploads over FTP, to Nextcloud and other object stores, from a server to S3, and what programs save in volumes. No online service was tried.
+
+## 2027-01-01 02:16 — Going on with half a file, read once more
+- **Found:** after an earlier state was put back, or in a second copy within one call, a block could be encrypted twice with one random number. A source that keeps changing and a full disk kept a copy going for ever. Copies of more than ten seconds failed where a disk or a server does not flush. Parts stayed in S3 if the same file was there already or if their id could not be written down. A second copy waited for days for a half whose source was away. Older than this part: if a disk was away just while a try looked for its own rename, the file was copied twice or was said to have failed.
+- **Done:** nothing goes on if the target has more than was ever encrypted, and a second copy has a number of its own. Each new beginning of a file counts as an attempt for good. A refused flush ends no copy. Parts that nobody needs are ended. A half makes way after ten minutes without its server. A half that cannot be used begins anew instead of failing. A complete copy is given up only after its disk was asked twice.
+- **Result:** the whole packages of the queue, the connections, the jobs, the engine and the commands; 1,000 worlds of the model of the queue, 600 random copies on 15 ways; OpenSSH, Samba, MinIO and Versity with the built program.
+- **Files:** `internal/queue/{copy,half,move,service}.go`, `internal/rcl/{half,kept_parts,newfile,access_windows}.go`, `internal/rcl/transfer/{resume,upload}.go`, `internal/jobs/work.go`, `docs/design/resume.md`
+- **Next / open issue:** the check of access lists on Windows was only built. What a server has seen and not kept cannot be found after an earlier state was put back.
+
+## 2027-01-01 00:50 — Files that people can install
+- **Done:** `scripts/release.sh VERSION OUT` makes archives for six systems, DEB, RPM, a Homebrew formula and a Scoop manifest. New commands `version`, `licences`, `completion` and `ui --start`; the engine says when its program was updated or removed. A CI job `packages`, and a workflow *Release* that only makes a draft.
+- **Result:** tried at GitHub on Ubuntu, Debian, Fedora, openSUSE, macOS and Windows (also ARM64) with update and removal. The checksums are the same on two computers. After each update on a Mac the keychain asks for its password, because nothing is signed. The *Release* workflow itself was not run.
+- **Files:** `docs/release.md`, `packaging/`, `internal/licences`, `internal/release`, `scripts/release.sh`, `.github/workflows/release.yml`
+- **Next / open issue:** the licence is not chosen (all but GPL 2 only and non-free ones fit), then certificates, a tap and a bucket. Nothing is published before that.
+
+## 2027-01-01 02:18 — The files for an installation, read line by line
+- **Found:** the completion for fish could run what is in the name of a file. Two clicks on the entry in the menu could give two error pages while the engine started well. The bytes of a release depended on the tags of the copy, on the settings of Go, and on where the files go. The workflow would have made a second draft, or one for a tag of another commit. Styles, fonts and notices of npm packages, and the Public Suffix List (MPL 2.0), were missing in the licences.
+- **Done:** the release is built in a fresh copy of the commit. The second click waits for the first engine. The words for fish get their quotes back. The scripts in DEB and RPM never stop an installation. The workflow checks for a release, a draft and a tag first. The list of licences has what was missing.
+- **Result:** the tests of the command, the engine, the licences and the release pass on Linux, and the script of the CI passed at GitHub. Not tried: the completion in a real fish, and dpkg and rpm with the new scripts beyond what the CI does.
+- **Files:** `scripts/{release,try-packages}.sh`, `packaging/`, `.github/workflows/release.yml`, `cmd/filebridge/{about,start,ui,engine}.go`, `internal/engine/program.go`, `internal/licences/`, `ui/dev/licences.ts`, `docs/release.md`
+
+## 2027-01-01 02:32 — Vaults of Cryptomator open, for reading
+- **Done:** a vault in a folder of any server or of this computer becomes a connection: lists with real names, copies out, previews, search, jobs, mounted folders for reading, `lock` and `unlock`, also without a network. Every change is refused with a reason, through the vault and past it. A layer below the encrypted folders finds out where things are and has no call that changes anything.
+- **Found:** folders of one name in each other were left out of copies, 1,000 folders took 18 s on a slow line (now 2.3 s), a refused lock left volumes unmounted, and a second unlock broke whoever was reading.
+- **Result:** the vault of their program was read over a disk, SFTP, WebDAV, S3 and Samba, and nothing at the servers has changed. The tests of the queue, the volumes, the commands and the screens pass. Nothing of this has run on macOS and Windows yet.
+- **Files:** `internal/rcl/vaults`, `internal/rcl/small.go`, `internal/engine/vaults.go`, `internal/connection/vault.go`, `internal/store`, `cmd/filebridge/vault.go`, `ui/src/screens/encrypted`, `docs/design/cryptomator.md`
+- **Next / open issue:** writing in a vault; a CI job with `cryptomator-cli`.
+
+## 2027-01-01 16:22 — Vaults of Cryptomator: read once more before the pull request
+- **Found:** a lock during a copy could stop all copies of this computer; a mounted connection with the vault as one part still showed its names after the lock; a refused password was sent once for each folder; mounted folders did not come back after a restart; a broken line looked like a damaged vault.
+- **Done:** the error of a locked vault names it; a lock takes every volume and search away that shows the vault, and the store remembers the volumes; a list ends with the first error about its server; damaged things and second versions have words of their own.
+- **Result:** the tests of the engine, the jobs, the commands and the screens pass, and each commit builds on all three systems. Not run: the browser tests with the real engine, macOS, Windows.
+- **Files:** `internal/engine/vaults.go`, `internal/rcl/vaults/`, `internal/rcl/small.go`, `internal/store/`, `internal/tray/`, `ui/src/screens/`, `docs/design/cryptomator.md`
+
+## 2027-01-01 16:12 — The first run of all parts together
+- **Found:** In the first run of the CI with the tray, halves that go on, packages and vaults, 33 of 44 jobs passed. Most failures were tests: one vault for four views, two servers of Samba at one port, a clock of Windows that stands still, limits that a slow computer cannot keep. Three were faults: a line that breaks over SFTP looked like the end of a file, a program on a drive of Windows heard the same, and after the lock of a vault the gate of another connection stayed shut.
+- **Done:** Each is corrected in the commit where it came in. A copy into an encrypted folder does not begin anew any more because its line has broken.
+- **Result:** The tests that failed pass here. The next whole run has to show the rest.
+- **Next:** Files that stay open on a busy Mac.
+
+## 2027-01-01 16:47 — A pause for everything, and notifications
+- **Done:** One gate in the queue and one row in the database make all transfers, runs and saved files wait, for a time, until a time of the day, or until somebody goes on; in the icon, on each page, and as `filebridge pause` / `resume` (exit code 6 for commands that wait). The icon tells with notifications what needs somebody and what is done, on Linux and Windows, without names of files; `filebridge notify` and the settings choose.
+- **Result:** All tests of the touched packages pass, and thousands of random scenarios with pauses. Found and corrected: a sent version given up during a pause, a new end without an event, the dialog of a job refused, and (from before) "in use" for a program that deletes right after a broken-off upload. The Windows balloon has only been checked with `go vet`; the CI part `icon` tries it.
+- **Files:** `internal/queue/everything.go`, `internal/tray/notice*.go`, `internal/volume/room.go`, `docs/design/{engine,tray}.md`
+- **Next / open issue:** no notifications on macOS (signed app) and on GNOME without the icon extension; no pause when a server is full (M66).
+
+## 2027-01-01 17:27 — The screens in the engine of Safari
+- **Found:** a text of 10 kB could freeze the preview in WebKit, and names of 150 kB a list in Chromium too. WebKit on Linux heard of news up to 15 seconds late. A damaged picture was an empty box. The file with the ticket was gone before a slow Safari had read it.
+- **Done:** each has a correction, and all but the dots in the list of transfers and the times under *Shared* have a test. The browser tests run in WebKit too, in two jobs of the CI: all with the fake engine, and six with the real one, among them a new one with 2,000 files.
+- **Result:** 156 of 157 pass in WebKit on Ubuntu, and one is left out, because no test can drop a folder there. On a Mac, the clipboard keys work and events come at once.
+- **Files:** `ui/src/lib/text.ts`, `ui/src/screens/files/Look.tsx`, `internal/api/events.go`, `cmd/filebridge/ui.go`, `ui/e2e`, `ui/playwright.config.ts`, `.github/workflows/ci.yml`
+- **Next / open issue:** nobody has used Safari itself: saved passwords, a folder from the Finder, the sign-in in a second tab, the back button. The cut for long Arabic words was not measured on a Mac.
+
+## 2027-01-01 17:34 — Continue the desktop changes after the handover
+- **Done**  Resumed validation from the interrupted build sequence. Combined the five pause commits with their eleven review fixes on the updated Mac and vault code, then applied all four WebKit commits.
+- **Checked**  The pause tree matched before and after folding. Its only differences from the reviewed version were the recorded Mac changes and this log. Platform tests are still pending.
+- **Files**  internal/queue, internal/tray, internal/api, cmd/filebridge, ui, .github/workflows/ci.yml
+
+## 2027-01-01 17:46 — Edit files during a global pause
+- **Done**  Integrated the four editor commits after the pause and browser changes. Kept the pause and notification migrations before the edit tables, made the tests undo them in reverse order and kept both sets of commands, routes and controls.
+- **Checked**  The new queue regression restarts with an unsent edit during a pause. A resume sends the local change or waits for a decision when the server has changed. Both cases passed with the race detector, as did the migration regressions. The first integrated UI passed 2,203 tests, type checks, lint and a production build.
+- **Review**  Included the fix for a marker left on a disconnected disk and the next occurrence of a repeated time in autumn from 4238cc433. The targeted speed, queue, API and policy tests passed.
+- **Files**  internal/queue, internal/speed, internal/state, internal/edits, cmd/filebridge, ui
+
+## 2027-01-01 17:46 — Full names on the clipboard and prompt browser events
+- **Done**  Integrated the reviewed WebKit changes from bc59c40f5. Preserve the full value in clipboard actions, show both ends of long names, finish failed image previews and send the first keep-alive promptly after a resync.
+- **Result**  Type checks, lint, 602 affected UI tests, the build and the API package passed. Three focused Chromium tests passed on the review branch. Local WebKit still requires two system libraries.
+- **Files**  internal/api, ui/src, ui/e2e/fake.look.spec.ts
+
+## 2027-01-01 17:49 — Bring the Mac folder review into the writable desktop build
+- **Done**  Applied the reviewed changes through 6c1a128dd to the later writable front. Kept the write guard, file version in cached reads, cleanup on close and reconnection support. A regression retries a request on a new connection and cancels another without closing that connection.
+- **Result**  The NFS packages passed with race checks. Focused volume, engine, policy, cloud configuration, front and save tests passed on Linux. The integrated editor and preview had passed in Chromium with SFTP, encrypted folders and the CLI. Both mount acceptance tests passed after enabling their isolated mount namespace.
+- **Open**  The Mac and Windows desktop checks still need the full candidate in CI.
+
+## 2027-01-01 17:50 — Offline reading and editing design
+- **Done**  Brought in the six-part plan and its independent review from 9d7fb9170 and bbc9817bc. The design ties replacements to a specific version and waits for related operations before applying the next change.
+- **Result**  The review covered 72 local sequences and 1,440 cases with a concurrent change. The metadata-only model chose a wrong version in 482 cases and the guarded model in none. This work changes documentation only.
+- **Files**  docs/design/offline.md, docs/design/volumes.md, docs/design/engine.md, docs/coverage.md
+- **Open**  Test the plan with the actual queue and lost replies. The first implementation step is to keep complete listings and copies of opened files.
+
+## 2027-01-01 17:50 — ProFTPD folder identity in the desktop candidate
+- **Done**  Carried 2b5866243 into the desktop build. A repeated link to an ancestor counts only when the dot entry identifies that same known ancestor.
+- **Result**  The original failure from the Windows drive PR was reproduced on ProFTPD 1.3.9. All 14 cases passed on the fixed branch, along with targeted race checks.
+- **Files**  internal/rcl/same.go, internal/rcl/same_test.go
+
+## 2027-01-01 18:00 — Expire old folder handles on renewal
+- **Found**  After a series of disconnections and successful reopens, the folder remembered handles long after their access and walks expired. A delayed renewal could also put an evicted folder back into the lookup table.
+- **Done**  Remove inactive aliases when a folder gets a new handle. Retain its original id, full listing and active walks. A late lookup uses the current handle or the recoverable original id. A delayed access check cannot authorize a retired handle.
+- **Result**  Both new regressions failed before the change. The expiry, eviction and active walk cases passed with the race detector in the read-only and writable builds. Go vet passed for the NFS front on Linux, Darwin and Windows.
+- **Files**  internal/volume/nfsfront/handles.go, list.go and handles_renew_test.go
+
+## 2027-01-01 18:17 — Guard vault locks when a local copy stays open
+- **Found**  A local vault could take the plain local path. Copies from a vault opened through an alias, a combined connection or SFTP lacked the warning that a local file stays readable. A lock could leave that copy open. Two test clients were also missing the editor service.
+- **Done**  Treat a vault copy as encrypted at its source. Serialize locking with opening a copy. Direct users to finish or keep their edit before locking, including with the force option. The CLI and browser explain when forcing a lock cannot help.
+- **Checked**  Four end-to-end cases, including a restart and recovery of an edited read-only copy, passed. Tested the CLI and engine, the client package, 66 related UI tests and the vault and editor flows in Chromium.
+- **Files**  internal/engine, internal/acceptance/vault_edit_test.go, cmd/filebridge/vault.go, ui/src/screens/encrypted and documentation
+
+## 2027-01-01 18:18 — Exercise pause and desktop notifications in the combined build
+- **Done**  Use the exact per-transfer Pause and Resume buttons in fake, real copy and multi-tab tests. Capture the Windows notification without opening the tray menu. Wait for the test HTTP server to close its file before the next rename. Establish both NFS connections before the parallel read test.
+- **Checked**  The fake pause flows passed at two widths and the single-transfer action passed. Both real Chromium copy and multi-tab tests passed. NFS passed 40 repetitions and race checks. The HTTP case passed 15 repetitions and the folder identity tests passed all 14 cases. One additional Pure-FTPd variant was skipped.
+- **Open**  Windows desktop and WebKit need a new CI run. The earlier Windows trace identified an unexpected menu action, without a conclusive application stack.
+- **Files**  internal/nfs3, internal/testdesktop, internal/tray, internal/rcl/transfer and ui/e2e
+
+## 2027-01-01 18:23 — Keep the SFTP handle until the last read
+- **Found**  The asynchronous close could win the race against ReadAt on a small file. A test controlled that ordering and reproduced the closed-file error from Windows.
+- **Done**  Start the asynchronous close after ReadAt returns, preserving both the size limit and broken-connection errors.
+- **Result**  Three focused small-file tests passed on Linux with and without the race detector. Windows go vet passed.
+- **Files**  internal/rcl/small.go and small_test.go
+
+## 2027-01-01 18:23 — Start the Windows tray twice and check Windows file sharing
+- **Done**  Unregister the Windows tray window class when the icon exits. Exercise two starts and report an early exit. Verify the notification history with the same owner and permission checks as the engine. Check extensionless names through the real validation path and cover replacing an open file as well as replacing it after the reader closes.
+- **Result**  Focused race and normal checks passed on Linux. Windows package compilation and vet passed. The real Windows desktop still needs CI.
+- **Files**  internal/tray, internal/desktop and internal/edits
+
+## 2027-01-01 18:48 — Check the resumed backup and the actual open command on each desktop
+- **Found**  The next backup could start while the engine still verified three.txt. On a Mac the test PATH left the real /usr/bin/open in use and the test expected an HTML page to open in TextEdit.
+- **Done**  Check that two paused nights keep one transfer, wait for its completion, and compare the contents before the next copy. Give the Mac test binary a private opener in the build overlay. Check the arguments, the refusal of HTML on a Mac and the absence of a desktop over SSH.
+- **Result**  TestCopyEveryNight and TestOpenCommand passed on Linux with the policy and import checks. The real Mac behavior still needs CI.
+- **Files**  internal/acceptance/nights_test.go, engine_test.go and editsmore_test.go
+
+## 2027-01-01 18:49 — Keep edits private and wait for a writer on the Mac
+- **Found**  An editor could pause in the middle of a save for longer than the two second wait on a Mac. The Windows runner stored test copies in a directory another account could replace.
+- **Done**  Match the device and inode against files open for writing by the current user, with bounded kernel calls. Keep the ten second wait for programs that hold the file open. Test a writer in another process, writable and read-only copies in a private directory, and real saves with both versions of sed.
+- **Result**  Linux passed the editor tests and focused race checks including the four failing model seeds. Vet passed for the relevant Darwin and Windows packages. A protected Mac program can still be invisible. Native checks remain in CI.
+- **Files**  internal/edits, internal/volume/nfsfront/programs_darwin.go, internal/queue/edits*_test.go, README.md and docs/design/browser.md
+
+## 2027-01-01 18:49 — Handle many possible last copies in one pass
+- **Found**  A single choice wrote each waiting row twice, read identical paths repeatedly and timed an unrelated SQLite checkpoint at commit.
+- **Done**  Write each changed row once without touching the group and trace indexes. Reuse folder paths and reasons for the duration of the decision. Count writes in a test and time the choice inside the transaction with the same eightfold bound.
+- **Result**  The write-count test failed on the old code and passed with the fix. The jobs package passed on Linux, including 39 settlement tests. Five focused race tests passed. One choice over 1,000 and 4,000 entries took 32 and 130 ms in a local run. Windows still needs CI.
+- **Files**  internal/jobs/settle_fold.go and settle_test.go
+
+## 2027-01-01 19:05 — Keep the Mac mount and sign-in fixes alongside writable folders
+- **Done**  Carry the three fixes through ac8a7f1ee into the desktop build, preserving the guard process, outstanding writes, drive notifications and interactive SFTP sign-in.
+- **Result**  The focused mount, unmount, handle renewal and sign-in tests passed with the race detector on Linux. Policy and acceptance import checks and Darwin arm64 vet passed.
+- **Files**  internal/volume, internal/volume/nfsfront, internal/policy and internal/rcl
+
+## 2027-01-01 19:05 — Keep notices through accessibility menu updates
+- **Found**  Refresh requests from macOS could mark a notice as seen before the menu was opened and remove it three seconds later.
+- **Done**  Refresh menu contents separately from opening the menu. Preserve unchanged items while an accessibility client reads them.
+- **Result**  TestMenuUpdatesBeforeItOpens failed before the change and passed afterwards. Focused race tests passed on Linux. Darwin and Windows vet passed. The Mac desktop test still needs CI.
+- **Files**  cmd/filebridge/tray.go and internal/tray
+
+## 2027-01-01 19:09 — List the parent of a FUSE mount without a request to the mount
+- **Found**  The killed engine test on Linux spent 38 minutes in cleanup after SIGKILL. Listing the parent asked the engine's own FUSE server for attributes. A test with a stand-in mount reproduced this lookup through the parent and through a symlink to it.
+- **Done**  For the built-in Linux local connection, get direct mount names from the volume service and list the other children without following links. Reject an incomplete read. Bound the second wait for a killed test process and report the PID and round.
+- **Result**  The new sibling and mount tests, listing tests, policy, import and race checks passed. In a private Linux mount namespace the tests of a killed engine, a kill during mount and a kill with open files all passed. The CI timeout supplied no kernel trace, so the original blocked system call could not be confirmed.
+- **Files**  internal/engine, internal/rcl, internal/volume/place.go, internal/acceptance and docs/design/volumes.md
+
+## 2027-01-01 19:37 — Keep the cross-platform test suite aligned with file operations
+- **Found**  The Windows copy of sed used its checkout drive for a temporary file and could not rename it across drives. The list of content operations still referred to the previous SFTP function and lacked the directory open beside a Linux mount.
+- **Done**  Run editors from the directory of the private copy and give them its base name. Describe the two reads in the content inventory. Carry the SFTP handle and content checks from the Mac review.
+- **Result**  Five editor programs, six save methods, the focused SFTP and listing tests, policy checks and acceptance import checks passed. The Windows queue and Darwin transfer packages passed vet.
+- **Files**  internal/queue/edits_test.go, internal/rcl/ways_test.go and internal/rcl/transfer/newfiles_test.go
+
+## 2027-01-01 19:45 — Drain pending S3 requests before advancing the test clock
+- **Found**  The S3 test could move its clock forward by two minutes while a second delete had reached the HTTP server but was still waiting to enter the handler. A controlled delay reproduced the missing object during restoration.
+- **Done**  Wait for the old erase reservation and accepted connections before proceeding. Cover two concurrent deletes after a batch refusal.
+- **Result**  All 64 erase scenarios and the additional regression passed on Linux, including with the race detector. The delayed 503 case passed separately. The service returned ErrAtWork as expected. Policy and acceptance imports and Darwin arm64 vet passed.
+- **Files**  internal/rcl/transfer/meanwhile_store_test.go and store_front_test.go
+
+## 2027-01-01 19:49 — Recognize a lost HTTP connection and check transfer progress after an interruption
+- **Found**  S3 reported a closed idle connection during a part upload as a generic error. A transfer could already be waiting for the server while its last upload still showed a live byte count. A busy CI runner could spend most of the short network timeout processing an entire WebDAV response.
+- **Done**  Recognize the exact HTTP transport error in a URL error. Keep unrelated server messages unchanged. Check the saved offset after the active upload releases its byte count. Test the 400 ms inactivity limit with a controlled clock and verify all 60,000 WebDAV entries separately. Bring in the S3 test server fix from 5b36a3b79.
+- **Result**  The S3 regression reproduced the classification error and passed afterwards. Both directions of the interrupted S3 and OpenSSH transfers passed. The changed listing tests, 64 S3 deletion scenarios, the two-request regression, policy and import checks passed.
+- **Files**  internal/rcl, internal/rcl/transfer and internal/acceptance/half_test.go
+
+## 2027-01-01 19:49 — Keep both versions while a mounted writer holds the file
+- **Found**  A mounted program can keep a file open after its last save has reached the server. The editor correctly refused a replacement but reported that the file had not been sent.
+- **Done**  Explain when to close the file and try again. Check the refusal with an open row whose contents are already at the server. While the Mac still holds the file, check both copies on each refusal and keep the original server version for the answer.
+- **Result**  The queue regression, edit tests with the race detector and the FUSE acceptance test passed on Linux. Native macOS still needs the full run.
+- **Files**  internal/edits/answer.go, internal/queue/edits_test.go and internal/acceptance/editsmore_test.go
+
+## 2027-01-01 20:27 — A busy engine file, a missed tray refresh and a moving button
+- Retry a Windows sharing violation for at most five seconds. Recheck the directory, owner and permissions on each read. Leave other errors intact.
+- Remember one request to refresh failed lists when the menu opens during the delay. Cancel it if a full refresh intervenes. The test that reopened the menu once used to time out.
+- Hold the details action at the right edge as transfer rates and messages change. The regression test used to see an 88 pixel shift. Check pointer and keyboard activation and widths of 320, 720 and 1280 pixels.
+- Linux isolated home and tray tests passed with the race detector. Type checks, lint, build and the copy flow with the real engine in Chromium passed. The Windows sharing test and WebKit still need the platform runs.
+
+## 2027-01-01 20:31 — Wait for the server before checking a transfer
+- Wait for the SSH server to record a successful key sign-in. Verify one sign-in with no code prompts and avoid opening a second session to probe it.
+- Break a multipart upload on parts 2 and 5 so the stored bytes exceed the old read-ahead boundary. Require one restart from the beginning, the whole new content and no abandoned uploads.
+- Let the test WebDAV server close range reads before simulating the gateway completing the rename. A delayed close reproduced a removal while the file was open. All errors, the exact count of moves and both restart paths remain checked.
+- Linux sign-in, S3, SFTP and gateway regressions passed with the race detector. Windows vet passed for transfer. The native Windows run is pending.
+
+## 2027-01-01 21:04 — No save is deleted or hidden by a question about the copy
+- **Found**  "Get the last version back" and "Open it again" deleted what a program had saved right before the answer. If the copy was gone while its last save waited or was refused, the question about the copy hid that, and no answer helped. A copy that was opened again after a start of the computer went away a week after the first time, with its window open. "Edit" did nothing at all if the server had a newer version and a program held the old copy. For some seconds a copy that had come back was said to be at the server. A screen reader heard "saved" for a save that still waited.
+- **Done**  An answer to a question that is over is refused. What becomes of a save comes before the question about the copy. Every opening counts as a use, also one by a command (`here` in `POST /v1/edits/{id}/open`). "Edit" says that the old version is still open. The screens say where the save before an empty one is.
+- **Result**  Each new test fails without its correction. The tests of edits with the race detector, the API tests, and the type check, lint and tests of this screen passed.
+- **Files**  internal/edits, internal/engine/edits.go, internal/wire/edit.go, internal/queue/edits_test.go, ui/src/screens/files, docs/design/browser.md
+
+## 2027-01-01 21:04 — The edit commands say what has happened, and replace only what was seen
+- **Found**  `filebridge edit` said "Nothing was changed." if the engine had sent the save before the editor ended. `filebridge edits answer ID mine` replaced whatever the server had at that moment, although the list had shown another version and the help promised the opposite.
+- **Done**  The command compares the copy with what it was at the start. The list shows `mine` with `--seen` and a short name of that version. Without it, or with an old one, the command shows both versions again and replaces nothing.
+- **Result**  Both tests with the built program and an SFTP server fail without the correction. The tests of the edit commands and of `open` passed.
+- **Files**  cmd/filebridge/edit.go, internal/acceptance/edits_test.go
+
+## 2027-01-01 21:04 — A name with a dollar sign reaches the program as it is
+- **Found**  If systemd has started the engine, `systemd-run` of version 259 puts the values of variables into the name of the file. `cost ${HOME}.txt` and `100$$.txt` were not opened. Tried on a private bus with a stand-in for the user manager.
+- **Done**  Pass `--expand-environment=no`, and go without it where the version does not know the option. Those before 254 never expand a scope.
+- **Result**  The test with a stand-in for both versions fails without the correction. The other tests of the desktop passed.
+- **Files**  internal/desktop/open_linux.go, internal/desktop/open_linux_test.go
+
+## 2027-01-01 21:04 — A file that goes away beside a mount is no error of the folder
+- **Found**  Since the folder above a mount is read without asking the mount, one file that was deleted between its name and its attributes failed the whole list. With a program that made and deleted lock files there, 190 of 300 lists failed, and none of an ordinary folder.
+- **Done**  Leave out what has gone, as the local backend does. The check whether the folder itself is still there stays.
+- **Result**  The new test fails without the correction. Both tests beside a mount passed.
+- **Files**  internal/rcl/listing.go, internal/rcl/beside_volumes_linux_test.go
+
+## 2027-01-01 21:05 — An old handle of a folder works for as long as somebody can have it
+- **Done:** A folder on a Mac that loses its list gets another handle, and the old one went after two minutes without a question. So a shell that stood there was told "Stale NFS file handle" after the next outage, and a program that had copied a large file could miss the next name without an error. Now none goes because it is old: a folder keeps the first one and the last 32 others.
+- **Result:** two new tests fail on the code before, and the one for the limit too, which had 70 handles; the whole package passes with the race detector on Linux.
+- **Files:** `internal/volume/nfsfront/{handles,list}.go`, `handles_renew_test.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** none.
+
+## 2027-01-01 21:05 — A mount is over when the folder below it is gone too
+- **Done:** After `umount NAS && rmdir NAS`, or when the disk with the folder is away, nobody can ask the folder any more whether something is mounted on it. That counted as "still mounted" for ever: the volume could neither be mounted nor unmounted until the engine was started again. Now these two errors say that nothing is there.
+- **Result:** the new test fails on the code before, for both errors. That a deleted folder and a dead disk answer like this was read in the sources of HFS+ and of the kernel.
+- **Files:** `internal/volume/nfsfront/mounted.go`, `front_test.go`, `internal/volume/place_darwin_test.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** `TestCoverOfAFolderThatIsDeleted` has to run on a Mac: nobody has read what APFS says.
+
+## 2027-01-01 21:05 — A program signs in to a Google endpoint of its own again
+- **Done:** A connection with `client_credentials` and another `endpoint` was refused with "nobody has signed in", because the values that the guard fixes for the backend did not have that option. It never falls back to the account of this computer, so it may open, also beside an empty key file.
+- **Result:** three new cases fail on the code before; `env_auth` beside it is still refused.
+- **Files:** `internal/rcl/guard.go`, `gcloud_test.go`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:05 — A late mount is about this computer and not about the server
+- **Done:** While nobody knew whether a late mount was there, `filebridge mounts` and the screens said "Waiting: the server does not answer". They say now what macOS has not done. After the mount has gone, the reason does not say any more that it may still be there.
+- **Result:** the new test fails on the code before, in both places.
+- **Files:** `internal/volume/{service,mount}.go`, `service_test.go`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:10 — A save that waits for the end of a pause says so
+- **Found**  During a pause for everything, the line of an open file and `filebridge edits` said that a save was on its way to the server. The list of files that were not sent named the pause already.
+- **Done**  An edit gives the pause as the reason before all others, as the volumes do. The times of the four entries above are corrected by up to four minutes.
+- **Result**  A play-through with the built program showed the wrong words for as long as the pause lasted. The new test kills the engine during the pause and passes.
+- **Files**  internal/engine/edits.go, internal/acceptance/edits_test.go
+
+## 2027-01-01 21:14 — The screens say it too when a Mac has not mounted a folder
+- **Done:** A folder of which nobody knows whether it is mounted was "Waiting: this computer cannot show servers as folders" on the screens, beside others that work. Now they say that this computer has not mounted it as it should.
+- **Result:** the new line in the test fails on the text before; typecheck, lint and all 1,984 tests of the screens pass.
+- **Files:** `ui/src/screens/connections/volumeWords.ts`, `volumeWords.test.ts`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:14 — A Mac test deletes the folder right after the unmount
+- **Done:** `TestMacSomebodyElseUnmounts` has a third case, `umount` and `rmdir` in one command, which is what the front has to notice without the folder.
+- **Result:** only vetted here, because it needs a Mac.
+- **Files:** `internal/volume/nfsfront/front_darwin_test.go`
+- **Next / open issue:** it runs with the mounts of the Mac job in the CI.
+
+## 2027-01-01 21:18 — A mount that goes at once does not end the guard of the others
+- **Done:** The engine sends the socket of each mount to its guard. If the mount had gone before its line was sent, the socket was closed, and the engine ended the guard: the raw access of Go to a closed file fails with an error that is not `os.ErrClosed`, so the exception for that never counted. Until the next guard was there, nobody would have answered for an engine that crashes. The error is now `os.ErrClosed` where it is made.
+- **Result:** the new test fails on the code before, with another process as the guard. `TestGuard` could fail like that too, with "connection refused", because its end closes the sockets while lines are on their way.
+- **Files:** `internal/volume/nfsfront/{guard_unix,keeper}.go`, `guard_test.go`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:18 — Nobody hears that a mount is there when its folder was just let go
+- **Done:** The raw access of Go to a closed file fails with an error that cannot be compared with `os.ErrClosed`. The folder below a mount now says `fs.ErrClosed` after its end, as on Linux, and the front takes that for a mount that has gone. Before, whoever looked in that moment heard that it is still there, and a mount was taken for done.
+- **Result:** the new test fails on the code before. The two calls of macOS were only vetted here.
+- **Files:** `internal/volume/own_darwin.go`, `place_darwin_test.go`, `internal/volume/nfsfront/mounted.go`, `front_test.go`
+- **Next / open issue:** `TestOpenOwnOnAMac` has to run on a Mac.
+
+## 2027-01-01 21:20 — A name on a Mac is free two seconds after its last program
+- **Found**  NFS has no close, and the front kept each reader for ten minutes. For the core that was a program which still had the file open, so an edit could not send its next save there although everything had been sent. That happened after a read before the save, after a read in another folder of the same server, and after a read of what was just on its way.
+- **Done**  The core tells the front when the content of an open file has come to this computer (`Access.Here`), and then an unused reader is closed after two seconds. Readers are closed beside the lock of the front, because that can have to wait for whoever writes the file, and the end of a mount waits for them. An answer about an edit waits up to five seconds for the folder.
+- **Done**  The log says how long a program had to wait for an answer. Three programs on a busy Mac got none within 24 seconds while 32 groups of tests with real mounts ran side by side. Now it is eight, with the same cases and time limits.
+- **Result**  The three tests with an NFS client, a server and the real queue fail without the change and pass with it. So do the waiting answer and the FUSE acceptance test, which takes no refusal any more on a Mac. Packages of the front, the core and the editor passed, those of the front with the race detector. The native run on a Mac is pending.
+- **Files**  internal/volume/nfsfront, internal/volume/writer.go, internal/edits/answer.go, internal/acceptance/editsmore_test.go and scripts/test.sh
+
+## 2027-01-01 21:23 — What is left of a sent save does not hold the place of the next one
+- **Found**  Right after a start the queue can send a save before the volumes and the edits listen. Its row stayed until the next start. Every later save then asked about a change at the server that nobody had made, and "Use mine" answered for ever that the file was in use in a mounted folder. The random model found it with the queue alone at work for some seconds. In the engine that gap is a few milliseconds. The same words were shown if another copy of the file had the save.
+- **Done**  The edits tell the volumes at their start of every save that was sent already. The message names the other copy too. The model also empties copies and takes them away, and answers right after another save.
+- **Result**  The new test fails without the correction. Eight of 150 random scenarios failed with the code from before the first of these corrections. 600 others passed with all of them.
+- **Files**  internal/changes/edits.go, internal/edits, internal/queue/edits_test.go, internal/queue/edits_model_test.go
+
+## 2027-01-01 21:26 — The list names what programs have left beside a copy
+- **Found**  An editor can leave a backup that can be read beside the copy of an encrypted file. "Stop editing" named it. Nobody heard of it if the edit ended by itself, or because the server had a newer version or "Use theirs" was chosen.
+- **Done**  `GET /v1/edits` has these files in `left`, and `filebridge edits` names them. Nothing of them is deleted.
+- **Result**  The new test, the API tests and the type check passed.
+- **Next**  The screens show neither these files nor the folders that no edit has.
+- **Files**  internal/edits/edits.go, internal/wire/edit.go, cmd/filebridge/edit.go, ui/src/engine/types.ts
+
+## 2027-01-01 21:30 — `filebridge edit` leaves the copy of another window alone
+- **Found**  If a file was open in a program and somebody edited it at a terminal too, the command deleted the copy at its end, and the window had nothing to save into. If a program still held the copy, the command waited without a word, and its last line said that the save was being sent.
+- **Done**  The command ends only an edit that was not there before. Otherwise it waits until the engine has looked again and the server has everything. It says what it waits for. `filebridge open` keeps an older copy too if no program starts.
+- **Result**  A run with the built program showed both. The new test and the other tests of these commands pass.
+- **Files**  cmd/filebridge/edit.go, internal/edits/edits.go, internal/acceptance/edits_test.go
+
+## 2027-01-01 21:32 — A large write on a new connection holds up nobody else
+- **Found**  After a few seconds without an answer, the NFS client of macOS comes with a new connection and sends everything again that is still open. If the first of that was a write of more than 64 KiB, the server read nothing behind it until that write was done. The other programs heard ETIMEDOUT. That fits what three of six programs saw on a busy Mac.
+- **Done**  A right handle makes a connection known at once, and not only the first good answer. The handler says so without asking anybody. Calls with a wrong handle keep the limits of a stranger.
+- **Result**  The new test had no answer to a look and a rename behind such a write, and has both now. The packages of the server and the handle tests of the front passed with the race detector. The native run on a Mac is pending.
+- **Files**  internal/nfs3/server.go, internal/nfs3/proto.go and internal/volume/nfsfront/handles.go
+
+## 2027-01-01 21:38 — "Not sent yet" does not say that the servers have everything while an open file waits
+- **Found**  Saves of files that are open in a program are left out of the page "Not sent yet", because they are decided below the panes. If nothing else waited, the page said "The servers have everything" with a green sign. The icon in the tray and its notifications count these saves and lead to this page.
+- **Done**  The page says how many of them are not at the server, and leads to the panes.
+- **Result**  The new test fails without the correction. The tests of this page, the type check and lint passed.
+- **Files**  ui/src/screens/unsent/index.tsx, ui/src/screens/unsent/unsent.test.tsx
+
+## 2027-01-01 21:40 — A save that is only in its copy is in no list of sent files either
+- **Found**  `filebridge unsent` and the page "Not sent yet" know only what was taken for sending. They said that the servers have everything while a save was only in the copy of an open file, because this computer had no room for it or the copy was only to read.
+- **Done**  Both ask the edits too and name such files.
+- **Result**  The test with the built program fails without the correction, and the tests of the page and of these commands passed.
+- **Files**  cmd/filebridge/unsent.go, ui/src/screens/unsent/index.tsx, internal/acceptance/editsmore_test.go
+
+## 2027-01-01 21:47 — A lock for the counters of a test with two requests at once
+- **Found**  Two requests at once changed the counters of a test of sealed uploads, and the race detector stopped the tests beside it too. **Done**  A lock guards them.
+- **Files**  internal/rcl/transfer/turned_test.go
+
+## 2027-01-01 21:47 — Two tests that failed by chance
+- **Found**  On Windows, a file could not be replaced because the web server of the test had not closed it yet, although the client had its last byte. On Linux, two requests at once changed the counters of a test of sealed uploads, and the race detector stopped the tests beside it too.
+- **Done**  The test waits for its web server before it replaces the file, and a lock guards the counters.
+- **Result**  Both passed several times with the race detector. Windows vet passed, and the native run there is pending.
+- **Files**  internal/rcl/transfer/open_test.go and internal/rcl/transfer/turned_test.go
+
+## 2027-01-01 21:54 — A copy that is still there is not called deleted
+- **Found**  If nobody could delete the copy at the end of an edit, the screens and the command said that it was deleted, and named it among the other files. On Windows that is so for every program that shows the file and lets nobody delete it. A vault could be locked then, with its file still readable here.
+- **Done**  On Windows such a program counts as one that has the file open: the edit does not end, and the vault is not locked. If the copy cannot be deleted for another reason, the answer names it in `copy`, and the words say that it is tried again.
+- **Result**  The tests with a folder in which nothing can be deleted, and those of the screens, passed. `go vet` for Windows and macOS is clean.
+- **Next**  The test of a file that another program holds (`TestIsHeld`) has to run on Windows.
+- **Files**  internal/edits, internal/wire/edit.go, cmd/filebridge/edit.go, ui/src/screens/files/EditLines.tsx, scripts/test.sh
+
+## 2027-01-01 21:56 — The Windows test of a busy engine file holds the file in another way
+- **Found**  On its first native run, the test could read the file that it held for itself, so it never met the busy file that it is about. Why Windows allowed that is open. The program itself is as it was.
+- **Done**  The test opens the file for reading and writing and lets nobody else in, as an older test does that passes there. It says now whether Windows still opens the file, and whether somebody else has closed its handle.
+- **Result**  Windows vet passed. The native run is pending.
+- **Files**  internal/home/home_windows_test.go
+
+## 2027-01-01 22:07 — A program at work keeps its handle of a folder, also in a busy one
+- **Found**  While somebody reads a file in a folder, all its old handles count as in use, because the client does not say with which one it asks. After 33 times without a list, the oldest went although a program was going from name to name with it. That program would have left the next names out.
+- **Done**  The front notes when the client has last come with each handle. If all count as in use, the one goes that was used the longest time ago. There are still 32 at most, and the first one always stays.
+- **Result**  The new test fails without the change. The tests of handles, lists and folders passed with the race detector.
+- **Files**  internal/volume/nfsfront/handles.go, internal/volume/nfsfront/list.go and docs/design/volumes.md
+
+## 2027-01-01 22:11 — A Mac saves while its server wants a code, and a folder that comes back in a test
+- **Found**  In the run on a real Mac, an edit could save right after a program in the folder (14 seconds in place of more than 120), and six programs at once got all their answers. Two other tests failed. One let a program on a Mac only look at the folder while the server wanted a code, and the last list answered that, so nobody asked the server. In the other one, rclone made the folder of a file again over FTP in the moment in which its disk was away.
+- **Done**  The program on a Mac saves there now, as on Linux. The other test takes such a folder away and says so.
+- **Result**  Both passed on Linux. The native run is pending.
+- **Next**  An upload should never make the folder again in which its file is meant to go.
+- **Files**  internal/acceptance/codes_test.go and internal/queue/server_test.go
+
+## 2027-01-01 22:17 — A test waits through the moment in which the server replaces a file
+- **Found**  A program of a test looked whether a file is at the server and then read it. In between, the server had taken the old one away, and the new one had not its name yet. **Done**  It asks again then.
+- **Files**  internal/acceptance/volumeopen_test.go
+
+## 2027-01-01 22:22 — A reader that rests gives up the name of a file, and not its content
+- **Found**  Since a name on a Mac is free two seconds after its last program, a reader was closed then, and its content went. A program that had read the first part of a file which had just been saved, and made a pause, got the rest from the server. If somebody else had saved as many bytes in the same second, it had a mix of two versions without an error: 12 KB of the one and 52 KB of the other. Without the server it got an error, and so it did when the file was deleted in the folder or replaced at the server. Before, the reader stayed for ten minutes.
+- **Done**  The front tells the core that nobody has read for two seconds (`File.Rests`, in place of `Access.Here`). If all who read a file rest, and nothing of it is left to send, its row goes, and with that the name. The open files keep the content until they are closed. When a file is deleted, whoever has it open goes on with the same reader.
+- **Done**  A reader that the client had given up before it was open was closed with the lock of the front. That can have to wait for whoever writes the file, and the whole folder waited with it. After the end of a mount, a late read opens nothing any more.
+- **Result**  The new tests fail on the code before, and the three for a free name hold as they were. All of the core and of the front passed with the race detector. Four tests show what becomes of an answer that waits for a folder: given twice, given up, and with a save on either side meanwhile. They needed no change.
+- **Files**  internal/volume/{writing,writable,writer}.go, internal/volume/nfsfront/{read,write}.go and docs/design/volumes.md
+- **Next**  The mounts of the Mac job have to run on a Mac.
+
+## 2027-01-01 22:43 — The S3 server of the tests asks about one request after the other
+- **Found**  37 functions of tests count or note the requests of this server without a lock, and two requests at once made the race detector stop a test and those beside it. Eight more do so at the SSH server.
+- **Done**  `Fail` calls its function for one request after the other, and a function that a request before has ended is asked nothing more. `FailAtOnce` is for those that wait: for another request, for the body of their own, or to be a slow server. Eleven use it. Two of them wait for the body of an upload, whose last bytes come only after other requests, and they have a lock of their own now. So have four at the SSH server. The other four have one client that sends one request after the other.
+- **Result**  Without the order, the new test counted 5 of 40 requests and had a race. The packages of both servers, all of the transfer tests that use them, the links and the engine passed with the race detector. So did the acceptance tests with a bucket, without it.
+- **Files**  internal/s3test, internal/rcl/transfer, internal/rcl/look_test.go and internal/acceptance/objectfaults_test.go
+
+## 2027-01-01 22:46 — A test says what holds a mount that does not end
+- **Found**  At GitHub, a mount was not over 20 seconds after it had been unmounted, once, after 200 programs had waited in it. Here it ended in 24 of 24 runs, so the cause is open.
+- **Done**  If that happens again, the test names the requests without an answer, the programs that still use something of the mount or have it in a table of their own, and what every part of the program does.
+- **Files**  internal/volume/fusefront/memory_linux_test.go
+
+## 2027-01-01 22:48 — The test of the icon gives Windows time for the next engine
+- **Found**  The test let the icon wait 0.15 seconds for the next engine. On Windows, the file of that engine took longer once, and the icon went, as it should. With a pause of 0.2 seconds the same failure comes here too. The program itself waits two seconds there, and ten elsewhere.
+- **Done**  On Windows the test waits a second. **Result**  The package passed with the race detector on Linux, and Windows vet passed. The busy file of the engine is held now in its native run.
+- **Files**  internal/tray/core_test.go
+
+## 2027-01-01 22:51 — A test waits until the queue has tried to delete the parts of a cancelled copy
+- **Found**  The test looked for a warning right after the cancel, and the queue had sometimes not tried yet. It failed once on a Mac, and 6 times in some 160 runs here.
+- **Done**  It waits for the first try. **Result**  No failure in 161 runs.
+- **Files**  internal/queue/half_test.go
+
+## 2027-01-01 22:51 — What readers keep makes room for what programs save
+- **Found**  A reader that rests keeps the content of a file for ten minutes after the last read, and that counted as taken room of the spool. So on a Mac, files that had been sent and looked into could be a full disk for the next ones, as it was before a name became free after two seconds.
+- **Done**  The server has such a content too. It does not count against the room that programs are told, and goes when there is none left, the one that has rested longest first. Whoever reads on there gets an error, and never the rest of another version. What is not at the server yet stays, and so does what was deleted and can be put back, as long as this is enough.
+- **Result**  The new test had 2 bytes of room and a full disk before, and has 22 and a saved file now. All of the core passed, and 200 scenarios of its model with readers that rest and a full spool, with the race detector. The test that counts the files of a mount goes by their names now, because one of another test can go meanwhile.
+- **Files**  internal/volume/{writer,writable,overlay}.go, write_rests_test.go, nfsfront/read_here_test.go and docs/design/volumes.md
+
+## 2027-01-01 22:55 — Tests that fail by chance are looked for, and not waited for
+- **Found**  In each of the last whole runs, two or three tests failed that had passed for days. Each of them was a moment in the test itself: a look before something had happened, or a limit that one slow computer needed longer for.
+- **Done**  `scripts/repeat.sh` repeats the tests of packages for some minutes, in another order and on another number of processors each time, and lists what has failed, how often and with what words. In the CI the same runs by hand for 14 groups on the three systems (`-f repeat=35`), and nothing else runs then.
+- **Result**  A test that fails one time in four was named with its words after 70 rounds. The first run at GitHub is pending.
+- **Files**  scripts/repeat.sh, .github/workflows/ci.yml and README.md
+
+## 2027-01-01 23:03 — Why a folder of a test did not go away at GitHub
+- **Found**  "The front has ended" was not true within 20 seconds, once, in the part for people. The test of the icon runs beside it in a world of its own, and that began only when Go had built the test: by the times in the logs within the two seconds in which the other test had its folder mounted. A new world begins with copies of all mounts, and a mount ends only when its last copy does, here 153 seconds later.
+- **Result**  Shown here: with another world that begins at that moment, the same test fails with the same words, and the list of whoever holds the mount names it. It is no fault of the program.
+- **Done**  At GitHub, the world of the icon begins at once now, before anybody has mounted anything, as that of the part mounts does. The repeated tests have a group with mounts as people have them.
+- **Files**  scripts/test.sh and .github/workflows/ci.yml
+
+## 2027-01-01 23:19 — A new package is tried on all three systems in minutes
+- **Done**  The repeated tests at GitHub take the names of packages, a pattern and whether something is mounted (`-f packages=`, `-f run=`, `-f mounts=true`), and run only these, on Linux, macOS and Windows. Until now, a whole run of two hours was the only way to hear whether something new works on a Mac or on Windows.
+- **Files**  .github/workflows/ci.yml and scripts/repeat.sh
+
+## 2027-01-01 23:04 — What the store of copies needs of the spool
+- **Done:** A spool can take in a file of another one (`Bring`), on the same disk or on a second one, and the two have nothing in common afterwards. The error about missing room says how much of that the disk lacks (`FullError.Disk`), because only this helps if somebody else deletes something there, and `Freed` tells the spool of it. With `Config.IsMade`, the folder of a spool is never made or moved in the place of a disk that is missing.
+- **Result:** the spool and the one in memory pass with the race detector. For `Bring`, each call to the disk fails once, and nothing is left.
+- **Files:** `internal/spool`, `internal/testspool`
+- **Next / open issue:** nobody uses the three yet but `internal/copies`. The core asks for `FullError.Missing` as before.
+
+## 2027-01-01 23:07 — A store for lists and files that stay on this computer
+- **Done:** `internal/copies` keeps what servers have said about folders, and whole files: beside a stream that a program reads, or out of the spool. It follows our own steps in the order of `state.db`, knows when a version is firm, makes room in the order of the design, sets copies aside, and never makes its folder anew. Every part of a file has a checksum, and nothing is stored or given out of a place of which nobody has said that it is plain. Nobody calls it yet.
+- **Result:** the tests pass with the race detector: a random model that compares each answer with one in memory (4,000 worlds so far, 60 in each run), an end of the engine and of the power before each step, and everything at the same time. They have found a dozen faults on the way, among them a list that showed again what was there before a save. Of 33 changes of the code that were wrong on purpose, the tests notice 32, and the last one makes no difference. On ext4, a list of 50 is stored in 0.08 ms and a search takes 0.01 ms.
+- **Files:** `internal/copies`, `docs/design/offline.md`
+- **Next / open issue:** the core, the generation and the handover in `state.db`, and the engine. It has not run on a Mac or on Windows. With a million copies the start would take 6 seconds.

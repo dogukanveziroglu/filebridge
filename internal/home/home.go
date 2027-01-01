@@ -13,12 +13,15 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/usersession"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 const (
 	appName     = "filebridge"
 	runtimeName = "engine.json"
+
+	runtimeInConfig = "run" // the runtime folder on Linux without XDG_RUNTIME_DIR
 )
 
 // Dirs are the engine's directories. See docs/design/engine.md, section 2.
@@ -99,7 +102,7 @@ func platformDirs(goos string, getenv func(string) string, userHome func() (stri
 		State:  xdg("XDG_STATE_HOME", ".local", "state", appName),
 		Cache:  xdg("XDG_CACHE_HOME", ".cache", appName),
 	}
-	dirs.Runtime = filepath.Join(dirs.Config, "run")
+	dirs.Runtime = filepath.Join(dirs.Config, runtimeInConfig)
 	if dir := getenv("XDG_RUNTIME_DIR"); filepath.IsAbs(dir) {
 		dirs.Runtime = filepath.Join(dir, appName)
 	}
@@ -107,7 +110,7 @@ func platformDirs(goos string, getenv func(string) string, userHome func() (stri
 }
 
 // Create makes all directories with mode 0700, or on Windows with an access list that says the same. It fails if they are in a place where every
-// user of the computer could replace them.
+// user of the computer could replace them, or if others can look into them all the same.
 func (d Dirs) Create() error {
 	if d.Root != "" {
 		if err := closeAround(d.Root); err != nil {
@@ -118,21 +121,58 @@ func (d Dirs) Create() error {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err
 		}
-		if err := closeFolder(dir); err != nil {
+		if err := d.close(dir); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// CreateRuntime makes the runtime folder again while an engine runs, because the system deletes it at the end of a session. It makes no other one: the disk
+// with them can be going away at this very moment, and an empty folder in their place would be the home of the next engine.
+func (d Dirs) CreateRuntime() error {
+	if err := os.Mkdir(d.Runtime, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err // also if the folder around it is gone
+	}
+	return d.close(d.Runtime)
+}
+
 // Check looks at the directories once more. Under the locks, nobody can exchange them any more, but somebody could have done it before.
 func (d Dirs) Check() error {
 	for _, dir := range []string{d.Config, d.State, d.Cache, d.Runtime} {
-		if err := closeFolder(dir); err != nil {
+		if err := d.close(dir); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// close closes one of the directories for others, and looks whether that has worked. A disk can say yes to a mode and keep its own, such as a share
+// that is mounted with one mode for all that is in it. Then every user of the computer could read the runtime file, and have all rights at the engine.
+func (d Dirs) close(dir string) error {
+	err := shut(dir)
+	if keepsNoModes(dir, err) {
+		return d.isOpenFor(dir)
+	}
+	if err != nil {
+		return err
+	}
+	return checkPlace(dir)
+}
+
+// isOpenFor is the error about one of the directories into which others can look because of its disk. Somebody can have worked there for a long time,
+// so it says how to go on without losing anything.
+func (d Dirs) isOpenFor(dir string) error {
+	move := "move that folder to a disk that keeps them, and put a link to it in its place"
+	if d.Root != "" {
+		move = fmt.Sprintf("move the whole folder %s to a disk that keeps them, and name its new place with --home", d.Root)
+	}
+	why, change := "keeps no permissions", "mount the disk so that only you can use it, for example with file_mode=0600,dir_mode=0700 for a share of Windows or Samba and with umask=0077 for a stick"
+	if ignoresOwners(dir) {
+		why, change = "ignores permissions", "select the disk in Finder, choose Get Info, and switch off “Ignore ownership on this volume”"
+	}
+	return fmt.Errorf("other users of this computer can look into %s, because its disk %s. Whoever reads the files there can use filebridge as you do, so it does not work there. "+
+		"Nothing is lost. If an engine still runs there, end it. Then %s, or %s", dir, why, change, move)
 }
 
 // closeFolder closes a folder for others, who can have got in if it exists already. That also fails when it
@@ -239,8 +279,21 @@ func writeNew(name string, data []byte) error {
 
 // ReadRuntime reads engine.json. It returns ErrNoEngine when there is none. The file holds
 // the key that proves the engine's identity, so it has to be one that only this user can
-// have written.
+// have written, and nobody else can read.
 func (d Dirs) ReadRuntime() (wire.RuntimeFile, error) {
+	// On Windows another program can briefly deny an open, both when checking ownership and when reading.
+	// The engine can have replaced its file in the meantime, so repeat all the checks with each read.
+	end := time.Now().Add(busyLimit)
+	for pause := 5 * time.Millisecond; ; pause = min(2*pause, 100*time.Millisecond) {
+		f, err := d.readRuntime()
+		if !isBusy(err) || !time.Now().Before(end) {
+			return f, err
+		}
+		time.Sleep(min(pause, time.Until(end)))
+	}
+}
+
+func (d Dirs) readRuntime() (wire.RuntimeFile, error) {
 	// Where others can exchange the folder, no engine starts, but one of them could pose as one.
 	if err := checkPlace(d.Runtime); errors.Is(err, fs.ErrNotExist) {
 		return wire.RuntimeFile{}, ErrNoEngine
@@ -254,6 +307,10 @@ func (d Dirs) ReadRuntime() (wire.RuntimeFile, error) {
 		} else if err != nil {
 			return wire.RuntimeFile{}, err
 		}
+	}
+	// Whoever has read it knows the key too, and can pose as the engine as soon as that has ended.
+	if isOpen(d.Runtime) && isOpen(d.runtimeFile()) {
+		return wire.RuntimeFile{}, d.isOpenFor(d.Runtime)
 	}
 	data, err := os.ReadFile(d.runtimeFile())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -269,23 +326,44 @@ func (d Dirs) ReadRuntime() (wire.RuntimeFile, error) {
 	return f, nil
 }
 
-// readersFor is how long RemoveRuntime waits for those who read the file.
-const readersFor = 5 * time.Second
+// busyLimit is how long ReadRuntime and RemoveRuntime wait for others to close the file.
+const busyLimit = 5 * time.Second
 
-// RemoveRuntime deletes engine.json. It is not an error when there is none.
-//
-// Windows deletes no file that somebody has open, and whoever waits for the end of the engine reads this one again and again. If it stayed, he would
-// wait for an engine that has ended.
+// RemoveRuntime deletes engine.json. It is not an error when there is none. Clients read the file at any moment, above all the one that waits for the
+// end of the engine, and Windows deletes no file that somebody has open.
 func (d Dirs) RemoveRuntime() error {
-	for end := time.Now().Add(readersFor); ; time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(busyLimit); ; time.Sleep(5 * time.Millisecond) {
 		err := os.Remove(d.runtimeFile())
 		if err == nil || errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		if runtime.GOOS != "windows" || time.Now().After(end) {
+		if !isBusy(err) || time.Now().After(end) {
 			return err
 		}
 	}
+}
+
+// Elsewhere returns the same folders with the other runtime folders in which an engine with this Config has its file. XDG_RUNTIME_DIR is only set
+// in a session: an engine from the desktop is not where cron looks for it, and one that cron has started is not where the desktop does. The
+// file has to name the Config, because another user of the same account, such as a test, can have engines of its own.
+func (d Dirs) Elsewhere() (all []Dirs) {
+	if d.Root != "" || runtime.GOOS != "linux" {
+		return nil
+	}
+	places := []string{filepath.Join(d.Config, runtimeInConfig)}
+	if session := usersession.Folder(); session != "" {
+		places = append(places, filepath.Join(session, appName))
+	}
+	for _, place := range places {
+		other := d
+		if other.Runtime = place; place == d.Runtime {
+			continue
+		}
+		if f, err := other.ReadRuntime(); err == nil && f.Config == d.Config {
+			all = append(all, other)
+		}
+	}
+	return all
 }
 
 func (d Dirs) runtimeFile() string { return filepath.Join(d.Runtime, runtimeName) }

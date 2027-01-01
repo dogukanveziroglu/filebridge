@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -16,57 +17,20 @@ import (
 
 	"github.com/spf13/cobra"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
 func (a *app) mountCommand() *cobra.Command {
 	var name string
 	var atStart, write bool
+	help := helpAboutVolumes()
 	c := &cobra.Command{
-		Use:   "mount ID[:PATH] [FOLDER]",
-		Short: "Show a connection as a folder of this computer",
-		Long: `Show a connection, or a folder of it, as a folder of this computer. Every program can then open and
-search the files as if they were here. With --write, they can also save, rename and delete them.
-
-FOLDER must be empty. If it does not exist, it is made. Without it, the folder is ~/filebridge/NAME, and
-NAME is that of the folder at the server or of the connection.
-
-Nothing is downloaded before a program reads it. So a program that goes through your whole home folder,
-such as a backup, also reads everything at the server. Leave the folder out there by its name:
-  rsync -a --exclude=/filebridge ~/ BACKUP/
-  tar --exclude=./filebridge -C ~ -cf BACKUP.tar .
-"rsync -x" and "tar --one-file-system" are not enough. A backup that runs as root cannot even look at the
-folder while it is mounted, and one of your own cannot look into it while it is not. Both report an error then.
-
-If the server does not answer, programs get an error after about 30 seconds, and the folder works again
-as soon as the server does.
-
-What a program saves is safe on this computer as soon as the program has closed the file, and it is sent a
-moment later. If the server is away, it waits: "filebridge unsent" lists what is not there yet. The files for
-an encrypted connection wait there without encryption. The version before it goes to the trash of the
-connection, and so does what programs delete. If somebody else has changed the file meanwhile, both are kept,
-and yours gets another name. A program that is killed while it saves leaves its file in that list, and not at
-the server. At most 10 GiB can wait, and 1 GiB of the disk of this computer stays free: after that, programs
-hear that no space is left on the device. Where filebridge cannot keep the old version of a file, such as in
-object stores, programs can only read. --write=false ends that programs can save.
-
-Programs see a symbolic link at the server as what it leads to, but they cannot delete what is behind a link to
-a folder. WebDAV and a few other servers do not say what is a link. Look for links there before you let a
-program delete a large folder.
-
-While nothing is mounted, your programs cannot look into a folder that filebridge has made, so one that mirrors
-it does not delete its copies. A folder that was there before is only empty then. Before a program mirrors
-such a one, let it check: mountpoint -q FOLDER
-
-With --at-start, the folder is there whenever the engine starts. --at-start=false ends that. With both, the
-command also mounts it now.
-
-The command asks the server once whether it lets you in and has the folder. If it does not let you in, the
-exit code is 1, but the folder is there all the same. If it does not have the folder, nothing is made.`,
-		Example: `  filebridge mount c_abcdefghijkl:
-  filebridge mount c_abcdefghijkl:documents --write
-  filebridge mount c_abcdefghijkl:photos/2026 ~/pictures-of-the-nas --at-start`,
-		Args: usage(cobra.RangeArgs(1, 2)),
+		Use:     "mount ID[:PATH] [" + strings.ToUpper(thingHere) + "]",
+		Short:   "Show a connection as a " + thingHere + " of this computer",
+		Long:    help.mount,
+		Example: help.mountExample,
+		Args:    usage(cobra.RangeArgs(1, 2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			at, err := a.parseConnection(cmd.Context(), args[0])
 			if err != nil {
@@ -81,7 +45,11 @@ exit code is 1, but the folder is there all the same. If it does not have the fo
 			return a.mount(cmd.Context(), n, cmd.Flags().Changed("write"), cmd.Flags().Changed("at-start"))
 		},
 	}
-	c.Flags().StringVar(&name, "name", "", "the `name` of the folder in lists, and in ~/filebridge if you give no other place")
+	nameHelp := "the `name` of the folder in lists, and in ~/filebridge if you give no other place"
+	if ourNames.HasDrives {
+		nameHelp = "the `name` of the drive in lists, in the Explorer and behind \\\\filebridge\\"
+	}
+	c.Flags().StringVar(&name, "name", "", nameHelp)
 	c.Flags().BoolVar(&write, "write", false, "let programs also save, rename and delete files there")
 	c.Flags().BoolVar(&atStart, "at-start", false, "mount it whenever the engine starts")
 	return c
@@ -91,7 +59,7 @@ func (a *app) mountsCommand() *cobra.Command {
 	list := func(cmd *cobra.Command, _ []string) error { return a.listVolumes(cmd.Context()) }
 	c := &cobra.Command{
 		Use:   "mounts",
-		Short: "List the folders of this computer that show a connection, and remove one from the list",
+		Short: "List the " + thingHere + "s of this computer that show a connection, and remove one from the list",
 		Args:  usage(cobra.NoArgs),
 		RunE:  list,
 	}
@@ -99,10 +67,9 @@ func (a *app) mountsCommand() *cobra.Command {
 		&cobra.Command{Use: "list", Short: "List them all", Args: usage(cobra.NoArgs), RunE: list},
 		&cobra.Command{
 			Use:   "rm NAME",
-			Short: "Remove a folder from the list; the files at the server are not touched",
-			Long: `Remove a folder from the list, after "filebridge unmount". The files at the server and the connection
-are not touched. If the engine has made the folder on this computer, it is deleted. It is empty.`,
-			Args: usage(cobra.ExactArgs(1)),
+			Short: "Remove a " + thingHere + " from the list; the files at the server are not touched",
+			Long:  helpAboutVolumes().remove,
+			Args:  usage(cobra.ExactArgs(1)),
 			RunE: func(cmd *cobra.Command, args []string) error {
 				ctx := cmd.Context()
 				v, err := a.volume(ctx, args[0])
@@ -127,18 +94,10 @@ are not touched. If the engine has made the folder on this computer, it is delet
 func (a *app) unmountCommand() *cobra.Command {
 	var force bool
 	c := &cobra.Command{
-		Use:   "unmount NAME|FOLDER",
-		Short: "Take away a folder that shows a connection; it stays in the list",
-		Long: `Take away a folder that shows a connection. The files at the server are not touched. The folder stays in
-the list, and "filebridge mount" with the same connection brings it back.
-
-If programs use the folder, they are named, nothing happens, and the exit code is 1. A terminal counts too,
-as long as it is in the folder. With --force, it is unmounted at once, and a program keeps the files that it
-has open until it closes them.
-
-Until the next mount, your programs cannot look into a folder that filebridge has made, and one that was there
-before is empty.`,
-		Args: usage(cobra.ExactArgs(1)),
+		Use:   "unmount NAME|" + strings.ToUpper(thingHere),
+		Short: "Take away a " + thingHere + " that shows a connection; it stays in the list",
+		Long:  helpAboutVolumes().unmount,
+		Args:  usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			v, err := a.volume(ctx, args[0])
@@ -154,12 +113,12 @@ before is empty.`,
 				}
 			}
 			if e, ok := errors.AsType[*wire.Error](err); ok && !force {
-				return a.hinted(err, orForce(e.Details))
+				return a.hinted(err, orForce(e.Details, thingOf(v)))
 			}
 			return err
 		},
 	}
-	c.Flags().BoolVar(&force, "force", false, "also while programs use the folder")
+	c.Flags().BoolVar(&force, "force", false, "also while programs use the "+thingHere)
 	return c
 }
 
@@ -169,21 +128,45 @@ func (a *app) leave() {
 	if dirs, err := a.dirs(); err == nil {
 		a.home = dirs.Root // a path that is not a full one would mean another folder from here on
 	}
-	_ = os.Chdir("/") // or the engine names the command among the programs
+	outside := "/"
+	if ourNames.HasDrives { // that would be the beginning of the drive on which the command is
+		outside = filepath.VolumeName(os.Getenv("SystemRoot")) + `\`
+	}
+	_ = os.Chdir(outside) // or the engine names the command among the programs
+}
+
+// thingHere is what a volume is on this computer, and thingOf the same for one that is there already.
+var thingHere = map[bool]string{true: "drive", false: "folder"}[ourNames.HasDrives]
+
+func thingOf(v wire.Volume) string {
+	if _, _, isDrive := ourNames.CutDrive(v.Place); isDrive {
+		return "drive"
+	}
+	return "folder"
 }
 
 // orForce is what can be done about the programs that are in the way of an unmount. The engine has named them.
-func orForce(details *wire.Details) string {
+func orForce(details *wire.Details, thing string) string {
+	terminalToo := " A terminal counts too, as long as it is in this folder"
+	if thing == "drive" {
+		terminalToo = " A terminal counts too, as long as it is on this drive, and so does a window of the Explorer"
+	}
 	switch {
 	case details == nil || len(details.Programs) == 0:
 		return "If that does not help, use --force"
 	case len(details.Programs) == 1:
-		return "Close it, or use --force: then the folder is unmounted at once, and the program keeps the files that it has open." + terminalToo
+		if closesFiles {
+			return "Close it, or use --force: then the " + thing + " is unmounted at once, and the program gets errors for the files that it has open." + terminalToo
+		}
+		return "Close it, or use --force: then the " + thing + " is unmounted at once, and the program keeps the files that it has open." + terminalToo
+	case closesFiles:
+		return "Close them, or use --force: then the " + thing + " is unmounted at once, and the programs get errors for the files that they have open." + terminalToo
 	}
-	return "Close them, or use --force: then the folder is unmounted at once, and the programs keep the files that they have open." + terminalToo
+	return "Close them, or use --force: then the " + thing + " is unmounted at once, and the programs keep the files that they have open." + terminalToo
 }
 
-const terminalToo = " A terminal counts too, as long as it is in this folder"
+// closesFiles is VolumeSupport.ClosesFiles of the engine, which runs on this computer. Tests change it.
+var closesFiles = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 
 // hinted adds to an error with the code in_use what has to be done before.
 func (a *app) hinted(err error, hint string) error {
@@ -204,8 +187,8 @@ func (a *app) unmountFirst(err error, v wire.Volume) error {
 	return a.hinted(err, "Use: "+a.command("unmount", named(v.Name)))
 }
 
-// named is the name of a volume in a command. One can begin with a hyphen, which the engine puts in the place of a dot, and would be
-// taken for an option.
+// named is a name in a command. That of a volume can begin with a hyphen, which the engine puts in the place of a dot, and would be
+// taken for an option. A file can have such a name too.
 func named(name string) string {
 	if strings.HasPrefix(name, "-") {
 		return "-- " + quote(name)
@@ -215,8 +198,12 @@ func named(name string) string {
 
 func volumePath(id, rest string) string { return "/v1/volumes/" + url.PathEscape(id) + rest }
 
-// placeHere reads the path of a folder on this computer as the engine keeps it: absolute, and without links as far as it exists.
+// placeHere reads the path of a folder on this computer as the engine keeps it: absolute, and without links as far as it exists. On Windows it can
+// be a drive, and nobody asks that for anything: it can be one that waits for its server.
 func placeHere(arg string) (string, error) {
+	if drive, rest, isDrive := ourNames.CutDrive(filepath.ToSlash(arg)); ourNames.HasDrives && isDrive && rest == "" {
+		return drive, nil
+	}
 	if arg == "" { // an unset variable of a script must not become the current folder
 		return "", usageError{errors.New("a path is empty; write . for the current folder")}
 	}
@@ -272,7 +259,7 @@ func (a *app) mount(ctx context.Context, n wire.NewVolume, saysWrite, saysAtStar
 		isNoFolder = wire.CodeOf(err) == wire.CodePathNotFound || wire.CodeOf(err) == wire.CodeNotAFolder
 	}
 	if known < 0 && (!isMounted || isNoFolder) {
-		a.takeBack(ctx, v) // or it would be in the way of the same command without the mistake
+		a.takeBack(ctx, v, true) // or it would be in the way of the same command without the mistake
 		return err
 	}
 	if !isMounted {
@@ -287,6 +274,9 @@ func (a *app) mount(ctx context.Context, n wire.NewVolume, saysWrite, saysAtStar
 	}
 	if err != nil {
 		what := fmt.Sprintf("“%s” is mounted in %s all the same", v.Name, v.Place)
+		if thingOf(v) == "drive" {
+			what = fmt.Sprintf("“%s” is there as the drive %s all the same", v.Name, v.Place)
+		}
 		if ctx.Err() == nil {
 			a.report(ctx, err)
 			what += ", and works as soon as that is solved"
@@ -301,7 +291,14 @@ func (a *app) mount(ctx context.Context, n wire.NewVolume, saysWrite, saysAtStar
 		if !v.ReadOnly {
 			can = "read and save"
 		}
-		say(a.out, "“%s” is in %s. Programs can %s there.\n", v.Name, v.Place, can)
+		is := "in " + v.Place
+		if thingOf(v) == "drive" {
+			is = "the drive " + v.Place
+		}
+		say(a.out, "“%s” is %s. Programs can %s there.\n", v.Name, is, can)
+		if v.NetworkPath != "" {
+			say(a.out, "Programs that were started as an administrator find it at %s.\n", v.NetworkPath)
+		}
 		a.warn(v.Warnings) // such as that there is no room for what they save
 	}
 	return nil
@@ -329,11 +326,12 @@ func (a *app) tryVolume(ctx context.Context, v wire.Volume) (warnings []string, 
 	return warnings, err
 }
 
-// takeBack removes a volume that this command has made and that cannot be used, also after Ctrl+C. No program can have found anything there.
-func (a *app) takeBack(ctx context.Context, v wire.Volume) {
+// takeBack removes a volume that this command has made and that cannot be used, also after Ctrl+C. No program can have found anything there. Without
+// force, it stays if somebody else has mounted it meanwhile and uses it.
+func (a *app) takeBack(ctx context.Context, v wire.Volume, force bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	_, err := a.call(ctx, http.MethodPost, volumePath(v.ID, "/unmount"), wire.Unmount{Force: true}, nil)
+	_, err := a.call(ctx, http.MethodPost, volumePath(v.ID, "/unmount"), wire.Unmount{Force: force}, nil)
 	if err == nil {
 		_, err = a.call(ctx, http.MethodDelete, volumePath(v.ID, ""), nil, nil)
 	}
@@ -362,6 +360,11 @@ func (a *app) volume(ctx context.Context, arg string) (wire.Volume, error) {
 	if _, err := a.call(ctx, http.MethodGet, "/v1/volumes", nil, &all); err != nil {
 		return wire.Volume{}, err
 	}
+	for _, v := range all { // before anybody looks at the path
+		if v.NetworkPath != "" && strings.EqualFold(v.NetworkPath, strings.TrimRight(filepath.FromSlash(arg), `\`)) {
+			return v, nil
+		}
+	}
 	place, _ := placeHere(arg)
 	// A name can also be that of a folder in the current one, and people see the names.
 	for _, is := range []func(wire.Volume) bool{
@@ -383,13 +386,20 @@ func (a *app) listVolumes(ctx context.Context) error {
 		return err
 	}
 	if len(all) == 0 {
-		say(a.out, "No connection is shown as a folder of this computer. See: %s\n", a.command("mount", "--help"))
+		say(a.out, "No connection is shown as a %s of this computer. See: %s\n", thingHere, a.command("mount", "--help"))
 		return nil
 	}
 	w := tabwriter.NewWriter(a.out, 0, 0, 2, ' ', 0)
-	say(w, "NAME\tFROM\tFOLDER\tSTATE\n")
-	for _, v := range all {
-		say(w, "%s\t%s:%s\t%s\t%s\n", v.Name, v.Connection, v.Path, v.Place, stateOf(v))
+	if slices.ContainsFunc(all, func(v wire.Volume) bool { return thingOf(v) == "drive" }) { // which has a second path for some programs
+		say(w, "NAME\tFROM\tDRIVE\tALSO AT\tSTATE\n")
+		for _, v := range all {
+			say(w, "%s\t%s:%s\t%s\t%s\t%s\n", v.Name, v.Connection, v.Path, v.Place, cmp.Or(v.NetworkPath, "-"), stateOf(v))
+		}
+	} else {
+		say(w, "NAME\tFROM\tFOLDER\tSTATE\n")
+		for _, v := range all {
+			say(w, "%s\t%s:%s\t%s\t%s\n", v.Name, v.Connection, v.Path, v.Place, stateOf(v))
+		}
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -445,6 +455,8 @@ func shortReason(reason *wire.ErrorPayload) string {
 		return "the server does not answer"
 	case wire.CodeRemoteAuthFailed:
 		return "the server refused the sign-in"
+	case wire.CodeCodeRequired:
+		return "the server wants a code; sign in to it"
 	}
 	return cmp.Or(reason.Message, string(reason.Code))
 }
@@ -453,7 +465,7 @@ func shortReason(reason *wire.ErrorPayload) string {
 func (a *app) sayShownAs(ctx context.Context, ids []string) {
 	var all []wire.Volume
 	_, _ = a.call(ctx, http.MethodGet, "/v1/volumes", nil, &all) // the ids have to do then
-	say(a.errOut, "This computer shows it as a folder. Unmount that first:\n")
+	say(a.errOut, "This computer shows it as a %s. Unmount that first:\n", thingHere)
 	for _, id := range ids {
 		name := id
 		for _, v := range all {

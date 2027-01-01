@@ -128,6 +128,7 @@ export function repairAt(connection: Pick<Connection, 'id' | 'type' | 'options'>
 
 /** The button that leads there. */
 export function repairOf(connection: Repaired & Pick<Connection, 'label'>): string {
+  if (connection.type === 'cryptomator') return `Unlock “${visibleText(connection.label)}”…`
   if (connection.type === 'crypt') return `Enter another password for “${visibleText(connection.label)}”`
   if (needsPage(connection)) return `Sign in again to “${visibleText(connection.label)}”`
   return `${hasOnlyPassword(connection) ? 'Enter the password' : 'Change the sign-in'} of “${visibleText(connection.label)}”`

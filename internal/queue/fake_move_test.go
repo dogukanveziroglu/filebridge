@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -133,6 +134,51 @@ func (f *fakeFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, err
 	}
 	v.show(path)
 	return e, nil
+}
+
+// Detail implements Files.
+func (f *fakeFiles) Detail(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	at = f.real(at)
+	v, err := f.begin(ctx, "detail", at)
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	defer f.mu.Unlock()
+	if v.noHas {
+		return wire.Entry{}, errors.ErrUnsupported
+	}
+	path := v.actual(at.Path)
+	e, found := v.entry(path)
+	if !found || !v.isShown(path) && !v.asLink[path] {
+		return wire.Entry{}, missing(at.Path)
+	}
+	if e.Kind == wire.File && !v.keptTime.IsZero() {
+		e.MTime = &v.keptTime
+	}
+	return e, nil
+}
+
+// Facts implements Files.
+func (f *fakeFiles) Facts(ctx context.Context, at wire.Location) (Facts, error) {
+	v, err := f.begin(ctx, "facts", f.real(at))
+	if err != nil {
+		return Facts{}, err
+	}
+	defer f.mu.Unlock()
+	return Facts{OneByOne: v.asksForTime, SideFacts: wire.SideFacts{
+		Writes: true, Replaces: !v.direct || v.storing.way != "", Deletes: true, Erases: true, Proves: !v.vague, Sees: "time",
+		KeepsTimes: v.timeStep != 0, IgnoreCase: v.names.IgnoreCase || v.names.CaseUnknown, Folders: !v.names.VirtualFolders,
+	}}, nil
+}
+
+// Disks implements Files. Only the disk of this computer has any.
+func (f *fakeFiles) Disks(_ context.Context, at wire.Location) ([]Disk, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if at = f.real(at); at.Connection != here || f.servers[here] == nil {
+		return nil, nil
+	}
+	return []Disk{{ID: "disk at " + f.servers[here].mount}}, nil
 }
 
 // IsLink implements Files.

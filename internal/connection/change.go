@@ -240,6 +240,9 @@ func (s *Service) check(ctx context.Context, c store.Connection, change wire.Con
 		r, err = s.checkPassword(ctx, c, change)
 		return r, c.Options, err
 	}
+	if c.Type == policy.Vault && len(change.Options) > 0 {
+		return r, nil, wire.Errorf(wire.CodeOptionDenied, "Unlock “%s” with its passphrase to save that one. Only an app of Cryptomator can give the vault itself another one.", c.Label).WithField("options")
+	}
 	r.from, r.where = c, s.where(c)
 	if r.plan, err = s.planOf(c, change); err != nil || !r.isNew() {
 		return r, c.Options, err
@@ -392,7 +395,19 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 	if err != nil {
 		return err
 	}
+	var jobs []string
+	run := ""
+	if s.Compared != nil {
+		if jobs, run, err = s.Compared(context.Background(), id); err != nil {
+			return err
+		}
+	}
+	uses.Jobs = len(jobs)
 	var all []string
+	shownAs := "folder"
+	if s.HasDrives {
+		shownAs = "drive"
+	}
 	for _, one := range []struct {
 		n          int
 		what, more string
@@ -402,8 +417,9 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 		{uses.InTrash, "1 thing in the trash", "%d things in the trash"},
 		{uses.Unsent, "1 file that programs have saved and the server does not have", "%d files that programs have saved and the server does not have"},
 		{uses.Links, "1 link to a file", "%d links to files"},
-		{len(volumes), "1 folder of this computer that shows it", "%d folders of this computer that show it"},
+		{len(volumes), "1 " + shownAs + " of this computer that shows it", "%d " + shownAs + "s of this computer that show it"},
 		{len(behind), "1 connection that needs it", "%d connections that need it"},
+		{uses.Jobs, "1 comparison of folders that remembers its files", "%d comparisons of folders that remember their files"},
 	} {
 		if one.n == 1 {
 			all = append(all, one.what)
@@ -419,7 +435,7 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 		list = strings.Join(all[:last], ", ") + " and " + all[last]
 	}
 	inUse := wire.Errorf(wire.CodeInUse, "this connection has %s, and other files can be at the new place. If the same files are there, say so. If not, make a second connection", list)
-	inUse.Details = &wire.Details{Uses: &uses, Volumes: volumes, Connections: behind, SameFiles: true}
+	inUse.Details = &wire.Details{Uses: &uses, Volumes: volumes, Connections: behind, Jobs: jobs, Run: run, SameFiles: true}
 	return inUse
 }
 

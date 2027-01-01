@@ -2,7 +2,7 @@ import type { EngineClient } from '../../engine/client'
 import { toEngineError } from '../../engine/errors'
 import type { Entry, Size } from '../../engine/types'
 import { formatBytes, formatCount, plural } from '../../lib/format'
-import { visibleText } from '../../lib/text'
+import { visibleName, visibleText } from '../../lib/text'
 import { type Picked, withoutNested } from './requests'
 
 // An object store can neither rename nor move. Where it keeps no versions, it copies every file for that, which takes time
@@ -141,7 +141,7 @@ export function isMuch({ way, objects, requests, complete }: Size): boolean {
   return way === 'copy' && (objects >= many || requests >= manyRequests || !complete)
 }
 
-const nameOf = ({ rows }: Picked) => (rows.length === 1 && rows[0] ? `"${visibleText(rows[0].entry.name)}"` : plural(rows.length, 'entry', 'entries'))
+const nameOf = ({ rows }: Picked) => (rows.length === 1 && rows[0] ? `"${visibleName(rows[0].entry.name)}"` : plural(rows.length, 'entry', 'entries'))
 
 /** The question itself. The button has the same verb. */
 export function titleFor(picked: Picked, wish: Wish): string {

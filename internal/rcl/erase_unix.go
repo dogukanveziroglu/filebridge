@@ -228,7 +228,7 @@ func (t *TrashOnDisk) Look(name string) (wire.Entry, error) {
 	case unix.S_IFLNK:
 		entry.Kind = wire.Link
 	}
-	if n.mtime.Unix() != 0 { // as in modTime
+	if SaysTime(n.mtime) {
 		entry.MTime = &n.mtime
 	}
 	return entry, nil
@@ -449,7 +449,7 @@ func (f *frame) read() error {
 	}
 	var err error
 	f.names, err = f.dir.Readdirnames(batch)
-	if errors.Is(err, io.EOF) || errors.Is(err, os.ErrNotExist) { // somebody else has deleted the folder
+	if err == io.EOF || errors.Is(err, os.ErrNotExist) { // somebody else has deleted the folder
 		return nil
 	}
 	return err

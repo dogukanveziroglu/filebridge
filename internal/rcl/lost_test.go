@@ -192,7 +192,7 @@ func TestListWithoutAnEnd(t *testing.T) {
 	for _, id := range []string{"c_dav", "c_s3"} {
 		requests.Store(0)
 		_, err := r.List(t.Context(), id, "folder")
-		if e := wantCode(t, err, wire.CodeRemoteError); !strings.Contains(e.Message, "more than 1 MiB") {
+		if e := wantCode(t, err, wire.CodeRemoteError); !strings.Contains(e.Message, "more than 1.05 MB") {
 			t.Errorf("%s: %v", id, err)
 		}
 		if n := requests.Load(); n > 2 { // one of them can be about the folder itself

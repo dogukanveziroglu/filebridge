@@ -30,7 +30,7 @@ import (
 // maxNames is how many names the list of one folder can have, see also maxList. Tests use less.
 var maxNames = 5_000_000
 
-var errEndless = wire.Errorf(wire.CodeRemoteError, "the server has sent so many names for one folder that the list may have no end")
+var errEndless = wire.Errorf(wire.CodeRemoteError, "this folder has too many entries for one list, or the list has no end")
 
 // listCount counts a list while it comes.
 type listCount struct {
@@ -319,7 +319,9 @@ func (c *counted) Write(part []byte) (int, error) {
 		return 0, context.Cause(c.ctx)
 	}
 	progress(c.ctx)
-	return len(part), c.add(strings.Count(string(part), "\n"), len(part))
+	err := c.add(strings.Count(string(part), "\n"), len(part))
+	more(c.ctx, int64(c.names)-3) // the folder itself, the one above it, and how large all of it is can be there too
+	return len(part), err
 }
 
 // listOnSMB is List of the backend (backend/smb/smb.go:470).
@@ -365,7 +367,7 @@ func readSMBFolder(share *smb2.Share, at string, to func([]os.FileInfo) error) e
 	defer func() { _ = folder.Close() }()
 	for {
 		infos, err := folder.Readdir(1000)
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF {
 			return to(nil) // see readSFTPFolder
 		} else if err != nil {
 			return err

@@ -136,6 +136,9 @@ func Sent(tx *sql.Tx, change, version int64, is Base, now time.Time) (gone []int
 			return nil, err
 		}
 	}
+	if err := tellsEdit(tx, c, version, is, now); err != nil {
+		return nil, err
+	}
 	old := c.Fetched
 	c.Base, c.IsUntold = &is, false
 	if c.Mode != nil { // the file at the server has it by now, and somebody can change it there

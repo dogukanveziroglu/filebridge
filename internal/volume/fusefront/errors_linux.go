@@ -39,7 +39,7 @@ func errno(err error) syscall.Errno {
 		return syscall.ENOENT
 	case wire.CodeNotAFolder:
 		return syscall.ENOTDIR
-	case wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeTrustRequired,
+	case wire.CodeRemoteDenied, wire.CodeBadRequest, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeLocked, wire.CodeWrongVault, wire.CodeTrustRequired, wire.CodeCodeRequired,
 		wire.CodeStoreUninitialised, wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed:
 		return syscall.EACCES
 	case wire.CodeRemoteUnreachable:

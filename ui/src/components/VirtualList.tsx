@@ -12,6 +12,7 @@ import {
 } from 'react'
 import { Icon } from '../icons/Icon'
 import { cx } from '../lib/cx'
+import { isMac } from '../lib/keys'
 import type { Point } from './Menu'
 import styles from './VirtualList.module.css'
 
@@ -53,6 +54,8 @@ export interface VirtualListProps<T> {
   onSelectAll?: () => void
   /** Enter or a double click. */
   onOpen?: (item: T) => void
+  /** The space bar, in place of a change of the selection. With Ctrl or Shift it still does that: a Mac can keep the one with Ctrl for the next keyboard. */
+  onSpace?: ((item: T) => void) | undefined
   /** Right click, the menu key or Shift+F10. The item is selected by then; null is the empty area. */
   onMenu?: (item: T | null, at: Point) => void
   /** Sees every key first. Call preventDefault for a key that the list must not use as well. */
@@ -80,6 +83,9 @@ const none: ReadonlySet<string> = new Set()
 /** What a click does with the selection. */
 const howFor = ({ shiftKey, ctrlKey, metaKey }: MouseEvent) => (shiftKey ? 'extend' : ctrlKey || metaKey ? 'toggle' : 'only')
 
+/** On a Mac, a click with Ctrl is the right click of whoever has one button. It must not take the row out of the selection that the menu is for. */
+const isForMenu = ({ ctrlKey }: MouseEvent) => ctrlKey && isMac()
+
 /**
  * A table that stays fast with tens of thousands of rows, because only the visible ones exist.
  * It works like a file manager: arrow keys, Page Up and Down, Home and End, Shift to extend
@@ -97,6 +103,7 @@ export function VirtualList<T>({
   onSelect,
   onSelectAll,
   onOpen,
+  onSpace,
   onMenu,
   onKeyDown,
   sort,
@@ -293,7 +300,9 @@ export function VirtualList<T>({
     } else if (event.key === 'Enter' && item) {
       onOpen?.(item)
     } else if (event.key === ' ' && Date.now() - typed.current.at > 700) {
-      if (item) go(active, 'toggle')
+      if (item && onSpace && !event.ctrlKey && !event.shiftKey) {
+        if (!event.repeat) onSpace(item) // or what it opens would come and go as long as somebody holds the key
+      } else if (item) go(active, 'toggle')
     } else if (command && event.key.toLowerCase() === 'a') {
       if (onSelectAll) onSelectAll()
       else onSelect?.(new Set(items.map(keyOf)))
@@ -329,7 +338,7 @@ export function VirtualList<T>({
   }
 
   const press = (event: MouseEvent, index: number, key: string) => {
-    if (event.button !== 0) return
+    if (event.button !== 0 || isForMenu(event)) return
     const how = howFor(event)
     wasSelected.current = selected.has(key)
     // A row that is selected already may be the beginning of dragging all of them, also with a key held.
@@ -337,7 +346,7 @@ export function VirtualList<T>({
     else if (how === 'only') go(index, 'move')
   }
   const release = (event: MouseEvent, index: number) => {
-    if (wasSelected.current) go(index, howFor(event))
+    if (wasSelected.current && !isForMenu(event)) go(index, howFor(event))
   }
 
   return (

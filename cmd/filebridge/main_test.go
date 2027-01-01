@@ -31,6 +31,7 @@ import (
 // TestMain lets the test binary act as the program, for tests that need a process.
 func TestMain(m *testing.M) {
 	if os.Getenv("FILEBRIDGE_TEST_MAIN") != "" {
+		os.Args[0] = "filebridge" // see calledAs
 		main()
 	}
 	if os.Getenv("FILEBRIDGE_TEST_WORDS") != "" { // the words of its own command line, see TestQuoteForTheShellsOfWindows
@@ -63,9 +64,11 @@ const (
 type fakeEngine struct {
 	*fakeDrafts
 	api.Imports // which only some tests need
+	api.SignIns // which only real engines have
 	home        string
 	stopped     func()
 	asked       func() // called by Engine, if set
+	checked     func() // the same by Check
 	created     *wire.NewConnection
 	changed     map[string]string // by the last Update
 	deleted     string
@@ -84,6 +87,9 @@ type fakeEngine struct {
 	refused     map[string]error         // the answers of both, in the same way
 	forms       map[string]wire.Provider // more than sftp
 	queue       fakeQueue
+	speeds      fakeSpeeds
+	allPauses   fakePauses
+	notices     fakeNotices
 	volumes     fakeVolumes
 	changes     fakeChanges
 	services    fakeServices
@@ -93,6 +99,8 @@ type fakeEngine struct {
 	summaries   []wire.ProviderSummary
 	change      wire.ConnectionChange // that Update was asked for
 	copied      wire.NewCopy          // that Copy was asked for
+	exports     []wire.NewExport      // that Export was asked for
+	exported    wire.Export           // its answer
 	copyOf      string
 	copyNotes   []wire.ImportNote
 	addresses   map[string]wire.Address // the answers of Address; it is an error for all others
@@ -145,6 +153,11 @@ func (f *fakeEngine) Provider(typ string) (wire.Provider, error) {
 		{Name: "pass", Kind: wire.KindPassword, Class: "secret"},
 		{Name: "key_file_pass", Kind: wire.KindPassword, Class: "secret"},
 	}, f.fields...)}, nil
+}
+
+func (f *fakeEngine) Export(n wire.NewExport) (wire.Export, error) {
+	f.exports = append(f.exports, n)
+	return f.exported, nil
 }
 
 func (f *fakeEngine) Address(typed wire.TypedAddress) (wire.Address, error) {
@@ -220,6 +233,20 @@ func (f *fakeEngine) Look(_ context.Context, n wire.NewLook) (wire.Look, error) 
 	return look, nil
 }
 
+func (f *fakeEngine) Unlock(_ context.Context, id string, with wire.Unlock) (wire.Connection, error) {
+	if with.Password != "open sesame" {
+		return wire.Connection{}, wire.Errorf(wire.CodeWrongPassword, "This is not the passphrase of the vault.").WithField("password")
+	}
+	return wire.Connection{ID: id, Label: "Photos", Type: "cryptomator", Vault: &wire.Vault{Remembered: with.Remember}}, nil
+}
+
+func (f *fakeEngine) Lock(_ context.Context, id string, anyway bool) (wire.Connection, error) {
+	if id == "c_busy" && !anyway {
+		return wire.Connection{}, wire.Errorf(wire.CodeInUse, "A transfer still reads in “Photos”.")
+	}
+	return wire.Connection{ID: id, Label: "Photos", Type: "cryptomator", Vault: &wire.Vault{Locked: true}}, nil
+}
+
 func (f *fakeEngine) Recovery(id string) (wire.Recovery, error) {
 	if f.recovery == nil {
 		return wire.Recovery{}, wire.Errorf(wire.CodeBadRequest, "%s is no encrypted folder", id)
@@ -233,6 +260,9 @@ func (f *fakeEngine) Delete(id string, force bool) error {
 }
 
 func (f *fakeEngine) Check(ctx context.Context, id string) (wire.Check, error) {
+	if f.checked != nil {
+		f.checked()
+	}
 	l, err := f.Files(ctx, id, "")
 	check := f.kept
 	check.Complete, check.Warnings = l.Complete, l.Warnings
@@ -279,12 +309,22 @@ func (f *fakeEngine) NewFile(_ context.Context, id string, n wire.NewFile) (wire
 	return wire.Entry{Path: n.Path, Kind: wire.File, Size: new(int64)}, f.refused[id+":"+n.Path]
 }
 
+func (f *fakeEngine) Distrust(id string) error {
+	for i, c := range f.listed {
+		if c.ID == id && len(c.Certificates) > 0 {
+			f.listed[i].Certificates = nil
+			return nil
+		}
+	}
+	return wire.Errorf(wire.CodeNotFound, "nobody has accepted a certificate for this connection")
+}
+
 func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
 	if f.challenge == nil || id != f.challenge.ID {
 		return wire.Errorf(wire.CodeNotFound, "no such challenge")
 	}
 	f.decision = decision
-	if f.challenge.OldFingerprint != "" && decision != wire.DecisionReplace {
+	if f.challenge.NeedsReplace() && decision != wire.DecisionReplace {
 		return &wire.Error{Code: wire.CodeTrustRequired, Message: "the server key has changed",
 			Details: &wire.Details{Challenge: f.challenge}}
 	}
@@ -295,7 +335,25 @@ func (f *fakeEngine) Trust(_ context.Context, id, decision string) error {
 	return nil
 }
 
+// noContacts never says anything of a server. Only the screens want to hear of that.
+type noContacts struct{}
+
+func (noContacts) Subscribe(func(wire.Contact)) {}
+
+// noEdits has no file that is open in a program. Those are tried with the real engine, see internal/acceptance.
+type noEdits struct{ api.Edits }
+
+func (noEdits) Subscribe(func(wire.Edit), func(string)) {}
+
+func (noEdits) List(context.Context) (wire.Edits, error) { return wire.Edits{}, nil }
+
 func startFake(t *testing.T) *fakeEngine {
+	t.Helper()
+	return startWith(t, &fakeJobs{})
+}
+
+// startWith is startFake with the given jobs.
+func startWith(t *testing.T, all api.Jobs) *fakeEngine {
 	t.Helper()
 	t.Setenv("FILEBRIDGE_HOME", "")                            // that of the caller must not matter
 	t.Setenv("SSH_CONNECTION", "192.0.2.1 50000 192.0.2.2 22") // so that no test opens the browser of the user
@@ -311,6 +369,13 @@ func startFake(t *testing.T) *fakeEngine {
 		Changes:     &f.changes,
 		Services:    &f.services,
 		Walks:       &f.walks,
+		Speeds:      speedsOf{&f.speeds},
+		Pauses:      &f.allPauses,
+		Notices:     &f.notices,
+		Contacts:    noContacts{},
+		Contents:    badNames{},
+		Jobs:        all,
+		Edits:       noEdits{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
@@ -321,6 +386,7 @@ func startFake(t *testing.T) *fakeEngine {
 			}
 		}),
 	})
+	f.queue.calls = nil // the API has asked for the parts of the last engine
 	server.Start()
 	t.Cleanup(server.Close)
 
@@ -386,6 +452,27 @@ func contains(t *testing.T, what, got string, texts ...string) {
 		if strings.Contains(got, unwanted) == not {
 			t.Errorf("%s: %q, found or missing: %s", what, got, text)
 		}
+	}
+}
+
+// Somebody who begins sees what comes first, and whoever forgets something sees how the command is written.
+func TestWordsForBeginners(t *testing.T) {
+	f := startFake(t)
+	if err := os.Mkdir(filepath.Join(f.home, "Documents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(f.home)
+	for args, want := range map[string][]string{
+		"":                                 {"engine start ", "filebridge ui ", "a command is missing"},
+		"ls":                               {"something is missing; the command is written like this: filebridge ls ID[:PATH]\n"},
+		"ls c_1: c_2:":                     {`"c_2:" is one too many; the command is written like this: filebridge ls ID[:PATH]` + "\n"},
+		"ls c_1: sftp://ada:hunter2@nas/x": {"the address is one too many; the command is written like this: filebridge ls ID[:PATH]", "!hunter2"}, // it can end in a log
+		"rename c_1:a":                     {"this does not fit; the command is written like this: filebridge rename "},
+		"nonsense":                         {`unknown command "nonsense"`},
+		"ls Documents":                     {`no connection has the ID or the name "Documents"; for the folder or file of this computer with that name, write ` + quote("."+string(filepath.Separator)+"Documents")},
+		"ls Nothing-of-that":               {`no connection has the ID or the name "Nothing-of-that"; to see all of them, use: `},
+	} {
+		contains(t, args, f.run(t, "", strings.Fields(args)...).errOut, append(want, "!arg(s)")...)
 	}
 }
 
@@ -464,14 +551,14 @@ func TestNoEngine(t *testing.T) {
 	if r.code != exitError {
 		t.Errorf("exit code %d", r.code)
 	}
-	contains(t, "errors", r.errOut, "no engine is running", "the folder "+folder, "filebridge --home "+quote(folder)+" engine run")
+	contains(t, "errors", r.errOut, "no engine is running", "the folder "+folder, "filebridge --home "+quote(folder)+" engine start")
 
 	t.Setenv("FILEBRIDGE_HOME", folder)
 	r = runWith(t, os.Stdin, "engine", "stop")
 	if r.code != exitError {
 		t.Errorf("exit code %d", r.code)
 	}
-	contains(t, "errors", r.errOut, "no engine is running", "Start it with: filebridge engine run\n")
+	contains(t, "errors", r.errOut, "no engine is running", "Start it with: filebridge engine start\n")
 }
 
 func TestStatusAndStop(t *testing.T) {

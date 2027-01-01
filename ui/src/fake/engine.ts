@@ -1,10 +1,11 @@
 import type { Fetch } from '../engine/client'
 import { givesNoFiles } from '../engine/errors'
-import { dependentsOf, isOnlyAWay, wayTo } from '../engine/jump'
-import { isBuilt } from '../engine/lens'
+import { dependentsOf, isAnother, isOnlyAWay, wayTo } from '../engine/jump'
+import { encryptedAround, isBuilt } from '../engine/lens'
 import { askingTypes, canSignInAgain, refusesClient, usesBrowser } from '../engine/signin'
 import type {
   AllTrash,
+  AtSignIn,
   Challenge,
   Check,
   Code,
@@ -19,6 +20,8 @@ import type {
   Engine,
   Entry,
   EraseTrash,
+  ErrorPayload,
+  Shown,
   Field,
   ForgetTrash,
   ForgottenTrash,
@@ -31,6 +34,7 @@ import type {
   NewCopy,
   NewDraft,
   NewDrop,
+  NewExport,
   NewFile,
   NewFolder,
   NewImport,
@@ -45,8 +49,18 @@ import type {
   SaveVersion,
   SendDrop,
   Session,
+  SignInAnswer,
   Size,
+  NewNotices,
+  NewPause,
+  Notices,
+  PageInFront,
+  Pause,
+  UnsentRoom,
+  Speed,
+  SpeedLimits,
   Transfer,
+  Unlock,
   TrashFilter,
   VolumeChange,
 } from '../engine/types'
@@ -54,17 +68,22 @@ import type { HeldSession } from '../engine/session'
 import { fromHex, toHex } from '../lib/hex'
 import { addressOf, readAddress } from './addresses'
 import { FakeChanges } from './changes'
+import { FakeContents } from './contents'
 import { cleanLabel, tidy } from './details'
 import { FakeDrafts } from './drafts'
 import { FakeDrops } from './drops'
+import { FakeEdits } from './edits'
 import { Failure, payload } from './fail'
+import { exportOf } from './exports'
 import { FakeImports } from './imports'
+import { FakeJobs } from './jobs'
 import { forms, providers } from './providers'
 import { FakeLenses } from './lenses'
 import { FakeLinks } from './links'
 import { checkName, join, makeFolder, nameOf, parentOf } from './moves'
 import { noFolder, sizeOf, wayOf } from './objects'
 import { FakeTransfers } from './transfers'
+import { SignIns } from './signins'
 import { FakeTrash } from './trash'
 import { type FakeNode, file, find, folder } from './tree'
 import { FakeVersions } from './versions'
@@ -82,12 +101,19 @@ const queries: Record<string, readonly string[]> = {
   'GET /connections/*/links': ['path', 'kind'],
   'GET /links': ['connection', 'path'],
   'GET /connections/*/versions': ['path'],
+  'GET /connections/*/preview': ['path', 'size', 'mtime', 'version'],
+  'GET /connections/*/info': ['path', 'kind'],
+  'GET /connections/*/checksum': ['path', 'size', 'mtime'],
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
   'DELETE /changes/*': ['version'],
+  'DELETE /edits/*': ['connection', 'keep'],
   'GET /walks/*': ['cursor'],
   'PUT /drops/*/content': ['n', 'path', 'from', 'size', 'mtime'],
-  'GET /trash': ['connection', 'before', 'replaced', 'transfer', 'cursor'],
+  'GET /trash': ['connection', 'before', 'replaced', 'transfer', 'run', 'cursor'],
+  'GET /transfers': ['run'],
+  'GET /runs': ['job', 'cursor'],
+  'GET /runs/*/entries': ['group', 'to', 'folder', 'state', 'cursor'],
 }
 
 interface Request {
@@ -124,7 +150,7 @@ export class FakeEngine {
     warnings: [
       'The key that protects your connections is in a plain file. Anyone who can read that file can read your passwords.',
     ],
-    volumes: { problem: null, folder: '/home/user/filebridge' },
+    volumes: { problem: null, folder: '/home/user/filebridge', only_read: '', closes_files: false, makes_folders: false, drives: null },
   }
   readonly connections: FakeConnection[] = connections()
   readonly lenses = new FakeLenses({ connections: this.connections, reach: (connection) => this.reach(connection) })
@@ -162,6 +188,18 @@ export class FakeEngine {
     connections: () => this.connections,
     add: (entry, label, trusted, buildsOn) => this.addImported(entry, label, trusted, buildsOn),
   })
+  readonly signIns = new SignIns(() => {
+    this.volumes.tell()
+    this.changes.tell()
+  })
+  lastShown: Shown = { left: null, right: null, active: 'left' }
+  atSignIn: AtSignIn = { on: false, file: '', notes: [] }
+  notices: Notices = { show: 'all', names: false, problem: '' }
+  /** What pages have said about themselves. */
+  readonly inFront: PageInFront[] = []
+  pause: Pause = { paused: false, since: null, until: null }
+  room: UnsentRoom = { used: 0, most: 10_000_000_000, is_low: false }
+  speed: Speed = { up: 0, down: 0, times: [], off: false, until: null, now: { up: 0, down: 0 }, changes: null }
   readonly volumes = new FakeVolumes({
     connections: this.connections,
     support: this.info.volumes,
@@ -174,14 +212,27 @@ export class FakeEngine {
     reach: (connection) => this.reach(connection),
     emit: (event, data) => this.emit(event, data),
   })
+  readonly edits = new FakeEdits({
+    connections: this.connections,
+    reach: (connection) => this.reach(connection),
+    emit: (event, data) => this.emit(event, data),
+  })
   readonly links = new FakeLinks((id) => this.connection(id))
   readonly drops = new FakeDrops({
     tree: this.connection('local').tree,
     create: (request, origin) => this.transfer(request, origin),
     transfers: () => this.transfers.list(),
   })
+  readonly jobs = new FakeJobs({
+    connections: this.connections,
+    reach: (connection) => this.reach(connection),
+    emit: (event, data) => this.emit(event, data),
+    trash: this.trash,
+    exposes: (place) => encryptedAround(place, this.connections) !== undefined,
+  })
   readonly walks = new FakeWalks({ connection: (id) => this.connection(id), reach: (connection) => this.reach(connection) })
   readonly versions = new FakeVersions(this.disk, this.trash)
+  readonly contents = new FakeContents(this.disk, this.versions)
   private readonly tickets = new Map<string, string | null>()
   private readonly sessions = new Map<string, Required<HeldSession>>() // by the token
   private readonly challenges = new Map<string, { challenge: Challenge; connection: FakeConnection }>()
@@ -223,6 +274,8 @@ export class FakeEngine {
       this.transfers.step(0.5)
       this.volumes.tell()
       this.changes.step()
+      this.edits.step()
+      this.jobs.step(0.5)
     }, 500)
     return () => clearInterval(clock)
   }
@@ -240,7 +293,7 @@ export class FakeEngine {
         length: init.body && typeof init.body !== 'string' ? (init.body as ArrayBuffer).byteLength : null,
         signal: init.signal ?? null,
       })
-      if (body instanceof ReadableStream) return new Response(body, { status })
+      if (body instanceof ReadableStream || body instanceof ArrayBuffer) return new Response(body, { status })
       return new Response(body === undefined ? null : JSON.stringify(body), { status })
     } catch (err) {
       if (!(err instanceof Failure)) throw err
@@ -250,7 +303,7 @@ export class FakeEngine {
 
   private async answer(headers: Headers, request: Request): Promise<{ status: number; body?: unknown }> {
     const { method, path, query, body, length, signal } = request
-    const route = `${method} /${path.map((part, n) => (n === 1 && path[0] !== 'ui' ? '*' : part)).join('/')}`
+    const route = `${method} /${path.map((part, n) => (n === 1 && path[0] !== 'ui' && path[0] !== 'speed' && !(path[0] === 'changes' && part === 'room') ? '*' : part)).join('/')}`
     const id = path[1] ?? ''
     if (route === 'POST /ui/session') return { status: 201, body: this.signIn(fields(body, 'ticket').ticket) }
     if (route === 'GET /hello') return { status: 200, body: await this.hello(query.get('client'), query.get('nonce')) }
@@ -269,6 +322,56 @@ export class FakeEngine {
     switch (route) {
       case 'GET /engine':
         return { status: 200, body: this.info }
+      case 'GET /at-sign-in':
+        return { status: 200, body: this.atSignIn }
+      case 'PUT /at-sign-in': {
+        const { on } = fields(body, 'on')
+        if (typeof on !== 'boolean') throw new Failure('bad_request', 'on is missing', { field: 'on' })
+        if (this.atSignIn.problem && !this.atSignIn.can_repair) throw new Failure('changed', `this was not changed: ${this.atSignIn.problem}`)
+        this.atSignIn = { on, file: on ? '/home/ada/.config/systemd/user/filebridge.service' : '', notes: this.atSignIn.notes }
+        return { status: 200, body: this.atSignIn }
+      }
+      case 'GET /shown':
+        return { status: 200, body: this.lastShown }
+      case 'PUT /shown':
+        this.lastShown = { double_click: this.lastShown.double_click, ...fields(body, 'left', 'right', 'active', 'double_click') } as unknown as Shown
+        return { status: 204, body: null }
+      case 'GET /speed':
+        return { status: 200, body: this.speed }
+      case 'PUT /speed':
+        return { status: 200, body: this.limit({ ...(fields(body, 'up', 'down', 'times') as unknown as SpeedLimits), off: false, until: null }) }
+      case 'POST /speed/off': {
+        const seconds = Number(fields(body, 'seconds')['seconds'])
+        return { status: 200, body: this.limit({ off: true, until: seconds === 0 ? null : new Date(Date.now() + seconds * 1000).toISOString() }) }
+      }
+      case 'POST /speed/on':
+        return { status: 200, body: this.limit({ off: false, until: null }) }
+      case 'GET /notices':
+        return { status: 200, body: this.notices }
+      case 'PUT /notices': {
+        this.notices = { ...this.notices, ...(fields(body, 'show', 'names') as unknown as NewNotices) }
+        this.emit('notices', this.notices)
+        return { status: 200, body: this.notices }
+      }
+      case 'PUT /front':
+        this.inFront.push(fields(body, 'page', 'front') as unknown as PageInFront)
+        return { status: 204, body: null }
+      case 'GET /pause':
+        return { status: 200, body: this.pause }
+      case 'POST /pause': {
+        const { seconds = 0, until = '' } = fields(body, 'seconds', 'until') as NewPause
+        const end = new Date(Date.now() + seconds * 1000)
+        if (until !== '') {
+          const [hour = 0, minute = 0] = until.split(':').map(Number)
+          end.setHours(hour, minute, 0, 0)
+          if (end.getTime() <= Date.now()) end.setDate(end.getDate() + 1)
+        }
+        return { status: 200, body: this.setPause({ paused: true, since: new Date().toISOString(), until: seconds === 0 && until === '' ? null : end.toISOString() }) }
+      }
+      case 'DELETE /pause':
+        return { status: 200, body: this.setPause({ paused: false, since: null, until: null }) }
+      case 'GET /changes/room':
+        return { status: 200, body: this.room }
       case 'GET /events':
         return { status: 200, body: this.stream(signal) }
       case 'GET /providers':
@@ -278,11 +381,18 @@ export class FakeEngine {
       case 'GET /connections':
         return { status: 200, body: this.connections.map((each) => this.shown(each)) }
       case 'POST /connections':
-        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options', 'builds_on', 'make_password') as Partial<NewConnection>) }
+        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options', 'builds_on', 'make_password', 'remember') as Partial<NewConnection>) }
       case 'GET /connections/*':
         return { status: 200, body: this.shown(this.connection(id)) }
       case 'POST /connections/*/recovery':
         throw new Failure('bad_request', 'a web page gets no password; the command line on this computer shows it')
+      case 'POST /connections/*/unlock': {
+        this.lenses.unlock(this.connection(id), fields(body, 'password', 'remember') as unknown as Unlock)
+        this.volumes.tell()
+        return { status: 200, body: this.shown(this.connection(id)) }
+      }
+      case 'POST /connections/*/lock':
+        return { status: 200, body: this.lock(this.connection(id), fields(body, 'anyway')['anyway'] === true) }
       case 'POST /encryption/*':
         if (id !== 'look') break
         return { status: 200, body: this.look(fields(body, 'connection', 'path', 'password', 'password2', 'options') as unknown as NewLook) }
@@ -290,6 +400,8 @@ export class FakeEngine {
         return { status: 200, body: this.change(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
       case 'POST /connections/*/copies':
         return { status: 201, body: this.copy(id, notNull(fields(body, 'label', 'note', 'groups', 'start', 'download_to', ...leading))) }
+      case 'POST /exports':
+        return { status: 200, body: exportOf(fields(body, 'connections', 'users', 'notes') as unknown as NewExport, this.connections) }
       case 'POST /addresses':
         return { status: 200, body: readAddress(String(fields(body, 'address').address), this.connections) }
       case 'DELETE /connections/*':
@@ -321,6 +433,16 @@ export class FakeEngine {
       case 'GET /connections/*/versions':
         checkPath(query.get('path') ?? '')
         return { status: 200, body: this.versions.list({ connection: id, path: query.get('path') ?? '' }) }
+      case 'GET /connections/*/preview':
+        checkPath(query.get('path') ?? '')
+        return { status: 200, body: await this.contents.preview(id, query, signal) }
+      case 'GET /connections/*/info':
+        checkPath(query.get('path') ?? '')
+        checkKind(query.get('kind') ?? '')
+        return { status: 200, body: this.contents.info(this.connection(id), query.get('path') ?? '') }
+      case 'GET /connections/*/checksum':
+        checkPath(query.get('path') ?? '')
+        return { status: 200, body: await this.contents.checksum(id, query, signal) }
       case 'POST /connections/*/versions/save': {
         const version = fields(body, 'path', 'version', 'folder', 'name') as Partial<SaveVersion>
         checkPath(version.path ?? '')
@@ -348,13 +470,25 @@ export class FakeEngine {
       case 'DELETE /drafts/*':
         this.drafts.remove(id)
         return { status: 204 }
+      case 'DELETE /connections/*/certificates':
+        this.connection(id).certificates = []
+        return { status: 204 }
+      case 'POST /connections/*/sign-in':
+        return { status: 200, body: this.signIns.begin(this.connection(id)) }
+      case 'GET /sign-ins/*':
+        return { status: 200, body: this.signIns.get(id) }
+      case 'POST /sign-ins/*/answer':
+        return { status: 200, body: this.signIns.answer(id, fields(body, 'step', 'answers') as unknown as SignInAnswer) }
+      case 'DELETE /sign-ins/*':
+        this.signIns.end(id)
+        return { status: 204 }
       case 'POST /trust/*':
         this.trust(id, fields(body, 'decision').decision)
         return { status: 204 }
       case 'GET /imports/*':
         return { status: 200, body: id === 'sources' ? this.imports.sources : this.imports.get(id) }
       case 'POST /imports':
-        return { status: 201, body: this.imports.create(fields(body, 'source', 'data', 'password') as unknown as NewImport) }
+        return { status: 201, body: this.imports.create(fields(body, 'source', 'data', 'files', 'password', 'without_password') as unknown as NewImport) }
       case 'POST /imports/*/connections': {
         const { entries } = fields(body, 'entries') as unknown as ImportChoice
         for (const each of entries) fields(each, 'key', 'label', 'secrets', 'use_agent', 'trust')
@@ -364,7 +498,7 @@ export class FakeEngine {
         this.imports.remove(id)
         return { status: 204 }
       case 'GET /transfers':
-        return { status: 200, body: this.transfers.list() }
+        return { status: 200, body: query.has('run') ? this.jobs.partsOf(query.get('run') ?? '') : this.transfers.list() }
       case 'POST /transfers':
         return {
           status: 201,
@@ -389,6 +523,8 @@ export class FakeEngine {
         return { status: 204 }
       case 'GET /transfers/*/items':
         return { status: 200, body: this.transfers.items(id, query.get('state'), query.get('cursor')) }
+      case 'PUT /transfers/*/speed':
+        return { status: 200, body: this.transfers.limit(id, Number(fields(body, 'limit')['limit'])) }
       case 'POST /transfers/*/pause':
       case 'POST /transfers/*/resume':
       case 'POST /transfers/*/cancel':
@@ -442,6 +578,19 @@ export class FakeEngine {
         return { status: 200, body: this.used(await this.volumes.mount(id), this.volumes.get(id).connection) }
       case 'POST /volumes/*/unmount':
         return { status: 200, body: await this.volumes.unmount(id, fields(body, 'force').force === true) }
+      case 'GET /edits':
+        return { status: 200, body: { edits: this.edits.list(), strays: [], left: [] } }
+      case 'POST /edits':
+        return { status: 201, body: this.edits.create(fields(body, 'connection', 'path', 'read_only', 'start')) }
+      case 'GET /edits/*':
+        return { status: 200, body: this.edits.get(id) }
+      case 'POST /edits/*/open':
+        this.edits.open(id)
+        return { status: 204, body: null }
+      case 'POST /edits/*/answer':
+        return { status: 200, body: this.edits.answer(id, fields(body, 'question', 'choice', 'seen')) }
+      case 'DELETE /edits/*':
+        return { status: 200, body: this.edits.end(id, query.get('connection') === null ? null : (query.get('keep') ?? '')) }
       case 'GET /changes':
         return { status: 200, body: this.changes.list() }
       case 'GET /changes/*':
@@ -458,7 +607,10 @@ export class FakeEngine {
         this.changes.giveUp(id, Number(version))
         return { status: 204 }
       }
-      default:
+      default: {
+        const answer = this.jobs.answer(route, id, path[2] ?? '', query, (...known) => fields(route === 'POST /runs/*/cancel' ? (body ?? {}) : body, ...known))
+        if (answer) return answer
+      }
     }
     throw new Failure('bad_request', 'no such route')
   }
@@ -503,6 +655,15 @@ export class FakeEngine {
     return this.lenses.look(asked)
   }
 
+  private lock(connection: FakeConnection, anyway: boolean): Connection {
+    const { vault, label, id } = connection
+    if (!vault) throw new Failure('bad_request', `“${label}” is no vault, so it cannot be locked`)
+    const isRead = this.transfers.list().some((each) => each.state === 'active' && each.sources.some((source) => source.connection === id))
+    if (isRead && !anyway) throw new Failure('in_use', `A transfer still reads in “${label}”. Wait for its end, or lock the vault anyway: then it waits until you unlock it.`)
+    connection.vault = { ...vault, locked: true }
+    return this.shown(connection)
+  }
+
   private add(request: Partial<NewConnection>): Created {
     this.checkNew(request)
     if (request.builds_on || form(request.type ?? '').builds_on) return this.build(request)
@@ -520,7 +681,7 @@ export class FakeEngine {
     return { ...this.saveBuilt({ label, type, ...made }), ...(recovery && { recovery }) }
   }
 
-  private saveBuilt(made: Pick<FakeConnection, 'label' | 'type' | 'options' | 'builds_on' | 'secret'> & { note?: string }): Connection {
+  private saveBuilt(made: Pick<FakeConnection, 'label' | 'type' | 'options' | 'builds_on' | 'secret' | 'vault'> & { note?: string }): Connection {
     const more = { id: this.newID(), ...noDetails, root: '', built_in: false, counts: false, can: [], created_at: new Date().toISOString() }
     const connection = this.lenses.withFiles({ ...more, ...made })
     this.connections.push(connection)
@@ -633,17 +794,20 @@ export class FakeEngine {
 
   /** What names places in a connection, or nothing. */
   private dependsOn(id: string): Details | undefined {
+    const { jobs, comparisons, runs: [run] } = this.jobs.uses(id)
+    const using = [...jobs, ...comparisons]
     const uses = {
       transfers: this.transfers.using(id).length + this.drops.for(id),
       unfinished: 0,
       in_trash: this.trash.countIn(id),
       unsent: this.changes.list().filter(({ connection, state }) => connection === id && state !== 'kept').length,
       links: this.links.list(id, null).length,
+      ...(using.length > 0 && { jobs: using.length }),
     }
     // Also those that are off: their files and those that wait for them are there.
     const volumes = this.volumes.list().filter((each) => each.connection === id).map((each) => each.id)
     const behind = dependentsOf(id, this.connections).map((each) => each.id)
-    return Object.values(uses).some((n) => n > 0) || volumes.length + behind.length > 0 ? { uses, volumes, connections: behind } : undefined
+    return Object.values(uses).some((n) => n > 0) || volumes.length + behind.length > 0 ? { uses, volumes, connections: behind, ...(using.length > 0 && { jobs: using }), ...(run && { run }) } : undefined
   }
 
   /** A second connection like one that is there. At Box and Jottacloud, only one can hold the sign-in. */
@@ -674,6 +838,8 @@ export class FakeEngine {
       ...chosen,
       created_at: new Date().toISOString(),
       used_at: null,
+      certificates: [],
+      asks_person: false,
     }
     if (change.options) this.takeNew(made, plan)
     this.connections.push(made)
@@ -698,8 +864,10 @@ export class FakeEngine {
       else connection.options[name] = isSecret(connection.type, name) ? { set: true } : { value }
     }
     if (elsewhere) this.leadsElsewhere(connection)
+    connection.contact = noDetails.contact
     if (moves || connection.fails?.[0] === 'remote_auth_failed') delete connection.fails
     if (moves && ['sftp', 'ssh'].includes(connection.type)) connection.key = newKey(connection)
+    if (moves) connection.certificates = []
     this.volumes.tell() // the engine tries at once after a new password
     this.changes.tell()
   }
@@ -719,6 +887,9 @@ export class FakeEngine {
     }
     const volumes = this.volumes.using(id)
     if (volumes.length > 0) throw new Failure('in_use', 'this connection is used as a folder; unmount that first', { volumes })
+    const { jobs, runs: [run] } = this.jobs.uses(id)
+    if (jobs.length > 0) throw new Failure('in_use', `${jobs.length === 1 ? 'a job compares' : `${jobs.length} jobs compare`} a folder of this connection; remove ${jobs.length === 1 ? 'it' : 'them'} first`, { jobs })
+    if (run) throw new Failure('in_use', 'a comparison with a folder of this connection has not ended yet; cancel it first', { run })
     this.changes.mustBeNone(this.connection(id).label, ({ connection }) => connection === id)
     const transfers = this.drops.for(id)
     if (transfers > 0) {
@@ -790,7 +961,7 @@ export class FakeEngine {
   }
 
   /** What chooses entries of the trash. A script with an empty variable must not mean all connections. */
-  private filter({ connection, before, replaced, transfer }: TrashFilter): TrashFilter {
+  private filter({ connection, before, replaced, transfer, run }: TrashFilter): TrashFilter {
     if (connection === '') throw new Failure('bad_request', 'connection must not be empty', { field: 'connection' })
     // It can be off the list of transfers by now.
     if (transfer === '') throw new Failure('bad_request', 'transfer must not be empty', { field: 'transfer' })
@@ -806,6 +977,7 @@ export class FakeEngine {
       ...(before !== undefined && { before }),
       ...(replaced !== undefined && { replaced }),
       ...(transfer !== undefined && { transfer }),
+      ...(run !== undefined && { run }),
     }
   }
 
@@ -841,14 +1013,12 @@ export class FakeEngine {
   }
 
   private size(id: string, query: URLSearchParams): Size {
-    const [path, kind, operation] = ['path', 'kind', 'for'].map((name) => query.get(name) ?? '')
-    if (kind !== '' && kind !== 'file' && kind !== 'folder') {
-      throw new Failure('bad_request', 'kind must be file or folder; leave it out if nobody knows', { field: 'kind' })
-    }
+    const [path, operation] = ['path', 'for'].map((name) => query.get(name) ?? '')
+    const kind = checkKind(query.get('kind') ?? '')
     if (operation !== 'delete' && operation !== 'move') throw new Failure('bad_request', 'for must be delete or move', { field: 'for' })
     this.open({ connection: id, path: '' })
     checkPath(path ?? '')
-    return sizeOf(this.connection(id), path ?? '', kind ?? '', operation, this.mostCounted)
+    return sizeOf(this.connection(id), path ?? '', kind, operation, this.mostCounted)
   }
 
   /** The node at a place, without waiting for a slow folder. */
@@ -859,12 +1029,32 @@ export class FakeEngine {
       throw new Failure('bad_request', `"${connection.label}" only leads to other servers, and filebridge can use no files there`)
     }
     if (isBuilt(connection)) this.lenses.reachAt({ connection: id, path })
-    else this.reach(connection)
+    else this.visit(connection)
     this.lenses.mustOpen({ connection: id, path })
     const node = find(connection.tree, path)
     if (!node) throw new Failure('path_not_found', `there is no "${path}"`)
     if (node.kind === 'folder' && node.trouble.fails) throw new Failure(...node.trouble.fails)
     return node
+  }
+
+  /** Goes to a server for some work there, and notes how that was. */
+  private visit(target: FakeConnection): void {
+    const at = new Date().toISOString()
+    const hear = (failure: ErrorPayload | null) => {
+      for (const each of isBuilt(target) ? this.lenses.serversOf(target) : [target]) {
+        if (each.built_in) continue
+        const isNews = each.contact.failure?.code !== failure?.code || (!failure && !each.contact.answered_at)
+        each.contact = failure ? { ...each.contact, failed_at: at, failure } : { connection: each.id, answered_at: at, failed_at: null, failure: null }
+        if (isNews) this.emit('contact', { ...each.contact, connection: each.id })
+      }
+    }
+    try {
+      this.reach(target)
+      hear(null)
+    } catch (err) {
+      if (err instanceof Failure && ['remote_unreachable', 'remote_timeout', 'remote_auth_failed', 'trust_required', 'code_required'].includes(err.payload.code)) hear(err.payload)
+      throw err
+    }
   }
 
   /** Goes to a server, from the outside in. Each one is asked for its key first, and then for the sign-in. */
@@ -879,8 +1069,17 @@ export class FakeEngine {
       const { key, fails, label, options } = this.connection(id)
       if (key) {
         const challenge = { ...this.challenge(this.connection(id), key), ...(via.length > 0 && { via: [...via] }) }
-        const text = key.old_fingerprint ? `the key of the server ${key.address} has changed` : `the server ${key.address} is not known yet`
+        const text = key.certificate
+          ? `this computer does not trust the certificate of ${key.address}. ${(key.certificate.why ?? []).join(' ')}`
+          : key.old_fingerprint
+            ? `the key of the server ${key.address} has changed`
+            : `the server ${key.address} is not known yet`
         throw new Failure('trust_required', text, { challenge, ...(id !== target.id && { connection: id }) })
+      }
+      const { asks } = this.connection(id)
+      if (asks && !asks.isIn) {
+        const text = `“${label}” wants something at the sign-in that only you have, such as a one-time code; sign in to it`
+        throw new Failure('code_required', text, { sign_in: id, asked: asks.text, ...(id !== target.id && { connection: id }) })
       }
       if (fails && id === target.id) throw new Failure(...fails)
       // Without SFTP, it still leads to others.
@@ -899,9 +1098,9 @@ export class FakeEngine {
     const { id, label, type, root, options, note, groups, start, download_to, where, built_in, can, home, created_at, builds_on, used_at } = connection
     const servers = this.lenses.serversOf(connection)
     const address = addressOf(connection)
-    const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: servers.some((each) => each.counts), can, address }
+    const seen = { id, label, type, root, options, note, groups, start, download_to, where, built_in, counts: !connection.vault && servers.some((each) => each.counts), can, address }
     const users = dependentsOf(id, this.connections).map((each) => each.id)
-    return { ...seen, ...(home !== undefined && { home }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), used_at }
+    return { ...seen, ...(home !== undefined && { home }), ...(connection.vault && { vault: connection.vault }), created_at, builds_on, used_by: built_in ? [] : users, servers: servers.map((each) => each.id), certificates: connection.certificates, asks_person: connection.asks !== undefined, used_at, contact: { ...connection.contact, connection: id } }
   }
 
   private async list(id: string, path: string, cursor: string | null, signal: AbortSignal | null): Promise<Listing> {
@@ -942,10 +1141,15 @@ export class FakeEngine {
       throw new Failure('not_found', 'no such challenge, or it is too old')
     }
     if (decision !== 'accept' && decision !== 'replace') throw new Failure('bad_request', 'unknown decision')
-    if (open.challenge.old_fingerprint && decision === 'accept') {
+    if (isAnother(open.challenge) && decision === 'accept') {
       throw new Failure('trust_required', 'the key has changed', { challenge: open.challenge })
     }
     this.challenges.delete(id)
+    const { certificate } = open.challenge
+    if (certificate) {
+      const { why: _, question: __, ...accepted } = certificate
+      open.connection.certificates = [{ ...accepted, accepted_at: new Date().toISOString() }]
+    }
     delete open.connection.key
     this.volumes.tell()
     this.changes.tell()
@@ -964,6 +1168,26 @@ export class FakeEngine {
       if (this.streams.delete(controller)) controller.error(new DOMException('aborted', 'AbortError'))
     })
     return stream
+  }
+
+  /** Nothing waits here because of it. */
+  setPause(pause: Pause): Pause {
+    this.pause = pause
+    this.emit('pause', pause)
+    return pause
+  }
+
+  setRoom(room: UnsentRoom): void {
+    this.room = room
+    this.emit('room', room)
+  }
+
+  /** The hours of the day change nothing here. */
+  private limit(change: Partial<Speed>): Speed {
+    const next = { ...this.speed, ...change }
+    this.speed = { ...next, now: next.off ? { up: 0, down: 0 } : { up: next.up, down: next.down } }
+    this.emit('speed', this.speed)
+    return this.speed
   }
 
   private emit(event: string, data: object): void {
@@ -1074,6 +1298,11 @@ function notNull(body: object): object {
 function checkPath(path: string, field?: string): void {
   const wrong = path !== '' && path.split(/[/\\]/).some((part) => part === '' || part === '.' || part === '..')
   if (wrong || path.includes('\0')) throw new Failure('bad_request' satisfies Code, `"${path}" is not a valid path`, field === undefined ? undefined : { field })
+}
+
+function checkKind(kind: string): '' | 'file' | 'folder' {
+  if (kind === '' || kind === 'file' || kind === 'folder') return kind
+  throw new Failure('bad_request', 'kind must be file or folder; leave it out if nobody knows', { field: 'kind' })
 }
 
 function randomHex(bytes: number): string {

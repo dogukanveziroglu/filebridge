@@ -128,6 +128,12 @@ func (s *Service) relocateItem(ctx context.Context, r *run, t transfer, it item,
 	if errors.Is(err, errors.ErrUnsupported) { // somebody has changed the connection meanwhile
 		err = wire.Errorf(wire.CodeCannotMove, "filebridge cannot move or delete anything over this connection any more")
 	}
+	if t.isPart() && u.objects == nil {
+		if wire.CodeOf(err) == wire.CodeChanged && errors.As(err, new(*Refused)) { // which speaks of what somebody has chosen, and of a deletion
+			err = errOther(it.source)
+		}
+		err = s.sincePlan(ctx, r, t, it, err)
+	}
 	s.notRelocated(r, t, it, u, err)
 }
 
@@ -381,6 +387,9 @@ func (s *Service) relocate(ctx context.Context, r *run, it *item, u *upload, sto
 		if errors.Is(err, ErrAtWork) { // which is about this thing, so the others need not wait
 			atWork, err = err, nil
 		}
+		if err != nil && c.unchecked != nil {
+			atWork, err = c.unchecked, nil
+		}
 		return cmp.Or(err, c.unsaid)
 	}, u.Source)
 	err = cmp.Or(err, atWork)
@@ -440,6 +449,8 @@ type relocating struct {
 	// leave ends a call that has not begun, and waits says that this was done because there is no room for its lists.
 	leave context.CancelFunc
 	waits bool
+	// unchecked is why the run does not let the originals go. The outage of its other side is none of this server.
+	unchecked error
 }
 
 // needsRoom notes how many objects the call has found so far, and ends it if there is no room for them. The caller holds
@@ -456,6 +467,11 @@ func (c *relocating) counted(n Counted) error {
 	c.mu.Unlock()
 	if c.waits {
 		return c.noRoom(*c.u)
+	}
+	if c.u.way == wire.WayVersions && c.u.step == toTrash { // the first marker comes next, see below
+		if err := c.isChecked(); err != nil {
+			return err
+		}
 	}
 	u, kind := c.u, c.u.kind
 	if n.Kind != "" {
@@ -616,8 +632,30 @@ func handled(list []Object) (n int) {
 	return n
 }
 
+// isChecked asks the run right before the first original of a part can go, and then looks once more at the original.
+func (c *relocating) isChecked() error {
+	if c.it.entry == 0 {
+		return nil
+	}
+	var t transfer
+	err := c.Service.read(c.r, func(tx *sql.Tx) (err error) {
+		t, err = transferByNumber(tx, c.u.transfer)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if c.unchecked = c.checkedBefore(c.ctx, c.r, t, *c.it); c.unchecked == nil {
+		c.unchecked = c.isStillPlanned(c.r, *c.it)
+	}
+	return c.unchecked
+}
+
 // seal is the moment from which on the originals can go.
 func (c *relocating) seal() error {
+	if err := c.isChecked(); err != nil {
+		return err
+	}
 	others, err := c.namesakes(c.r, *c.u, *c.it, false)
 	if err != nil {
 		return err
@@ -740,6 +778,12 @@ func (u upload) undo(tx *sql.Tx) error {
 // leaveHalfWay ends an item that has failed after its originals could go. Everything is at the new place, and what has not
 // gone is at the old one too. The next try goes on with that, but not if the copies are not there any more.
 func (s *Service) leaveHalfWay(r *run, t transfer, it item, u upload, err error) {
+	s.log.Warn("something was moved, and not all of it is gone from its old place", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
+	_ = s.write(r, func(tx *sql.Tx) error { return s.isHalfWay(tx, it, u, err) })
+}
+
+// isHalfWay is leaveHalfWay in a transaction.
+func (s *Service) isHalfWay(tx *sql.Tx, it item, u upload, err error) error {
 	reason := s.payload(err)
 	it.seen.Tried, it.seen.Rest, it.seen.Left = "", nil, it.how == toTrash
 	if reason.Code != wire.CodeChanged {
@@ -752,43 +796,40 @@ func (s *Service) leaveHalfWay(r *run, t transfer, it item, u upload, err error)
 		}
 		reason = s.payload(wire.Errorf(code, "%s: %s", u.halfWay(), message(err)))
 	}
-	s.log.Warn("something was moved, and not all of it is gone from its old place", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
-	_ = s.write(r, func(tx *sql.Tx) error {
-		isUnseen, err := nobodyLooks(tx, u.transfer)
+	isUnseen, err := nobodyLooks(tx, u.transfer)
+	if err != nil {
+		return err
+	}
+	if u.step == toTrash && it.seen.Rest != nil {
+		begun := *u.objects // copies are all there
+		if u.way == wire.WayVersions {
+			begun, _, err = sizeOf(tx, u.Item, func(o Object) bool { return o.Marker != "" || o.Parts != "" })
+		}
+		if err == nil && begun > 0 {
+			it.seen.Rest.Since, err = begunAt(tx, u)
+		}
 		if err != nil {
 			return err
 		}
-		if u.step == toTrash && it.seen.Rest != nil {
-			begun := *u.objects // copies are all there
-			if u.way == wire.WayVersions {
-				begun, _, err = sizeOf(tx, u.Item, func(o Object) bool { return o.Marker != "" || o.Parts != "" })
-			}
-			if err == nil && begun > 0 {
-				it.seen.Rest.Since, err = begunAt(tx, u)
-			}
-			if err != nil {
-				return err
-			}
+	}
+	changes := append(it.fail(reason, max(it.attempts, u.tries)+1), sqlf("DELETE FROM uploads WHERE n = ?", u.n))
+	if u.step == toTrash {
+		if err := cmp.Or(arrived(tx, u), u.countHidden(tx)); err != nil {
+			return err
 		}
-		changes := append(it.fail(reason, max(it.attempts, u.tries)+1), sqlf("DELETE FROM uploads WHERE n = ?", u.n))
-		if u.step == toTrash {
-			if err := cmp.Or(arrived(tx, u), u.countHidden(tx)); err != nil {
-				return err
-			}
+	}
+	if it.trash != 0 && u.kind != file {
+		changes = append(changes, uncounted("n", it.trash)) // some of it is back
+	}
+	if isUnseen { // so the entry has the reason too
+		changes = append(changes, sqlf("UPDATE trash SET problem = "+theProblem("?")+" WHERE id = ? OR n = ?", packReason(reason), u.Item, it.trash))
+	}
+	if isUnseen && u.step != toTrash {
+		if err := warn(tx, u.transfer, mostWarnings, sentence(reason.Message)); err != nil {
+			return err
 		}
-		if it.trash != 0 && u.kind != file {
-			changes = append(changes, uncounted("n", it.trash)) // some of it is back
-		}
-		if isUnseen { // so the entry has the reason too
-			changes = append(changes, sqlf("UPDATE trash SET problem = "+theProblem("?")+" WHERE id = ? OR n = ?", packReason(reason), u.Item, it.trash))
-		}
-		if isUnseen && u.step != toTrash {
-			if err := warn(tx, u.transfer, mostWarnings, sentence(reason.Message)); err != nil {
-				return err
-			}
-		}
-		return exec(tx, changes...)
-	})
+	}
+	return exec(tx, changes...)
 }
 
 // countHidden corrects the entry of a deletion by versions. Somebody can have written since everything was counted, and then
@@ -930,35 +971,45 @@ func (s *Service) settleRelocation(r *run, t transfer, it item, u upload) {
 
 // undone writes down that nothing of a relocation is left.
 func (s *Service) undone(r *run, u upload) {
-	_ = s.write(r, func(tx *sql.Tx) error {
-		return exec(tx, append(u.forget(), sqlf("UPDATE items SET state = 'queued', starts = 0 WHERE n = ? AND state = 'copying'", u.item))...)
-	})
+	_ = s.write(r, func(tx *sql.Tx) error { return isUndone(tx, u) })
+}
+
+func isUndone(tx *sql.Tx, u upload) error {
+	return exec(tx, append(u.forget(), sqlf("UPDATE items SET state = 'queued', starts = 0 WHERE n = ? AND state = 'copying'", u.item))...)
 }
 
 // notUndone is for copies that cannot be taken back. The row goes all the same, or nobody could ever move the thing again.
 // What is in the trash stays in its list, so that somebody can delete it for good. Nobody knows how much that is, nor whether
 // a file was written anew before it was copied.
 func (s *Service) notUndone(r *run, u upload, err error) {
+	s.log.Warn("the copies of something cannot be removed", "from", u.Source.Path, "to", u.Target.Path, "error", err)
+	_ = s.write(r, func(tx *sql.Tx) error { return s.isNotUndone(tx, u, err) })
+}
+
+// stays says what is left of copies that cannot be taken back.
+func (u upload) stays(err error) string {
+	return fmt.Sprintf("some copies of %q may still be at %q, because they could not be removed: %s; the originals are all there", shown(u.Source), shown(u.Target), message(err))
+}
+
+// isNotUndone is notUndone in a transaction.
+func (s *Service) isNotUndone(tx *sql.Tx, u upload, err error) error {
 	reason := s.payload(err)
 	if reason.Code != wire.CodeRemoteDenied { // which says it itself
-		reason.Message = fmt.Sprintf("some copies of %q may still be at %q, because they could not be removed: %s; the originals are all there", shown(u.Source), shown(u.Target), message(err))
+		reason.Message = u.stays(err)
 	}
-	s.log.Warn("the copies of something cannot be removed", "from", u.Source.Path, "to", u.Target.Path, "error", err)
-	_ = s.write(r, func(tx *sql.Tx) error {
-		changes := []statement{
-			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
-			sqlf("UPDATE items SET state = 'queued', starts = 0 WHERE n = ? AND state = 'copying'", u.item),
-		}
-		if u.step == toTrash {
-			if err := arrived(tx, u); err != nil {
-				return err
-			}
-			changes = append(changes, uncounted("id", u.Item), sqlf("UPDATE trash SET problem = "+theProblem("?")+" WHERE id = ?", packReason(reason), u.Item))
-		} else if err := warn(tx, u.transfer, mostWarnings, sentence(reason.Message)); err != nil {
+	changes := []statement{
+		sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+		sqlf("UPDATE items SET state = 'queued', starts = 0 WHERE n = ? AND state = 'copying'", u.item),
+	}
+	if u.step == toTrash {
+		if err := arrived(tx, u); err != nil {
 			return err
 		}
-		return exec(tx, changes...)
-	})
+		changes = append(changes, uncounted("id", u.Item), sqlf("UPDATE trash SET problem = "+theProblem("?")+" WHERE id = ?", packReason(reason), u.Item))
+	} else if err := warn(tx, u.transfer, mostWarnings, sentence(reason.Message)); err != nil {
+		return err
+	}
+	return exec(tx, changes...)
 }
 
 // uncounted is the change of an entry in the trash that has only a part of what was counted.

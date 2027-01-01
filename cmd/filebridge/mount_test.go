@@ -47,6 +47,11 @@ func (f *fakeVolumes) find(id string) (*wire.Volume, error) {
 	return new(wire.Volume), wire.Errorf(wire.CodeNotFound, "there is no volume %q", id)
 }
 
+func (f *fakeVolumes) Get(_ context.Context, id string) (wire.Volume, error) {
+	v, err := f.find(id)
+	return *v, err
+}
+
 func (f *fakeVolumes) Create(_ context.Context, n wire.NewVolume) (wire.Volume, error) {
 	text, _ := json.Marshal(n)
 	f.asked = append(f.asked, "create "+string(text))
@@ -372,6 +377,36 @@ func TestMountAsksForTheFolderToo(t *testing.T) {
 	}
 }
 
+// On Windows a volume is a drive, with a second path for programs that do not see it.
+func TestDrives(t *testing.T) {
+	f := startFake(t)
+	t.Chdir(t.TempDir()) // the command leaves its folder
+	drive := wire.Volume{ID: "v_1", ReadOnly: true, Connection: "c_1", Name: "NAS", Place: "S:", NetworkPath: `\\filebridge\NAS`, State: wire.VolumeOn, Warnings: []string{}}
+	f.volumes.all = []wire.Volume{drive, {ID: "v_2", ReadOnly: true, Connection: "c_1", Path: "docs", Name: "docs", Place: "P:", State: wire.VolumeOff, AtStart: true, Warnings: []string{}}}
+	if r, want := f.run(t, "", "mount", "c_1:", "--name", "NAS"), "“NAS” is the drive S:. Programs can only read there.\nPrograms that were started as an administrator find it at \\\\filebridge\\NAS.\n"; r != (result{exitOK, want, ""}) {
+		t.Errorf("mounted: %+v", r)
+	}
+	want := `NAME  FROM      DRIVE  ALSO AT           STATE
+NAS   c_1:      S:     \\filebridge\NAS  on
+docs  c_1:docs  P:     -                 off, at each start
+`
+	if r := f.run(t, "", "mounts"); r != (result{exitOK, want, ""}) {
+		t.Errorf("the list is\n%s%s", r.out, r.errOut)
+	}
+	f.volumes.took()
+	f.volumes.noUnmount = &wire.Error{Code: wire.CodeInUse, Message: "These programs use this drive: explorer.exe (2)", Details: &wire.Details{Programs: []wire.Program{{PID: 2, Name: "explorer.exe"}}}}
+	for _, name := range []string{"NAS", `\\FILEBRIDGE\nas`, `\\filebridge\NAS\`} {
+		r := f.run(t, "", "unmount", name)
+		if got := f.volumes.took(); r.code != exitError || got != "unmount v_1" {
+			t.Errorf("unmount %s: %+v after %s", name, r, got)
+		}
+		contains(t, "in use", r.errOut, "explorer.exe (2). Close it, or use --force: then the drive is unmounted at once", "as long as it is on this drive, and so does a window of the Explorer")
+	}
+	f.noList = wire.Errorf(wire.CodeRemoteUnreachable, "no way to the server")
+	r := f.run(t, "", "mount", "c_1:", "--name", "NAS")
+	contains(t, "without the server", r.errOut, "“NAS” is there as the drive S: all the same, and works as soon as that is solved")
+}
+
 func TestListOfMounts(t *testing.T) {
 	f := startFake(t)
 	r := f.run(t, "", "mounts")
@@ -461,6 +496,11 @@ func TestUnmount(t *testing.T) {
 	}
 	contains(t, "a name that nothing has", r.errOut, `not_found: nothing is called "other"`, " mounts\n")
 
+	defer func(here bool) { closesFiles = here }(closesFiles)
+	closesFiles = true
+	f.volumes.noUnmount = &wire.Error{Code: wire.CodeInUse, Message: "cat (2) uses this folder", Details: &wire.Details{Programs: []wire.Program{{PID: 2, Name: "cat"}}}}
+	contains(t, "on a Mac", f.run(t, "", "unmount", "nas").errOut, "and the program gets errors for the files that it has open. A terminal")
+	closesFiles = false
 	for _, test := range []struct {
 		said     string
 		programs []wire.Program
@@ -491,7 +531,7 @@ func TestUnmountWhenTheEngineEnds(t *testing.T) {
 	if r.code != exitError {
 		t.Errorf("got %+v", r)
 	}
-	contains(t, "the advice", r.errOut, "no engine is running", "This is about the folder "+f.home+". ", "Start it with: filebridge --home "+f.home+" engine run\n")
+	contains(t, "the advice", r.errOut, "no engine is running", "This is about the folder "+f.home+". ", "Start it with: filebridge --home "+f.home+" engine start\n")
 }
 
 func TestRemoveFromTheListOfMounts(t *testing.T) {

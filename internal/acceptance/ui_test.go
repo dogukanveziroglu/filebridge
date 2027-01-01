@@ -51,7 +51,9 @@ func (b *browser) do(method, path string, headers map[string]string, body, answe
 	req.Header.Set("Origin", b.address)
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	for name, value := range headers {
-		req.Header.Set(name, value)
+		if req.Header.Set(name, value); value == "" {
+			req.Header.Del(name)
+		}
 	}
 	req.Host = headers["Host"]
 	resp, err := http.DefaultClient.Do(req)

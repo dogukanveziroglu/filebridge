@@ -160,10 +160,16 @@ func waits(code wire.Code) bool {
 // change nothing, and at worst lock an account after too many wrong passwords.
 func blocks(code wire.Code) bool {
 	switch code {
-	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreSaveFailed:
+	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreSaveFailed,
+		wire.CodeLocked, wire.CodeWrongVault:
 		return true
 	}
 	return noStore(code)
+}
+
+// isOfFolder is true for errors that this computer finds out by itself about an encrypted folder or a vault. No server has said them.
+func isOfFolder(code wire.Code) bool {
+	return code == wire.CodeWrongPassword || code == wire.CodeLocked || code == wire.CodeWrongVault
 }
 
 // noStore is true for errors that mean that the store of the connections is not open.
@@ -491,9 +497,7 @@ func (s *Service) shuts(r *run, connection string, err error, began uint64) bool
 	}
 	r.stopped = g
 	last := s.rechecked[connection]
-	if code == wire.CodeTrustRequired {
-		last = max(last, s.trusted)
-	}
+	last = max(last, s.settled[code])
 	// Whoever checks the connection goes past the gate. If the server refuses the sign-in once more, the next one has to know that it has
 	// been asked just now. And it can be another server on the way than before.
 	isOnceMore := g.reason != nil && g.reason.Code == code && code == wire.CodeRemoteAuthFailed && last <= began
@@ -531,6 +535,9 @@ func (s *Service) shuts(r *run, connection string, err error, began uint64) bool
 
 // closed returns a gate that keeps a step from starting, or nil. One with a reason comes first.
 func (s *Service) closed(r *run, now time.Time) (found *gate) {
+	if g := s.allWaits(r); g != nil {
+		return g
+	}
 	for _, name := range r.gates() {
 		switch g := s.gates[name]; {
 		case g == nil:
@@ -628,7 +635,7 @@ func (s *Service) JustRefused(ctx context.Context, connection string, before, be
 		own := s.needsOf(wire.Location{Connection: connection}).connections
 		for _, name := range slices.Concat(own, before, behind) {
 			g := s.gates[name]
-			if g == nil || g.reason != nil && g.reason.Code == wire.CodeWrongPassword { // which no server has said
+			if g == nil || g.reason != nil && isOfFolder(g.reason.Code) { // which no server has said
 				continue
 			}
 			server, isOwn := g.server(name), slices.Contains(own, name)
@@ -695,12 +702,18 @@ func (s *Service) StoreOpened() {
 // has given one. Nobody knows for which of them: a connection can lead through several servers. A
 // connection that waits for another reason stays closed, because to try it could be one wrong
 // password too many.
-func (s *Service) Recheck() {
+func (s *Service) Recheck() { s.recheckAll(wire.CodeTrustRequired) }
+
+// SignedIn is Recheck for those that wait for a person at the sign-in to a server, because one has just signed in to one of them. The others
+// ask no server and wait again.
+func (s *Service) SignedIn() { s.recheckAll(wire.CodeCodeRequired) }
+
+func (s *Service) recheckAll(code wire.Code) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var waiting []string
 	for c, g := range s.gates {
-		if g.reason != nil && g.reason.Code == wire.CodeTrustRequired {
+		if g.reason != nil && g.reason.Code == code {
 			waiting = append(waiting, c)
 			// The question has its answer. A new transfer would look as if it waited for one, and the command would tell the user to
 			// give it once more. If there is another question, the next step finds it.
@@ -708,7 +721,7 @@ func (s *Service) Recheck() {
 		}
 	}
 	s.recheck(waiting...)
-	s.trusted = s.rechecks // a step may be about to ask the question that was just answered
+	s.settled[code] = s.rechecks // a step may be about to ask the question that was just answered
 	kept := s.keptConnections()
 	for _, c := range waiting {
 		// What goes on from before has not signed in with the new key, see worksSince and Heard.
@@ -741,7 +754,7 @@ func (s *Service) Changed(connection string, behind ...string) {
 	}
 	for c, g := range s.gates {
 		// An encrypted folder there can be the right one for its password now.
-		if g.reason != nil && g.reason.Code == wire.CodeWrongPassword && slices.ContainsFunc(s.places.Depends(wire.Location{Connection: c}), isChanged) {
+		if g.reason != nil && isOfFolder(g.reason.Code) && slices.ContainsFunc(s.places.Depends(wire.Location{Connection: c}), isChanged) {
 			changed = appendNew(changed, c)
 		}
 	}

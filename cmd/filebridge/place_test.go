@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -70,6 +73,95 @@ func startWithAddresses(t *testing.T) (f *fakeEngine, asked func() string) {
 	}
 }
 
+// "ls NAS" is a connection, so its error sends whoever means a folder to ./NAS. That has to work.
+func TestListThisComputer(t *testing.T) {
+	f, asked := startWithAddresses(t)
+	home, err := filepath.EvalSymlinks(f.home) // on a Mac, the folder for temporary files is behind a link, and .. leads to the one above its target
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(path string) string {
+		return "/v1/connections/local/files?path=" + url.QueryEscape(strings.Trim(filepath.ToSlash(path), "/")) + " "
+	}
+	for arg, want := range map[string]string{
+		"./NAS": at(here + "/NAS"), "./NAS/": at(here + "/NAS"), ".": at(here), "../x": at(filepath.Dir(here) + "/x"), "~/NAS": at(home + "/NAS"), "~": at(home), filepath.Join(here, "NAS"): at(here + "/NAS"),
+		"NAS": "/v1/connections/" + nasID + "/files?path= ", "Music/x": "",
+	} {
+		r := f.run(t, "", "ls", arg)
+		if got := asked(); !strings.Contains(got, want) || (want == "") != (got == "") {
+			t.Errorf("ls %s asks %q, and not %q: %s", arg, got, want, r.errOut)
+		}
+	}
+}
+
+// Windows leaves *.jpg to the programs.
+func TestFilesForASign(t *testing.T) {
+	folder := t.TempDir()
+	t.Chdir(folder)
+	here, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.jpg", "B.JPG", "c.png", "a[1].txt", "a1.txt", "2025/x.jpg", "2025/y.txt", "2026/x.jpg", "2026/z/x.jpg", "x.jpg"} {
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o700), os.WriteFile(name, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := &app{connections: []wire.Connection{{ID: "c_hhhhhhhhhhhh", Label: "NAS"}, {ID: "c_iiiiiiiiiiii", Label: "Work/Home"}}} // no place here needs the engine
+	names := func(args ...string) string {
+		all, err := a.filesFor(t.Context(), args)
+		for i, path := range all {
+			if below, err := filepath.Rel(here, path); err == nil && filepath.IsAbs(path) {
+				all[i] = filepath.ToSlash(below)
+			}
+		}
+		return fmt.Sprint(all, err)
+	}
+	for want, args := range map[string][]string{
+		"[B.JPG a.jpg x.jpg NAS:*.jpg c.png] <nil>":  {"*.jpg", "NAS:*.jpg", "c.png"},
+		"[a[1].txt] <nil>":                           {"A[1].t?t"},
+		"[c.png] <nil>":                              {filepath.Join(here, "?.png")},
+		"[2025/x.jpg 2026/x.jpg] <nil>":              {"20*/x.jpg"},
+		"[2025 2026] <nil>":                          {"*" + string(filepath.Separator)}, // and no file: rm deletes what comes out of this
+		"[2025/x.jpg 2025/y.txt 2026/x.jpg] <nil>":   {"202?/*.*"},
+		`[] nothing on this computer fits "*.gif"`:   {"c.png", "*.gif"},
+		`[] nothing on this computer fits "none/*"`:  {"none/*"},
+		`[] nothing on this computer fits "c.png/*"`: {"c.png/*"},
+	} {
+		if got := names(args...); got != want {
+			t.Errorf("%q: %s, and not %s", args, got, want)
+		}
+	}
+	if got := names("Work/Home:*.jpg"); !strings.Contains(got, "can mean two things") {
+		t.Errorf("a connection with a slash in its name: %s", got)
+	}
+	if got, err := a.matching(t.Context(), []string{"*.jpg"}); err != nil || (len(got) == 3) != ourNames.HasDrives {
+		t.Errorf("on this system, *.jpg is %q, %v", got, err)
+	}
+	if os.Getuid() > 0 { // a copy would lack something, and nobody would hear it
+		if err := os.Chmod("2026", 0); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod("2026", 0o700)
+		if got := names("20*/*.jpg"); !strings.Contains(got, "a folder cannot be read") {
+			t.Errorf("beside a folder that cannot be read: %s", got)
+		}
+	}
+}
+
+func TestMarkBeforeAPassword(t *testing.T) {
+	if got, err := readLine(bufio.NewReader(strings.NewReader("\ufeffhunter2\r\nnext\n"))); got != "hunter2" || err != nil {
+		t.Errorf("read %q, %v", got, err)
+	}
+}
+
 // Every command takes the name of a connection and an address where it takes its ID.
 func TestNamesAndAddressesInCommands(t *testing.T) {
 	f, asked := startWithAddresses(t)
@@ -113,6 +205,23 @@ func TestNamesAndAddressesInCommands(t *testing.T) {
 	}
 }
 
+// The trash of a connection has its name as every other place has it.
+func TestTrashByName(t *testing.T) {
+	f, _ := startWithAddresses(t)
+	for _, name := range []string{"NAS", "NAS:", nasID} {
+		if r := f.run(t, "", "trash", name, "--json"); r.code != exitOK {
+			t.Errorf("%s: got %+v", name, r)
+		}
+	}
+	for name, want := range map[string]string{"nas": `perhaps you mean "NAS"`, "two": "2 connections have the name", "": "the ID of the connection is empty"} {
+		for _, args := range [][]string{{"trash", name}, {"trash", "empty", name, "--yes"}, {"trash", "forget", "--missing", name}} {
+			if r := f.run(t, "", args...); r.code == exitOK || !strings.Contains(r.errOut, want) {
+				t.Errorf("%q: got %+v", args, r)
+			}
+		}
+	}
+}
+
 func TestPlacesThatNameNoConnection(t *testing.T) {
 	f, asked := startWithAddresses(t)
 	for _, test := range []struct {
@@ -123,7 +232,8 @@ func TestPlacesThatNameNoConnection(t *testing.T) {
 		{"two:x", exitUsage, []string{"2 connections have the name", otherID + ", c_eeeeeeeeeeee"}},
 		{"Music: old:x", exitUsage, []string{"ends at the first colon", colonID + ", c_ffffffffffff"}},
 		{"Music: old", exitUsage, []string{colonID + ", c_ffffffffffff"}},
-		{"Nobody:x", exitError, []string{`no connection has the ID or the name "Nobody"`, "connections"}},
+		{"Nobody:x", exitError, []string{`no connection has the ID or the name "Nobody"`, "connections", "!perhaps"}},
+		{"nas:x", exitError, []string{`no connection has the ID or the name "nas"; perhaps you mean "NAS"; to see all of them, use: `}},
 		{"nas.example:2222", exitError, []string{`no connection has the ID or the name "nas.example"`, "write sftp://"}},
 		{"anna:geheim@nas.example:x", exitError, []string{`the name "anna"`, "!geheim"}},
 		{"sftp://nowhere.example/x", exitError, []string{"the name of the server is not right", "option_invalid"}},

@@ -1,8 +1,10 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding"
 	"encoding/hex"
 	"errors"
 	stdhash "hash"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -41,8 +44,18 @@ type source struct {
 	// last runs before the target gets the end of the file. Its error ends the upload.
 	last func() error
 
+	// goes makes what is read keep the limit for what goes out, or is nil: nothing is sent, or the requests count it. See rcl.Backend.Sending.
+	goes func(content io.ReadCloser) io.ReadCloser
+	// readsAhead says that the target need not wait for the source. The end of the file can be read long before it is sent then.
+	readsAhead bool
+	// asks says that each read is a request to the server, see largeRequest.
+	asks bool
+	// comes says that the file is not on this computer, so its content can wait for the limit for what comes.
+	comes bool
+
 	turn *queue.Turn // how the bytes are changed on their way, or nil
 	size int64       // with turn: of what the target gets, or -1
+	half *resumed    // what an earlier try has left and what this one leaves, or nil
 
 	mu    sync.Mutex
 	first *reading
@@ -62,9 +75,12 @@ type reading struct {
 	plain  *plainHash   // nil if nothing is sealed
 
 	mu     sync.Mutex
-	hasher *hash.MultiHasher
+	proof  stdhash.Hash      // SHA-256, whose state a half keeps
+	hasher *hash.MultiHasher // the others; nil if nobody has read what is before the half
+	begun  *resumed          // which has the hashes of what is there already, until the first byte is read
 	size   int64
 	ended  bool
+	isOver bool   // nobody gets anything more, see reached
 	sealed string // the hash of all that was sealed, once the target has all of it
 }
 
@@ -118,11 +134,11 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 			if s.turn != nil {
 				return nil, errNoRange
 			}
-			in, err := s.Object.Open(ctx, options...)
+			in, err := rcl.Paced(s.Object).Open(ctx, options...)
 			if err != nil {
 				return nil, err
 			}
-			return &noted{ReadCloser: in}, nil
+			return s.leaves(&noted{ReadCloser: in}), nil
 		}
 	}
 	ctx, ci := fs.AddConfig(ctx)
@@ -132,26 +148,70 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 		// may not fit.
 		ci.LowLevelRetries = 1
 	}
-	opened, err := operations.Open(ctx, s.Object, options...)
-	if err != nil {
-		return nil, err
-	}
-	in := &noted{ReadCloser: opened}
-	if err := in.compareWith(ctx, s.Object); err != nil {
-		_ = in.Close()
-		return nil, err
-	}
 	hasher, err := hash.NewMultiHasherTypes(s.sums)
 	if err != nil {
-		_ = in.Close()
 		return nil, err
 	}
-	r := &reading{ReadCloser: in, want: s.Size(), hasher: hasher}
-	if s.turn != nil {
-		if err := s.change(r); err != nil {
+	readsAhead := s.readsAhead && (s.Object.Size() < 0 || s.Object.Size() > smallPart)
+	open := func(at int64) (io.ReadCloser, error) {
+		if at > 0 {
+			options = append(options, &fs.RangeOption{Start: at, End: -1})
+		}
+		opened, err := operations.Open(ctx, rcl.Paced(s.Object), options...)
+		if err != nil {
+			return nil, err
+		}
+		in := &noted{ReadCloser: opened}
+		if err := in.compareWith(ctx, s.Object); err != nil {
 			_ = in.Close()
 			return nil, err
 		}
+		if half := s.half; half.at() > 0 && half.isHere && s.turn == nil {
+			if err := half.readsHere(ctx, in, s.sums); err != nil {
+				_ = in.Close()
+				return nil, err
+			}
+		}
+		if s.half.at() == 0 {
+			in.ReadCloser = s.half.keepsBegin(in.ReadCloser)
+		}
+		if !readsAhead {
+			return in, nil
+		}
+		most := pace.In(ctx).Piece
+		if s.asks {
+			most = pace.In(ctx).Request
+		}
+		return newAhead(in, s.asks, func() int { return most(pace.Down) }), nil
+	}
+	var from io.ReadCloser
+	goesOn := s.half.at() > 0
+	if goesOn && !s.half.isHere {
+		if s.turn != nil {
+			open = s.within(ctx, open)
+		}
+		from = &behindHalf{r: s.half, open: open}
+	} else if from, err = open(0); err != nil {
+		return nil, err
+	}
+	r := &reading{ReadCloser: from, want: s.Size(), hasher: hasher, proof: sha256.New(), size: s.half.at()}
+	if goesOn {
+		r.begun = s.half
+	} else {
+		r.ReadCloser = s.leaves(from)
+	}
+	if s.turn != nil && (!goesOn || s.half.isHere) {
+		err := s.change(r)
+		if err == nil && goesOn { // what the target has is the file as it is encrypted
+			err = s.half.readsHere(ctx, r.ReadCloser, s.sums)
+		}
+		if err != nil {
+			_ = from.Close()
+			return nil, err
+		}
+	}
+	if goesOn { // not before, because nothing up to here goes over a line
+		r.ReadCloser = s.leaves(r.ReadCloser)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -162,11 +222,20 @@ func (s *source) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadClo
 	if r.want == 0 && r.last != nil {
 		// Encrypted, an empty file has a beginning, and that is all of it. The target has a whole file before anybody reads on.
 		if _, err := r.Read(nil); !r.hasEnded() { // it looks for the end, and then runs last
-			_ = in.Close()
+			_ = from.Close()
 			return nil, err
 		}
 	}
 	return r, nil
+}
+
+// leaves returns content for the target. It waits here for its turn, and not behind last: between the last look at a name and the end of the
+// upload, somebody else can take that name.
+func (s *source) leaves(in io.ReadCloser) io.ReadCloser {
+	if s.goes == nil {
+		return in
+	}
+	return s.goes(in)
 }
 
 var errDamaged = wire.Errorf(wire.CodeRemoteError, "the file is damaged at the source: its content is not what was stored there")
@@ -237,7 +306,7 @@ func (c *noted) Read(p []byte) (n int, err error) {
 		return n, err
 	}
 	_, _ = c.hasher.Write(p[:n]) // cannot fail
-	if errors.Is(err, io.EOF) {
+	if err == io.EOF {
 		for t, is := range c.hasher.Sums() {
 			if !strings.EqualFold(is, c.sums[t]) {
 				c.failed = errDamaged
@@ -280,6 +349,9 @@ func (s *source) sealing(begin []byte) (func(plain io.Reader) io.Reader, error) 
 	if s.seal != nil {
 		return s.seal, nil
 	}
+	if begin == nil && s.half != nil && s.half.seal != nil {
+		return s.half.seal, nil
+	}
 	seal, err := s.turn.NewSeal(begin)
 	if err == nil {
 		s.seal = seal
@@ -310,6 +382,15 @@ func (r *reading) Read(p []byte) (int, error) {
 		// error of an upload that the target has complete. Whoever has read the file compares it at the end anyway.
 		return 0, io.EOF
 	}
+	if r.begun != nil {
+		proof, hasher, err := r.begun.hashers()
+		if err != nil {
+			return 0, err
+		}
+		r.mu.Lock()
+		r.proof, r.hasher, r.begun = proof, hasher, nil
+		r.mu.Unlock()
+	}
 	n, err := r.ReadCloser.Read(p)
 	size := r.size + int64(n)
 	// With the last of the bytes that it was promised, the target has a whole file, and asks
@@ -317,7 +398,7 @@ func (r *reading) Read(p []byte) (int, error) {
 	for more := 0; size == r.want && err == nil; size += int64(more) {
 		more, err = r.ReadCloser.Read(make([]byte, 1))
 	}
-	ended := errors.Is(err, io.EOF)
+	ended := err == io.EOF // a line that has broken over SFTP has it in its error too
 	if errors.Is(err, errDamaged) {
 		r.failed = err // and the target does not get the last bytes
 	} else if r.want >= 0 && (size > r.want || ended && size < r.want) {
@@ -330,7 +411,13 @@ func (r *reading) Read(p []byte) (int, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	_, _ = r.hasher.Write(p[:n]) // cannot fail
+	if r.isOver {
+		return 0, io.ErrClosedPipe
+	}
+	_, _ = r.proof.Write(p[:n]) // cannot fail
+	if r.hasher != nil {
+		_, _ = r.hasher.Write(p[:n])
+	}
 	r.size, r.ended = size, r.ended || ended
 	if r.plain != nil && (ended || size == r.want) {
 		r.sealed = hex.EncodeToString(r.plain.Sum(nil))
@@ -342,6 +429,74 @@ func (r *reading) hasEnded() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.ended
+}
+
+// sumAt returns the state of the proof after so many bytes, or nil if another number of them was read.
+func (s *source) sumAt(size int64) []byte {
+	s.mu.Lock()
+	r := s.first
+	s.mu.Unlock()
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.size != size || r.begun != nil {
+		return nil
+	}
+	state, err := r.proof.(encoding.BinaryMarshaler).MarshalBinary()
+	if err != nil {
+		return nil
+	}
+	return state
+}
+
+// within is open for a source that is encrypted. The random number at its beginning says whether it is still the same file, and then each block that
+// opens is one of that.
+func (s *source) within(ctx context.Context, open func(from int64) (io.ReadCloser, error)) func(from int64) (io.ReadCloser, error) {
+	return func(from int64) (io.ReadCloser, error) {
+		begin, err := beginOf(ctx, s.Object, s.turn.OpenHead)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(begin, s.half.from.Begins) {
+			return nil, queue.BeginsAnew{Why: whyChanged}
+		}
+		start, opened, err := s.turn.Within(begin, from)
+		if err != nil {
+			return nil, err
+		}
+		in, err := open(start)
+		if err != nil {
+			return nil, err
+		}
+		out, err := opened(in)
+		if err != nil {
+			_ = in.Close()
+			return nil, err
+		}
+		return struct {
+			io.Reader
+			io.Closer
+		}{out, in}, nil
+	}
+}
+
+// reached returns how much the target was given, and the hash of that. From then on it gets nothing: the library for SFTP can still read and send a part
+// when it has said already that the upload has failed.
+func (s *source) reached() (size int64, sum []byte) {
+	s.mu.Lock()
+	r := s.first
+	s.mu.Unlock()
+	if r == nil {
+		return 0, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.isOver = !r.ended; r.begun != nil {
+		return 0, nil
+	}
+	return r.size, r.proof.Sum(nil)
 }
 
 // again forgets what was read, for another try. That one seals with a new random number.
@@ -367,7 +522,12 @@ func (s *source) content() (content, error) {
 	} else if want < 0 && !r.ended {
 		return content{}, wire.Errorf(wire.CodeRemoteError, "the source was not read to its end")
 	}
-	return content{r.size, r.hasher.Sums(), r.sealed}, nil
+	sums := map[hash.Type]string{}
+	if r.hasher != nil {
+		sums = r.hasher.Sums()
+	}
+	sums[proof] = hex.EncodeToString(r.proof.Sum(nil))
+	return content{r.size, sums, r.sealed}, nil
 }
 
 // Hash is for backends that want to know a hash before the upload.
@@ -381,7 +541,7 @@ func (s *source) Hash(ctx context.Context, t hash.Type) (string, error) {
 // ModTime returns the current time if the source has none. Backends say so with the zero time
 // or the start of 1970, which nobody wants to see at the copy.
 func (s *source) ModTime(ctx context.Context) time.Time {
-	if t := s.Object.ModTime(ctx); !t.IsZero() && t.Unix() != 0 {
+	if t := s.Object.ModTime(ctx); rcl.SaysTime(t) {
 		return t
 	}
 	return time.Now()
@@ -399,6 +559,10 @@ func (s *source) MimeType(ctx context.Context) string {
 func (s *source) Metadata(context.Context) (fs.Metadata, error) {
 	metadata := fs.Metadata{marker: s.item}
 	if s.turn == nil || s.turn.NewSeal == nil || s.turn.Head == 0 || s.turn.Head > mostHead {
+		return metadata, nil
+	}
+	if s.half != nil && s.half.seal != nil {
+		metadata[headMarker] = hex.EncodeToString(s.half.head)
 		return metadata, nil
 	}
 	seal, err := s.sealing(nil)

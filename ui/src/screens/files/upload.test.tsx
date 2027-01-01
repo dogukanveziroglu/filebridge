@@ -183,13 +183,12 @@ test('what was handed over is never shown as failed, not even for a moment', asy
   expect(gone.join()).not.toContain('Nothing was copied')
 })
 
-test('that links are left out is still there when the message has gone by itself', async () => {
+test('that links are left out is said once, below the panes, where it hides nothing', async () => {
   show(documents, `${backup}:photos`)
   await row('Right', '2023 Garden')
   dropOn(pane('Right').getByRole('grid'), { name: 'site', inside: [aFile('a.txt')] })
-  await waitFor(() => expect(screen.getAllByText(/^A browser leaves out links/)).toHaveLength(2))
-  await user.click(screen.getByRole('button', { name: 'Close this message' }))
-  expect(screen.getAllByText(/^A browser leaves out links/)).toHaveLength(1)
+  await waitFor(() => expect(screen.getAllByText(/^A browser leaves out links/)).toHaveLength(1))
+  expect(screen.queryByRole('button', { name: 'Close this message' })).toBeNull()
   // It is no warning: nobody knows whether there were any.
   await work()
   const line = await screen.findByRole('group', { name: 'Last copy' })
@@ -249,14 +248,14 @@ test('the browser asks before the page goes as soon as something was dropped, al
   await screen.findByText(/^"2023 Garden" is in ".*" already\.$/)
   expect(asks()).toBe(true)
   page.rerender(shown('visible'))
-  const question = await screen.findByRole('dialog', { name: '"2023 Garden" is in use here' })
+  const question = await screen.findByRole('dialog', { name: '"2023 Garden" is there already' })
   await user.click(within(question).getByRole('button', { name: 'Cancel' }))
   await waitFor(() => expect(asks()).toBe(false))
   expect(list()).toEqual([])
 
   // The question goes with the session, and has no answer then.
   dropOn(pane('Right').getByRole('grid'), { name: '2023 Garden', inside: [aFile('a.txt')] })
-  await screen.findByRole('dialog', { name: '"2023 Garden" is in use here' })
+  await screen.findByRole('dialog', { name: '"2023 Garden" is there already' })
   await act(() => store.signIn('a wrong code').catch(() => {})) // as after a new start of the engine
   page.unmount()
   expect(asks()).toBe(false)
@@ -319,7 +318,7 @@ test('what the end of the session takes away is said, also above the sign-in, an
   await user.click(within((await said()).parentElement as HTMLElement).getByRole('button', { name: 'Close this message' }))
 
   dropOn(pane('Right').getByRole('grid'), { name: '2023 Garden', inside: [aFile('a.txt')] })
-  await screen.findByRole('dialog', { name: '"2023 Garden" is in use here' })
+  await screen.findByRole('dialog', { name: '"2023 Garden" is there already' })
   await endSession()
   await said()
   await act(() => store.signIn(fake.ticket()))
@@ -340,7 +339,7 @@ test('names that are in use are asked for before anything is handed over', async
   const page = [aFile('index.html'), aFile('new.css'), aFile('\u0063\u0327ay.txt')]
   for (const answer of ['Cancel', 'Skip', 'Replace', 'Keep both']) {
     dropOn(grid, ...page)
-    const question = await screen.findByRole('dialog', { name: '2 of 3 names are in use here' })
+    const question = await screen.findByRole('dialog', { name: '2 of 3 names are there already' })
     expect(question.textContent).toContain('"Index.html" and "çay.txt" are in "Backup server: photos" already.')
     expect(question.textContent).not.toContain('a folder')
     await user.click(within(question).getByRole('button', { name: answer }))
@@ -353,7 +352,7 @@ test('names that are in use are asked for before anything is handed over', async
   await waitFor(() => expect(list()).toHaveLength(3))
   expect(begin.mock.lastCall?.[0]).toMatchObject({ files: 3, bytes: 9, target_has: '2023 Garden' })
   dropOn(grid, { name: '2023 Garden', inside: [aFile('a.txt')] })
-  const question = await screen.findByRole('dialog', { name: '"2023 Garden" is in use here' })
+  const question = await screen.findByRole('dialog', { name: '"2023 Garden" is there already' })
   expect(question.textContent).toContain('Without “Keep both”, a folder goes into the one that is there')
   expect(question.textContent).toContain('A file never takes the place of a folder, nor a folder that of a file: then the new one is left out.')
   // What the copy itself can take away does not prove that the disk is there.
@@ -361,7 +360,7 @@ test('names that are in use are asked for before anything is handed over', async
   await waitFor(() => expect(begin.mock.lastCall?.[0]).toMatchObject({ on_conflict: 'replace', target_has: 'Index.html' }))
   // The other way round: a folder with the name of a file.
   dropOn(grid, { name: 'index.html', inside: [aFile('a.txt')] })
-  expect((await screen.findByRole('dialog', { name: '"index.html" is in use here' })).textContent).toContain('nor a folder that of a file')
+  expect((await screen.findByRole('dialog', { name: '"index.html" is there already' })).textContent).toContain('nor a folder that of a file')
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
 })
 
@@ -371,7 +370,7 @@ test('of two names that differ only in their case, the question names the one th
   show(documents, `${backup}:photos`)
   await row('Right', 'README')
   dropOn(pane('Right').getByRole('grid'), aFile('README'))
-  const question = await screen.findByRole('dialog', { name: '"README" is in use here' })
+  const question = await screen.findByRole('dialog', { name: '"README" is there already' })
   expect(question.textContent).toContain('"README" is in "Backup server: photos" already.')
   await user.click(within(question).getByRole('button', { name: 'Cancel' }))
 })
@@ -382,7 +381,7 @@ test('with "Skip", no file arrives under another name because two of them had th
   show(documents, `${backup}:photos`)
   await row('Right', 'report.pdf')
   dropOn(pane('Right').getByRole('grid'), aFile('report.pdf'), aFile('Report.pdf'), aFile('a.txt'), aFile('a.txt'))
-  await user.click(within(await screen.findByRole('dialog', { name: /^1 of \d names is in use here$/ })).getByRole('button', { name: 'Skip' }))
+  await user.click(within(await screen.findByRole('dialog', { name: /^1 of \d names is there already$/ })).getByRole('button', { name: 'Skip' }))
   await waitFor(() => expect(goals()).toEqual([['skip', `${backup}:photos`, 'report.pdf,a.txt,a (2).txt', 'drop:']]))
   expect((await screen.findAllByText(/^"Report\.pdf" was not copied: its name is in use, and another file has it too\./)).length).toBeGreaterThan(0)
 })
@@ -393,7 +392,7 @@ test('of two files with one name, the second never takes a name that the questio
   show(documents, `${backup}:photos`)
   await row('Right', 'b.txt')
   dropOn(pane('Right').getByRole('grid'), aFile('a.txt'), aFile('a.txt'), aFile('b.txt'))
-  const question = await screen.findByRole('dialog', { name: '1 of 2 names is in use here' })
+  const question = await screen.findByRole('dialog', { name: '1 of 2 names is there already' })
   await user.click(within(question).getByRole('button', { name: 'Replace' }))
   await waitFor(() => expect(goals()).toEqual([['replace', `${backup}:photos`, 'a.txt,a (3).txt,b.txt', 'drop:']]))
   expect(await screen.findAllByText('There were two files called "a.txt", so one is called "a (3).txt".')).toHaveLength(2)
@@ -405,7 +404,7 @@ test('the key for undoing never brings back an older deletion after files were r
   await user.keyboard('{Delete}')
   await work()
   dropOn(pane('Left').getByRole('grid'), aFile('Budget 2026.xlsx'))
-  await user.click(within(await screen.findByRole('dialog', { name: '"Budget 2026.xlsx" is in use here' })).getByRole('button', { name: 'Replace' }))
+  await user.click(within(await screen.findByRole('dialog', { name: '"Budget 2026.xlsx" is there already' })).getByRole('button', { name: 'Replace' }))
   await waitFor(() => expect(list()).toHaveLength(2))
   for (let n = 0; n < 3; n++) await work()
   expect((await screen.findByRole('group', { name: 'Last copy' })).textContent).toContain('1 file copied, 1 replaced')
@@ -598,7 +597,7 @@ test('says why nothing was copied', async () => {
   act(() => navigate('files', { left: `${media}:masters`, right: documents }))
   await row('Left', 'master-1.mov')
   dropOn(pane('Left').getByRole('grid'), aFile('master-1.mov'))
-  const question = await screen.findByRole('dialog', { name: '"master-1.mov" is in use here' })
+  const question = await screen.findByRole('dialog', { name: '"master-1.mov" is there already' })
   expect(within(question).queryByRole('button', { name: 'Replace' })).toBeNull()
   await user.click(within(question).getByRole('button', { name: 'Cancel' }))
   act(() => navigate('files', { left: `${backup}:`, right: documents }))
@@ -618,7 +617,7 @@ test('nobody knows the names in a folder that is there, so of two files with one
   await row('Right', 'album')
   for (const [n, rule] of (['Replace', 'Skip'] as const).entries()) {
     dropOn(pane('Right').getByRole('grid'), { name: 'album', inside: [aFile('img.jpg'), aFile('IMG.jpg')] }, { name: `new ${rule}`, inside: [aFile('a.txt'), aFile('A.txt')] })
-    await user.click(within(await screen.findByRole('dialog', { name: /names? (is|are) in use here$/ })).getByRole('button', { name: rule }))
+    await user.click(within(await screen.findByRole('dialog', { name: /names? (is|are) there already$/ })).getByRole('button', { name: rule }))
     await waitFor(() => expect(list()).toHaveLength(n + 1))
     const drop = `home/user/filebridge/.incoming/${fake.drops.kept.at(-1)}`
     const inside = (name: string) => {
@@ -637,13 +636,13 @@ test('the question says when the list of the folder can lack something', async (
   show(documents, `${backup}:links`)
   await row('Right', 'dataset-1\\.csv')
   dropOn(pane('Right').getByRole('grid'), aFile('dataset-1.csv'))
-  const question = await screen.findByRole('dialog', { name: '"dataset-1.csv" is in use here' })
+  const question = await screen.findByRole('dialog', { name: '"dataset-1.csv" is there already' })
   expect(question.textContent).toContain('The list of this folder is perhaps not complete, so more names can be in use.')
   await user.click(within(question).getByRole('button', { name: 'Cancel' }))
   act(() => navigate('files', { left: documents, right: `${backup}:photos` }))
   await row('Right', '2023 Garden')
   dropOn(pane('Right').getByRole('grid'), { name: '2023 Garden', inside: [aFile('a.txt')] })
-  expect((await screen.findByRole('dialog', { name: '"2023 Garden" is in use here' })).textContent).not.toContain('perhaps not complete')
+  expect((await screen.findByRole('dialog', { name: '"2023 Garden" is there already' })).textContent).not.toContain('perhaps not complete')
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
 })
 
@@ -672,7 +671,7 @@ test('what this copy leaves alone proves that the disk is there', async () => {
   for (const [rule, has] of [['Skip', 'a.txt'], ['Replace', undefined]] as const) {
     begin.mockClear()
     dropOn(pane('Right').getByRole('grid'), aFile('a.txt'))
-    await user.click(within(await screen.findByRole('dialog', { name: '"a.txt" is in use here' })).getByRole('button', { name: rule }))
+    await user.click(within(await screen.findByRole('dialog', { name: '"a.txt" is there already' })).getByRole('button', { name: rule }))
     await waitFor(() => expect(begin).toHaveBeenCalledTimes(1))
     expect(begin.mock.lastCall?.[0].target_has).toBe(has)
   }

@@ -16,6 +16,30 @@ export function isEncrypted({ type, builds_on: bases }: Pick<Connection, 'type' 
   return type === 'crypt' && bases.length > 0
 }
 
+/** Whether a connection is a vault of Cryptomator. filebridge only reads there. */
+export function isVault({ type, builds_on: bases }: Pick<Connection, 'type' | 'builds_on'>): boolean {
+  return type === 'cryptomator' && bases.length > 0
+}
+
+/** Whether the names at the server are others than those that the user knows, so that only the engine can tell which is which. */
+const hidesNames = (connection: Pick<Connection, 'type' | 'builds_on'>) => isEncrypted(connection) || isVault(connection)
+
+/** The files that every vault of Cryptomator has, and nothing else. Older ones have only the second one. */
+const vaultFiles = ['vault.cryptomator', 'masterkey.cryptomator']
+
+/** Whether the names in a folder say that it is a vault of Cryptomator. */
+export function looksLikeVault(names: Iterable<string>): boolean {
+  for (const name of names) if (vaultFiles.includes(name)) return true
+  return false
+}
+
+/** The vault in which a place is, through its connection or past it. Nothing can be changed there. */
+export function vaultAt(at: Location, all: readonly Connection[]): Connection | undefined {
+  const inside = stepsBelow(at, all).flatMap(({ connection }) => all.find((each) => each.id === connection && isVault(each)) ?? [])[0]
+  const around = inside ?? encryptedAround(at, all)
+  return around && isVault(around) ? around : undefined
+}
+
 /** Whether an encrypted folder leaves what is in the files as it is. Somebody can have set it up like that in rclone. */
 export function leavesFiles({ options }: Pick<Connection, 'options'>): boolean {
   return /^(1|t|true)$/i.test(options['no_data_encryption']?.value ?? '')
@@ -26,6 +50,7 @@ export function leavesFiles({ options }: Pick<Connection, 'options'>): boolean {
  * engine goes by the same settings, see canTry in internal/rcl/look.go.
  */
 export function encrypts(connection: Pick<Connection, 'type' | 'builds_on' | 'options'>): boolean {
+  if (isVault(connection)) return true
   return isEncrypted(connection) && (!leavesFiles(connection) || ['', 'standard'].includes(connection.options['filename_encryption']?.value ?? ''))
 }
 
@@ -54,7 +79,7 @@ export function shareAServer(one: string, other: string, all: readonly Connectio
 export function canBeRenamed(from: Location, target: Location, all: readonly Connection[]): boolean {
   const wayOf = (at: Location) => {
     const steps = stepsBelow(at, all).map(({ connection }) => connection)
-    return [steps.at(-1), ...steps.filter((id) => all.some((each) => each.id === id && isEncrypted(each)))].join()
+    return [steps.at(-1), ...steps.filter((id) => all.some((each) => each.id === id && hidesNames(each)))].join()
   }
   return wayOf(from) === wayOf(target)
 }
@@ -88,7 +113,7 @@ function below({ connection: id, path, isInside }: Step, all: readonly Connectio
   const [base] = bases
   if (!base) return undefined
   const folder = { connection: base.connection, path: base.path }
-  if (isEncrypted(connection) && path !== '') return { ...folder, isInside: true }
+  if (hidesNames(connection) && path !== '') return { ...folder, isInside: true }
   return { ...folder, path: join(base.path, path), ...(isInside && { isInside }) }
 }
 
@@ -107,7 +132,7 @@ function partsIn(folder: Location, all: readonly Connection[]): Location[] {
 /** A place, and where the same thing has the same name in the connections below: not in an encrypted folder. */
 function namedAlike(at: Location, all: readonly Connection[]): Step[] {
   const steps = stepsBelow(at, all)
-  const sealed = steps.findIndex(({ connection }) => all.some((each) => each.id === connection && isEncrypted(each)))
+  const sealed = steps.findIndex(({ connection }) => all.some((each) => each.id === connection && hidesNames(each)))
   return sealed < 0 ? steps : steps.slice(0, sealed + 1)
 }
 
@@ -153,7 +178,7 @@ const foldersOf = ({ id }: Connection, all: readonly Connection[]) => stepsBelow
 
 /** Whether files that go to a place are encrypted on their way, and not only their names. */
 export function isSealed(at: Location, all: readonly Connection[]): boolean {
-  const encrypted = new Set(all.filter((each) => isEncrypted(each) && !leavesFiles(each)).map(({ id }) => id))
+  const encrypted = new Set(all.filter((each) => hidesNames(each) && !leavesFiles(each)).map(({ id }) => id))
   return stepsBelow(at, all).some(({ connection }) => encrypted.has(connection))
 }
 
@@ -195,7 +220,7 @@ export function encryptedIn(folder: Location, all: readonly Connection[]): Reado
  */
 export function encryptedAround(at: Location, all: readonly Connection[]): Connection | undefined {
   const here = stepsBelow(at, all)
-  const through = all.filter((each) => isEncrypted(each) && here.some(({ connection }) => connection === each.id)).flatMap((each) => foldersOf(each, all))
+  const through = all.filter((each) => hidesNames(each) && here.some(({ connection }) => connection === each.id)).flatMap((each) => foldersOf(each, all))
   const isOnTheWay = ({ connection, path }: Location) => through.some((folder) => folder.connection === connection && folder.path === path)
   return all.filter(encrypts).find((each) =>
     foldersOf(each, all).some(
@@ -218,9 +243,9 @@ export function baseText({ connection, path }: Location, all: readonly Connectio
   return path === '' ? label : `${label} › ${path}`
 }
 
-/** The encrypted folders that a wrong password can be about: the one that the error names, or else those among the connections that were `asked`. */
+/** The encrypted folders and vaults that a wrong password or a lock can be about: the one that the error names, or else those among the connections that were `asked`. */
 export function wrongPasswordOf(error: Pick<ErrorPayload, 'details'> & { code: string }, asked: Iterable<string>, all: readonly Connection[] | null): Connection[] {
-  if (error.code !== 'wrong_password') return []
+  if (!['wrong_password', 'locked', 'wrong_vault'].includes(error.code)) return []
   const ids = error.details?.connection === undefined ? [...asked] : [error.details.connection]
-  return (all ?? []).filter((each) => isEncrypted(each) && ids.includes(each.id))
+  return (all ?? []).filter((each) => hidesNames(each) && ids.includes(each.id))
 }

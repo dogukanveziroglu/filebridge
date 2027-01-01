@@ -75,6 +75,8 @@ func operation(r *http.Request, key string) string {
 		return "GetObjectRetention"
 	case "POST uploads":
 		return "CreateMultipartUpload"
+	case "GET uploadId":
+		return "ListParts"
 	case "PUT uploadId":
 		if isCopy {
 			return "UploadPartCopy"
@@ -95,12 +97,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.number++
 	s.requests[name]++
-	request, fail := Request{Operation: name, Key: key, Number: s.number, HTTP: r}, s.fail
+	request := Request{Operation: name, Key: key, Number: s.number, HTTP: r}
 	s.mu.Unlock()
-	fault := None
-	if fail != nil {
-		fault = fail(request) // without the lock, so that it can change something
-	}
+	fault := s.faultOf(request)
 	if fault == OneBusy && name != "DeleteObjects" {
 		fault = Busy
 	}

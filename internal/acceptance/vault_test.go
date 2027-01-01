@@ -136,6 +136,14 @@ func skipIfNotEncrypted(t *testing.T) {
 // encryptFolder makes an encrypted folder of one on the disk, with everything that is in it. The things keep their times and rights.
 func encryptFolder(t *testing.T, root, password string, settings map[string]string) {
 	t.Helper()
+	// It writes over every file in the folder. With another root, such as "/", these would be the files of whoever runs the tests.
+	isTemporary := func(folder string) bool {
+		below, err := filepath.Rel(folder, root)
+		return err == nil && below != "." && filepath.IsLocal(below)
+	}
+	if real, err := filepath.EvalSymlinks(os.TempDir()); err != nil || !isTemporary(os.TempDir()) && !isTemporary(real) {
+		t.Fatalf("%s is no folder of this test, so nothing in it is encrypted", root)
+	}
 	if _, _, ok := vaultOf(filepath.Clean(root) + "/x"); ok {
 		return // it is one already, or in one
 	}

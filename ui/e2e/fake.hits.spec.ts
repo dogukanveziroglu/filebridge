@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import { addKey, clipboard } from './desktop'
 
 // What a search has found, in the clipboard and in a drag, with the fake engine. Only a real browser sends the events for these.
 // Every other case is in hits.test.tsx.
@@ -13,10 +14,6 @@ const grid = (page: Page, side: 'Left' | 'Right') => pane(page, side).getByRole(
 const row = (page: Page, side: 'Left' | 'Right', name: string) => pane(page, side).getByRole('row', { name: new RegExp(`^${name.replaceAll(/[.()]/g, String.raw`\$&`)}`) })
 const last = (page: Page, what: string) => page.getByRole('group', { name: `Last ${what}` })
 
-test.beforeEach(async ({ context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-})
-
 async function open(page: Page, text: string, pace?: number): Promise<void> {
   await page.goto(`/files?${new URLSearchParams({ left: 'local:home/user', right: photos })}`)
   await expect(row(page, 'Right', '2023 Garden')).toBeVisible()
@@ -26,15 +23,15 @@ async function open(page: Page, text: string, pace?: number): Promise<void> {
   await pane(page, 'Left').getByRole('searchbox').press('Shift+Enter')
 }
 
-test('two hits from two folders are cut, pasted elsewhere, and put back', async ({ page }) => {
+test('two hits from two folders are cut, pasted elsewhere, and put back', { tag: '@clipboard' }, async ({ page }) => {
   await open(page, '*.txt')
   const [one, two] = [row(page, 'Left', 'empty.txt'), row(page, 'Left', 'ığdır gezisi.txt')]
   await expect(one).toContainText('Documents')
   await expect(two).toContainText('Documents/Çalışma notları')
   await one.click()
-  await two.click({ modifiers: ['ControlOrMeta'] })
+  await two.click({ modifiers: [addKey(page)] })
   await page.keyboard.press('ControlOrMeta+x')
-  expect((await page.evaluate(() => navigator.clipboard.readText())).split('\n').toSorted()).toEqual(['empty.txt', 'ığdır gezisi.txt'].toSorted())
+  expect((await clipboard(page)).split('\n').toSorted()).toEqual(['empty.txt', 'ığdır gezisi.txt'].toSorted())
   for (const hit of [one, two]) await expect(hit).toContainText(', cut')
 
   // Among the hits, nobody sees where they would go.
@@ -61,7 +58,7 @@ test('two hits from two folders are cut, pasted elsewhere, and put back', async 
 test('a second copy of two hits is beside each of them', async ({ page }) => {
   await open(page, '*.txt')
   await row(page, 'Left', 'empty.txt').click()
-  await row(page, 'Left', 'ığdır gezisi.txt').click({ modifiers: ['ControlOrMeta'] })
+  await row(page, 'Left', 'ığdır gezisi.txt').click({ modifiers: [addKey(page)] })
   await page.keyboard.press('ControlOrMeta+d')
   await expect(page.getByText('These are in 2 folders, and each of them has a transfer of its own.')).toBeVisible()
   await expect(last(page, 'copy')).toContainText(/^2 files copied(?!, with warnings)/, { timeout: 15_000 })

@@ -36,7 +36,7 @@ func TestVolumeWithAProgramThatGoesOn(t *testing.T) {
 			_ = e.process.Process.Kill()
 			<-e.done
 			e.launch()
-		}, false},
+		}, isMac}, // where all programs count as one, a crash makes only those files unknown that somebody has changed since the day before
 		"writing is allowed": {nil, func(e *engine, v wire.Volume) {
 			for _, args := range [][]string{{"unmount", "NAS"}, {"mount", v.Connection + ":", "--write"}} {
 				if out, errOut, code := e.run("", args...); code != 0 {

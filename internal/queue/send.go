@@ -134,11 +134,14 @@ func (s *Service) beginSending(r *run) (t transfer, it item, u upload, c changes
 		name := key(c.At.Path, c.IgnoreCase)
 		waits, pause := s.inTheWayOf(tx, t, c.At), retryPauses[0]
 		if waits == nil { // the rest of the last upload can still be there, or a program has come since the item was written
-			isBusy := false
-			if isBusy, err = s.isReserved(tx, c.At, c.IgnoreCase, 0); err != nil {
+			first, err := s.onItsWayTo(tx, c.At, c.IgnoreCase, 0)
+			if err == nil && first.n != 0 {
+				err = s.makeWay(tx, first)
+			}
+			if err != nil {
 				return err
 			}
-			if isBusy || s.isHeld(c.N) {
+			if first.n != 0 || s.isHeld(c.N) {
 				waits, pause = errWaits, takenPause
 			}
 		}
@@ -214,6 +217,9 @@ func (s *Service) whatToReplace(ctx context.Context, r *run, t transfer, it *ite
 		return old, err
 	}
 	if !isTaken {
+		if c.Edit != "" && base != nil {
+			return old, errAsks(u.Target, "is not there any more")
+		}
 		return old, s.needPlace(ctx, r, c, base != nil && !c.Base.WasTaken)
 	}
 	if base != nil {
@@ -226,7 +232,35 @@ func (s *Service) whatToReplace(ctx context.Context, r *run, t transfer, it *ite
 			return seenAs(found), err
 		}
 	}
+	if c.Edit != "" {
+		return old, s.asksFirst(ctx, r, *u, found)
+	}
 	return old, s.needPlace(ctx, r, c, false)
+}
+
+// errAsks is for what a program has saved in an edit, if the server has another file than the one that was opened, or none: a person chooses then, see
+// internal/edits. Until that, it is not sent again.
+func errAsks(at wire.Location, what string) error {
+	return lasting{wire.Errorf(wire.CodeChanged, "%q %s since it was opened here", shown(at), what)}
+}
+
+// asksFirst returns errAsks before anything is sent, unless the server has exactly what is to be sent: somebody can have saved the same, and an answer
+// can have been lost.
+func (s *Service) asksFirst(ctx context.Context, r *run, u upload, found wire.Entry) error {
+	var v changes.Version
+	err := s.read(r, func(tx *sql.Tx) (err error) {
+		v, err = changes.VersionOf(tx, u.version)
+		return ignoreGone(err)
+	})
+	if err != nil {
+		return err
+	}
+	if v.SHA256 != "" {
+		if isSame, err := s.hasContent(ctx, r, u.Target, found, v.Size, v.SHA256); isSame || err != nil {
+			return err
+		}
+	}
+	return errAsks(u.Target, "was changed")
 }
 
 // baseOf returns the only version that a change may replace, as far as anybody knows it. If that is one of ours which has got another name
@@ -339,10 +373,12 @@ func (s *Service) hasContent(ctx context.Context, r *run, at wire.Location, foun
 		return false, nil
 	}
 	var got string
-	err := s.ask(ctx, r, func() (err error) {
-		got, err = s.files.SHA256(ctx, at, found)
-		return err
-	}, at)
+	err := s.readsFor(ctx, r, func(ctx context.Context) error {
+		return s.ask(ctx, r, func() (err error) {
+			got, err = s.files.SHA256(ctx, at, found)
+			return err
+		}, at)
+	})
 	if errors.As(err, new(Unreadable)) {
 		s.alive(r)
 		return false, nil
@@ -388,6 +424,20 @@ type conflict struct {
 
 // divert gives a version that is being sent the next name of a conflict. More statements belong to the same change.
 func (s *Service) divert(r *run, it *item, u *upload, names *conflict, more ...statement) error {
+	isOfEdit := false
+	err := s.write(r, func(tx *sql.Tx) error {
+		c, err := changes.Get(tx, it.change)
+		if isOfEdit = err == nil && c.Edit != ""; isOfEdit {
+			return exec(tx, more...)
+		}
+		return ignoreGone(err)
+	})
+	if err != nil {
+		return err
+	}
+	if isOfEdit {
+		return errAsks(u.Target, "was changed")
+	}
 	rules, err := s.rules(s.ctx, r, u.Target)
 	if err != nil {
 		return err

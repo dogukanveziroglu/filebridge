@@ -168,10 +168,12 @@ func TestFrozenServerDuringACopy(t *testing.T) {
 type cable struct {
 	net.Listener
 
-	mu    sync.Mutex
-	cut   bool
-	conns map[net.Conn]bool
-	seen  func(way net.Conn, sent []byte) // is asked by one connection after the other about everything that goes to the server
+	mu     sync.Mutex
+	cut    bool
+	conns  map[net.Conn]bool
+	seen   func(way net.Conn, sent []byte) // is asked by one connection after the other about everything that goes to the server
+	came   func(n int)                     // hears how much comes back
+	frozen chan struct{}                   // nothing gets to the server until it is closed; nil if everything does
 }
 
 func newCable(t *testing.T, server *testssh.Server) *cable {
@@ -203,6 +205,12 @@ type toServer struct {
 func (s toServer) Write(sent []byte) (int, error) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
+	for s.c.frozen != nil {
+		frozen := s.c.frozen
+		s.c.mu.Unlock()
+		<-frozen
+		s.c.mu.Lock()
+	}
 	if s.c.seen != nil {
 		s.c.seen(s.way, sent)
 	}
@@ -233,7 +241,19 @@ func (c *cable) join(in net.Conn, to string) {
 		io.Copy(io.MultiWriter(toServer{c, in}, out), in)
 		out.Close()
 	}()
-	io.Copy(in, out)
+	io.Copy(io.MultiWriter(in, fromReal{c}), out)
+}
+
+// fromReal gets what comes back.
+type fromReal struct{ c *cable }
+
+func (s fromReal) Write(got []byte) (int, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	if s.c.came != nil {
+		s.c.came(len(got))
+	}
+	return len(got), nil
 }
 
 func (c *cable) setCut(cut bool) {
@@ -244,6 +264,19 @@ func (c *cable) setCut(cut bool) {
 		if cut {
 			conn.Close()
 		}
+	}
+}
+
+// setFrozen lets every request wait on its way, as if the server stood still. Nobody hears that anything is wrong.
+func (c *cable) setFrozen(isFrozen bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case isFrozen && c.frozen == nil:
+		c.frozen = make(chan struct{})
+	case !isFrozen && c.frozen != nil:
+		close(c.frozen)
+		c.frozen = nil
 	}
 }
 
@@ -632,7 +665,7 @@ func TestNameThatAppearsDuringTheCopy(t *testing.T) {
 		})
 		from := e.addTrusted(server)
 		got := e.finished(e.copy("", wire.Location{Connection: e.add("local", target, nil)}, wire.Location{Connection: from, Path: "a.txt"}))
-		if got.Files.Done != 1 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], `"a (2).txt"`) {
+		if got.Files.Done != 1 || len(got.Warnings) != 0 || len(got.Notes) != 1 || !strings.Contains(got.Notes[0], `"a (2).txt"`) {
 			t.Errorf("got %+v", got)
 		}
 		if entries, err := plain.ReadDir(target); err != nil || len(entries) != 2 {

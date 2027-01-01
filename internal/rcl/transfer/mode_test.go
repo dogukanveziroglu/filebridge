@@ -243,8 +243,11 @@ func TestSetModeOfAFolderThatBecomesALink(t *testing.T) {
 	t.Parallel()
 	const lstat = 7
 	var folder atomic.Pointer[string]
+	var mu sync.Mutex
 	looks := 0
 	to := trusted(t, testssh.Config{Dir: t.TempDir(), Program: testssh.OpenSSH(t), OnRequest: func(packet []byte) testssh.Fate {
+		mu.Lock()
+		defer mu.Unlock()
 		path := folder.Load()
 		if path == nil || packet[4] != lstat || !strings.HasSuffix(string(packet), "/docs") {
 			return testssh.Fate{}

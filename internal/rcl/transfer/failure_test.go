@@ -849,8 +849,8 @@ func TestDiscardLeavesWhatSomebodyHasJustSaved(t *testing.T) {
 	source := localDisk(t)
 	source.write("a", text(1000))
 	to, server := objectStore(t, nil)
-	deletions := 0
-	server.Fail(func(r s3test.Request) s3test.Fault {
+	var deletions atomic.Int32
+	server.FailAtOnce(func(r s3test.Request) s3test.Fault { // the last bytes of the file come only after other requests
 		switch r.Operation {
 		case "PutObject":
 			sent, err := io.ReadAll(r.HTTP.Body) // or the change could come while the file is still being read, and then nothing gets there
@@ -860,7 +860,7 @@ func TestDiscardLeavesWhatSomebodyHasJustSaved(t *testing.T) {
 			r.HTTP.Body = io.NopCloser(bytes.NewReader(sent))
 			source.write("a", text(2000)) // so the copy is outdated before it is there
 		case "DeleteObject", "DeleteObjects":
-			deletions++
+			deletions.Add(1)
 			server.Put("a", "somebody else's")
 		}
 		return s3test.None
@@ -873,8 +873,8 @@ func TestDiscardLeavesWhatSomebodyHasJustSaved(t *testing.T) {
 	if err := files.Discard(t.Context(), u); err != nil {
 		t.Error(err)
 	}
-	if deletions != 1 {
-		t.Errorf("%d requests to delete the copy, want 1", deletions)
+	if n := deletions.Load(); n != 1 {
+		t.Errorf("%d requests to delete the copy, want 1", n)
 	}
 	to.wantFile(t, "a", "somebody else's")
 }

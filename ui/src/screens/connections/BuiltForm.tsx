@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useId, useRef, useState } from 'react'
-import { navigate } from '../../app/router'
+import { navigate, reset } from '../../app/router'
 import { Button, IconButton } from '../../components/Button'
 import { Dialog } from '../../components/Dialog'
 import { ErrorPanel } from '../../components/ErrorPanel'
@@ -41,9 +41,31 @@ export function BuiltForm({ form, bases, ...ends }: { form: Provider; bases: Bas
   const { onCancel } = ends
   if (form.type === 'crypt') {
     return (
-      <Elsewhere to="Go to Files" onGo={() => navigate('files')} onCancel={onCancel}>
-        An encrypted folder begins where it shall be: open that folder under Files, and choose “New encrypted folder…” in its menu. For one that is
-        encrypted already, also with rclone, choose “Open as encrypted folder…” there.
+      <Elsewhere
+        to="Go to Files"
+        onGo={() => {
+          navigate('files')
+          reset('connections') // or this page would stand in the place of the list from now on
+        }}
+        onCancel={onCancel}
+      >
+        An encrypted folder begins where it shall be: open that folder under Files, and choose “New encrypted folder…” in the menu that a right click
+        opens there. For one that is encrypted already, also with rclone, choose “Open as encrypted folder…”.
+      </Elsewhere>
+    )
+  }
+  if (form.type === 'cryptomator') {
+    return (
+      <Elsewhere
+        to="Go to Files"
+        onGo={() => {
+          navigate('files')
+          reset('connections')
+        }}
+        onCancel={onCancel}
+      >
+        Open the folder of the vault under Files, which has vault.cryptomator in it. filebridge says there that it is a vault, and asks for its passphrase.
+        It reads in it, and changes nothing. It makes no new vaults yet: the app of Cryptomator does that.
       </Elsewhere>
     )
   }

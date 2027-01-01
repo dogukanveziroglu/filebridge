@@ -94,21 +94,37 @@ type opening struct {
 	connections []string   // names of all backends that were opened on the way
 	providers   []string   // of these backends
 	servers     []sshServer
-	opened      []fs.Fs // in the order they were ready, so wrappers come after their base
+	tls         []tlsServer // for which the user can accept a certificate
+	downloads   string      // where S3 gets its files, if its options have an address for that
+	opened      []fs.Fs     // in the order they were ready, so wrappers come after their base
 	accesses    []*access
 	gaps        []string // why a listing can miss entries without an error
 	refused     error
 	slash       string // see Backend.Slash
 	ways        []*way.Way
+	insides     []inside
+	// asked is the connection whose server has asked rclone something that only a person can answer, and question what that was.
+	asked, question string
 	// showsCertificate says that an SSH connection was opened with the certificate of its key, see Runtime.signInWith.
 	showsCertificate bool
 	hasReadKeys      bool // see readsKeys
+
+	sending sending
 }
 
 // acquire starts a call on the open backend of a connection. The caller must release it.
 // Requests that arrive together share one opening. asked is when the time limit in ctx
 // started, and limit is how long the call may wait for the server.
 func (r *Runtime) acquire(ctx context.Context, id string, asked time.Time, limit time.Duration) (*call, error) {
+	begun := time.Now()
+	c, err := r.acquireOne(ctx, id, asked, limit)
+	if err != nil {
+		r.heard(id, begun, err)
+	}
+	return c, err // an open backend says nothing: some open without an answer
+}
+
+func (r *Runtime) acquireOne(ctx context.Context, id string, asked time.Time, limit time.Duration) (*call, error) {
 	for {
 		r.mu.Lock()
 		if r.closed {
@@ -347,7 +363,7 @@ func (r *Runtime) remote(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if lens.IsLens(c) { // rclone would find neither the root below it nor the names of the engine there
+	if lens.IsLens(c) || c.Type == policy.Vault { // rclone would find neither the root below it nor the names of the engine there
 		return "", wire.Errorf(wire.CodeInternal, "nobody has asked where the files of %q are, which is built on another connection", c.Label)
 	}
 	if policy.IsReadOnly(c.Type) && len(c.BuildsOn) > 0 {
@@ -616,6 +632,32 @@ func (o *opening) sshServers() []sshServer {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return slices.Clone(o.servers)
+}
+
+func (o *opening) addTLSServers(servers []tlsServer) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.tls = append(o.tls, servers...)
+}
+
+func (o *opening) addDownloads(address string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if at, _ := httpsAddress(address); at != "" { // a union can have several, and one is enough for a better text
+		o.downloads = at
+	}
+}
+
+func (o *opening) downloadsFrom() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.downloads
+}
+
+func (o *opening) tlsServers() []tlsServer {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.tls)
 }
 
 func (o *opening) connectsTo(address string) bool {

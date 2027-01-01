@@ -21,6 +21,7 @@ import (
 
 	_ "github.com/dogukanveziroglu/filebridge/internal/rcenv"
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/signin"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/way"
@@ -61,9 +62,20 @@ type Runtime struct {
 	// MayRead, if set before the first call, refuses files of this computer that rclone has found below another connection, by their full
 	// names. A file of a chunker, for example, is read from others whose names nobody else knows.
 	MayRead func(files []string) error
+	// MayName, if set before the first call, refuses a file that an option of a connection names, as rclone opens it. That can send what is in it to the
+	// server of the connection, such as a key with which that one is to encrypt.
+	MayName func(file string) error
 	// MayEnter, if set before the first call, refuses a place in a connection that has files of its own if nobody may look there. A look at an
 	// encrypted folder also goes into the folders in it, and nobody else knows which.
 	MayEnter func(ctx context.Context, at wire.Location) error
+	// MountedIn returns the names of this engine's mounts immediately below an absolute path on disk.
+	MountedIn func(folder string) map[string]bool
+	// Vaults, if set before the first call, has the files of the connections that show a vault of Cryptomator.
+	Vaults Vaults
+	// Heard, if set before the first call, gets what any work with a connection says about its server: nil whenever that has just answered, or
+	// the error with which the work has ended. begun is when the work has begun: the connection can lead somewhere else by now. It is called very
+	// often and must not wait for anything. Work with two connections says nothing, because nobody can tell which of them has answered.
+	Heard func(connection string, begun time.Time, err error)
 
 	store    store.Store
 	redactor *redact.Redactor
@@ -77,7 +89,14 @@ type Runtime struct {
 	lenses   *lens.Table
 	looks    looks
 	keys     *hostKeys
-	ways     *way.Ways // to servers behind others
+	// certificates has the questions about certificates.
+	certificates *certificates
+	ways         *way.Ways // to servers behind others, and to those that want a person at each sign-in
+	asking       sync.Map  // of bool, by connection: what asksPerson says and nobody could save
+	signIns      signIns
+	// SignedIn, if set before the first call, hears of each connection to whose server a person has just signed in.
+	SignedIn func(connection string)
+	pacer    *pace.Pacer
 	// openings finds the opening a nested backend belongs to: *fs.ConfigInfo to *opening.
 	openings sync.Map
 	// refusedCertificates says of a certificate whether its server has refused it and taken the key alone, see usedCertificate.
@@ -160,6 +179,7 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 		callback:    signin.NewCallback(),
 		generations: make(map[string]*generation),
 		looks:       looks{all: make(map[string]*looked)},
+		pacer:       pace.New(),
 		ends:        endedSessions{last: make(map[string]time.Time)},
 	}
 	if r.drives == nil {
@@ -175,6 +195,7 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 	}
 	r.config.written = r.lenses.Written
 	r.keys = newHostKeys(r.running, cfg.Store, limits)
+	r.certificates = newCertificates(cfg.Store, limits)
 	r.ways = way.New(limits.ways, func(secret string) { r.redactor.Add(secret) }, func(text string) { fs.Debugf(nil, "%s", text) })
 	if !active.CompareAndSwap(nil, r) {
 		return nil, errors.New("rclone is already running in this process")
@@ -216,8 +237,8 @@ var fixedSettings = sync.OnceValue(func() error {
 		original.CloseIdleConnections() // counts as the first use
 		original.TLSNextProto = nil
 	}
-	// Some backends share one transport that keeps the settings of whoever asks first.
-	// It has to be us.
+	// Some backends share one transport that keeps the settings of whoever asks first. Each of them gets one of its own, see
+	// withOwnTransport, and whoever does not come through the guard has to find a strict one.
 	ci.InsecureSkipVerify = false
 	fshttp.NewTransport(context.Background())
 	// The cipher for hidden passwords is made for the first one of them, without a lock. Two connections can be the first at the same time.
@@ -227,6 +248,7 @@ var fixedSettings = sync.OnceValue(func() error {
 
 	fs.SetLogger(logHandler{})
 	installJump()
+	installVault()
 	installGuard()
 	return nil
 })
@@ -456,6 +478,9 @@ func (r *Runtime) List(ctx context.Context, id, path string) (wire.Listing, erro
 }
 
 func (r *Runtime) list(ctx context.Context, id, path string) (wire.Listing, error) {
+	if r.isVault(id) {
+		return r.Vaults.List(ctx, wire.Location{Connection: id, Path: path})
+	}
 	at, err := r.OnDrive(wire.Location{Connection: id, Path: path})
 	if err != nil {
 		return wire.Listing{}, err
@@ -496,6 +521,9 @@ func (r *Runtime) Stat(ctx context.Context, id, path string) (wire.Entry, error)
 }
 
 func (r *Runtime) stat(ctx context.Context, id, path string) (wire.Entry, error) {
+	if r.isVault(id) {
+		return r.Vaults.Stat(ctx, wire.Location{Connection: id, Path: path})
+	}
 	at, err := r.OnDrive(wire.Location{Connection: id, Path: path})
 	if err != nil {
 		return wire.Entry{}, err
@@ -528,8 +556,22 @@ func WithPath(e wire.Entry, path string) wire.Entry { return lens.WithPath(e, pa
 // Invalidate makes the next use of the connection, and of every connection that
 // refers to it or is reached through it, open a new backend. Call it after a delete or an edit.
 func (r *Runtime) Invalidate(id string) {
-	r.ends.forget(id)
 	r.ways.Forget(id)
+	r.closes(id)
+}
+
+// Awake is Invalidate for all connections after the computer has slept, because most of them are dead then without saying so. A connection
+// for which somebody has given a code stays as long as its server answers.
+func (r *Runtime) Awake() {
+	r.ways.Awake()
+	all, _ := r.store.Connections()
+	for _, c := range all {
+		r.closes(c.ID)
+	}
+}
+
+func (r *Runtime) closes(id string) {
+	r.ends.forget(id)
 	r.lenses.Forget(id)
 	r.looks.forget(id)
 	r.retireIf(func(o *opening) bool { return o.id == id || o.refersTo(id) })
@@ -538,7 +580,12 @@ func (r *Runtime) Invalidate(id string) {
 // Edit saves a change by the user, such as a new password, a new sign-in or a new address, with the keys that the user trusts then, see
 // store.Store. Backends that are open already cannot write over it, and the next use opens a new one.
 func (r *Runtime) Edit(id string, keys []store.TrustedKey, change func(*store.Connection) error) error {
-	if err := r.config.edit(id, keys, change); err != nil {
+	err := r.config.edit(id, keys, func(c *store.Connection) error {
+		err := change(c)
+		withoutOld(c)
+		return err
+	})
+	if err != nil {
 		return err
 	}
 	for _, key := range keys {
@@ -548,9 +595,15 @@ func (r *Runtime) Edit(id string, keys []store.TrustedKey, change func(*store.Co
 	return nil
 }
 
-// Answer decides an open SSH key challenge. Accepting a changed key without replace
+// Answer decides an open question about the key or the certificate of a server. Accepting a changed one without replace
 // returns trust_required with the same challenge.
 func (r *Runtime) Answer(_ context.Context, challengeID string, replace bool) error {
+	if connection, isOurs, err := r.certificates.answer(challengeID, replace); isOurs {
+		if err == nil {
+			r.Invalidate(connection)
+		}
+		return err
+	}
 	address, err := r.keys.answer(challengeID, replace)
 	if err != nil {
 		return err

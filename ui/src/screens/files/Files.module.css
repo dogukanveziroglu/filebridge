@@ -22,8 +22,14 @@
 }
 
 .both {
+  display: flex;
   flex: 1;
   min-height: 0;
+}
+
+.both > :first-child {
+  flex: 1;
+  min-width: 0;
 }
 
 .pane {
@@ -202,6 +208,22 @@
 
 .search {
   flex: none;
+}
+
+/* The first thing to do, next to why. */
+.begin {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s2);
+  padding: 2px var(--s2) 2px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.begin > span {
+  padding-left: var(--s2);
+  color: var(--text-muted);
 }
 
 /* Below the rows. Most of the room stays theirs. */
@@ -395,9 +417,18 @@
   background: var(--sunken);
 }
 
+.compare {
+  flex: none;
+  margin-left: auto;
+}
+
 .rule {
   min-width: 0;
   margin-left: auto;
+}
+
+.compare + .rule {
+  margin-left: 0;
 }
 
 /* The next copy can give files the names of others. The words and the icon say it too. */
@@ -474,6 +505,8 @@
 
 .what {
   display: flex;
+  /* Keep the actions at the right edge while the counts, speed and warnings change. */
+  flex-grow: 1;
   align-items: center;
   gap: var(--s2);
   min-width: 0;
@@ -520,8 +553,9 @@
   gap: var(--s2);
 }
 
-/* Two lines, whether they are needed now or not, so that the panes do not move with the numbers. */
-@media (max-width: 719px) {
+/* Beside Compare and the rule, even a window with two panes can have little room left.
+   Keep two lines high so the panes and actions do not move with the numbers. */
+@media (max-width: 899px) {
   .last {
     min-height: 34px;
   }
@@ -540,10 +574,29 @@
   }
 }
 
+@media (max-width: 359px) {
+  .last,
+  .what {
+    gap: var(--s1);
+  }
+
+  .progress {
+    width: 24px;
+  }
+}
+
 /* The end of a move has a reason or two buttons more, and one that waits can say where to look for an original.
    Everything has room, the text above the buttons if need be. */
 .roomy {
   flex-wrap: wrap;
+}
+
+/* The answers to a question stay together on a line. */
+.answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  padding-bottom: var(--s1);
 }
 
 .roomy .lastText {
@@ -642,6 +695,13 @@
 .versionTime,
 .versionWhat {
   display: block;
+}
+
+.versionButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  justify-content: flex-end;
 }
 
 .versionTime {

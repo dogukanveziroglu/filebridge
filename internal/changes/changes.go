@@ -60,6 +60,9 @@ type Change struct {
 	CreatedAt            time.Time
 	LeftAt               time.Time
 	Mode                 *Mode // who may use the file at the server; nil: whoever can use every new file there, or the one before it
+	// Edit is the id of the edit that has saved it, or "". Such a change never gets the name of a conflict: it fails with changed, and a person
+	// is asked. As soon as a program writes to it in a volume, it is a change like all others.
+	Edit string
 }
 
 // HasPlace reports whether programs find the change at its place. What was not whole and what was deleted has left it.
@@ -143,6 +146,9 @@ type New struct {
 	Mode       *Mode
 	IsKept     bool // its name stays on this computer
 	IsUntold   bool // see Change
+	// Edit is that of Change, and IsForced too. Only for Edited and PutAside.
+	Edit     string
+	IsForced bool
 	// Fetch gives Change.Fetched a number, and Empty begins the first version at once. Only for Begin.
 	Fetch, Empty bool
 }
@@ -177,7 +183,7 @@ func Database(tx *sql.Tx) (id string, err error) {
 const placed = "state IN ('open', 'settling', 'queued', 'failed', 'kept')"
 
 const columns = `n, id, volume, connection, path, ignore_case, state, file, base, fetched, whole, next, since, due, neighbours, forced, untold,
-	item, error, created_at, left_at, mode`
+	item, error, created_at, left_at, mode, edit`
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -187,7 +193,7 @@ func scan(row scanner) (c Change, err error) {
 	var since, due, created int64
 	var left sql.NullInt64
 	err = row.Scan(&c.N, &c.ID, &c.Volume, &c.At.Connection, &c.At.Path, &c.IgnoreCase, &c.State, &c.File, &base, &c.Fetched, &c.Whole, &c.Next,
-		&since, &due, &neighbours, &c.IsForced, &c.IsUntold, &c.Item, &reason, &created, &left, &mode)
+		&since, &due, &neighbours, &c.IsForced, &c.IsUntold, &c.Item, &reason, &created, &left, &mode, &c.Edit)
 	if err != nil {
 		return Change{}, err
 	}
@@ -343,18 +349,18 @@ func insert(tx *sql.Tx, c Change) (Change, error) {
 	c.ID = "w_" + strings.ToLower(rand.Text()[:12])
 	c.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
 	err := tx.QueryRow(`INSERT INTO changes (id, volume, connection, path, path_key, ignore_case, state, file, base, fetched, whole, next, since, due,
-		neighbours, forced, untold, item, error, created_at, left_at, mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
+		neighbours, forced, untold, item, error, created_at, left_at, mode, edit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`,
 		c.ID, c.Volume, c.At.Connection, c.At.Path, names.Key(c.At.Path, c.IgnoreCase), c.IgnoreCase, c.State, c.File, packBase(c.Base), c.Fetched, c.Whole,
-		c.Next, millis(c.Since), millis(c.Due), packNames(c.Neighbours), c.IsForced, c.IsUntold, c.Item, packReason(c.Error), millis(c.CreatedAt), millisOrNull(c.LeftAt), packMode(c.Mode)).Scan(&c.N)
+		c.Next, millis(c.Since), millis(c.Due), packNames(c.Neighbours), c.IsForced, c.IsUntold, c.Item, packReason(c.Error), millis(c.CreatedAt), millisOrNull(c.LeftAt), packMode(c.Mode), c.Edit).Scan(&c.N)
 	return c, err
 }
 
 // save writes everything of a change that can be another one.
 func save(tx *sql.Tx, c Change) error {
 	return exec(tx, `UPDATE changes SET connection = ?, path = ?, path_key = ?, ignore_case = ?, state = ?, base = ?, fetched = ?, whole = ?, next = ?, since = ?, due = ?,
-		neighbours = ?, forced = ?, untold = ?, item = ?, error = ?, left_at = ?, mode = ? WHERE n = ?`,
+		neighbours = ?, forced = ?, untold = ?, item = ?, error = ?, left_at = ?, mode = ?, edit = ? WHERE n = ?`,
 		c.At.Connection, c.At.Path, names.Key(c.At.Path, c.IgnoreCase), c.IgnoreCase, c.State, packBase(c.Base), c.Fetched, c.Whole, c.Next, millis(c.Since), millis(c.Due),
-		packNames(c.Neighbours), c.IsForced, c.IsUntold, c.Item, packReason(c.Error), millisOrNull(c.LeftAt), packMode(c.Mode), c.N)
+		packNames(c.Neighbours), c.IsForced, c.IsUntold, c.Item, packReason(c.Error), millisOrNull(c.LeftAt), packMode(c.Mode), c.Edit, c.N)
 }
 
 // Reserve gives out the number of a file in the spool. Nothing names it yet, so it is rubbish after a crash.
@@ -485,7 +491,7 @@ func Next(tx *sql.Tx, change int64, how Beginning, now time.Time) (b Begun, err 
 			return b, err
 		}
 	}
-	c.Next = b.Version
+	c.Next, c.Edit = b.Version, ""
 	if c.Whole == 0 {
 		c.Since = now // the row can be there for days, as long as a program has the file open
 	}

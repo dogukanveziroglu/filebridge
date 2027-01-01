@@ -1,14 +1,14 @@
 import { useEffectEvent, useId, useLayoutEffect, useRef } from 'react'
 import { Button, IconButton } from '../../components/Button'
 import { EmptyState } from '../../components/States'
-import type { Ways } from '../../engine/jump'
+import { isAnother, type Ways } from '../../engine/jump'
 import { lacksSignIn } from '../../engine/signin'
 import type { Connection } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
 import { checkText } from '../encrypted/words'
 import { challengeIn, type Checked, type Checks, isStillAWay, reachedOf } from './checks'
 import styles from './Imported.module.css'
-import { programName } from './importWords'
+import { joined, programName } from './importWords'
 import { useRead } from './read'
 
 /**
@@ -88,7 +88,7 @@ function stateOf(checked: Checked | undefined, connection: Connection) {
   // An encrypted folder gives an answer also if nothing can be written there, or if nothing is encrypted.
   if (checked?.state === 'works' && checkText(checked.encryption, connection) !== null) return checked.encryption === 'unknown' ? 'unsure' : 'failed'
   const challenge = challengeIn(checked)
-  return challenge && challenge.old_fingerprint === undefined ? 'waits' : checked?.state
+  return challenge && !isAnother(challenge) ? 'waits' : checked?.state
 }
 
 /** What has come out for all of them. Those that are `unsure` have a password that no file was found for yet, and the next check looks further. */
@@ -132,7 +132,7 @@ export function NoServers({ onAdd, onImport }: { onAdd: () => void; onImport: ()
       }
     >
       <p>Add a server or a cloud service to see its files next to those of this computer.</p>
-      {programs.length > 0 && <p>filebridge has found the settings of {programs.join(' and ')} on this computer.</p>}
+      {programs.length > 0 && <p>filebridge has found the settings of {joined(programs)} on this computer.</p>}
     </EmptyState>
   )
 }

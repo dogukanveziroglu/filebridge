@@ -8,25 +8,47 @@ import { type HeldSession, markUsed, type SessionStore, wasUsed } from './sessio
 import { isInTrash } from './trash'
 import type {
   Change,
+  Choose,
   ClearedTransfers,
   Connection,
   ConnectionChange,
   ConnectionCopy,
+  Contact,
   Created,
+  DoubleClick,
+  Edit,
+  EditAnswer,
+  EndedEdit,
   Engine,
   EraseTrash,
   ForgetTrash,
   ForgottenTrash,
   ImportChoice,
+  Job,
+  JobChange,
+  Location,
   NewConnection,
   NewCopy,
+  NewEdit,
+  NewJob,
   NewTransfer,
   NewVolume,
   RemovedChange,
+  RemovedEdit,
+  RemovedJob,
   RemovedTransfer,
   RemovedVolume,
   RetryChange,
+  NewPause,
+  Pause,
+  UnsentRoom,
+  Run,
+  Shown,
+  Speed,
+  SpeedLimits,
+  StartRun,
   Transfer,
+  Unlock,
   Volume,
   VolumeChange,
 } from './types'
@@ -60,6 +82,18 @@ export interface State {
   gone: ReadonlySet<string>
   /** What programs have saved in volumes and what is not at the servers yet, the oldest first. */
   changes: Loaded<Change[]>
+  /** The files of servers that are open in programs, the newest first. */
+  edits: Loaded<Edit[]>
+  /** The limits for the speed. */
+  speed: Loaded<Speed>
+  /** Whether everything is paused. */
+  pause: Loaded<Pause>
+  /** The room for the files in `changes`. */
+  room: Loaded<UnsentRoom>
+  /** Where the last window was. It is only read once, for the beginning of this one: null without an answer, and undefined before that. */
+  shown: Shown | null | undefined
+  /** The jobs that compare two folders, by name, and then the comparisons that nobody has saved. */
+  jobs: Loaded<Job[]>
 }
 
 export interface StoreOptions {
@@ -90,10 +124,16 @@ const signedOut: State = {
   volumes: nothing,
   gone: new Set(),
   changes: nothing,
+  edits: nothing,
+  speed: nothing,
+  pause: nothing,
+  room: nothing,
+  shown: undefined,
+  jobs: nothing,
 }
 
 /**
- * The one copy of what the engine says about itself, the connections, the transfers, the volumes and the changes.
+ * The one copy of what the engine says about itself, the connections, the transfers, the volumes, the changes and the jobs.
  *
  * It keeps an event stream open and reads all of them again whenever the stream opens. Events
  * are only hints and the GET routes are the truth, so nothing depends on events that were
@@ -267,6 +307,25 @@ export class EngineStore {
     return this.merging(() => this.client.changeConnection(id, change), (changed) => [changed])
   }
 
+  async unlock(id: string, how: Unlock): Promise<Connection> {
+    const vault = await this.merging(() => this.client.unlock(id, how), (changed) => [changed])
+    void this.sync() // the folders that show it can be back
+    return vault
+  }
+
+  /** The folders of this computer that show it are unmounted first. */
+  async lock(id: string, anyway = false): Promise<Connection> {
+    const vault = await this.merging(() => this.client.lock(id, { anyway }), (changed) => [changed])
+    void this.sync()
+    return vault
+  }
+
+  /** Takes back what the user has said about certificates. The next use of the connection asks again. */
+  async distrust(id: string): Promise<void> {
+    await this.client.distrust(id)
+    this.changeConnections((all) => all.map((c) => (c.id === id ? { ...c, certificates: [] } : c)))
+  }
+
   async copyConnection(id: string, copy: NewCopy): Promise<ConnectionCopy> {
     return this.merging(() => this.client.copyConnection(id, copy), (made) => [made.connection])
   }
@@ -344,6 +403,18 @@ export class EngineStore {
   /** Puts the failed files of a transfer back into the queue. */
   retryTransfer = (id: string): Promise<Transfer> => this.control(id, 'retry')
 
+  /** Gives a copy a limit of its own, or takes it away with 0. */
+  setTransferSpeed = (id: string, limit: number): Promise<Transfer> => this.replaying(() => this.client.setTransferSpeed(id, { limit }), this.putTransfer)
+
+  /** Sets the limits for everything together. It turns them on if they were off. */
+  setSpeed = (limits: SpeedLimits): Promise<Speed> => this.replaying(() => this.client.setSpeed(limits), this.putSpeed)
+  /** Turns all limits off for so many seconds, or with 0 until `speedOn`. */
+  speedOff = (seconds: number): Promise<Speed> => this.replaying(() => this.client.speedOff({ seconds }), this.putSpeed)
+  /** Makes everything wait, or gives the pause another end. */
+  pauseAll = (how: NewPause): Promise<Pause> => this.replaying(() => this.client.pauseAll(how), this.putPause)
+  resumeAll = (): Promise<Pause> => this.replaying(() => this.client.resumeAll(), this.putPause)
+  speedOn = (): Promise<Speed> => this.replaying(() => this.client.speedOn(), this.putSpeed)
+
   /** Takes a finished or cancelled transfer off the list. It never deletes a file. */
   async removeTransfer(id: string): Promise<void> {
     await this.client.deleteTransfer(id)
@@ -360,6 +431,31 @@ export class EngineStore {
   private control(id: string, action: 'pause' | 'resume' | 'cancel' | 'retry', signal?: AbortSignal): Promise<Transfer> {
     return this.replaying(() => this.client.controlTransfer(id, action, signal), this.putTransfer)
   }
+
+  /** Without a name, it is the comparison of the same two folders again if there is one. */
+  createJob = (job: NewJob): Promise<Job> => this.replaying(() => this.client.createJob(job), this.putJob)
+
+  changeJob = (id: string, change: JobChange): Promise<Job> => this.replaying(() => this.client.changeJob(id, change), this.putJob)
+
+  /** Forgets a job. It touches no file. */
+  async removeJob(id: string): Promise<void> {
+    await this.client.deleteJob(id)
+    this.dropJob(id)
+  }
+
+  askAgain = (id: string): Promise<Job> => this.replaying(() => this.client.askAgain(id), this.putJob)
+
+  /** Begins to read both folders of a job. */
+  compare = (id: string): Promise<Run> => this.replaying(() => this.client.compare(id), this.putRun)
+
+  choose = (run: string, choice: Choose): Promise<Run> => this.replaying(() => this.client.choose(run, choice), this.putRun)
+
+  startRun = (run: string, answer: StartRun): Promise<Run> => this.replaying(() => this.client.startRun(run, answer), this.putRun)
+
+  controlRun = (run: string, action: 'pause' | 'resume' | 'cancel'): Promise<Run> =>
+    this.replaying(() => this.client.controlRun(run, action), this.putRun)
+
+  giveUpRun = (run: string): Promise<Run> => this.replaying(() => this.client.giveUpRun(run), this.putRun)
 
   private connect(): void {
     this.running?.abort()
@@ -412,7 +508,7 @@ export class EngineStore {
     // Every request for the connections makes the engine ask for the key of a locked store, which
     // can be a window that asks the user for a password.
     if (data.store !== 'ready' && this.state.connections.error !== null) {
-      await Promise.all([this.loadTransfers(signal), this.loadVolumes(signal), this.loadChanges(signal)])
+      await Promise.all([this.loadTransfers(signal), this.loadVolumes(signal), this.loadChanges(signal), this.loadJobs(signal)])
     } else await this.sync()
   }
 
@@ -546,6 +642,33 @@ export class EngineStore {
       } else if (event.name === 'change_removed') {
         const removed: RemovedChange = JSON.parse(event.data)
         this.hear(removed.id, null)
+      } else if (event.name === 'edit') {
+        const edit: Edit = JSON.parse(event.data)
+        this.putEdit(edit)
+      } else if (event.name === 'edit_removed') {
+        const removed: RemovedEdit = JSON.parse(event.data)
+        this.dropEdit(removed.id)
+      } else if (event.name === 'contact') {
+        const contact: Contact = JSON.parse(event.data)
+        this.putContact(contact)
+      } else if (event.name === 'speed') {
+        const speed: Speed = JSON.parse(event.data)
+        this.putSpeed(speed)
+      } else if (event.name === 'pause') {
+        const pause: Pause = JSON.parse(event.data)
+        this.putPause(pause)
+      } else if (event.name === 'room') {
+        const room: UnsentRoom = JSON.parse(event.data)
+        this.set({ room: { data: room, error: null } })
+      } else if (event.name === 'job') {
+        const job: Job = JSON.parse(event.data)
+        this.putJob(job)
+      } else if (event.name === 'job_removed') {
+        const removed: RemovedJob = JSON.parse(event.data)
+        this.dropJob(removed.id)
+      } else if (event.name === 'run') {
+        const run: Run = JSON.parse(event.data)
+        this.putRun(run)
       } else if (event.name === 'resync') {
         void this.sync()
       }
@@ -560,9 +683,8 @@ export class EngineStore {
       this.syncAgain = true
       return this.syncing
     }
-    this.syncing = this.syncOnce().finally(() => {
-      this.syncing = null
-    })
+    if (!this.running) return Promise.resolve()
+    this.syncing = this.syncOnce()
     return this.syncing
   }
 
@@ -570,7 +692,7 @@ export class EngineStore {
     do {
       // Not once for the whole loop: a new session can begin in the middle of it.
       const signal = this.running?.signal
-      if (!signal) return
+      if (!signal) break
       this.syncAgain = false
       await Promise.all([
         this.loadEngine(signal),
@@ -578,8 +700,15 @@ export class EngineStore {
         this.loadTransfers(signal),
         this.loadVolumes(signal),
         this.loadChanges(signal),
+        this.loadEdits(signal),
+        this.loadSpeed(signal),
+        this.loadPause(signal),
+        this.loadShown(signal),
+        this.loadJobs(signal),
       ])
     } while (this.syncAgain)
+    // At once, and not when the promise has settled: a call in between would find a reading that does not look for it any more.
+    this.syncing = null
   }
 
   private async loadTransfers(signal: AbortSignal): Promise<void> {
@@ -601,6 +730,73 @@ export class EngineStore {
       () => this.client.changes(signal),
       (data) => this.set({ changes: { data, error: null } }),
     ).catch((err: unknown) => this.failed('changes', err))
+  }
+
+  private async loadEdits(signal: AbortSignal): Promise<void> {
+    await this.replaying(
+      () => this.client.edits(signal),
+      ({ edits }) => this.set({ edits: { data: edits, error: null } }),
+    ).catch((err: unknown) => this.failed('edits', err))
+  }
+
+  private async loadSpeed(signal: AbortSignal): Promise<void> {
+    await this.replaying(() => this.client.speed(signal), this.putSpeed).catch((err: unknown) => this.failed('speed', err))
+  }
+
+  private async loadPause(signal: AbortSignal): Promise<void> {
+    await Promise.all([
+      this.replaying(() => this.client.pause(signal), this.putPause).catch((err: unknown) => this.failed('pause', err)),
+      this.replaying(
+        () => this.client.unsentRoom(signal),
+        (data) => this.set({ room: { data, error: null } }),
+      ).catch((err: unknown) => this.failed('room', err)),
+    ])
+  }
+
+  private async loadShown(signal: AbortSignal): Promise<void> {
+    if (this.state.shown !== undefined) return
+    const shown = await this.client.shown(signal).catch(() => null)
+    if (!signal.aborted) this.set({ shown })
+  }
+
+  /** Opens a file of a server in a program of its computer. Each of these throws an EngineError when it fails. */
+  newEdit = (edit: NewEdit): Promise<Edit> => this.replaying(() => this.client.newEdit(edit), this.putEdit)
+
+  answerEdit = (id: string, answer: EditAnswer): Promise<Edit> =>
+    this.replaying(
+      () => this.client.answerEdit(id, answer),
+      (edit) => this.putEdit(edit),
+    )
+
+  async endEdit(id: string, keep: Location | null = null): Promise<EndedEdit> {
+    const ended = await this.client.endEdit(id, keep)
+    this.dropEdit(id)
+    return ended
+  }
+
+  /** What a double-click on a file does, for this window and for the next ones. */
+  setDoubleClick(double_click: DoubleClick): void {
+    const shown = { ...(this.state.shown ?? { left: null, right: null, active: 'left' as const }), double_click }
+    this.set({ shown })
+    this.keepShown(shown)
+  }
+
+  /**
+   * Keeps for the next window what this one shows. The browser cannot do that: each start of the engine is another page for it, because the
+   * port is another one. If it fails, the next window begins as the one before, and nobody has to hear of that.
+   */
+  keepShown(shown: Shown): void {
+    if (this.running) void this.client.setShown(shown).catch(() => {})
+  }
+
+  private putPause = (data: Pause): void => this.set({ pause: { data, error: null } })
+  private putSpeed = (data: Speed): void => this.set({ speed: { data, error: null } })
+
+  private async loadJobs(signal: AbortSignal): Promise<void> {
+    await this.replaying(
+      () => this.client.jobs(signal),
+      (data) => this.set({ jobs: { data, error: null } }),
+    ).catch((err: unknown) => this.failed('jobs', err))
   }
 
   private async loadEngine(signal: AbortSignal): Promise<void> {
@@ -629,6 +825,8 @@ export class EngineStore {
     for (;;) {
       const changes = this.connectionChanges
       const volumes = this.state.volumes.data ?? []
+      const recording: ServerEvent[] = []
+      this.recordings.add(recording)
       try {
         const data = await this.client.connections(signal)
         if (signal.aborted) return
@@ -637,6 +835,7 @@ export class EngineStore {
           this.listing = null // whoever asks from here on needs another one
           const known = new Set(data.map(({ id }) => id))
           this.set({ connections: { data, error: null }, gone: new Set(volumes.map((each) => each.connection).filter((id) => !known.has(id))) })
+          for (const event of recording) if (event.name === 'contact') this.apply(event) // as in `replaying`: the answer can be older
           return this.hasNewConnection() ? this.loadConnections(signal) : undefined
         }
       } catch (err) {
@@ -645,12 +844,14 @@ export class EngineStore {
           this.listing = null
           return this.failed('connections', err)
         }
+      } finally {
+        this.recordings.delete(recording)
       }
       // A change while the answer was on its way can be missing in it, so only the next one counts.
     }
   }
 
-  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes', err: unknown): void {
+  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes' | 'edits' | 'speed' | 'pause' | 'room' | 'jobs', err: unknown): void {
     if (isAbort(err) || this.state.link.state === 'signed_out') return
     this.set({ [what]: { data: this.state[what].data, error: toEngineError(err) } })
   }
@@ -691,6 +892,27 @@ export class EngineStore {
     const fromTrash = ['restore', 'erase'].includes(transfer.operation) || transfer.sources.some(({ path }) => isInTrash(path))
     const signal = this.running?.signal
     if (stands && fromTrash && signal) void this.loadTransfers(signal)
+  }
+
+  private putEdit = (edit: Edit): void => {
+    const { data, error } = this.state.edits
+    if (data === null || edit.id === '') return // the list is on its way, or it is a file of this computer
+    const isKnown = data.some(({ id }) => id === edit.id)
+    this.set({ edits: { data: isKnown ? data.map((each) => (each.id === edit.id ? edit : each)) : [edit, ...data], error } })
+  }
+
+  private dropEdit(id: string): void {
+    const { data, error } = this.state.edits
+    if (data?.some((each) => each.id === id)) this.set({ edits: { data: data.filter((each) => each.id !== id), error } })
+  }
+
+  private putContact(contact: Contact): void {
+    const { data, error } = this.state.connections
+    if (data?.some(({ id }) => id === contact.connection)) {
+      this.set({ connections: { data: data.map((each) => (each.id === contact.connection ? { ...each, contact } : each)), error } })
+    } else if (data && this.running) {
+      void this.loadConnections(this.running.signal) // a command has added it, and there is no event for that
+    }
   }
 
   private dropTransfer(id: string): void {
@@ -742,6 +964,23 @@ export class EngineStore {
     return volumes.data?.some(({ connection }) => !known.has(connection) && !gone.has(connection)) ?? false
   }
 
+  private putJob = (job: Job): void => {
+    const { data, error } = this.state.jobs
+    if (data !== null) this.set({ jobs: { data: inOrder([...data.filter(({ id }) => id !== job.id), job]), error } })
+  }
+
+  private dropJob(id: string): void {
+    const { data, error } = this.state.jobs
+    if (data?.some((job) => job.id === id)) this.set({ jobs: { data: data.filter((job) => job.id !== id), error } })
+  }
+
+  /** The list of the jobs has the newest run of each. News of an older one changes nothing there. */
+  private putRun = (run: Run): void => {
+    const { data, error } = this.state.jobs
+    const isNewest = ({ id, last_run: last }: Job) => id === run.job && (last === null || last.id === run.id || Date.parse(last.started_at) <= Date.parse(run.started_at))
+    if (data?.some(isNewest)) this.set({ jobs: { data: data.map((job) => (isNewest(job) ? { ...job, last_run: run } : job)), error } })
+  }
+
   private putChange = (change: Change): void => this.hear(change.id, change)
 
   private hear(id: string, change: Change | null): void {
@@ -773,6 +1012,11 @@ export class EngineStore {
     this.state = { ...this.state, ...change }
     for (const listener of this.listeners) listener()
   }
+}
+
+/** As the engine sends them: by name, and then what nobody has saved, the newest first. */
+function inOrder(jobs: Job[]): Job[] {
+  return jobs.toSorted((a, b) => Number(a.name === '') - Number(b.name === '') || a.name.localeCompare(b.name, 'en') || b.created_at.localeCompare(a.created_at))
 }
 
 const isHidden = () => document.visibilityState === 'hidden'

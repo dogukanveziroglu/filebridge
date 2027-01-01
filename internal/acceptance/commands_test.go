@@ -165,18 +165,18 @@ func TestClearTheListOfTransfers(t *testing.T) {
 	if got := e.transfer(http.MethodGet, skipped, ""); got.Files.Skipped != 1 {
 		t.Errorf("not skipped: %+v", got)
 	}
-	if got := e.transfer(http.MethodGet, renamed, ""); len(got.Warnings) != 1 {
-		t.Errorf("no warning: %+v", got)
+	if got := e.transfer(http.MethodGet, renamed, ""); len(got.Notes) != 1 || len(got.Warnings) != 0 {
+		t.Errorf("a new name is a note: %+v", got)
 	}
-	if out, errOut, code := e.run("", "transfers", "clear"); code != 0 || out != "Removed from the list: 2\n" {
+	if out, errOut, code := e.run("", "transfers", "clear"); code != 0 || out != "Removed from the list: 3\n" {
 		t.Errorf("code %d, %s%s", code, out, errOut)
 	}
 	var left []wire.Transfer
 	if err := e.do(http.MethodGet, "/v1/transfers", nil, &left); err != nil {
 		t.Fatal(err)
 	}
-	if len(left) != 2 || left[0].ID != failed || left[1].ID != renamed {
-		t.Errorf("left are %+v, want %s and %s", left, failed, renamed)
+	if len(left) != 1 || left[0].ID != failed {
+		t.Errorf("left are %+v, want only %s", left, failed)
 	}
 	if names := readTree(t, target); len(names) != 2 {
 		t.Errorf("the target has %v", names)

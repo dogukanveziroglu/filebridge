@@ -7,16 +7,15 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -24,8 +23,9 @@ import (
 
 func (a *app) trashEmptyCommand() *cobra.Command {
 	var age string
-	var yes, detach bool
-	var filter func(args []string) (wire.TrashFilter, error)
+	var yes bool
+	var wait waiting
+	var filter func(ctx context.Context, args []string) (wire.TrashFilter, error)
 	c := &cobra.Command{
 		Use:   "empty [CONNECTION]",
 		Short: "Delete everything in the trash for good",
@@ -51,13 +51,15 @@ stays in the trash. The exit code is 1 if something could not be deleted.
 It is 4 if nothing has failed, but something stays, because another transfer works with it or because
 somebody has to look at it, whether or not others were deleted. Otherwise it is 0, also if there was
 nothing to delete. With --json, the output at the end is that of "filebridge transfers ID --json", or of
-"filebridge trash --json" if there was nothing to delete.`,
+"filebridge trash --json" if there was nothing to delete.
+
+` + aboutWaitingInAPause,
 		Example: `  filebridge trash empty c_abcdefghijkl
   filebridge trash empty --deleted
-  filebridge trash empty --replaced --older-than 30d --yes`,
+  filebridge trash empty NAS --replaced --older-than 30d --yes`,
 		Args: usage(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			which, err := filter(args)
+			which, err := filter(cmd.Context(), args)
 			if err != nil {
 				return err
 			}
@@ -68,17 +70,18 @@ nothing to delete. With --json, the output at the end is that of "filebridge tra
 				}
 				which.Before, age = new(time.Now().Add(-length).UTC()), words
 			}
-			return a.emptyTrash(cmd.Context(), which, age, yes, detach)
+			return a.emptyTrash(cmd.Context(), which, age, yes, wait)
 		},
 	}
-	filter = filterFlags(c)
+	filter = a.filterFlags(c)
 	c.Flags().StringVar(&age, "older-than", "", "only what has been in the trash for longer than this `time`: a whole number with h, d or w, such as 30d")
-	eraseFlags(c, &yes, &detach)
+	eraseFlags(c, &yes, &wait)
 	return c
 }
 
 func (a *app) trashDeleteCommand() *cobra.Command {
-	var yes, detach bool
+	var yes bool
+	var wait waiting
 	c := &cobra.Command{
 		Use:   "delete ID...",
 		Short: "Delete single things in the trash for good",
@@ -95,19 +98,21 @@ What filebridge cannot delete safely stays, with the reason. It has looked at th
 more by then, and says what to delete on the server itself, and how to take that off the list afterwards.
 
 Ctrl+C ends the work. What the server is doing then may still be finished, and what is not gone by then
-stays in the trash. The exit code is 1 if something could not be deleted.`,
+stays in the trash. The exit code is 1 if something could not be deleted.
+
+` + aboutWaitingInAPause,
 		Args: usage(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.deleteFromTrash(cmd.Context(), args, yes, detach)
+			return a.deleteFromTrash(cmd.Context(), args, yes, wait)
 		},
 	}
-	eraseFlags(c, &yes, &detach)
+	eraseFlags(c, &yes, &wait)
 	return c
 }
 
-func eraseFlags(c *cobra.Command, yes, detach *bool) {
+func eraseFlags(c *cobra.Command, yes *bool, wait *waiting) {
 	yesFlag(c, yes)
-	detachFlag(c, detach)
+	waitFlags(c, wait)
 }
 
 func (a *app) trashForgetCommand() *cobra.Command {
@@ -136,7 +141,7 @@ connect that instead.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			which := wire.ForgetTrash{IDs: args}
 			if missing {
-				connection, err := connectionIn(args)
+				connection, err := a.connectionIn(cmd.Context(), args)
 				if err != nil {
 					return err
 				}
@@ -191,20 +196,7 @@ func (a *app) sayWhatHolds(ctx context.Context, forgotten []wire.TrashEntry) err
 // parseAge reads the length of time in a flag, such as 30d. A month has no fixed length, and nobody knows what a
 // number alone means.
 func parseAge(flag, text string) (length time.Duration, words string, err error) {
-	number, unit, name := strings.TrimRight(text, "hdw"), time.Duration(0), ""
-	switch text[len(number):] {
-	case "h":
-		unit, name = time.Hour, "hour"
-	case "d":
-		unit, name = 24*time.Hour, "day"
-	case "w":
-		unit, name = 7*24*time.Hour, "week"
-	}
-	n, err := strconv.ParseUint(number, 10, 63)
-	if err != nil || n == 0 || unit == 0 || n > uint64(math.MaxInt64/unit) {
-		return 0, "", usageError{fmt.Errorf("--%s needs a whole number with h, d or w, such as 12h or 7d, and not %q", flag, text)}
-	}
-	return time.Duration(n) * unit, count(int64(n), name, name+"s"), nil
+	return parseSpan(flag, text, "hdw", "h, d or w, such as 12h or 7d")
 }
 
 func count(n int64, one, many string) string {
@@ -216,7 +208,7 @@ func count(n int64, one, many string) string {
 
 // emptyTrash deletes everything for good that matches. If the filter has a time, age says for the user how long
 // ago that is.
-func (a *app) emptyTrash(ctx context.Context, which wire.TrashFilter, age string, yes, detach bool) error {
+func (a *app) emptyTrash(ctx context.Context, which wire.TrashFilter, age string, yes bool, wait waiting) error {
 	if err := a.canAsk("trash empty", "deletes", yes); err != nil {
 		return err
 	}
@@ -281,10 +273,10 @@ func (a *app) emptyTrash(ctx context.Context, which wire.TrashFilter, age string
 			}
 		}
 		all := wire.EraseTrash{All: &wire.AllTrash{TrashFilter: which, Seen: totals.Seen}}
-		t, answer, err := a.begin(ctx, wire.OperationErase, "/v1/trash/erase", all)
+		t, answer, err := a.begin(ctx, wire.OperationErase, "/v1/trash/erase", all, wait)
 		if err == nil {
 			a.sayWhatIsCounted(totals.Things, t)
-			if err := a.finish(ctx, wire.OperationErase, t, answer, detach); err != nil || detach || totals.Left == 0 {
+			if err := a.finish(ctx, wire.OperationErase, t, answer, wait); err != nil || wait.detach || totals.Left == 0 {
 				return err
 			}
 			return endedError{"nothing has failed, but " + count(totals.Left, "thing stays", "things stay") + " in the trash", exitSkipped}
@@ -325,7 +317,8 @@ func canMatch(which wire.TrashFilter, t wire.Transfer) bool {
 	switch {
 	case which.Transfer != nil:
 		return *which.Transfer == t.ID
-	case t.InTrash == 0, which.Replaced != nil && *which.Replaced, which.Before != nil && !t.CreatedAt.Before(*which.Before):
+	case t.InTrash == 0, which.Run != nil, // a run moves nothing to another connection
+		which.Replaced != nil && *which.Replaced, which.Before != nil && !t.CreatedAt.Before(*which.Before):
 		return false
 	}
 	return which.Connection == nil || slices.ContainsFunc(t.Sources, func(at wire.Location) bool { return at.Connection == *which.Connection })
@@ -342,6 +335,11 @@ func of(connection *string) string {
 	return " of " + *connection
 }
 
+// putBy returns the id of the transfer or the run that has put something there, or "" if that can be any.
+func putBy(which wire.TrashFilter) string {
+	return cmp.Or(*cmp.Or(which.Transfer, new("")), *cmp.Or(which.Run, new("")))
+}
+
 // scopeOf completes "This deletes 3 things", for everything that matches.
 func scopeOf(which wire.TrashFilter, age string) string {
 	scope := cmp.Or(of(which.Connection), " of all connections") + " for good"
@@ -353,10 +351,10 @@ func scopeOf(which wire.TrashFilter, age string) string {
 		when = "was " + whatMatches(which.Replaced)
 	}
 	switch {
-	case which.Transfer != nil && when != "":
-		scope += ", only what " + *which.Transfer + " has put there and " + when
-	case which.Transfer != nil:
-		scope += ", only what " + *which.Transfer + " has put there"
+	case putBy(which) != "" && when != "":
+		scope += ", only what " + putBy(which) + " has put there and " + when
+	case putBy(which) != "":
+		scope += ", only what " + putBy(which) + " has put there"
 	case when != "":
 		scope += ", only what " + when
 	}
@@ -365,13 +363,13 @@ func scopeOf(which wire.TrashFilter, age string) string {
 
 func nothingInTrash(which wire.TrashFilter, age string) string {
 	nothing := "Nothing" + of(which.Connection)
-	if which.Transfer != nil {
-		nothing += " that " + *which.Transfer + " has put there"
+	if by := putBy(which); by != "" {
+		nothing += " that " + by + " has put there"
 	}
 	switch {
 	case which.Replaced != nil && age != "":
 		return nothing + " in the trash was " + whatMatches(which.Replaced) + " more than " + age + " ago."
-	case which.Replaced != nil && which.Transfer != nil:
+	case which.Replaced != nil && putBy(which) != "":
 		return nothing + " and that was " + whatMatches(which.Replaced) + " is in the trash."
 	case which.Replaced != nil:
 		return nothing + " that was " + whatMatches(which.Replaced) + " is in the trash."
@@ -395,13 +393,13 @@ func (a *app) sayWhatGoes(totals wire.TrashTotals, scope string, things []string
 	size := "Nobody has counted how much that is."
 	switch {
 	case totals.Unsized == 0:
-		size = "The files have " + formatSize(totals.Bytes) + "."
+		size = "The files have " + units.Size(totals.Bytes) + "."
 	case totals.Unsized < totals.Things:
 		size = fmt.Sprintf("The files have %s; nobody has counted what is in %s, such as folders.",
-			formatSize(totals.Bytes), count(totals.Unsized, "more thing", "more things"))
+			units.Size(totals.Bytes), count(totals.Unsized, "more thing", "more things"))
 	}
 	if n := totals.Earlier.Count; n > 0 {
-		size += fmt.Sprintf(" With them go %s, %s.", countLarge(n, "earlier version", "earlier versions"), formatSize(totals.Earlier.Bytes))
+		size += fmt.Sprintf(" With them go %s, %s.", countLarge(n, "earlier version", "earlier versions"), units.Size(totals.Earlier.Bytes))
 	}
 	if deleted := totals.Things - totals.Replaced; deleted > 0 && totals.Replaced > 0 {
 		scope += fmt.Sprintf(": %s and %s", count(deleted, "that was deleted or moved", "that were deleted or moved"), oldVersions(totals.Replaced))
@@ -507,7 +505,7 @@ func whatStays(totals wire.TrashTotals) string {
 const mostNames = 10
 
 // deleteFromTrash deletes these entries for good.
-func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach bool) error {
+func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes bool, wait waiting) error {
 	if err := a.canAsk("trash delete", "deletes", yes); err != nil {
 		return err
 	}
@@ -517,13 +515,13 @@ func (a *app) deleteFromTrash(ctx context.Context, ids []string, yes, detach boo
 			return err
 		}
 	}
-	t, answer, err := a.begin(ctx, wire.OperationErase, "/v1/trash/erase", what)
+	t, answer, err := a.begin(ctx, wire.OperationErase, "/v1/trash/erase", what, wait)
 	if err != nil {
 		return err
 	}
 	things := slices.Compact(slices.Sorted(slices.Values(ids)))
 	a.sayWhatIsCounted(int64(len(things)), t)
-	return a.finish(ctx, wire.OperationErase, t, answer, detach)
+	return a.finish(ctx, wire.OperationErase, t, answer, wait)
 }
 
 // askAbout asks whether the chosen entries shall go for good, and notes what the user has seen of each and of what goes along: how

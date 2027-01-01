@@ -70,9 +70,9 @@ export function ownNeedsOf(entry: ImportEntry): string[] {
   return lockedKeyOf(entry) === null ? entry.needs : entry.needs.filter((name) => name !== passphrase)
 }
 
-/** Whether the SSH agent can stand in for the password that is missing. */
+/** Whether the SSH agent can stand in for the password that is missing. For rclone, the engine takes it by itself. */
 export function canUseAgent({ source, agent }: Import, entry: ImportEntry): boolean {
-  return agent && source === 'ssh' && entry.needs.includes('pass')
+  return agent && source !== 'rclone' && ['sftp', 'ssh'].includes(entry.type) && entry.needs.includes('pass')
 }
 
 /** Whether the key of an entry has a certificate. With the SSH agent, no server would get to see that one. */
@@ -187,10 +187,10 @@ function waysIn(preview: Import): WaysIn {
 
 /**
  * Whether an entry only comes if the user says so: it is there already, also with other settings, or it is the same as
- * another one or a server for source code. A passphrase that opens the key of many must not bring it along.
+ * another one, a server for source code, or one that the other program only reads. A passphrase that opens the key of many must not bring it along.
  */
 function isAside({ state, notes }: ImportEntry): boolean {
-  return state === 'known' || notes.some(({ code }) => ['same_entry', 'git_server', 'other_settings'].includes(code))
+  return state === 'known' || notes.some(({ code }) => ['same_entry', 'git_server', 'other_settings', 'read_only'].includes(code))
 }
 
 /**
@@ -354,6 +354,7 @@ export function carryOver(choices: Choices, before: Import, after: Import): Choi
  */
 export const writtenByUse = new Set([
   '_auth_session',
+  'asks',
   'authorization',
   'authorization_expiry',
   'captcha_token',
@@ -413,15 +414,19 @@ export function worthSeeing({ options, notes }: ImportEntry): [name: string, opt
     .toSorted(([a], [b]) => a.localeCompare(b, 'en'))
 }
 
-/** The most that a file can have, as in the engine. A larger one is not even read. */
+/** The most that a file can have, and all files together, as in the engine. A larger one is not even read. */
 export const mostBytes = 1 << 20
+export const mostTogether = 4 << 20
 
-/** The request for a file: the usual one, or one that the user has picked. The bytes of that stay as they are. */
-export async function requestFor(source: string, file: Blob | null, password: string): Promise<NewImport> {
+/** The request for some files: the usual ones, or those that the user has picked. The bytes of them stay as they are. */
+export async function requestFor(source: string, files: readonly File[], password: string, without = false): Promise<NewImport> {
+  const sent = await Promise.all(files.map(async (file) => ({ name: file.name, data: toBase64(new Uint8Array(await file.arrayBuffer())) })))
+  const [first] = sent
   return {
     source,
-    ...(file && { data: toBase64(new Uint8Array(await file.arrayBuffer())) }),
+    ...(first && (sent.length === 1 ? { data: first.data } : { files: sent })),
     ...(password && { password }),
+    ...(without && { without_password: true }),
   }
 }
 

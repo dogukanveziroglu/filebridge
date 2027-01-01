@@ -32,7 +32,8 @@ export type Group = 'yours' | 'waiting' | 'deleted'
 export function groupsOf(changes: readonly Change[]): Record<Group, Change[]> {
   const groups: Record<Group, Change[]> = { yours: [], waiting: [], deleted: [] }
   for (const change of changes) {
-    if (change.state !== 'kept') groups[change.state === 'deleted' ? 'deleted' : needsYou(change) ? 'yours' : 'waiting'].push(change)
+    // What becomes of a save in a file that is open in a program is decided below the panes.
+    if (change.state !== 'kept' && !change.edit) groups[change.state === 'deleted' ? 'deleted' : needsYou(change) ? 'yours' : 'waiting'].push(change)
   }
   return groups
 }
@@ -72,6 +73,7 @@ export function statusOf(change: Change, connections: readonly Connection[]): St
     case 'settling':
     case 'queued':
       if (reason === null) return { tone: 'accent', icon: 'waiting', text: 'Waits to be sent' }
+      if (reason.code === 'paused') return { tone: 'neutral', icon: 'pause', text: 'Everything is paused' }
       return { tone: needsYou(change) ? 'danger' : 'warn', icon: 'waiting', text: `Waiting: ${waitsFor(reason, connections)}` }
     case 'sending':
       return { tone: 'accent', icon: 'transfers', text: 'Being sent' }
@@ -104,7 +106,7 @@ export function explain(change: Change): string[] {
   }
   if (!isWaiting(change)) return why
   // The state says already that a server is away, and the question about a key says it itself. Of a new try, nobody knows yet how it ends.
-  const isKnown = isOutage(reason) || reason?.details?.challenge !== undefined || (state === 'sending' && !hasNoFolder(change))
+  const isKnown = isOutage(reason) || reason?.code === 'paused' || reason?.details?.challenge !== undefined || (state === 'sending' && !hasNoFolder(change))
   return isKnown ? more : [...why, ...more]
 }
 
@@ -112,5 +114,5 @@ const isOutage = (reason: ErrorPayload | null) => reason !== null && ['remote_un
 
 /** Whether the user can solve the reason with the connection: a password, a key. */
 export function isAboutConnection({ reason }: Change): boolean {
-  return reason !== null && ['remote_auth_failed', 'wrong_password', 'trust_required', 'store_locked', 'store_wrong_key', 'store_uninitialised', 'store_damaged'].includes(reason.code)
+  return reason !== null && ['remote_auth_failed', 'code_required', 'wrong_password', 'trust_required', 'store_locked', 'store_wrong_key', 'store_uninitialised', 'store_damaged'].includes(reason.code)
 }

@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import { letCopy } from './desktop'
 
 // Connections as folders of this computer, with the fake engine: that a real browser gets there with the keys alone, that
 // the focus stays where the work is, and that everything has room in a narrow window.
@@ -104,7 +105,7 @@ test('a program that uses the folder is named, and Enter only tries again', asyn
   await expect(there).toContainText('Off')
 })
 
-test('the path goes to the clipboard, where a file manager can take it', async ({ page, context }) => {
+test('the path goes to the clipboard, where a file manager can take it', { tag: '@clipboard' }, async ({ page, context }) => {
   const pasted = async () => {
     await page.getByRole('button', { name: 'Use as a folder: Backup server' }).click()
     const place = dialog(page).getByRole('textbox', { name: 'Place' })
@@ -116,13 +117,17 @@ test('the path goes to the clipboard, where a file manager can take it', async (
   }
   await page.goto('/connections')
   const copy = line(page, 'Minutes').getByRole('button', { name: 'Copy the path' })
-  // Without a window, the browser cannot ask the user, and says no.
+  // Somebody has told the browser to say no.
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new Error('not allowed'))
+  })
   await copy.click()
   await expect(page.getByText('The path is selected now, so copy it yourself.')).toBeVisible()
   await page.keyboard.press('ControlOrMeta+c')
   expect(await pasted()).toBe('/home/user/filebridge/Minutes')
 
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await letCopy(context)
+  await page.reload()
   await line(page, 'Office NAS').getByRole('button', { name: 'Copy the path' }).click()
   await expect(page.getByText('The path was copied.')).toBeVisible()
   expect(await pasted()).toBe('/home/user/filebridge/Office NAS')

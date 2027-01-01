@@ -31,8 +31,9 @@ type fakeQueue struct {
 	refuse    func() error      // the answer of EraseTrash, if set
 	created   *wire.NewTransfer
 	calls     []string
-	fail      map[string]error // the calls that fail
-	asked     func()           // called by Get at its end, if set
+	fail      map[string]error         // the calls that fail
+	after     map[string]wire.Transfer // how it is from a call on, such as "pause t_1"
+	asked     func()                   // called by Get at its end, if set
 }
 
 func (q *fakeQueue) call(name string) (wire.Transfer, error) {
@@ -41,6 +42,9 @@ func (q *fakeQueue) call(name string) (wire.Transfer, error) {
 	q.calls = append(q.calls, name)
 	if err := q.fail[name]; err != nil {
 		return wire.Transfer{}, err
+	}
+	if t, ok := q.after[name]; ok {
+		q.steps = []wire.Transfer{t}
 	}
 	if len(q.steps) == 0 {
 		return wire.Transfer{}, wire.Errorf(wire.CodeNotFound, "no such transfer")
@@ -87,6 +91,11 @@ func (q *fakeQueue) Get(_ context.Context, id string) (wire.Transfer, error) {
 	return t, err
 }
 
+func (q *fakeQueue) Parts(_ context.Context, run string) ([]wire.Transfer, error) {
+	t, err := q.call("parts " + run)
+	return []wire.Transfer{t}, err
+}
+
 func (q *fakeQueue) Items(_ context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error) {
 	_, err := q.call("items " + id)
 	return q.pages[string(state)+cursor], err
@@ -99,6 +108,9 @@ func (q *fakeQueue) Chosen(_ context.Context, id, cursor string) (wire.TransferI
 
 func (q *fakeQueue) Pause(_ context.Context, id string) (wire.Transfer, error) {
 	return q.call("pause " + id)
+}
+func (q *fakeQueue) SetSpeed(_ context.Context, id string, limit int64) (wire.Transfer, error) {
+	return q.call(fmt.Sprintf("speed %s %d", id, limit))
 }
 func (q *fakeQueue) Resume(_ context.Context, id string) (wire.Transfer, error) {
 	return q.call("resume " + id)
@@ -261,10 +273,10 @@ func TestCopy(t *testing.T) {
 		t.Errorf("sent %+v, want %+v", f.queue.created, want)
 	}
 	contains(t, "summary", r.out, "From:    c_1:docs\nFrom:    c_1:a.txt\nTo:      "+onScreen("/srv/copy")+"\n", "t_1: finished, 10 of 10 files copied")
-	if want := "active, 1 of 10 files copied, 100 B of 2.0 KiB, not all folders read yet, 10 files with 2.0 KiB so far\n" +
-		"waiting: no route \\x1b[2J, 5 of 10 files copied, 500 B of 2.0 KiB\n" +
-		"43%, 9 of 10 files copied, 900 B of 2.0 KiB\n" +
-		"finished, 10 of 10 files copied, 1000 B of 2.0 KiB\n"; r.errOut != want {
+	if want := "active, 1 of 10 files copied, 100 B of 2.05 kB, not all folders read yet, 10 files with 2.05 kB so far\n" +
+		"waiting: no route \\x1b[2J, 5 of 10 files copied, 500 B of 2.05 kB\n" +
+		"43%, 9 of 10 files copied, 900 B of 2.05 kB\n" +
+		"finished, 10 of 10 files copied, 1.00 kB of 2.05 kB\n"; r.errOut != want {
 		t.Errorf("progress:\n%s\nwant:\n%s", r.errOut, want)
 	}
 
@@ -394,15 +406,15 @@ func TestCopyThatReplaces(t *testing.T) {
 		if r.code != exitOK || f.queue.created.OnConflict != rule || f.queue.created.Operation != "" {
 			t.Errorf("%s: got %+v, sent %+v", option, r, f.queue.created)
 		}
-		if want := "19%, 4 of 10 files copied, 400 B of 2.0 KiB, 1 replaced, 9988 unchanged\n" +
-			"finished, 10 of 10 files copied, 1000 B of 2.0 KiB, 3 replaced, 9988 unchanged\n"; r.errOut != want {
+		if want := "19%, 4 of 10 files copied, 400 B of 2.05 kB, 1 replaced, 9988 unchanged\n" +
+			"finished, 10 of 10 files copied, 1.00 kB of 2.05 kB, 3 replaced, 9988 unchanged\n"; r.errOut != want {
 			t.Errorf("progress:\n%s\nwant:\n%s", r.errOut, want)
 		}
-		contains(t, "summary", r.out, "t_1: finished, 10 of 10 files copied, 1000 B of 2.0 KiB, 3 replaced, 9988 unchanged\n",
+		contains(t, "summary", r.out, "t_1: finished, 10 of 10 files copied, 1.00 kB of 2.05 kB, 3 replaced, 9988 unchanged\n",
 			"The old versions of 3 files went to the trash. See what is there with: filebridge --home "+f.home+" trash c_2 --replaced\n", "!Put it back", "!restore")
 	}
 	r := f.run(t, "", "transfers")
-	contains(t, "the list", r.out, "copy  finished, 3 replaced, 9988 unchanged  10/10  2.0 KiB")
+	contains(t, "the list", r.out, "copy  finished, 3 replaced, 9988 unchanged  10/10  2.05 kB")
 	r = f.run(t, "", "transfers", "t_1")
 	contains(t, "one transfer", r.out, "3 replaced, 9988 unchanged\n", "trash c_2 --replaced\n")
 	r = f.run(t, "", "transfers", "t_1", "--json")
@@ -581,6 +593,83 @@ func (f *fakeEngine) interrupt(t *testing.T, args ...string) result {
 	return result{code, out.String(), errOut.String()}
 }
 
+// A script says how long it waits. Then nothing is lost, the command has an exit code of its own, and it says how far it has come.
+func TestGiveUpAfter(t *testing.T) {
+	away := transferIn(wire.TransferWaiting, 3)
+	away.Reason = &wire.ErrorPayload{Code: wire.CodeRemoteUnreachable, Message: "192.0.2.7 does not answer", Retryable: true}
+	erasing := taking(wire.OperationErase, wire.TransferWaiting, 1)
+	erasing.Reason = away.Reason
+	for name, test := range map[string]struct {
+		args  []string
+		begin wire.Transfer
+		end   wire.Transfer // after the call that stops it
+		calls string        // that one
+		code  int
+		texts []string
+	}{
+		"the server is away": {[]string{"cp", "c_1:docs", "/srv/copy"}, away, transferIn(wire.TransferPaused, 3), "pause t_1", exitGaveUp,
+			[]string{"The transfer is paused. Go on with: ", "transfers resume t_1\n", "transfers cancel t_1\n",
+				"gave up after 1 second; the transfer was waiting: 192.0.2.7 does not answer, 3 of 10 files copied", "!interrupted"}},
+		"it still copies": {[]string{"cp", "c_1:docs", "/srv/copy"}, transferIn(wire.TransferActive, 3), transferIn(wire.TransferPaused, 3), "pause t_1", exitGaveUp,
+			[]string{"gave up after 1 second; the transfer was at 14%, 3 of 10 files copied"}},
+		"it ends in that moment": {[]string{"cp", "c_1:docs", "/srv/copy"}, transferIn(wire.TransferActive, 3), transferIn(wire.TransferFinished, 10), "pause t_1", exitOK,
+			[]string{"!gave up", "!paused"}},
+		"what goes for good": {[]string{"trash", "delete", "e_1", "--yes"}, erasing, taking(wire.OperationErase, wire.TransferCancelled, 1), "cancel t_1", exitGaveUp,
+			[]string{"Stopped. ", "gave up after 1 second; the transfer was waiting: 192.0.2.7 does not answer, 1 of 3 entries", "!resume"}},
+		"put back": {[]string{"trash", "restore", "e_1"}, taking(wire.OperationRestore, wire.TransferActive, 1), taking(wire.OperationRestore, wire.TransferPaused, 1), "pause t_1", exitGaveUp,
+			[]string{"gave up after 1 second; the transfer was active, 1 of 3 entries put back"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := startFake(t)
+			f.queue.set(test.begin)
+			f.queue.after = map[string]wire.Transfer{test.calls: test.end}
+			r := f.run(t, "", append(test.args, "--give-up-after", "1s")...)
+			if r.code != test.code || !f.queue.called(test.calls) {
+				t.Errorf("got %+v after the calls %q", r, f.queue.calls)
+			}
+			contains(t, name, r.errOut, test.texts...)
+		})
+	}
+
+	// As long as there is time, it changes nothing.
+	f := startFake(t)
+	f.queue.set(transferIn(wire.TransferActive, 3), transferIn(wire.TransferFinished, 10))
+	if r := f.run(t, "", "cp", "c_1:docs", "/srv/copy", "--give-up-after", "2h"); r.code != exitOK || f.queue.called("pause t_1") {
+		t.Errorf("with time enough: %+v", r)
+	}
+	f.queue.calls = nil
+	for args, want := range map[string]string{
+		"cp c_1:docs /srv/copy --give-up-after 2":            `--give-up-after needs a whole number with s, m, h or d, such as 30m or 2h, and not "2"`,
+		"cp c_1:docs /srv/copy --give-up-after 0h":           "needs a whole number",
+		"cp c_1:docs /srv/copy --give-up-after 1h30m":        "needs a whole number",
+		"cp c_1:docs /srv/copy --give-up-after h":            "needs a whole number",
+		"rm c_1:docs --give-up-after 1w":                     "needs a whole number",
+		"mv c_1:docs c_1:x --give-up-after 2h --detach":      "the command does not wait at all",
+		"cp c_1:docs /srv/copy --give-up-after 99999999999d": "needs a whole number",
+	} {
+		if r := f.run(t, "", strings.Fields(args)...); r.code != exitUsage || !strings.Contains(r.errOut, want) || f.queue.called("create") {
+			t.Errorf("%s: %+v after the calls %q", args, r, f.queue.calls)
+		}
+	}
+}
+
+// An engine that stands still gets no request, and the script ends all the same.
+func TestGiveUpWithoutAnAnswer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("it waits for the time that a request has after the end")
+	}
+	f := startFake(t)
+	stands := make(chan struct{})
+	defer close(stands)
+	f.queue.refuse = func() error { <-stands; return errors.New("too late") }
+	f.queue.trash = map[string]wire.Trash{"": {Totals: &wire.TrashTotals{Things: 3, Seen: "9-3"}}}
+	r := f.run(t, "", "trash", "delete", "e_1", "--yes", "--give-up-after", "1s")
+	if r.code != exitGaveUp {
+		t.Errorf("got %+v", r)
+	}
+	contains(t, "errors", r.errOut, "gave up after 1 second, because the engine has not answered", "See if there is a new transfer with: ")
+}
+
 func TestInterruptedCopy(t *testing.T) {
 	f := startFake(t)
 	f.queue.set(transferIn(wire.TransferActive, 3), transferIn(wire.TransferPaused, 3))
@@ -588,7 +677,7 @@ func TestInterruptedCopy(t *testing.T) {
 	if r.code != exitError || !f.queue.called("pause t_1") || f.queue.called("cancel t_1") {
 		t.Errorf("got %+v after the calls %q", r, f.queue.calls)
 	}
-	contains(t, "errors", r.errOut, "The transfer is paused", "transfers resume t_1\n", "transfers cancel t_1\n", "half copied begin anew", "interrupted")
+	contains(t, "errors", r.errOut, "The transfer is paused", "transfers resume t_1\n", "transfers cancel t_1\n", "half copied go on where they were", "interrupted")
 	contains(t, "summary", r.out, "t_1: paused, 3 of 10 files copied")
 
 	// It has ended before the engine could pause it.
@@ -673,7 +762,7 @@ func TestTransfers(t *testing.T) {
 	created := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC).Local().Format(timeFormat)
 	r := f.run(t, "", "transfers")
 	if want := "ID   WHAT  STATE                          DONE  SIZE     CREATED              FROM                 TO\n" +
-		"t_1  copy  finished, 2 skipped, 3 failed  5/10  2.0 KiB  " + created + "  c_1:docs and 1 more  " + onScreen("/srv/copy") + "\n"; r.code != exitOK || r.out != want {
+		"t_1  copy  finished, 2 skipped, 3 failed  5/10  2.05 kB  " + created + "  c_1:docs and 1 more  " + onScreen("/srv/copy") + "\n"; r.code != exitOK || r.out != want {
 		t.Errorf("got  %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
 	// To look at problems is not a failure.
@@ -755,7 +844,7 @@ func TestAllNewNames(t *testing.T) {
 		}
 	}
 	copied := transferIn(wire.TransferFinished, 10)
-	copied.Warnings = []string{more}
+	copied.Notes = []string{moreNames + "2. And so on."}             // with KeepBoth, these are no warnings
 	inPart := item(wire.ItemFailed, "docs/z", "srv/copy/docs/z (2)") // such as every folder from an FTP server
 	inPart.Kind = new(wire.Folder)
 	f.queue.pages = map[string]wire.TransferItems{"chosen": {Items: []wire.TransferItem{item(wire.ItemDone, "", "srv/copy"), item(wire.ItemDone, "docs/x", "srv/copy/docs/x"),
@@ -780,7 +869,7 @@ func TestProgress(t *testing.T) {
 	}
 	same := func(*wire.Transfer) {}
 	faster := func(t *wire.Transfer) { t.Speed, t.ETA = 3<<20, ptr(int64(90)) }
-	const line = "14%, 3 of 10 files copied, 300 B of 2.0 KiB"
+	const line = "14%, 3 of 10 files copied, 300 B of 2.05 kB"
 
 	p := &progress{w: &out, width: 80}
 	if got := step(p, 0, same); got != "\r"+line {
@@ -789,10 +878,10 @@ func TestProgress(t *testing.T) {
 	if got := step(p, time.Second, same); got != "" {
 		t.Errorf("no change: %q", got)
 	}
-	if got := step(p, time.Second, faster); got != "\r"+line+", 3.0 MiB/s, 1m30s left" {
+	if got := step(p, time.Second, faster); got != "\r"+line+", 3.15 MB/s, 1m30s left" {
 		t.Errorf("longer: %q", got)
 	}
-	if got := step(p, time.Second, same); got != "\r"+line+strings.Repeat(" ", len(", 3.0 MiB/s, 1m30s left")) {
+	if got := step(p, time.Second, same); got != "\r"+line+strings.Repeat(" ", len(", 3.15 MB/s, 1m30s left")) {
 		t.Errorf("shorter: %q", got)
 	}
 	if p.end(); out.String()[out.Len()-1:] != "\n" {
@@ -813,7 +902,7 @@ func TestProgress(t *testing.T) {
 	if got := step(p, time.Second, func(t *wire.Transfer) { t.State = wire.TransferPaused }); !strings.HasPrefix(got, "paused, ") {
 		t.Errorf("another state, no terminal: %q", got)
 	}
-	if got := step(p, plainInterval, faster); !strings.Contains(got, "MiB/s") {
+	if got := step(p, plainInterval, faster); !strings.Contains(got, "MB/s") {
 		t.Errorf("after a while, no terminal: %q", got)
 	}
 }
@@ -834,11 +923,6 @@ func TestDescribeTransfer(t *testing.T) {
 	erase.Erased = 12345
 	if got := describeTransfer(erase); got != "active, 1 of 3 entries deleted for good, 12345 files and folders gone so far" {
 		t.Errorf("an erase: %q", got)
-	}
-	for size, want := range map[int64]string{0: "0 B", 1023: "1023 B", 1024: "1.0 KiB", 1536 << 20: "1.5 GiB", 1<<63 - 1: "8192.0 PiB"} {
-		if got := formatSize(size); got != want {
-			t.Errorf("%d: got %q, want %q", size, got, want)
-		}
 	}
 }
 
@@ -886,4 +970,24 @@ func (q *fakeQueue) EraseTrash(_ context.Context, e wire.EraseTrash) (wire.Trans
 func (q *fakeQueue) ForgetEntries(_ context.Context, f wire.ForgetTrash) (wire.ForgottenTrash, error) {
 	q.forget = &f
 	return wire.ForgottenTrash{Removed: 2, Entries: q.forgotten}, q.fail["forget"]
+}
+
+// Whoever has paused a film of 50 GB sees that its first half is not lost.
+func TestTransferSaysWhereAFileGoesOn(t *testing.T) {
+	f := startFake(t)
+	paused := transferIn(wire.TransferPaused, 3)
+	paused.Bytes = wire.ByteCounts{Total: 50_000_000_000, Done: 31_200_000_000}
+	f.queue.set(paused)
+	film := func(path string, at *int64) wire.TransferItem {
+		return wire.TransferItem{Kind: new(wire.File), Source: wire.Location{Connection: wire.LocalID, Path: path}, State: wire.ItemQueued, ResumedAt: at}
+	}
+	f.queue.pages = map[string]wire.TransferItems{
+		"queued":  {Items: []wire.TransferItem{film("home/film.mkv", new(int64(31_200_000_000))), film("home/other.mkv", nil)}},
+		"copying": {Items: []wire.TransferItem{}},
+	}
+	r := f.run(t, "", "transfers", "t_1")
+	contains(t, "output", r.out, "home/film.mkv goes on at 31.2 GB\n", "!other.mkv")
+	if r.code != exitOK {
+		t.Errorf("got %+v", r)
+	}
 }

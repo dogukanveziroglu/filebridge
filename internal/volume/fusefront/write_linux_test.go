@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/hanwen/go-fuse/v2/fs"
+	"github.com/hanwen/go-fuse/v2/fuse"
 	"golang.org/x/sys/unix"
 
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
@@ -59,6 +60,13 @@ func (w writable) closed(t *testing.T) {
 func python(script string) string {
 	return "python3 -c '\nimport ctypes, fcntl, mmap, os, random, signal, sys, threading, time\n" + script + "' "
 }
+
+// differs says how a read is not what it has to be: which one it was, where the first other byte is, what is around it, and how large the file is now.
+const differs = `
+def differs(i, got, want, size):
+    at = next((n for n, (a, b) in enumerate(zip(got, want)) if a != b), min(len(got), len(want)))
+    return "read %d has %d bytes, and byte %d is another one: %r in place of %r, the size is %d" % (i, len(got), at, got[max(0, at - 20):at + 40], want[max(0, at - 20):at + 40], size)
+`
 
 // mapped maps the file of the first argument, and has closed it already.
 const mapped = `
@@ -214,41 +222,147 @@ os.fsync(f)`)+`$M $N`, "")
 }
 
 // A program that has written reads the file as it is. That is more than the kernel believes to know: its line went to another place, or
-// somebody else has changed what is beside it, in the same moment and with the same size.
+// somebody else has changed what is beside it, in the same moment and with the same size. One of those that read has it open since before that,
+// and gets it from the cache.
 func TestReadAfterAWrite(t *testing.T) {
-	w := newWritable()
+	w := newWritable("log")
 	s := mountTwice(t, w)
-	s.want(python(`
-here, there = [os.open(d + "/log", os.O_RDWR | os.O_CREAT | os.O_APPEND) for d in sys.argv[1:]]
-reader, want, wrong = os.open(sys.argv[1] + "/log", os.O_RDONLY), b"", 0
+	s.want(python(differs+`
+reader, want, wrong = os.open(sys.argv[1] + "/log", os.O_RDONLY), b"content of log", 0
+here, there = [os.open(d + "/log", os.O_RDWR | os.O_APPEND) for d in sys.argv[1:]]
+def reads(f):
+    got = os.pread(f, len(want) + 100, 0)
+    if got == want: return 0
+    if not wrong: print(differs(i, got, want, os.fstat(f).st_size))
+    return 1
 for i in range(3000):
     for f, name in (there, b"there"), (here, b"here"):
         line = b"%s %d\n" % (name, i); os.write(f, line); want += line
-    wrong += os.pread([here, reader][i % 2], len(want) + 100, 0) != want
+    wrong += reads([here, reader][i % 2])
 here, there = [os.open(d + "/log", os.O_RDWR) for d in sys.argv[1:]]
 want = bytearray(want)
 for i in range(3000):
     for f in there, here:
         at = random.randrange(len(want) - 10); os.pwrite(f, b"%010d" % i, at); want[at:at + 10] = b"%010d" % i
-    wrong += os.pread([here, reader][i % 2], len(want) + 100, 0) != want
+    wrong += reads([here, reader][i % 2])
 print(wrong)`)+"$M $N", "0")
-	// Nor does somebody who reads all the time ever get anything but the beginning of the file.
-	s.want(python(`
-name, got, isOver = "/other", [], False
+	// Nor does somebody who reads all the time ever get anything but the beginning of the file, also while others only look at it. The kernel takes
+	// the new size first, and forgets the end of the file that it knows a moment later. Whoever gets that has zeros in place of the last lines.
+	s.want(python(differs+`
+name, got, sizes, isOver = "/other", [], {}, False
 open(sys.argv[1] + name, "w").close()
 def append(place, who):
     f = os.open(place + name, os.O_WRONLY | os.O_APPEND)
     for i in range(3000): os.write(f, b"%s %d\n" % (who, i))
 def read():
-    f = os.open(sys.argv[1] + name, os.O_RDONLY)
-    while not isOver: got.append(os.pread(f, 1 << 20, 0))
-all = [threading.Thread(target=append, args=[d, n]) for d, n in zip(sys.argv[1:] * 2, [b"a", b"b", b"c", b"d"])] + [threading.Thread(target=read)]
+    last, f = b"", os.open(sys.argv[1] + name, os.O_RDONLY)
+    while not isOver:
+        now = os.pread(f, 1 << 20, 0)
+        if not now.startswith(last) or b"\0" in now: sizes[len(got)] = os.fstat(f).st_size
+        got.append(now)
+        last = now
+def look():
+    while not isOver: os.stat(sys.argv[1] + name)
+all = [threading.Thread(target=append, args=[d, n]) for d, n in zip(sys.argv[1:] * 2, [b"a", b"b", b"c", b"d"])] + [threading.Thread(target=t) for t in (read, look, look)]
 for t in all: t.start()
-for t in all[:-1]: t.join()
+for t in all[:4]: t.join()
 isOver = True
-all[-1].join()
+for t in all: t.join()
 whole = os.pread(os.open(sys.argv[1] + name, os.O_RDWR | os.O_APPEND), 1 << 20, 0)
-print(whole.count(b"\n"), sum(not whole.startswith(g) for g in got))`)+"$M $N", "12000 0")
+wrong = [i for i, g in enumerate(got) if not whole.startswith(g)]
+for i in wrong[:5]: print(differs(i, got[i], whole[:len(got[i])], sizes.get(i, -1)), "and those beside it have", [len(g) for g in got[max(0, i - 2):i + 3]])
+print(whole.count(b"\n"), len(wrong))`)+"$M $N", "12000 0")
+}
+
+// Whoever opens a file that grows gets it without the cache of the kernel, and has no zeros at its end. And a line that a program appends goes
+// through the cache, if nobody can write through another volume: then somebody who had the file open before has none either, or hardly ever.
+func TestOpenOfAFileThatGrows(t *testing.T) {
+	reads, writes, appends := volume.Access{}, volume.Access{Write: true}, volume.Access{Write: true, Append: true}
+	for name, test := range map[string]struct {
+		isShared, isHere bool
+		isRead           bool // at this moment
+		others           []*open
+		line             time.Duration // how long ago somebody has added one with an open file of his own
+		how              volume.Access
+		want             bool
+	}{
+		"somebody reads":                              {how: reads},
+		"somebody reads what is written":              {how: reads, isHere: true, others: []*open{{how: writes}}},
+		"somebody reads what another one appends to":  {how: reads, isHere: true, others: []*open{{how: reads}, {how: appends}}, want: true},
+		"somebody reads after a line":                 {how: reads, line: 10 * time.Second, want: true},
+		"somebody reads long after a line":            {how: reads, line: 2 * time.Minute},
+		"somebody writes":                             {how: writes, isHere: true},
+		"somebody appends":                            {how: appends, isHere: true},
+		"somebody writes while others read":           {how: writes, isHere: true, isRead: true, want: true},
+		"somebody appends while others read":          {how: appends, isHere: true, isRead: true},
+		"in two volumes, somebody reads":              {how: reads, isShared: true},
+		"in two volumes, somebody reads what is here": {how: reads, isShared: true, isHere: true, want: true},
+		"in two volumes, somebody writes":             {how: writes, isShared: true, isHere: true},
+		"in two volumes, somebody appends":            {how: appends, isShared: true, isHere: true, want: true},
+	} {
+		w := newWritable("x")
+		w.isShared = test.isShared
+		x := w.files["x"].node
+		i := newTree(w, "v_test").inode(x)
+		i.tree.mapsAll.Store(true)
+		if test.line > 0 {
+			f, err := w.OpenFor(t.Context(), x, appends, volume.Program{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, _ := i.newOpen(f, appends, volume.Program{})
+			o.Release(t.Context())
+			i.appended = i.appended.Add(-test.line)
+		}
+		i.open, x.IsHere = test.others, test.isHere
+		if test.isRead {
+			i.reads.Add(1)
+		}
+		if got := i.cache(x, test.how)&fuse.FOPEN_DIRECT_IO != 0; got != test.want {
+			t.Errorf("%s: without the cache is %v", name, got)
+		}
+	}
+}
+
+// Somebody has had the file open before it began to grow, and the kernel has its end in the cache. While he reads, nobody else may make the
+// kernel take another size. So each answer has a moment for itself.
+func TestAnswersAboutAFileThatGrows(t *testing.T) {
+	defer func(was time.Duration) { settles = was }(settles)
+	settles = 20 * time.Millisecond
+	for name, test := range map[string]struct {
+		isShared, isOld bool
+		how             volume.Access
+		want            bool
+	}{
+		"there is another volume":              {isShared: true, want: true},
+		"there is none":                        {},
+		"nobody has written":                   {isShared: true, isOld: true},
+		"only somebody who writes has it open": {isShared: true, how: volume.Access{Write: true}},
+	} {
+		w := newWritable("x")
+		w.isShared = test.isShared
+		x := w.files["x"].node
+		f, err := w.OpenFor(t.Context(), x, volume.Access{Write: !test.isOld}, volume.Program{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := newTree(w, "v_test").inode(x)
+		i.open = []*open{{inode: i, how: test.how, file: f}}
+		begun, waited := time.Now(), make(chan bool)
+		for thread := range uint32(4) {
+			go func() {
+				waited <- i.takesTurn(fuse.NewContext(t.Context(), &fuse.Caller{Pid: thread + 1}))
+			}()
+		}
+		for range 4 {
+			if got := <-waited; got != test.want {
+				t.Errorf("%s: it has a moment for itself: %v", name, got)
+			}
+		}
+		if took := time.Since(begun); test.want && took < 3*settles {
+			t.Errorf("%s: four answers have gone out within %s", name, took)
+		}
+	}
 }
 
 // Somebody has just looked at a file, and then a program saves it through another volume. Whoever opens it now gets all of it, however it reads.

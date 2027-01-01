@@ -12,6 +12,7 @@ import type { Code, Connection, ErrorPayload, Transfer, TransferItem } from '../
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { formatBytes, formatCount, formatPercent, formatSpeed, plural } from '../../lib/format'
+import { keysText } from '../../lib/keys'
 import { sentence, visibleText } from '../../lib/text'
 import {
   cancelledInStore,
@@ -26,7 +27,6 @@ import {
   fileWordsFor,
   hasEnded,
   hasLeftTrash,
-  isDuplicate,
   isAtOriginals,
   isFromPage,
   isOriginal,
@@ -38,7 +38,6 @@ import {
   originalsText,
   placeName,
   progressOf,
-  shownWarnings,
   statusOf,
   titleOf,
   unclearOf,
@@ -205,7 +204,7 @@ function Line({
           </span>
         </span>
         {(operation === 'delete' || originals !== null) && ended && inTrash > 0 && !parts.some(isTooEarly) && (
-          <Button icon="putBack" busy={restoring} data-tip="Ctrl+Z" onClick={onPutBack}>
+          <Button icon="putBack" busy={restoring} data-tip={keysText('Ctrl+Z')} onClick={onPutBack}>
             {originals === null ? 'Put back' : 'Put the originals back'}
           </Button>
         )}
@@ -375,8 +374,8 @@ export function together(parts: readonly Transfer[]): Transfer | null {
     // Of several transfers that work in an object store, the one that is least far says it.
     objects: parts.find((part) => part.objects !== null && part.state === worst.state)?.objects ?? null,
     speed: sum(({ speed }) => speed),
-    // Second copies in several folders are none of the whole.
-    warnings: parts.flatMap((part) => (isDuplicate(part) ? shownWarnings(part) : part.warnings)),
+    warnings: parts.flatMap(({ warnings }) => warnings),
+    notes: parts.flatMap(({ notes }) => notes),
   }
 }
 

@@ -1,21 +1,25 @@
 import { type KeyboardEvent, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { navigate, useQuery } from '../../app/router'
+import { Button } from '../../components/Button'
 import { MenuButton } from '../../components/Menu'
 import { SplitPane } from '../../components/SplitPane'
 import { panelProps, TabList } from '../../components/Tabs'
 import { toast } from '../../components/Toast'
-import { useConnections, useEngine } from '../../engine/hooks'
-import { canBeRenamed } from '../../engine/lens'
-import type { Entry, Location } from '../../engine/types'
+import { useConnections, useEngine, useEngineState } from '../../engine/hooks'
+import { canBeRenamed, vaultAt } from '../../engine/lens'
+import type { Connection, Entry, Location } from '../../engine/types'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatCount } from '../../lib/format'
 import { useMediaQuery } from '../../lib/media'
 import { isWithin } from '../../lib/paths'
 import { visibleText } from '../../lib/text'
+import { CompareDialog, type Compared, comparedIn } from '../jobs/CompareDialog'
+import { readsOnly } from '../encrypted/words'
 import { useClipboard } from './clipboard'
 import { type Drag, fromOutside, useOutside } from './drag'
+import { EditLines } from './EditLines'
 import styles from './Files.module.css'
 import { Lines } from './Lines'
 import { hasMoved, useMoved } from './moved'
@@ -25,12 +29,20 @@ import { nameOf, paneNames, parentOf, pathIn, placeAt, placeText, readPlace, sam
 import type { Picked, Task } from './requests'
 import { keyFor, toRows, visibleRows } from './rows'
 import { load, type Rule, safeRule, save } from './saved'
+import { useLook } from './useLook'
+import { useOpenFile } from './useOpenFile'
 import { type PaneState, usePane } from './usePane'
 import { useTasks } from './useTasks'
 import { useUploads } from './useUploads'
 
 /** Why nothing can be copied or moved. */
 const noTarget = 'The other pane has no folder that could be read. Open one there first'
+
+/** Why nothing can go to a place, whatever is in the way there. */
+function noWayTo(target: Location | null, all: readonly Connection[] | null): string | undefined {
+  const vault = target && all ? vaultAt(target, all) : undefined
+  return vault && readsOnly(vault)
+}
 
 const other = (side: Side): Side => (side === 'left' ? 'right' : 'left')
 /** Why nothing can be pasted among hits. */
@@ -124,10 +136,32 @@ export function FilesScreen() {
     pane.go(startOf(encrypted))
   })
   const uploads = useUploads(tasks.adopt)
+  const look = useLook(panes, active, focusList)
+  const files = useOpenFile()
   const { data: connections } = useConnections()
+  // As at the first start, when both sides show the same and nothing says how there can be anything else.
+  const isAlone = connections !== null && connections.every((each) => each.built_in)
   /** A drop with Shift, as long as nobody has said what to do with it. */
   const [dropped, setDropped] = useState<{ picked: Picked; target: Location; to: string; note: string | undefined; seen: readonly Entry[] } | null>(null)
   useMoved([dropped?.picked.from.connection, dropped?.target.connection], () => setDropped(null))
+  /** The two folders that somebody wants to compare, as long as nobody has said what for. */
+  const [compared, setCompared] = useState<Compared | null>(null)
+  useMoved(compared?.folders.map(({ connection }) => connection) ?? [], () => setCompared(null))
+  const shownIn = (side: Side) => {
+    const { place, chosen, view } = panes[side]
+    const [row, ...more] = chosen
+    const isFolder = row !== undefined && more.length === 0 && row.entry.kind === 'folder' && row.problem === null
+    return { place, picked: place && isFolder ? { connection: place.connection, path: row.entry.path } : null, hasOthers: row !== undefined && !isFolder, entries: view.folder?.entries ?? [] }
+  }
+  const comparable = comparedIn(shownIn('left'), shownIn('right'))
+  const isOneFolder = samePlace(left.place, right.place) && (shownIn('left').picked === null || shownIn('right').picked === null)
+  const notCompared = !comparable
+    ? 'Open a folder in both panes first'
+    : isOneFolder || samePlace(...comparable.folders)
+      ? 'Both panes show the same folder. Open the other one beside it first'
+      : undefined
+
+  const isEmpty = (side: Side) => shownIn(side).picked === null && panes[side].view.folder?.complete === true && panes[side].view.folder?.entries.length === 0
 
   const pickedIn = (side: Side): Picked | null => {
     const { place, chosen, growing } = panes[side]
@@ -216,6 +250,7 @@ export function FilesScreen() {
   useKeptFocus(bottom, () => listOf(active))
 
   useEffect(() => save({ left: left.saved, right: right.saved, active, onConflict }))
+  useShown(left.place, right.place, active, setActive, begin.isNew)
   // A pane has gone on to another folder. By the next copy, nobody may think of the choice any more.
   const isLeft = sides.some((side) => side in into && !isInto(side))
   const endChoice = useEffectEvent(() => {
@@ -307,7 +342,7 @@ export function FilesScreen() {
         moveNote={picked && across.place ? moveNote(picked, across.place) : undefined}
         isBusy={(operation) => picked !== null && tasks.isAsked(picked, { operation, target: operation === 'delete' ? null : across.place })}
         copyNote={copyNote}
-        off={across.view.folder === null && across.view.error !== null ? noTarget : undefined}
+        off={noWayTo(across.place, connections) ?? (across.view.folder === null && across.view.error !== null ? noTarget : undefined)}
         onCopy={() => bring('copy')}
         onMove={() => bring('move')}
         onDelete={() => {
@@ -334,6 +369,10 @@ export function FilesScreen() {
           // In a narrow window, the other list has to appear first.
           flushSync(() => setActive(other(side)))
           focusList(other(side))
+        }}
+        onLook={look.show}
+        onOpenFile={(row, isReadOnly) => {
+          if (pane.place) files.open(pane.place.connection, row.entry, isReadOnly)
         }}
         onSaved={(file) => setSaved({ file })}
         drag={{
@@ -376,6 +415,14 @@ export function FilesScreen() {
       <h1 tabIndex={-1} className="visually-hidden">
         Files
       </h1>
+      {isAlone && (
+        <div className={styles['begin']}>
+          <Button variant="quiet" icon="plus" onClick={() => navigate('connections', { add: '' })}>
+            Add a server or a cloud service
+          </Button>
+          <span>Both sides show this computer until then.</span>
+        </div>
+      )}
       <div className={styles['panes']}>
         {narrow && (
           <TabList
@@ -395,6 +442,7 @@ export function FilesScreen() {
             {paneOf('left')}
             {paneOf('right')}
           </SplitPane>
+          {look.aside}
         </div>
       </div>
       <div ref={bottom} className={styles['bottom']}>
@@ -405,8 +453,12 @@ export function FilesScreen() {
           onAsk={tasks.hold}
           onHide={tasks.hide}
         >
+          <EditLines />
           {uploads.lines}
         </Lines>
+        <Button variant="quiet" icon="panes" className={styles['compare']} off={notCompared} onClick={() => setCompared(comparable)}>
+          Compare…
+        </Button>
         <span className={cx(styles['rule'], note !== undefined && styles['replaces'])}>
           <MenuButton
             label={`If a name exists: ${short}`}
@@ -422,6 +474,9 @@ export function FilesScreen() {
       </div>
       {tasks.question}
       {uploads.question}
+      {look.window}
+      {files.question}
+      {compared && <CompareDialog compared={compared} isEmpty={[isEmpty('left'), isEmpty('right')]} onClose={() => setCompared(null)} />}
       {dropped && (
         <MoveQuestion
           picked={dropped.picked}
@@ -443,6 +498,28 @@ function whyUnseen(entry: Entry, { filter, showHidden }: PaneState): string | nu
   const { rows, hidden } = visibleRows(toRows([entry]), filter, showHidden)
   if (rows.length > 0) return null
   return hidden > 0 ? 'hidden entries are not shown' : 'the filter hides it'
+}
+
+/** How long somebody has to stay in a folder until the next window begins there. A drag opens folders on its way, for example. */
+const settled = 1000
+
+/** Keeps in the engine where both panes are, for the next window, and gives a new window the side that was in use. */
+function useShown(left: Location | null, right: Location | null, active: Side, setActive: (side: Side) => void, isNew: boolean): void {
+  const engine = useEngine()
+  const last = useEngineState((state) => state.shown)
+  const [isBegun, setBegun] = useState(!isNew)
+  if (!isBegun && last !== undefined) {
+    setBegun(true)
+    if (last && last.active !== active) setActive(last.active)
+  }
+  useEffect(() => {
+    if (!isBegun || !left || !right) return
+    const timer = setTimeout(() => {
+      // One that nobody looks at must not take the place of the one in which somebody works.
+      if (document.visibilityState === 'visible') engine.keepShown({ left, right, active })
+    }, settled)
+    return () => clearTimeout(timer)
+  }, [engine, left, right, active, isBegun])
 }
 
 /**

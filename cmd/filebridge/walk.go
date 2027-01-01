@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -103,7 +104,7 @@ answers of the engine follow each other, one in a line, each with up to 500 hits
 	}
 	c.Flags().BoolVar(&files, "files", false, "only files")
 	c.Flags().BoolVar(&folders, "folders", false, "only folders")
-	c.Flags().StringVar(&larger, "larger", "", "only files with more than this `size`, such as 10M")
+	c.Flags().StringVar(&larger, "larger", "", "only files with more than this `size`, such as 10M; a K is 1024 bytes here, as in find and ls")
 	c.Flags().StringVar(&newer, "newer", "", "only what was changed on this `day` or later, such as 2026-12-01")
 	c.Flags().BoolVar(&long, "long", false, "also print the size and the time of the last change")
 	yesFlag(c, &yes)
@@ -120,7 +121,8 @@ are written as for "filebridge cp".
 
 On this computer that is the size of the content, and not the room on the disk. Links are not followed
 there, and what is in a trash of filebridge is left out, except for those that you name. On a server,
-links look like what they lead to, so a file can count twice.
+links look like what they lead to, so a file can count twice. A folder that looks like one above it can be a
+link that leads back. If the server cannot tell, it is not read, and named.
 
 An object store can charge for each folder that is read. After 10,000 requests, you are asked whether
 to go on. Without a terminal, or with --json, the counting ends there, unless --yes has answered that.
@@ -162,7 +164,7 @@ servers and web pages, which do not tell everything.`,
 				if err != nil || len(missing) > 0 {
 					least = "At least "
 				}
-				if _, err := fmt.Fprintf(a.out, "%s%s in %s and %s\n", least, formatSize(w.Bytes), countLarge(w.Files, "file", "files"), countLarge(w.Folders, "folder", "folders")); err != nil {
+				if _, err := fmt.Fprintf(a.out, "%s%s in %s and %s\n", least, units.Size(w.Bytes), countLarge(w.Files, "file", "files"), countLarge(w.Folders, "folder", "folders")); err != nil {
 					return err
 				}
 			}
@@ -345,7 +347,8 @@ func placeOfHit(hit wire.Hit) string {
 	return printPlace(wire.Location{Connection: hit.Connection, Path: hit.Path})
 }
 
-// parseSize reads a size as this program prints it, such as 10M, 1.5G or 300.
+// parseSize reads a size such as 10M, 1.5G or 300. Its units are those of find and ls, with 1024 bytes in a K, and scripts have them, so they stay
+// although this program prints units of 1000.
 func parseSize(text string) (*int64, error) {
 	number := strings.TrimRight(strings.ToUpper(text), "KMGTPIB ")
 	unit := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(strings.ToUpper(text)[len(number):]), "B"), "I")

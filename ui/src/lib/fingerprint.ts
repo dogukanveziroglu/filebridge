@@ -6,6 +6,11 @@ export function keyTypeName(type: string): string {
   return type
 }
 
+/** The SHA-256 of a certificate, "AB:CD:EF:…", in groups of four bytes. The parts joined again are the fingerprint. */
+export function certificateGroups(fingerprint: string): string[] {
+  return fingerprint.match(/.{1,12}/gsu) ?? []
+}
+
 /**
  * A fingerprint in groups of four, because nobody can compare 43 letters in one go. The parts
  * joined again are the fingerprint.

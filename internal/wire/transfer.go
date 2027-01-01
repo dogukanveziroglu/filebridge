@@ -68,6 +68,8 @@ type NewTransfer struct {
 	Origin string `json:"-"`
 	// Unencrypted says that things go into an encrypted folder as they are, past the connection that would encrypt them.
 	Unencrypted bool `json:"unencrypted,omitzero"`
+	// SpeedLimit is that of the transfer.
+	SpeedLimit int64 `json:"speed_limit,omitzero"`
 }
 
 // TransferState is what a transfer as a whole is doing.
@@ -87,8 +89,8 @@ const (
 type Transfer struct {
 	ID        string    `json:"id"`
 	Operation Operation `json:"operation"`
-	// Origin is "drop:" with the id of a drop if a page has handed the files over, and otherwise empty. The sources are then in a folder
-	// of the engine, and go away.
+	// Origin is "drop:" with the id of a drop if a page has handed the files over, "run:" with the id of a run if the transfer is a part of it,
+	// and otherwise empty. The sources of a drop are in a folder of the engine, and go away.
 	Origin string `json:"origin"`
 	// Sources are what the user has chosen. For a restore and an erase, they are the places from
 	// which the things were deleted. An erase and a drop can have very many, and show only the first ones;
@@ -120,12 +122,16 @@ type Transfer struct {
 	// Objects is null unless something gets another place in an object store right now.
 	Objects *ObjectProgress `json:"objects"`
 	// Volume is only there for OperationVolume. Nobody can pause, cancel or repeat such a transfer.
-	Volume     *VolumeWork `json:"volume,omitempty"`
-	Speed      int64       `json:"speed"` // bytes per second, 0 when unknown
-	ETA        *int64      `json:"eta"`   // seconds
-	Warnings   []string    `json:"warnings"`
-	CreatedAt  time.Time   `json:"created_at"`
-	FinishedAt *time.Time  `json:"finished_at"`
+	Volume *VolumeWork `json:"volume,omitempty"`
+	Speed  int64       `json:"speed"` // bytes per second, 0 when unknown
+	ETA    *int64      `json:"eta"`   // seconds
+	// SpeedLimit is the limit of this transfer alone, for each of the two ways in bytes per second. 0 is none.
+	SpeedLimit int64    `json:"speed_limit"`
+	Warnings   []string `json:"warnings"`
+	// Notes are about what the user has chosen himself, such as the new name of something with KeepBoth. Nothing is wrong then.
+	Notes      []string   `json:"notes"`
+	CreatedAt  time.Time  `json:"created_at"`
+	FinishedAt *time.Time `json:"finished_at"`
 }
 
 // FileCounts add up the items of a transfer. A folder that is moved as a whole counts as one.
@@ -198,6 +204,9 @@ type TransferItem struct {
 	State   ItemState `json:"state"`
 	Size    *int64    `json:"size"`
 	Bytes   int64     `json:"bytes"`
+	// ResumedAt says that a copy which was broken off goes on, or will go on, behind so many bytes, which the target has already. They are a part
+	// of Bytes and not of the speed. It is null for a file that is sent from its start.
+	ResumedAt *int64 `json:"resumed_at"`
 	// Verified says how the copy was proven: "hash:<type>" or "readback". "moved" means that the
 	// server has renamed it, so there was nothing to prove. "server" means that an object store has copied
 	// everything itself, and each copy was proven there. It is empty until the item is done.
@@ -334,6 +343,8 @@ type TrashFilter struct {
 	Replaced   *bool      `json:"replaced,omitzero"` // true: only old versions; false: only what was deleted
 	// Transfer is the id of the transfer that has put them there. An empty one is refused, as for Connection.
 	Transfer *string `json:"transfer,omitzero"`
+	// Run is the id of the run that has put them there, in the same way.
+	Run *string `json:"run,omitzero"`
 }
 
 // AllTrash is everything in the trash that matches, as GET /v1/trash shows it with the same filter.

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/azureblob"
@@ -145,7 +146,7 @@ func watchLists(provider string, f fs.Fs) error {
 	switch provider {
 	case "webdav":
 		client = httpClient(f.(*webdav.Fs), "srv", "c")
-		watcher = listWatcher{isList: isPropfind, check: checkMembers}
+		watcher = listWatcher{isList: isPropfind, check: checkMembers, isWhole: true}
 		if client != nil {
 			client.Transport = tellDigest{deleteOnce{keepTarget{waitForFolder{rightPart{client.Transport}}}}}
 		}
@@ -155,14 +156,13 @@ func watchLists(provider string, f fs.Fs) error {
 			isPage := func(req *http.Request) bool {
 				return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/")
 			}
-			asItIs := func(_ *http.Request, body []byte) ([]byte, error, error) { return body, nil, nil }
-			client.Transport = listWatcher{next: rightPart{client.Transport}, isList: isPage, check: asItIs}
+			client.Transport = listWatcher{next: rightPart{client.Transport}, isList: isPage, check: onlyLinks, isWhole: true}
 			return nil
 		}
 	case "s3":
 		client = httpClient(f.(*s3.Fs), "srv")
 		if client != nil {
-			client.Transport = &keptNames{next: rightPart{client.Transport}, store: f.(*s3.Fs), names: map[string]int{}}
+			client.Transport = &keptParts{next: &keptNames{next: tellTag{rightPart{shortAnswers{client.Transport}}}, store: f.(*s3.Fs), names: map[string]int{}}, store: f.(*s3.Fs)}
 		}
 		watcher = listWatcher{isList: isListOfKeys, check: checkKeys}
 		if f.Root() == "" {
@@ -179,6 +179,25 @@ func watchLists(provider string, f fs.Fs) error {
 	watcher.next = client.Transport
 	client.Transport = watcher
 	return nil
+}
+
+// hasAnswered asks the server of a web page once more. rclone takes the root for a file if it gets no answer about it, also if that is because of
+// the certificate, and says why only in its log (backend/http/http.go:264). What waits would hear then that something is wrong with its path.
+func hasAnswered(ctx context.Context, f fs.Fs) error {
+	if isOn(f, "NoHead") {
+		return nil // rclone has not asked either
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, f.String(), nil) // its folder, because any answer will do
+	if err != nil {
+		return err
+	}
+	client := *httpClient(f, "httpClient")
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	return err
 }
 
 var (
@@ -320,6 +339,9 @@ type listWatcher struct {
 	// moved is the error for an answer with status 301 and no new address. It is nil if the
 	// backend deals with that.
 	moved error
+	// isWhole says that all of a folder is in one answer, so to understand it can take a while. A store sends pages. If each of them were a sign of
+	// life, one that has nothing in any page and says each time that there is one more would be asked for ever.
+	isWhole bool
 }
 
 // maxList is how long a list can be, unpacked. All of it is in memory, and Go unpacks an answer of a few MiB to gigabytes, so
@@ -328,6 +350,7 @@ var maxList int64 = 512 << 20
 
 func (w listWatcher) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := w.next.RoundTrip(req)
+	noteStatus(req, resp)
 	// The backend compares the answer with its own request, and Go asks another address, and
 	// often with another method, after a redirect.
 	for req.Response != nil {
@@ -343,12 +366,12 @@ func (w listWatcher) RoundTrip(req *http.Request) (*http.Response, error) {
 	if resp.StatusCode/100 != 2 {
 		return resp, nil
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxList+1))
+	body, err := io.ReadAll(io.LimitReader(&members{Reader: resp.Body, ctx: req.Context()}, maxList+1))
 	if closeErr := resp.Body.Close(); err == nil {
 		err = closeErr
 	}
 	if err == nil && int64(len(body)) > maxList {
-		err = final{wire.Errorf(wire.CodeRemoteError, "the server has sent a list of more than %d MiB for one folder", maxList>>20)}
+		err = final{wire.Errorf(wire.CodeRemoteError, "this folder has too many entries for one list: the server has sent more than %s about them", units.Size(maxList))}
 	}
 	if err != nil {
 		return nil, err
@@ -360,7 +383,11 @@ func (w listWatcher) RoundTrip(req *http.Request) (*http.Response, error) {
 	if lost != nil {
 		_ = stats.Error(lost)
 	}
-	resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	var content io.Reader = bytes.NewReader(body)
+	if w.isWhole {
+		content = &working{Reader: content, ctx: req.Context()}
+	}
+	resp.Body, resp.ContentLength = io.NopCloser(content), int64(len(body))
 	return resp, nil
 }
 
@@ -374,14 +401,15 @@ func isPropfind(req *http.Request) bool { return req.Method == "PROPFIND" }
 func checkMembers(req *http.Request, body []byte) (usable []byte, lost, err error) {
 	aboutOne := req.Header.Get("Depth") == "0" // a question about one file
 	folder := strings.TrimSuffix(req.URL.Path, "/")
-	decoder := xml.NewDecoder(bytes.NewReader(body))
+	in := &entries{body: body}
+	decoder := xml.NewDecoder(in)
 	decoder.Strict, decoder.Entity = false, xml.HTMLEntity // like rclone
 	root, members, missing, copied := "", 0, 0, int64(0)
 	for {
 		begin := decoder.InputOffset()
 		token, err := decoder.Token()
 		if err != nil {
-			return body, nil, nil
+			return body, nil, in.err
 		}
 		if _, ok := token.(xml.EndElement); ok {
 			break // of the root, because everything in it is read as a whole
@@ -396,9 +424,12 @@ func checkMembers(req *http.Request, body []byte) (usable []byte, lost, err erro
 			}
 			continue
 		}
+		if err := in.next(); err != nil {
+			return nil, nil, err
+		}
 		if element.Name.Local != "response" {
 			if decoder.Skip() != nil {
-				return body, nil, nil
+				return body, nil, in.err
 			}
 			continue
 		}
@@ -407,9 +438,11 @@ func checkMembers(req *http.Request, body []byte) (usable []byte, lost, err erro
 			Status []string `xml:"DAV: status"`
 		}
 		if decoder.DecodeElement(&member, &element) != nil {
-			return body, nil, nil
+			return body, nil, in.err
 		}
-		members++
+		if members++; members%1000 == 0 {
+			progress(req.Context())
+		}
 		whole := davapi.Prop{Status: member.Status}
 		address, problem := rest.URLJoin(req.URL, member.Href)
 		switch {
@@ -451,11 +484,16 @@ func isListOfKeys(req *http.Request) bool {
 // empty answer. rclone leaves out names that it cannot decode, because the server has ignored
 // how they should be encoded, and names outside of the folder (backend/s3/s3.go:2560, :2592).
 func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) {
+	if len(body) > smallPage {
+		if err := fit(body); err != nil {
+			return nil, nil, err
+		}
+	}
 	query := req.URL.Query()
 	var answer struct {
 		XMLName           xml.Name
 		EncodingType      string
-		Contents, Version []struct{ Key string }
+		Contents, Version []struct{ Key, ETag string }
 		CommonPrefixes    []struct{ Prefix string }
 	}
 	err = xml.Unmarshal(body, &answer)
@@ -477,7 +515,7 @@ func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) 
 		names = append(names, folder.Prefix)
 	}
 	missing, last := 0, ""
-	for _, name := range names {
+	for i, name := range names {
 		plain, ok := name, true
 		if query.Get("encoding-type") == "url" {
 			var err error
@@ -489,6 +527,8 @@ func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) 
 		if !ok || !strings.HasPrefix(plain, query.Get("prefix")) {
 			missing++
 			last = name
+		} else if i < len(answer.Contents) {
+			tagsOf(req.Context()).list(plain, answer.Contents[i].ETag)
 		}
 	}
 	if missing > 0 {
@@ -505,11 +545,15 @@ func checkKeys(req *http.Request, body []byte) (usable []byte, lost, err error) 
 func httpClient(backend any, fields ...string) *http.Client {
 	value := reflect.ValueOf(backend)
 	for _, name := range fields {
-		if value = value.Elem().FieldByName(name); value.Kind() != reflect.Pointer {
-			return nil
+		for value.Kind() == reflect.Pointer || value.Kind() == reflect.Interface {
+			value = value.Elem()
 		}
+		if value.Kind() != reflect.Struct {
+			return nil // one of them is nil, or something else by now
+		}
+		value = value.FieldByName(name)
 	}
-	if value.Type() != reflect.TypeFor[*http.Client]() {
+	if !value.IsValid() || value.Type() != reflect.TypeFor[*http.Client]() {
 		return nil
 	}
 	return (*http.Client)(value.UnsafePointer())

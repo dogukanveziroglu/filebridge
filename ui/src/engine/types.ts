@@ -12,6 +12,113 @@ export interface Engine {
   volumes: VolumeSupport
 }
 
+/** Whether the system starts this engine when the user signs in. */
+export interface AtSignIn {
+  on: boolean
+  /** Where that is written: a file, or a value in the registry of Windows. It is empty if there is nothing. */
+  file: string
+  /** What the system starts, if it is another program than this engine. */
+  program?: string
+  /** Why no engine will start although it is on, or why it cannot be switched. */
+  problem?: string
+  /** It is on, and to switch it on once more ends the problem. */
+  can_repair?: boolean
+  notes: string[]
+}
+
+export interface AtSignInChange {
+  on: boolean | null
+}
+
+/** The limits for the speed of everything together, as the user has set them, in bytes per second. 0 is none. */
+export interface SpeedLimits {
+  /** What leaves this computer for a server. */
+  up: number
+  /** What comes from one. */
+  down: number
+  /** Other limits for some hours. The first one that fits counts. */
+  times: SpeedTime[]
+}
+
+export interface SpeedTime {
+  /** "mon" to "sun". None is every day. */
+  days: string[]
+  /** "08:00". If `to` is not later, it is on the next day. */
+  from: string
+  to: string
+  up: number
+  down: number
+}
+
+export interface Speed extends SpeedLimits {
+  /** No limit holds, although there are some. */
+  off: boolean
+  until: string | null
+  /** The limits of this moment. */
+  now: SpeedNow
+  /** When there will be other ones. */
+  changes: string | null
+}
+
+export interface SpeedNow {
+  up: number
+  down: number
+}
+
+export interface SpeedOff {
+  /** For how long. 0 is until somebody turns the limits on again. */
+  seconds: number
+}
+
+/** Whether everything is paused: every transfer, every run of a job, and what programs have saved. */
+export interface Pause {
+  paused: boolean
+  since: string | null
+  /** When it ends by itself, or null if somebody has to end it. */
+  until: string | null
+}
+
+/** Without any of the two, somebody has to end the pause. */
+export interface NewPause {
+  seconds?: number
+  /** A time such as "08:00", by the clock of the computer with the engine. */
+  until?: string
+}
+
+/** How much of the room for files that were not sent yet is used, in bytes. If it is full, programs cannot save in folders any more. */
+export interface UnsentRoom {
+  used: number
+  most: number
+  is_low: boolean
+}
+
+/** What the icon tells with notifications: everything, only what needs somebody, or nothing. */
+export type NoticeLevel = 'all' | 'needs' | 'off'
+
+export interface Notices {
+  show: NoticeLevel
+  /** Whether they can have the names of connections and jobs. Those of files are in none. */
+  names: boolean
+  /** Why this computer shows none, or "". */
+  problem: string
+}
+
+export interface NewNotices {
+  show: NoticeLevel
+  names: boolean
+}
+
+/** Whether somebody looks at a page. It says so again at least every 30 seconds. */
+export interface PageInFront {
+  /** A random name, other for each window. */
+  page: string
+  front: boolean
+}
+
+export interface TransferSpeed {
+  limit: number
+}
+
 export interface ProviderSummary {
   type: string
   title: string
@@ -91,6 +198,27 @@ export interface NewConnection {
   builds_on?: Reference[]
   /** The engine makes a password that nobody can guess, for `crypt`. */
   make_password?: boolean
+  /** False if the passphrase of a vault of Cryptomator shall not be saved. */
+  remember?: boolean
+}
+
+/** How a connection is that shows a vault of Cryptomator. */
+export interface Vault {
+  /** Nothing can be read before somebody types the passphrase. */
+  locked: boolean
+  /** The passphrase is saved. */
+  remembered: boolean
+}
+
+/** Locks a vault. `in_use` if a transfer or a program is at work there, and it is not `anyway`. */
+export interface Lock {
+  anyway?: boolean
+}
+
+export interface Unlock {
+  password: string
+  /** Save the passphrase, or take the saved one away. */
+  remember: boolean
 }
 
 /** Only here does a page ever get a password from the engine: once, to show it. */
@@ -169,6 +297,33 @@ export interface Connection {
   servers: string[]
   /** When somebody has used it for the last time. It can be a minute old. */
   used_at: string | null
+  /** What its server has said to the last use. For one that is built on others, look at `servers`. */
+  contact: Contact
+  certificates: Certificate[]
+  /** Only for a connection that shows a vault of Cryptomator. */
+  vault?: Vault
+  /** Its SSH server has wanted something from a person at the last sign-in, such as a one-time code. */
+  asks_person: boolean
+}
+
+/** What the last window has shown, see `EngineStore.keepShown`. */
+export interface Shown {
+  left: Location | null
+  right: Location | null
+  active: 'left' | 'right'
+  /** What a double-click on a file does. Whoever leaves it out changes nothing about it. */
+  double_click?: DoubleClick
+}
+
+export type DoubleClick = 'preview' | 'details' | 'edit' | 'read'
+
+/** How it was when the engine has used a server for the last time, whatever for. All of it is null if nothing was asked since the engine has started. */
+export interface Contact {
+  connection: string
+  answered_at: string | null
+  /** About the last use if it has not come through. Both are null as soon as the server answers again. */
+  failed_at: string | null
+  failure: ErrorPayload | null
 }
 
 /** What somebody has typed, pasted or dropped. A password can be in it. */
@@ -224,6 +379,10 @@ export interface Entry {
   kind: EntryKind
   size: number | null
   mtime: string | null
+  /** The name of the volume that a drive of this computer shows, only in the list of the drives. */
+  volume?: string
+  /** What is the matter with something foreign in a vault, as in "is damaged: its folder is missing". Without it, it is not encrypted with the password. */
+  why?: string
 }
 
 /** One folder. Without `complete`, entries can be missing, and `warnings` says why. */
@@ -274,6 +433,8 @@ export interface Look {
   unsure: string[]
   /** A trash with something in it, or an unfinished copy, is there. So it is no place for a new encrypted folder. */
   ours: boolean
+  /** That of a vault of Cryptomator: 7 or 8. */
+  format?: number
   /** With `fits`, the folder that is the encrypted one, if somebody has chosen one above it. */
   inside?: string
 }
@@ -292,6 +453,7 @@ export type LookState =
   | 'wrong_password'
   | 'other_settings'
   | 'unknown'
+  | 'vault'
 
 export interface Challenge {
   id: string
@@ -301,12 +463,72 @@ export interface Challenge {
   old_fingerprint?: string
   expires_at: string
   via?: Hop[]
+  certificate?: Certificate
+}
+
+/** What a server with TLS shows to say who it is. */
+export interface Certificate {
+  address: string
+  fingerprint: string
+  names: string[]
+  /** How many more there are. */
+  more_names?: number
+  signed_by: string
+  self_signed: boolean
+  valid_from: string
+  valid_until: string
+  accepted_at?: string
+  why?: string[]
+  question?: CertificateQuestion
+}
+
+/** The words in which every client asks about a certificate. */
+export interface CertificateQuestion {
+  title: string
+  text: string[]
+  advice: string[]
+  yes: string
+  /** What somebody has to type for a yes. Without it, a button is enough. */
+  word?: string
 }
 
 export interface Hop {
   connection: string
   label: string
   address: string
+}
+
+export type SignInState = 'working' | 'question' | 'done' | 'failed'
+
+/** A sign-in to an SSH server that wants something which only a person has. All texts but that of the error are the words of the server. */
+export interface ServerSignIn {
+  id: string
+  connection: string
+  /** With `working`, the server is asked or checks an answer. It can also wait for a yes on a phone. */
+  state: SignInState
+  /** The server that is asked at the moment, which can be one on the way. */
+  server: Hop | null
+  /** The number of the question. */
+  step: number
+  title: string
+  text: string
+  questions: SignInQuestion[]
+  /** What the server has said last without a question. */
+  said: string
+  expires_at: string | null
+  error: ErrorPayload | null
+}
+
+export interface SignInQuestion {
+  text: string
+  /** Whether others may see what somebody types. */
+  echo: boolean
+}
+
+export interface SignInAnswer {
+  step: number
+  /** One for each question. An empty one means a yes on the phone at some servers. */
+  answers: string[]
 }
 
 export interface TrustDecision {
@@ -349,6 +571,8 @@ export interface NewTransfer {
   on_conflict?: OnConflict
   /** Things go into an encrypted folder as they are, past the connection that would encrypt them. */
   unencrypted?: boolean
+  /** That of the transfer. */
+  speed_limit?: number
 }
 
 /** Files that a page hands over, because it gets only their content and never their place. */
@@ -393,7 +617,7 @@ export type TransferState = 'active' | 'waiting' | 'paused' | 'finished' | 'canc
 export interface Transfer {
   id: string
   operation: Operation
-  /** `drop:` with the id of a drop, or empty. The sources of a drop are in a folder of the engine, and nobody has chosen their places. */
+  /** `drop:` with the id of a drop, `run:` with that of a run of which it is a part, or empty. The sources of a drop are in a folder of the engine, and nobody has chosen their places. */
   origin: string
   /** What the user has chosen. An erase and a drop show only the first ones: `files.total` is how many files there are. */
   sources: Location[]
@@ -420,7 +644,11 @@ export interface Transfer {
   volume?: VolumeWork
   speed: number
   eta: number | null
+  /** The limit of this transfer alone, for each of the two ways in bytes per second. 0 is none. */
+  speed_limit: number
   warnings: string[]
+  /** What the user has chosen, such as the new names with `keep_both`. Nothing is wrong then. */
+  notes: string[]
   created_at: string
   finished_at: string | null
 }
@@ -483,6 +711,8 @@ export interface TransferItem {
   state: ItemState
   size: number | null
   bytes: number
+  /** Where a copy that was broken off goes on: so many of `bytes` the target has already. Null for a file that is sent from its start. */
+  resumed_at: number | null
   verified: string
   error: ErrorPayload | null
   /** How many times it has failed. */
@@ -634,6 +864,8 @@ export interface TrashFilter {
   replaced?: boolean
   /** The id of the transfer that has put them there. */
   transfer?: string
+  /** The id of the run that has put them there. */
+  run?: string
 }
 
 export interface AllTrash extends TrashFilter {
@@ -694,8 +926,11 @@ export type Code =
   | 'store_save_failed'
   | 'internal'
   | 'remote_auth_failed'
+  | 'code_required'
   | 'remote_denied'
   | 'wrong_password'
+  | 'locked'
+  | 'wrong_vault'
   | 'remote_error'
   | 'remote_unreachable'
   | 'engine_stopping'
@@ -706,6 +941,9 @@ export type Code =
   | 'mount_unavailable'
   | 'not_supported'
   | 'no_room'
+  | 'cannot_open'
+  | 'needs_answer'
+  | 'paused'
 
 export interface ErrorBody {
   error: ErrorPayload
@@ -725,13 +963,17 @@ export interface Details {
   transfer?: string
   connection?: string
   connections?: string[]
-  /** A question of the server that nobody can answer here, for `remote_auth_failed`. A new password does not help then. */
+  /** The last question of the server that is not about the password, for `code_required`. */
   asked?: string
+  /** The connection to whose server the user has to sign in, for `code_required`. */
+  sign_in?: string
   /** The one that an import cannot take over. */
   entry?: string
   /** The number of the line that nobody can read. */
   line?: number
-  /** What this computer needs to show volumes, for `mount_unavailable`: `fuse3` or `/dev/fuse`. */
+  /** For `password_required`: only the passwords in the file of this source are locked, so an import also goes on `without_password`. */
+  source?: string
+  /** What this computer needs to show volumes, for `mount_unavailable`: `fuse3` or `/dev/fuse`, on a Mac `/sbin/mount_nfs`, and on Windows `winfsp`. */
   missing?: string[]
   /** The programs that use a folder, for `in_use`. */
   programs?: Program[]
@@ -750,6 +992,12 @@ export interface Details {
   same_files?: boolean
   /** The option is denied only because the change does not say that everybody may read what is uploaded. */
   make_public?: boolean
+  /** Those that nobody has answered, for `needs_answer`. */
+  brakes?: Brake[]
+  /** The run that is in the way, for `in_use`. */
+  run?: string
+  /** The ids of the jobs that have a side in a connection, for `in_use`. */
+  jobs?: string[]
 }
 
 /** How many things name places in a connection. */
@@ -763,6 +1011,8 @@ export interface Uses {
   unsent: number
   /** Those that still work. */
   links: number
+  /** Those that have a side there, also comparisons that nobody has saved. */
+  jobs?: number
 }
 
 /** Whether this computer can show volumes. */
@@ -770,6 +1020,14 @@ export interface VolumeSupport {
   problem: ErrorPayload | null
   /** In which a volume is if nobody names another place. */
   folder: string
+  /** Why programs can save in no folder of this computer, or empty. */
+  only_read: string
+  /** An unmount with force ends what programs have open there. Otherwise they keep it until they close it. */
+  closes_files: boolean
+  /** The place of a volume has to be one where nothing is yet, because the engine makes every folder itself. */
+  makes_folders: boolean
+  /** The letters that a new volume can get, the usual one first, where a volume is a drive, as on Windows. Null where it is a folder. */
+  drives: string[] | null
 }
 
 /** Looks for something in all folders below `at`, or adds up what is there. Either `find` or `count` is set. */
@@ -834,14 +1092,16 @@ export interface Problem extends Location {
 /** `waiting`: programs can use the folder, but the server does not answer or wants something from the user. Without a reason, it was asked and has not answered yet. */
 export type VolumeState = 'off' | 'starting' | 'on' | 'waiting' | 'stopping'
 
-/** A folder of a connection that this computer shows as a folder of its own. */
+/** A folder of a connection that this computer shows as a folder of its own, or as a drive on Windows. */
 export interface Volume {
   id: string
   connection: string
   path: string
   name: string
-  /** The folder on this computer. */
+  /** The folder on this computer, or a drive such as `S:`. */
   place: string
+  /** Another path of the same, for programs that do not see the drive. Only a drive that is there has one. */
+  network_path?: string
   read_only: boolean
   at_start: boolean
   state: VolumeState
@@ -966,6 +1226,49 @@ export interface FileVersion {
   current: boolean
   /** The file was deleted then, so there is no content. */
   deleted: boolean
+}
+
+/** What a page may show of a file. The first line of the answer has it, and `bytes` bytes come after that, see preview.ts. */
+export interface Preview {
+  kind: 'picture' | 'text' | 'nothing'
+  /** `png`, `jpeg`, `gif` or `webp` for a picture, `UTF-8` or `UTF-16` for a text, and otherwise what people call such a file, or empty. */
+  format: string
+  /** Those of the picture in the file, or 0. */
+  width: number
+  height: number
+  /** The file has more than one picture. */
+  moves: boolean
+  /** Those of the file that was read. */
+  size: number | null
+  mtime: string | null
+  /** False if the text goes on in the file. */
+  whole: boolean
+  bytes: number
+  /** Why there is nothing to see. */
+  refused: ErrorPayload | null
+}
+
+/** Everything that is known about one thing. What nobody knows is empty or null. */
+export interface Info extends Entry {
+  /** The whole path as the server knows it. */
+  shown: string
+  leads_to: string
+  /** Such as `rw-r--r--`. */
+  mode: string
+  owner: string
+  group: string
+  created: string | null
+  read: string | null
+  type: string
+  hashes: Record<string, string>
+  /** What else the service says, by its own words. */
+  more: Record<string, string>
+  /** The server has it only in an encrypted form. */
+  encrypted: boolean
+}
+
+export interface Checksum {
+  sha256: string
 }
 
 /** Without a folder, a version goes into the one for downloads, and without a name it gets that of the file with its time. */
@@ -1094,16 +1397,57 @@ export interface ImportSource {
   /** Where it is, or where it usually would be. */
   path: string
   found: boolean
-  /** It needs a password to be read. */
+  /** It needs a password to be read, or the passwords in it do. */
   encrypted: boolean
 }
 
 /** The engine reads the file at its usual place, or takes the content of another one. */
 export interface NewImport {
+  /** "" for a file that is sent: the engine sees from which program it is. */
   source: string
   /** In base64: the text of a file would change bytes that are not UTF-8. */
   data?: string
+  /** In place of `data`, for several bookmarks of Cyberduck. */
+  files?: ImportFile[]
   password?: string
+  /** Goes on without the master password with which FileZilla has locked the passwords in its file. */
+  without_password?: boolean
+}
+
+/** One of several files. */
+export interface ImportFile {
+  /** For messages. */
+  name: string
+  /** In base64. */
+  data: string
+}
+
+/** Which connections go into a file for another person or another computer. No password goes along. */
+export interface NewExport {
+  connections: string[]
+  /** With the names of the users. */
+  users: boolean
+  notes: boolean
+}
+
+export interface Export {
+  /** The text of the file. */
+  file: string
+  /** The labels of the connections in it, and of those among them that nobody has chosen, but that others need. */
+  names: string[]
+  added: string[]
+  /** What is not in the file beside passwords. */
+  left_out: ExportNote[]
+  /** The connections whose folder or address has the name of the user in it, although nobody wanted the names. */
+  still_named: string[]
+}
+
+export interface ExportNote {
+  /** The label. */
+  connection: string
+  /** The option, or "". */
+  field: string
+  message: string
 }
 
 /** What can be taken over. Nothing is saved before the user has chosen, and it lives for some minutes only. */
@@ -1134,6 +1478,11 @@ export interface ImportEntry {
   options: Record<string, OptionValue>
   /** What the user has written about it in the other program. */
   note: string
+  groups: string[]
+  /** The folder that is shown first. */
+  start: string
+  /** Only from a file at its usual place. */
+  download_to: string
   state: ImportState
   /** Chosen until the user says something else. */
   suggested: boolean
@@ -1237,6 +1586,79 @@ export interface Change {
   transfer: string
   /** Why it was not sent, or what it waits for. */
   reason: ErrorPayload | null
+  /** The edit that has saved it. Then everything about it is decided there, see `Edit`. */
+  edit?: string
+}
+
+/** `start` opens the copy in the usual program as soon as it is here, on the desktop of the one who has opened this page with `filebridge ui`. */
+export interface NewEdit {
+  connection: string
+  path: string
+  read_only?: boolean
+  start?: boolean
+}
+
+export type EditState = 'fetching' | 'open' | 'saved' | 'sending' | 'waiting' | 'asks'
+export type EditQuestion = 'changed' | 'gone' | 'empty' | 'missing' | 'refused' | 'read_only'
+export type EditChoice = 'mine' | 'theirs' | 'both' | 'again' | 'retry' | 'keep' | 'stop'
+
+/** One file of a server that is open in a program of the computer of the engine, and what has become of each save. */
+export interface Edit {
+  /** Empty for a file of this computer, which is opened where it is. */
+  id: string
+  connection: string
+  path: string
+  /** The copy, as a path of this computer. Empty until it is here. */
+  file: string
+  read_only: boolean
+  state: EditState
+  /** Of fetching. */
+  bytes: ByteCounts
+  saved_at: string | null
+  /** The last save that is at the server. */
+  sent_at: string | null
+  question: EditQuestion | ''
+  /** The answers that it can have. */
+  choices: EditChoice[]
+  mine: Entry | null
+  /** What the server has instead. The answer `mine` sends it back. Null: nobody knows, or nothing is there. */
+  theirs: Entry | null
+  /** What it waits for, why it asks, or why no program was started. */
+  reason: ErrorPayload | null
+  /** The server has the file only in an encrypted form, and the copy can be read. */
+  is_encrypted: boolean
+  created_at: string
+}
+
+export interface EditAnswer {
+  question: EditQuestion
+  choice: EditChoice
+  seen?: Entry
+}
+
+/** `folder` shows the folder of the copy instead of its program. With `here`, whoever asks opens the copy. */
+export interface OpenEdit {
+  folder?: boolean
+  here?: boolean
+}
+
+export interface RemovedEdit {
+  id: string
+}
+
+export interface Edits {
+  edits: Edit[]
+  /** Folders with copies that no edit names. */
+  strays: string[]
+  /** Files that programs have put beside copies that are not open any more. Nobody deletes them. */
+  left: string[]
+}
+
+/** `file` is where the copy was kept, and `stays` has other files beside it, which nobody deletes. `copy` is the copy itself if it is still there. */
+export interface EndedEdit {
+  file: string
+  copy: string
+  stays: string[]
 }
 
 /** `path` is another place in the same connection, or empty. `force`: the folder at the server is the right one. */
@@ -1258,4 +1680,330 @@ export interface VolumeWork {
   moved: number
   /** Those of `sent` that got another name, because somebody else has changed the file. */
   conflicts: number
+}
+
+/** What a job does with the differences between its two sides. `copy`: what is new or changed in A goes to B. `mirror`: B becomes like A. */
+export type Mode = 'copy' | 'mirror' | 'both' | 'merge'
+
+/** One of the two folders of a job. In one direction, A is the original. People never read these letters. */
+export type Side = 'a' | 'b'
+
+/** Two folders that are compared. Without a name, nobody has saved it. */
+export interface NewJob {
+  name: string
+  a: Location
+  b: Location
+  mode: Mode
+  /** One pattern in each. */
+  leave_out: string[]
+  /** Also what each computer makes by itself, such as `.DS_Store`. */
+  with_system_files: boolean
+  /** Both versions stay in a conflict. */
+  keep_both: boolean
+  /** How many files a run may delete, or null for the usual numbers. */
+  may_delete: number | null
+  schedule: Schedule | null
+  /** Null if nothing of this job ever leaves the trash by itself. */
+  keep: Keep | null
+}
+
+/** What is missing stays as it is, and null takes it away. */
+export interface JobChange {
+  name?: string
+  mode?: Mode
+  leave_out?: string[]
+  with_system_files?: boolean
+  keep_both?: boolean
+  may_delete?: number | null
+  schedule?: Schedule | null
+  keep?: Keep | null
+}
+
+/** `at` or `every`, or `changes`, or `changes` beside one of the two. */
+export interface Schedule {
+  /** "03:00", in the time of this computer. */
+  at?: string[]
+  /** `mon` to `sun`, only with `at`. None means every day. */
+  days?: string[]
+  /** Minutes after the end of the last run. */
+  every?: number
+  changes?: boolean
+}
+
+/** How long old versions stay at least. */
+export interface Keep {
+  days: number
+  /** So many of each file that still exists stay for longer. */
+  versions: number
+}
+
+export interface Job extends NewJob {
+  id: string
+  /** What sentences call the two folders, such as "backup (NAS)". The screens have `sideNames`, which also follows a connection that gets another name. */
+  a_name: string
+  b_name: string
+  /** False until somebody has begun a run of the job as it is now. */
+  seen: boolean
+  /** Only the schedule. */
+  paused: boolean
+  next_run: string | null
+  /** The newest one, also if it is at work. */
+  last_run: Run | null
+  /** The end of the last run that was `done` or `needs_you`. */
+  last_complete: string | null
+  /** Why it needs somebody. */
+  needs: 'waits' | 'stopped' | 'not_seen' | 'late' | 'empty' | 'entries' | ''
+  /** How many entries of the last run wait for somebody. */
+  needs_you: number
+  created_at: string
+}
+
+export interface RemovedJob {
+  id: string
+}
+
+/** What a new job could rely on. The warnings are sentences, the most important one first. */
+export interface JobCheck {
+  a: SideFacts
+  b: SideFacts
+  warnings: string[]
+}
+
+export interface SideFacts {
+  writes: boolean
+  replaces: boolean
+  /** To the trash. */
+  deletes: boolean
+  /** Old versions can go for good. */
+  erases: boolean
+  /** Its lists say what is gone. */
+  proves: boolean
+  /** By what a changed file is known. */
+  sees: 'stamp' | 'time' | 'size'
+  keeps_times: boolean
+  ignore_case: boolean
+  /** False for object stores, where empty folders are not compared. */
+  folders: boolean
+}
+
+/** `ready`: the plan waits for a person. */
+export type RunState = 'looking' | 'ready' | 'working' | 'paused' | 'ended'
+
+/** `needs_you`: it is done, but some entries wait for a person. `stopped`: it did not come to its end. */
+export type RunResult = 'done' | 'needs_you' | 'stopped' | 'cancelled'
+
+/** What has begun a run. Only `person` and `undo` stand for somebody who has seen the plan. */
+export type RunBy = 'person' | 'schedule' | 'change' | 'script' | 'undo'
+
+/** One look at both sides, one plan, and the work. */
+export interface Run {
+  id: string
+  job: string
+  by: RunBy
+  /** That of the job when the run began. The plan is about this one, also if the job has another one by now. */
+  mode: Mode
+  state: RunState
+  /** Somebody has paused it, but a server has not answered yet what it was asked for before. Until then, `state` is still that of a run at work. */
+  pausing?: boolean
+  /** Empty until it has ended. */
+  result: RunResult | ''
+  /** What it waits for, since `waits_since`, or why it was stopped. */
+  reason: ErrorPayload | null
+  waits_since: string | null
+  /**
+   * Not null if somebody has ended the run, or it was stopped, and the server has not answered yet what it was asked for before. The run waits for that, for
+   * as long as it takes. Only a person can say that the server never comes back.
+   */
+  unanswered: Unanswered | null
+  look: LookProgress
+  /** Only those that are not empty. */
+  groups: GroupCount[]
+  brakes: Brake[]
+  /** To copy. */
+  bytes: ByteCounts
+  steps: StepCounts
+  /** How much is free at each side, null if nobody says it. */
+  room_a: number | null
+  room_b: number | null
+  /** Stands for exactly this plan. Whoever begins the work sends it. */
+  seen: string
+  /** Sentences about the whole run. */
+  notes: string[]
+  started_at: string
+  ended_at: string | null
+}
+
+/** What a server can still do for a run that has ended, or has done without an answer. All of them are 0 if no file there can change any more. */
+export interface Unanswered {
+  /** The names of the connections that have not answered. */
+  servers: string[]
+  renames: number
+  deletions: number
+  replacements: number
+  copies: number
+}
+
+/** With `give_up`, a run that was cancelled already does not wait any more for a server that has not answered. */
+export interface CancelRun {
+  give_up: boolean
+}
+
+/** A folder that goes as a whole counts as one. */
+export interface StepCounts {
+  total: number
+  done: number
+  failed: number
+}
+
+/** How far the comparison is. Nobody knows the total before its end. */
+export interface LookProgress {
+  /** Read at both sides. */
+  folders: number
+  /** Read or found so far. */
+  folders_known: number
+  /** How many of `folders` nobody could read, or not completely. From the plan on. */
+  unread: number
+  files_a: number
+  files_b: number
+  /** The time of the newest file. */
+  newest_a: string | null
+  newest_b: string | null
+  equal: number
+  /** The folder that takes longest at the moment. */
+  now: string
+  /** How many names of it have come so far, since `now_since`. */
+  now_names: number
+  now_since: string | null
+  /** For each pattern of the job, in their order. */
+  left_out: LeftOut[]
+}
+
+export interface LeftOut {
+  pattern: string
+  /** How many files and folders it has left out, not counting what is in a folder. */
+  names: number
+}
+
+/** Under what a plan shows an entry. */
+export type RunGroup =
+  | 'new'
+  | 'changed'
+  | 'older'
+  | 'other_changed'
+  | 'kind'
+  | 'moved'
+  | 'gone'
+  | 'only_there'
+  | 'returns'
+  | 'conflict'
+  | 'unclear'
+  | 'left'
+
+export interface GroupCount {
+  group: RunGroup
+  /** The side that changes. */
+  to: Side | ''
+  files: number
+  bytes: number
+  /** How many of them will not be done, because somebody, a brake or a rule has said so. */
+  undone: number
+  /** How many of them are folders into which nobody has looked, because they stay anyway. Nobody knows how many files they have. */
+  folders: number
+}
+
+/** Why a run, or a part of it, waits for a person. */
+export type BrakeKind = 'other_side' | 'empty' | 'no_room' | 'many_deleted' | 'many_replaced' | 'went_back' | 'emptied_folder'
+
+export interface Brake {
+  kind: BrakeKind
+  /** The one that the condition is about, and not always the one that would lose something. */
+  side: Side
+  /** Empty for the whole side. */
+  folder: string
+  /** How many files it is about, and of how many. For `no_room` these are bytes. */
+  files: number
+  of: number
+  /** It is from an earlier run, and its condition is not true any more. */
+  held: boolean
+}
+
+export interface Runs {
+  runs: Run[]
+  next: string | null
+  /** Some older runs are not kept any more. Those that are can be older still. */
+  older_gone: boolean
+}
+
+export interface RunEntries {
+  entries: RunEntry[]
+  next: string | null
+}
+
+/** What somebody can say about an entry. `nothing`: it stays as it is, and the next run asks again. `newer` is only for many at once. */
+export type RunChoice = 'nothing' | 'do' | 'leave' | 'never' | 'a' | 'b' | 'both' | 'newer' | 'same' | 'read'
+
+/** One name in a plan, and what became of it. */
+export interface RunEntry {
+  id: string
+  /** Relative to the sides. */
+  path: string
+  kind: EntryKind
+  /** Empty as long as both folders are still being read: nobody has decided yet. */
+  group: RunGroup | ''
+  /** Empty like `group`. */
+  step: 'copy' | 'move' | 'delete' | 'both' | 'none' | ''
+  /** The side that changes. */
+  to: Side | ''
+  /** Of a rename, the old path. */
+  from: string
+  /** Null if there is nothing. */
+  a: EntrySide | null
+  b: EntrySide | null
+  /** What is in a folder that goes as a whole. */
+  files: number
+  bytes: number
+  /** Files in it that a computer has made by itself, such as .DS_Store. Nobody compares them, and they go with it. */
+  along: number
+  /** The first one is what happens if nobody says anything. There are none if nobody can say anything. */
+  choices: RunChoice[]
+  choice: RunChoice
+  state: 'open' | 'given' | 'done' | 'failed' | 'left'
+  /** Why the step has failed, or, in the group `left` and for a deletion that waits for another file, why nothing can happen. */
+  error: ErrorPayload | null
+  /** The id of what this step has put into the trash. */
+  trash: string
+}
+
+export interface EntrySide {
+  path: string
+  kind: EntryKind
+  size: number | null
+  mtime: string | null
+}
+
+/** With `unseen`, it is a run without a person: it does not wait for a start. */
+export interface NewRun {
+  unseen: boolean
+}
+
+/** The paths that somebody has once left as they are, or none for all of them. */
+export interface AskAgain {
+  paths?: string[]
+}
+
+/** Either `ids` or `group`. The other two go only with `group`. */
+export interface Choose {
+  ids?: string[]
+  group?: RunGroup
+  to?: Side
+  folder?: string
+  choice: RunChoice
+}
+
+/** Without an answer to each brake, the error is `needs_answer`. */
+export interface StartRun {
+  seen: string
+  accept?: BrakeKind[]
+  /** What these hold back waits for another run. */
+  hold?: BrakeKind[]
 }

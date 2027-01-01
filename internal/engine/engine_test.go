@@ -20,6 +20,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/client"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/speed"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -48,6 +49,7 @@ func (f *fakeCore) Volumes() api.Volumes { return fakeVolumes{} }
 type fakeChanges struct{ api.Changes }
 
 func (fakeChanges) Subscribe(func(wire.Change), func(string)) {}
+func (fakeChanges) SubscribeRoom(func(wire.UnsentRoom))       {}
 
 func (fakeChanges) List(context.Context) ([]wire.Change, error) { return nil, nil }
 
@@ -62,7 +64,22 @@ func (f *fakeCore) Services() api.Services { return nil }
 
 func (f *fakeCore) Walks() api.Walks { return nil }
 
-func (f *fakeCore) Drops() api.Drops { return nil }
+func (f *fakeCore) Drops() api.Drops       { return nil }
+func (f *fakeCore) Edits() api.Edits       { return noEdits{} }
+func (f *fakeCore) Speeds() api.Speeds     { return &speed.Service{} }
+func (f *fakeCore) Pauses() api.Pauses     { return noPause{} }
+func (f *fakeCore) Notices() api.Notices   { return &notices{} }
+func (f *fakeCore) Contacts() api.Contacts { return newContacts() }
+func (f *fakeCore) LastShown() api.Shown   { return &lastShown{} }
+func (f *fakeCore) Contents() api.Contents { return nil }
+
+type anyJobs = api.Jobs // the field of an api.Jobs would hide its method of that name
+
+type fakeJobs struct{ anyJobs }
+
+func (fakeJobs) Subscribe(func(wire.Job), func(string), func(wire.Run)) {}
+
+func (f *fakeCore) Jobs() api.Jobs { return fakeJobs{} }
 
 func (f *fakeCore) VolumeSupport() wire.VolumeSupport { return wire.VolumeSupport{} }
 
@@ -82,6 +99,8 @@ func (f *fakeCore) Close() error {
 type fakeTransfers struct{ api.Transfers }
 
 func (fakeTransfers) Subscribe(func(wire.Transfer), func(string)) {}
+
+func (fakeTransfers) List(context.Context) ([]wire.Transfer, error) { return nil, nil }
 
 func tempDirs(t *testing.T) home.Dirs {
 	t.Helper()
@@ -721,6 +740,26 @@ func (f *fakeVault) Put(_ context.Context, name string, key []byte) error {
 
 func (f *fakeVault) Delete(context.Context, string) error { return errors.New("not expected") }
 
+// Only this computer reaches the API. An engine that listens at every address would also answer at these two, which need no network.
+func TestListensOnlyAtItsAddress(t *testing.T) {
+	dirs := tempDirs(t)
+	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
+	f, err := dirs.ReadRuntime()
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(f.URL, "http://"))
+	if err != nil || host != "127.0.0.1" {
+		t.Fatalf("it says that it is at %s: %v", f.URL, err)
+	}
+	for _, other := range []string{"127.0.0.2", "::1"} {
+		if conn, err := net.DialTimeout("tcp", net.JoinHostPort(other, port), time.Second); err == nil {
+			conn.Close()
+			t.Errorf("somebody answers at %s too", other)
+		}
+	}
+}
+
 func TestLockFilesArePrivate(t *testing.T) {
 	dirs := tempDirs(t)
 	start(t, t.Context(), Options{Dirs: dirs}, &fakeCore{})
@@ -792,3 +831,16 @@ func TestLockRightAfterAnEngineWasKilled(t *testing.T) {
 		t.Errorf("next to one that lives: %v after %v", err, time.Since(start))
 	}
 }
+
+// noPause is what the fake core says about the pause for everything.
+type noPause struct{}
+
+func (noPause) Paused() wire.Pause                                          { return wire.Pause{} }
+func (noPause) PauseAll(context.Context, wire.NewPause) (wire.Pause, error) { return wire.Pause{}, nil }
+func (noPause) ResumeAll(context.Context) (wire.Pause, error)               { return wire.Pause{}, nil }
+func (noPause) SubscribePause(func(wire.Pause))                             {}
+
+// noEdits is for tests in which no file is open.
+type noEdits struct{ api.Edits }
+
+func (noEdits) Subscribe(func(wire.Edit), func(string)) {}

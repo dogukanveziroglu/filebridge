@@ -143,6 +143,30 @@ func (s *Spool) Copy(ctx context.Context, n, from int64) (spool.File, error) {
 	return s.opens(n), nil
 }
 
+// Bring implements spool.Spool.
+func (s *Spool) Bring(ctx context.Context, n int64, from spool.File) (spool.File, error) {
+	data := make([]byte, from.Size())
+	if got, err := from.ReadAt(data, 0); got < len(data) {
+		return nil, err
+	}
+	f, err := s.Make(n)
+	if err != nil {
+		return nil, err
+	}
+	if err = ctx.Err(); err == nil && len(data) > 0 {
+		_, err = f.WriteAt(data, 0)
+	}
+	if err != nil {
+		f.Close()
+		_ = s.Delete(n)
+		return nil, err
+	}
+	return f, f.SetTime(from.Time())
+}
+
+// Freed implements spool.Spool.
+func (s *Spool) Freed(int64) {}
+
 // Open implements spool.Spool.
 func (s *Spool) Open(n int64) (spool.File, error) {
 	s.mu.Lock()

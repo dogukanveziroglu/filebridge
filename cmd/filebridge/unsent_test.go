@@ -22,6 +22,9 @@ type fakeChanges struct {
 	noList      error    // the answer of List, if set
 }
 
+func (f *fakeChanges) Room(context.Context) (wire.UnsentRoom, error) { return wire.UnsentRoom{}, nil }
+func (f *fakeChanges) SubscribeRoom(func(wire.UnsentRoom))           {}
+
 func (*fakeChanges) Subscribe(func(wire.Change), func(string)) {}
 
 func (f *fakeChanges) List(context.Context) ([]wire.Change, error) { return f.all, f.noList }
@@ -98,7 +101,7 @@ func TestListOfUnsentFiles(t *testing.T) {
 			t.Errorf("%q: %+v", args, r)
 		}
 		contains(t, "list", r.out, "ID ", " STATE\n",
-			"w_open     2.0 KiB  "+at+"  c_1:docs/w_open     a program is writing it\n",
+			"w_open     2.05 kB  "+at+"  c_1:docs/w_open     a program is writing it\n",
 			"c_1:docs/w_waits    waits to be sent: the server refused the sign-in\n",
 			"c_1:docs/w_written  waits to be sent, and a program goes on writing\n",
 			"is being sent\n", "not sent: you may not\n", "incomplete\n", "cut off while a program was writing it\n",
@@ -212,6 +215,16 @@ func TestFilesThatGoWithAMount(t *testing.T) {
 	if r.code != exitOK || r.errOut != both {
 		t.Errorf("with the connection: %+v", r)
 	}
+	// On a Mac, there can be one beside each file of a folder.
+	all := f.changes.all
+	for i := range mostNames {
+		f.changes.all = append(f.changes.all, kept("c_1", fmt.Sprintf("._%d", i), 4096))
+	}
+	if r := f.run(t, "", "mounts", "rm", "NAS"); r.code != exitOK || !strings.HasSuffix(r.errOut, ", ._8 and 1 more\n") {
+		t.Errorf("with many: %+v", r)
+	}
+	f.changes.all = all
+
 	// The engine can refuse it, and nobody may read then that the files have gone.
 	f.noDelete = wire.Errorf(wire.CodeInUse, "3 things are in its trash")
 	if r := f.run(t, "", "connections", "rm", "c_1"); r.code != exitError || !strings.HasPrefix(r.errOut, both+"filebridge: in_use: 3 things") {

@@ -120,12 +120,36 @@ test('files that failed and warnings never look like success', async () => {
   expect(detail()).toContain('An unfinished copy of "x" could not be deleted')
 })
 
+test('a limit for one transfer, while it runs, and the limits for all of them', async () => {
+  const { id } = fake.transfers.create({ sources: [photos], target: usb })
+  await step()
+  show()
+  // Nobody has set one, so the page says nothing about it.
+  expect(screen.queryByRole('region', { name: 'Speed' })).toBeNull()
+  await user.click(screen.getByRole('link', { name: '2024 Lisbon' }))
+  await user.click(screen.getByRole('button', { name: 'Limit the speed…' }))
+  const dialog = within(screen.getByRole('dialog', { name: 'Limit this transfer' }))
+  await user.selectOptions(dialog.getByRole('combobox', { name: 'Speed' }), '500 kB/s')
+  await user.click(dialog.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(detail()).toContain('limit 500 kB/s'))
+  expect(fake.transfers.get(id).speed_limit).toBe(500_000)
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  await user.click(screen.getByRole('link', { name: 'All transfers' }))
+  expect(rowOf('2024 Lisbon').getByText(/limit 500 kB\/s/)).toBeTruthy()
+  await act(() => store.setSpeed({ up: 2_000_000, down: 0, times: [] }))
+  const note = within(screen.getByRole('region', { name: 'Speed' }))
+  expect(note.getByRole('status').textContent).toBe('Speed: at most 2 MB/s up, no limit down.')
+  await user.click(note.getByRole('button', { name: 'No limit for an hour' }))
+  await waitFor(() => expect(fake.speed.off).toBe(true))
+})
+
 test('pause, resume and cancel, which asks first', async () => {
   fake.transfers.create({ sources: [photos], target: usb })
   await step()
   show()
   const row = rowOf('2024 Lisbon')
-  expect(row.getByRole('button', { name: 'Pause' }).dataset['tip']).toContain('begin again from the start')
+  expect(row.getByRole('button', { name: 'Pause' }).dataset['tip']).toContain('go on where they were')
   await user.click(row.getByRole('button', { name: 'Pause' }))
   expect(await row.findByText('Paused')).toBeTruthy()
   // The same button, so that the keyboard can go on from there.
@@ -224,16 +248,16 @@ test('a server key that needs an approval can be approved right there', async ()
   expect(screen.getByText('Copied')).toBeTruthy()
 })
 
-test('a paused transfer says that half-copied files begin again', async () => {
+test('a paused transfer says what becomes of half-copied files', async () => {
   fake.transfers.create({ sources: [small], target: usb })
   await step()
   show()
   await user.click(screen.getByRole('link', { name: 'sources.tar.zst' }))
-  expect(detail()).not.toContain('begin again')
+  expect(detail()).not.toContain('half copied')
   const pause = screen.getByRole('button', { name: 'Pause' })
-  expect(pause.getAttribute('aria-description')).toBe('Files that are only half copied begin again from the start.')
+  expect(pause.getAttribute('aria-description')).toBe('Files that are only half copied go on where they were, or begin anew if the server cannot do that.')
   await user.click(pause)
-  await waitFor(() => expect(detail()).toContain('Files that are only half copied begin again from the start.'))
+  await waitFor(() => expect(detail()).toContain('Files that are only half copied go on where they were, or begin anew if the server cannot do that.'))
 })
 
 test('all that ended well is removed at once, and what somebody has to look at stays', async () => {
@@ -254,23 +278,21 @@ test('all that ended well is removed at once, and what somebody has to look at s
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Transfers' })))
 })
 
-test('a second copy is removed with the others, because nobody sees the warning about its name', async () => {
-  const { id } = fake.transfers.create({ sources: [small], target: local(downloads) })
-  fake.transfers.create({ sources: [small], target: local(downloads) })
+test('what somebody has chosen is a note in the details, and keeps nothing in the list', async () => {
+  fake.transfers.create({ sources: [small], target: local(downloads), on_conflict: 'keep_both' })
+  const { id } = fake.transfers.create({ sources: [small], target: local(downloads), on_conflict: 'keep_both' })
   await step(5)
-  expect(fake.transfers.list().map(({ warnings }) => warnings.length)).toEqual([1, 1])
   show()
   await waitFor(() => expect(titles()).toHaveLength(2))
-  // Another window has already taken one of them away.
-  const remove = store.client.deleteTransfer.bind(store.client)
-  vi.spyOn(store.client, 'deleteTransfer').mockImplementationOnce(async (each) => {
-    await remove(each)
-    throw new EngineError({ code: 'not_found', message: 'no such transfer', retryable: false })
-  })
+  expect(screen.getAllByText('Copied')).toHaveLength(2)
+  expect(screen.queryByText(/warning/)).toBeNull()
+  act(() => navigate('transfers', { id }))
+  const note = await screen.findByText(/^"sources\.tar\.zst" exists already at the target, so the copy is called "sources\.tar \(\d\)\.zst"\.$/)
+  expect(note.closest('div')?.className).toContain('notes')
+  act(() => navigate('transfers', {}))
   await user.click(screen.getByRole('button', { name: 'Remove finished ones' }))
   expect(await screen.findByRole('heading', { name: 'No transfers' })).toBeTruthy()
   expect(screen.queryByRole('alert')).toBeNull()
-  expect(fake.transfers.list().some((each) => each.id === id)).toBe(false)
 })
 
 test('a refused sign-in waits for the user, who can try again', async () => {

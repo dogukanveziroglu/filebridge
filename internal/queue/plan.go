@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -138,6 +139,7 @@ func (s *Service) outcome(it item, back string, err error) statement {
 		next, reason = skipped, s.payload(err)
 	case errors.As(err, new(savedAgain)): // the copy was good, so all attempts are left for real errors
 		reason = s.payload(err)
+	case cannotGoOn(err): // see giveUp for the reason
 	default:
 		reason = s.payload(err)
 		attempts++
@@ -538,6 +540,42 @@ func newNameText(it item) string {
 	return fmt.Sprintf("%q exists already at the target, so the copy is called %q.", name, given)
 }
 
+// newNames finds what newNameText says, and the words of finish for something that has moved. A name has its quotes, and what is in it cannot end them.
+var newNames = regexp.MustCompile(`^"(?:[^"\\]|\\.)*" exists already (?:at the target, so the copy is|there, so it is) called "(?:[^"\\]|\\.)*"(?: now)?\.$`)
+
+// countsOnlyNames reports whether all that the list of warnings had no room for are new names that somebody has asked for. Something else is
+// only counted if there are mostWarnings, and unwarn takes back no more than the names in the list.
+func countsOnlyNames(v wire.Transfer, t transfer) bool {
+	return v.OnConflict == wire.KeepBoth && len(t.warnings) < mostWarnings-mostNewNames
+}
+
+// takeNotes takes out of the warnings what the user has chosen himself: with keep_both, he has said that a name can be another one. Otherwise
+// everything that is copied for a second time would look as if something was wrong. What comes back from the trash has no such rule. The
+// database keeps all of them together.
+func takeNotes(v *wire.Transfer, t transfer) {
+	v.Notes = []string{}
+	v.Warnings = slices.DeleteFunc(slices.Clone(v.Warnings), func(text string) bool {
+		isNote := newBegins.MatchString(text) // the copy is as good as any other
+		if isNote {
+			v.Notes = append(v.Notes, text)
+		}
+		return isNote
+	})
+	if v.OnConflict != wire.KeepBoth {
+		return
+	}
+	v.Warnings = slices.DeleteFunc(v.Warnings, func(text string) bool {
+		if !newNames.MatchString(text) {
+			return false
+		}
+		v.Notes = append(v.Notes, text)
+		return true
+	})
+	if t.moreWarnings > 0 && countsOnlyNames(*v, t) {
+		v.Notes = append(v.Notes, fmt.Sprintf("New names that are not shown here: %d. All of them are listed by \"filebridge transfers %s\".", t.moreWarnings, t.id))
+	}
+}
+
 // expectOne turns the result of an update that has found nothing into errStale.
 func expectOne(result sql.Result, err error) error {
 	if err != nil {
@@ -833,6 +871,9 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 				child.skip("the name %q looks like that of a trash of filebridge, so this folder was left out with everything in it; give it another name to copy it", e.Name)
 			} else {
 				names.place(&child, it.targetPath, e.Name, t)
+				if e.Kind == wire.Foreign && e.Why != "" {
+					child.skip("%q %s, so it was left out", e.Name, e.Why)
+				}
 			}
 			if err := skipUnfinished(tx, &child); err != nil {
 				return err
@@ -860,6 +901,9 @@ func (s *Service) readFolder(ctx context.Context, r *run, t transfer, m *memory,
 
 // leadsBack returns the folder above it that it seems to be, or nil, see names.LeadsBack.
 func (s *Service) leadsBack(ctx context.Context, r *run, it item, listing wire.Listing) (found *item, err error) {
+	if listing.NoLoops {
+		return nil, nil
+	}
 	err = s.read(r, func(tx *sql.Tx) error {
 		above, failed := []item{it}, error(nil)
 		steps := func(yield func(names.Step) bool) {
@@ -955,6 +999,9 @@ func (s *Service) makeFolder(ctx context.Context, r *run, t transfer, it item) e
 	err = s.ask(ctx, r, func() error {
 		return s.files.MakeFolder(ctx, it.goal(t))
 	}, it.goal(t))
+	if t.isPart() && wire.CodeOf(err) == wire.CodeNotAFolder {
+		return errTaken(it.goal(t))
+	}
 	if err != nil {
 		return err
 	}
@@ -976,7 +1023,7 @@ func (s *Service) makeFolder(ctx context.Context, r *run, t transfer, it item) e
 	return s.write(r, func(tx *sql.Tx) error {
 		err := expectOne(tx.Exec("UPDATE items SET state = ?, error = ?, attempts = 0, not_before = 0, starts = 0 WHERE n = ? AND state = 'make'",
 			next, packReason(it.problem), it.n))
-		if err != nil || !rules.VirtualFolders {
+		if err != nil || !rules.VirtualFolders || t.isPart() { // a run makes a folder there only for something that comes into it with another part
 			return err
 		}
 		hasContent, err := has(tx, "SELECT 1 FROM items WHERE transfer = ? AND place = ?", t.n, it.contents())

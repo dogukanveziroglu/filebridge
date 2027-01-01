@@ -62,6 +62,10 @@ func startScreens(t *testing.T, env ...string) *screens {
 			t.Fatal(err)
 		}
 	}
+	// What the desktop of this computer would open a file with must not matter, and above all not start.
+	if err := os.WriteFile(filepath.Join(opener, "xdg-mime"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	return &screens{engine: start(t, append(env, "PATH="+opener+":"+os.Getenv("PATH"), "DISPLAY=:0")...), opened: opened}
 }
 
@@ -475,6 +479,20 @@ func TestUploadInBrowser(t *testing.T) {
 	if trash := server.trash(); len(trash) != 1 || trash[0].Path != "web/index.html" {
 		t.Errorf("in the trash is %+v", trash)
 	}
+}
+
+// A folder with 2,000 files at a server, one of which is deleted and put back; ui/e2e/large.spec.ts.
+func TestLargeFolderInBrowser(t *testing.T) {
+	s := startScreens(t)
+	server, files := overSFTP(s.engine, t.TempDir(), ""), map[string]string{}
+	for n := range 2000 {
+		files[fmt.Sprintf("file %d.txt", n+1)] = "a file"
+	}
+	put(t, server.root, files)
+	before := inventory(t, server.root)
+	s.browse("large", map[string]func() any{"ui": func() any { return s.open(server.connection + ":") }})
+	server.awaitGone(".filebridge-trash")
+	wantInventory(t, server.root, before)
 }
 
 // Things go for good from the page of the trash: one entry, all of a server, and then all; ui/e2e/trash.spec.ts.

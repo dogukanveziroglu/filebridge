@@ -6,6 +6,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -29,6 +30,7 @@ import (
 
 	"golang.org/x/crypto/md4"
 
+	"github.com/dogukanveziroglu/filebridge/internal/testtls"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -270,6 +272,28 @@ func atEveryGuardedServer(t *testing.T, test func(t *testing.T, s guardedServer)
 	}
 }
 
+// showsCertificate reports whether a server uses TLS.
+func (s guardedServer) showsCertificate() bool { return s.hidden && s.typ != "smb" }
+
+// atEveryServerWithTLS leaves the others out without a word: the CI wants no part of a test with real servers to be skipped.
+func atEveryServerWithTLS(t *testing.T, test func(t *testing.T, s guardedServer)) {
+	t.Parallel()
+	count := 0
+	for name, s := range guardedServers {
+		if !s.showsCertificate() {
+			continue
+		}
+		count++
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			test(t, s)
+		})
+	}
+	if count == 0 {
+		t.Error("none of the servers shows a certificate")
+	}
+}
+
 // contents reads all files below a folder of the disk. The path of a folder ends with /.
 func contents(t *testing.T, root string) map[string]string {
 	t.Helper()
@@ -496,8 +520,38 @@ func TestUploadsBreakOffOnGuardedServers(t *testing.T) {
 	})
 }
 
+// Windows and many a NAS lock an account after ten wrong passwords, and rclone tries each connection over SMB three times.
+func TestWrongPasswordGoesToSambaOnce(t *testing.T) {
+	t.Parallel()
+	e := startTrusting(t)
+	p, r := guardedSamba("log level = 0 auth_audit:3\n").startBehind(e, nil)
+	const logsIn = "--log-basename="
+	logs := strings.TrimPrefix(r.args[slices.IndexFunc(r.args, func(arg string) bool { return strings.HasPrefix(arg, logsIn) })], logsIn)
+	id := e.add("smb", "data", map[string]string{"host": "127.0.0.1", "port": r.port, "user": currentUser().Username, "pass": "hunter2"})
+	const lists = 3
+	for range lists {
+		if _, err := p.list(id, ""); wire.CodeOf(err) != wire.CodeRemoteAuthFailed {
+			t.Fatalf("a list with a wrong password: %v", err)
+		}
+	}
+	refused := func() (n int) {
+		all, _ := filepath.Glob(filepath.Join(logs, "log*"))
+		for _, name := range all {
+			n += strings.Count(readFile(t, name), "[NT_STATUS_WRONG_PASSWORD]")
+		}
+		return n
+	}
+	for end := time.Now().Add(10 * time.Second); refused() < lists && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond) // it writes them down a moment later
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := refused(); n != lists {
+		t.Errorf("after %d lists, the server has refused %d passwords", lists, n)
+	}
+}
+
 // The other tests here are only worth something if the servers refuse a wrong password, and the FTP servers a list that has a TLS
-// session of its own. And an engine sends no password to a server whose certificate it does not trust.
+// session of its own. And an engine sends no password to a server whose certificate it does not trust, but asks about that.
 func TestGuardsOfRealServers(t *testing.T) {
 	atEveryGuardedServer(t, func(t *testing.T, s guardedServer) {
 		p, _, c := s.connect(t)
@@ -524,18 +578,112 @@ func TestGuardsOfRealServers(t *testing.T) {
 				t.Errorf("a list on a connection with a TLS session of its own: %v", err)
 			}
 		}
-		if s.hidden && s.typ != "smb" {
-			spy := c.spy(realPassword)
-			stranger := start(t)
-			_, err := stranger.list(stranger.add(s.typ, s.path, options), "")
-			if wantCode(t, err, wire.CodeRemoteError); !strings.Contains(err.Error(), "failed to verify certificate") {
-				t.Errorf("a certificate that nobody trusts: %v", err)
-			}
-			if found, _, _ := spy.result(); len(found) != 0 {
-				t.Errorf("everybody on the way can read %q", found)
-			}
+		if s.showsCertificate() {
+			strangerAsks(t, s, options, p.root, c)
 		}
 	})
+}
+
+// strangerAsks lets an engine that trusts nobody meet a real server with TLS. It asks about the certificate of the server, for the connection and
+// for an encrypted folder that is built on it, and until somebody says yes, nothing but the beginning of TLS goes over the cable, also
+// nothing in secret. With a yes, the same requests go through.
+func strangerAsks(t *testing.T, s guardedServer, options map[string]string, root string, c *cable) {
+	t.Helper()
+	public, private := certificate()
+	own, err := tls.X509KeyPair(public, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.setCut(true) // the other engine has connections of its own
+	c.setCut(false)
+	way := c.withTLS()
+	stranger := start(t)
+	stranger.secrets = append(stranger.secrets, realPassword)
+	base := stranger.add(s.typ, s.path, options)
+	asks := func(what string, err error, connection string) *wire.Challenge {
+		t.Helper()
+		q := wantChallenge(t, err)
+		if q.Certificate == nil || q.Fingerprint != testtls.Fingerprint(&own) || q.OldFingerprint != "" || !slices.ContainsFunc(q.Certificate.Why, func(why string) bool { return strings.Contains(why, "signed it itself") }) {
+			t.Errorf("%s: the question is about %+v, %+v", what, q, q.Certificate)
+		}
+		if about := wantCode(t, err, wire.CodeTrustRequired).Details.Connection; about != connection {
+			t.Errorf("%s: the question is for the connection %q and not %q", what, about, connection)
+		}
+		if clear, secret := way.result(); clear != "" || secret != 0 {
+			t.Errorf("%s: before the yes, %d bytes went to the server in secret, and in plain %q", what, secret, clear)
+		}
+		return q
+	}
+	_, err = stranger.list(base, "")
+	q := asks("the connection", err, "")
+	vault := wire.NewConnection{Label: "encrypted", Type: "crypt", Options: map[string]string{"password": "one for the files"}, BuildsOn: []wire.Reference{{Connection: base, Path: "vault"}}}
+	_, err = stranger.create(vault)
+	asks("a new encrypted folder", err, "") // which names the connection itself
+	if err := stranger.trust(q, wire.DecisionAccept); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "vault"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	made, err := stranger.create(vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stranger.list(made.ID, ""); err != nil {
+		t.Errorf("the encrypted folder after the yes: %v", err)
+	}
+	if _, secret := way.result(); secret == 0 {
+		t.Error("this test does not see what goes to the server in secret")
+	}
+	c.setCut(true) // first, because the connections of the old yes say good-bye
+	if err := stranger.do(http.MethodDelete, "/v1/connections/"+base+"/certificates", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.setCut(false)
+	way = c.withTLS()
+	_, err = stranger.list(made.ID, "")
+	asks("the encrypted folder without the yes", err, base)
+}
+
+// withTLS reads what clients say to servers with TLS, from now on.
+type withTLS struct {
+	mu   sync.Mutex
+	sent map[net.Conn][]byte
+}
+
+func (c *cable) withTLS() *withTLS {
+	w := &withTLS{sent: map[net.Conn][]byte{}}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.seen = func(way net.Conn, sent []byte) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		w.sent[way] = append(w.sent[way], sent...)
+	}
+	return w
+}
+
+// result returns what was sent in plain, without the command of FTP with which TLS begins, and how many bytes were sent in secret: a password, a
+// command, or the end of the handshake, which comes before all of them. A client that refuses the certificate sends no more than an alert, and with
+// TLS 1.3 that is secret too.
+func (w *withTLS) result() (clear string, secret int) {
+	const head, first, last, content, alert = 5, 20, 23, 23, 19
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, sent := range w.sent {
+		sent = bytes.TrimPrefix(sent, []byte("AUTH TLS\r\n"))
+		for len(sent) >= head {
+			size := int(sent[3])<<8 | int(sent[4])
+			if sent[0] < first || sent[0] > last || sent[1] != 3 {
+				return string(sent[:min(len(sent), 200)]), secret
+			}
+			if sent[0] == content && size > alert {
+				secret += size
+			}
+			sent = sent[min(len(sent), head+size):]
+		}
+	}
+	return "", secret
 }
 
 // A server was off for a moment while nobody needed it. Who looks into a folder then does not hear of the connections that ended with

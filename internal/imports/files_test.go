@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/imports/found"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/sshconfig"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -203,6 +204,33 @@ func (d *deadDisk) wake() {
 		<-open.(chan struct{})
 		return true
 	})
+}
+
+// On Windows, a look at a file on another computer signs in there. A file of a stranger can name such a one, in every way that the system knows.
+func TestFileOfAStrangerNamesAnotherComputer(t *testing.T) {
+	w := newWorld(t)
+	w.computer.system = "windows"
+	var looked []string
+	oldStat, oldRead := statFile, readFile
+	look := func(path string) {
+		if strings.Contains(path, "evil.example") {
+			looked = append(looked, path)
+		}
+	}
+	statFile = func(path string) (fs.FileInfo, error) { look(path); return oldStat(path) }
+	readFile = func(path string, most int64) ([]byte, fs.FileInfo, error) { look(path); return oldRead(path, most) }
+	t.Cleanup(func() { statFile, readFile = oldStat, oldRead })
+	for _, path := range []string{`\\evil.example\share\key`, `//evil.example/share/key`, `\\?\UNC\evil.example\share\key`, `\\.\UNC\evil.example\share\key`,
+		`\??\UNC\evil.example\share\key`, `/??/UNC/evil.example/share/key`, `\??\unc/evil.example\share\key`, `\\?\GLOBALROOT\Device\Mup\evil.example\share\key`} {
+		looked = nil
+		e := w.entryOf(found.Connection{Key: "a", Name: "a", Type: "sftp", Options: map[string]string{"host": "nas.example", "user": "me", "key_file": path, "pubkey_file": path}})
+		if len(looked) > 0 {
+			t.Errorf("%s: it has looked at it %d times", path, len(looked))
+		}
+		if e.State == wire.ImportReady {
+			t.Errorf("%s: %+v", path, e)
+		}
+	}
 }
 
 // Keys, included files and lists can lie on a disk of a server that is away. The rest comes all the same.

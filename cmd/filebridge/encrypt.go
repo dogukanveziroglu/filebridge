@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	filenames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
+	"github.com/dogukanveziroglu/filebridge/internal/visible"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -37,6 +39,7 @@ type encrypting struct {
 	at            wire.Location
 	label, sheet  string
 	readable, yes bool
+	noSave        bool // the passphrase of a vault of Cryptomator
 	secrets       []string
 }
 
@@ -58,6 +61,10 @@ passwords as long as they like, so a short or common one will be found.
 If the folder has encrypted files already, also of rclone, the command asks for their password and shows what it
 opens before it adds the connection. With a wrong one, nothing is written. If there is a second password, add
 --secret password2.
+
+If the folder is a vault of Cryptomator, the command asks for its passphrase and adds it as a connection. filebridge
+only reads in it: you can copy out of it, and mount it for reading. "filebridge lock" and "filebridge unlock" close
+and open it again.
 
 The new connection has an ID of its own. Copy files into it like into any other one: what you copy to the folder
 below it would stay as it is.
@@ -94,6 +101,7 @@ with files needs --secret password and --yes. Each secret is a line of standard 
 	c.Flags().BoolVar(&e.readable, "readable-names", false, "encrypt only what is in the files; the server sees their names")
 	c.Flags().StringArrayVar(&e.secrets, "secret", nil, "ask for the `password`, or for password2 of a folder that has a second one; can be repeated")
 	c.Flags().StringVar(&e.sheet, "sheet", "", "write the recovery sheet to this new `file`")
+	noSaveFlag(c, &e.noSave)
 	yesFlag(c, &e.yes)
 	return c
 }
@@ -133,6 +141,12 @@ func (a *app) encrypt(ctx context.Context, e encrypting) error {
 	}
 	if err != nil {
 		return err
+	}
+	if look.State == wire.LookVault {
+		return a.openVault(ctx, e, label, canAsk)
+	}
+	if e.noSave {
+		return usageError{errors.New("--no-save is only for a vault of Cryptomator, and this folder is none")}
 	}
 	n := wire.NewConnection{Label: label, Type: encrypted, Options: map[string]string{}, BuildsOn: []wire.Reference{{Connection: e.at.Connection, Path: e.at.Path}}}
 	isNew := look.State != wire.LookEncrypted && look.State != wire.LookUnknown
@@ -373,6 +387,7 @@ func (a *app) addEncrypted(ctx context.Context, n wire.NewConnection, file *shee
 		say(a.errOut, "The folder was added, but its recovery sheet could not be written. Show it with: %s\n", again)
 		return err
 	}
+	a.sayWhoReads(file)
 	if a.json {
 		_, err := fmt.Fprintf(a.out, "%s\n", data)
 		return err
@@ -457,6 +472,7 @@ you can read.`,
 					return err
 				}
 				a.done("The recovery sheet is in " + file.Name() + ". Whoever has it can read the files.")
+				a.sayWhoReads(file)
 			case a.json:
 				_, err = fmt.Fprintf(a.out, "%s\n", data)
 			case r.Sheet == "":
@@ -482,7 +498,7 @@ func (a *app) showSheet(sheet string) error {
 		return err
 	}
 	sayLines(a.out, "", sheet)
-	if strings.ContainsFunc(sheet, func(r rune) bool { return r != '\n' && dangerous(r) }) {
+	if strings.ContainsFunc(sheet, func(r rune) bool { return r != '\n' && visible.IsHidden(0, r) }) {
 		say(a.errOut, "Some signs in it cannot be shown as they are. For a sheet with which rclone finds the folder, add: --sheet FILE\n")
 	}
 	return nil
@@ -531,6 +547,16 @@ func (f *sheetFile) save(sheet string) error {
 	}
 	f.isSaved = true
 	return f.Close()
+}
+
+// sayWhoReads warns about a sheet that others can read. A stick is a good place for one, and keeps no permissions.
+func (a *app) sayWhoReads(file *sheetFile) {
+	if file == nil || runtime.GOOS == "windows" { // where a mode says nothing
+		return
+	}
+	if info, err := os.Stat(file.Name()); err == nil && info.Mode().Perm()&0o044 != 0 {
+		say(a.errOut, "NOTICE: The disk with the recovery sheet keeps no permissions, so other users of this computer can read it as long as that disk is connected.\n")
+	}
 }
 
 // giveUp deletes a file into which nothing was saved.

@@ -80,15 +80,21 @@ export function fieldText(path: string, root: string): string {
  * The path that somebody has typed, or null if it is outside of the root. Only slashes at the
  * end are taken away; whether the rest is a good path is for the engine to say.
  *
- * On Windows, this computer has no root, but drives. Other programs there write a path as `C:\Users`. On a server, that can be the name of a
- * folder, so `isHere` says that the connection is the one of this computer.
+ * Only this computer has a `home`. There `~` is the home folder, as in a terminal. On Windows it has no root, but drives: other programs write
+ * a path as `C:\Users`, and the Explorer copies it with quotation marks. On a server, all of that can be the name of a folder.
  */
-export function readField(text: string, root: string, isHere = false): string | null {
-  const path = (isHere && root === '' && /^[a-z]:\\/i.test(text) ? text.replaceAll('\\', '/') : text).replace(/\/+$/, '')
+export function readField(text: string, root: string, home?: string): string | null {
+  const path = (home === undefined ? text : readHere(text, root, home)).replace(/\/+$/, '')
   if (!path.startsWith('/')) return path
   const start = base(root)
   if (start === null || !path.startsWith(`${start}/`)) return path === start ? '' : null
   return path.slice(start.length + 1)
+}
+
+function readHere(text: string, root: string, home: string): string {
+  const typed = root === '' ? text.replace(/^"([^"]*)"$/, '$1') : text
+  const path = root === '' && /^([a-z]:|~)\\/i.test(typed) ? typed.replaceAll('\\', '/') : typed
+  return home !== '' && /^~(\/|$)/.test(path) ? home + path.slice(1) : path
 }
 
 /** Why a typed path is outside of the root. */

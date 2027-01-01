@@ -17,6 +17,8 @@ RACE=${RACE--race}
 LOGS=${LOGS:-$(mktemp -d)}
 mkdir -p "$LOGS" && LOGS=$(cd "$LOGS" && pwd) || exit 1
 
+export FILEBRIDGE_TRAY=off # no engine of a test brings an icon to the desktop of whoever runs it
+
 linux() { [ "$(uname)" = Linux ]; }
 windows() { [[ $(uname) == MINGW* || $(uname) == MSYS* ]]; } # in Git Bash
 
@@ -57,22 +59,28 @@ need() { # NAME TEST...
 }
 
 # -count=1 because Go does not notice when a test that runs other programs has to run again. world is for the build too, see mounts.
-packages() { ${world:-} go test $RACE -count=1 -timeout 25m -v ${wrapper:+-exec "$wrapper"} "$@"; }
+packages() { ${world:-} go test $RACE -count=1 -timeout 40m -v ${wrapper:+-exec "$wrapper"} "$@"; }
 
-# How long the longest tests need, in seconds of a processor for those of the queue. All others count as one or
-# two. This only decides who gets which test: if it is wrong, one computer is done later than the others.
+# How long the longest tests need, in seconds: those of the queue at GitHub with -race, beside three others. All
+# others count as one or two. This only decides who gets which test: if it is wrong, one computer is done later than the others.
 seconds='
 internal/queue:
-TestMoveAwayCrashAtEveryPoint 400 TestUnmountAtEveryPoint 344 TestReplaceCrashAtEveryPoint 330 TestCrashAtEveryPoint 185 TestReplaceWithoutTheDisk 145 TestRealBackend 135
-TestMoveCrashAtEveryPoint 129 TestMoveModel 118 TestDoubtModel 110 TestEraseCancelAtEveryPoint 88 TestReplaceModel 39
-TestEraseLostAnswerAtEveryPoint 33 TestEraseCrashAtEveryPoint 31 TestModel 51 TestLostAnswer 37 TestDeleteManyFiles 33 TestSameCopySeveralTimes 25 TestInTheWay 23 TestManyFilesOfOneFolder 21
-TestPauseAndCancelMoves 16 TestManyInTheWay 13 TestMoveWithoutTheDatabase 13 TestReasonBetweenTwoTries 11
-TestUnmountBeforeTheRename 10 TestDamagedList 10 TestStopAtEveryPointOfTheSecondHalf 65 TestOriginalsModel 30 TestMoveAwayInTheWay 20
-TestStoreCrashAtEveryPoint 470 TestStoreCancelAtEveryPoint 165 TestStoreModel 75 TestVisitModel 23
-TestEraseBesideAFileThatIsGoneAtEveryPoint 177 TestSendModel 163 TestVolumeModel 84 TestManyDoubts 34 TestManySaves 21
-TestEraseVeryMany 18 TestSendCrash 15 TestProgramCrash 13
-TestSendModelThroughLenses 160 TestDoubtModelThroughLenses 140 TestVolumeModelEncrypted 124 TestVaultModel 113 TestMoveModelThroughLenses 108
-TestVolumeModelCombined 95 TestOriginalsModelThroughLenses 45 TestNoConnectionLeftBesideALens 16
+TestPartCrashAtEveryPoint 896 TestUnmountAtEveryPoint 876 TestMoveAwayCrashAtEveryPoint 727
+TestReplaceWithoutTheDisk 643 TestStoreCrashAtEveryPoint 620 TestEraseBesideAFileThatIsGoneAtEveryPoint 572
+TestReplaceCrashAtEveryPoint 530 TestCrashAtEveryPoint 500 TestDoubtModel 480 TestPartModel 476
+TestSendModelThroughLenses 463 TestSendModel 450 TestRealBackend 445 TestMoveCrashAtEveryPoint 410
+TestDoubtModelThroughLenses 390 TestMoveModel 365 TestVaultModel 332 TestVolumeModelEncrypted 320
+TestServerAtWorkHoldsUpNobody 300 TestVolumeModelCombined 293 TestMoveModelThroughLenses 287
+TestVolumeReplacesNothingThatPeopleHaveBrought 274 TestEraseCancelAtEveryPoint 265 TestVolumeModel 265
+TestDeleteManyFiles 230 TestVolumesAtRandom 229 TestModel 215 TestStoreModel 205 TestVolumesSwapWhatIsKnown 198
+TestGiveUpAtEveryPoint 196 TestWhatWaitsHoldsUpNobody 196 TestReplaceModel 180 TestStoreCancelAtEveryPoint 170
+TestModelWithPauses 145 TestManyDoubts 139 TestStopAtEveryPointOfTheSecondHalf 137 TestOriginalsModelThroughLenses 127
+TestCopyWithoutItsNameIsLost 122 TestSameCopySeveralTimes 121 TestPartInAStore 115 TestVolumeTogether 115
+TestLostAnswer 104 TestTwoDeletesWithoutAnAnswer 103 TestEraseLostAnswerAtEveryPoint 97 TestEraseCrashAtEveryPoint 95
+TestOriginalsModel 90 TestEditModel 90 TestInTheWay 64 TestVisitModel 64 TestManyFilesOfOneFolder 59 TestManySaves 59
+TestMoveAwayInTheWay 56 TestEraseVeryMany 50 TestNoConnectionLeftBesideALens 45 TestPauseAndCancelMoves 45
+TestSendCrash 42 TestManyInTheWay 36 TestMoveWithoutTheDatabase 36 TestProgramCrash 36 TestPartWithoutItsDisk 34
+TestPauseWithPrograms 32 TestReasonBetweenTwoTries 31 TestDamagedList 28 TestUnmountBeforeTheRename 28
 
 internal/acceptance:
 TestUploadsBreakOffOnGuardedServers 40 TestRoundTripOnGuardedServers 21 TestServersWithFewConnections 16
@@ -93,6 +101,7 @@ TestKilledOnRealServers 250 TestObjectStoreOnRealServers 60 TestLockedFilesOnRea
 TestKilledInAnEncryptedFolder 120 TestEncryptedFolder 25 TestSettingsOfRcloneWithEverythingInThem 10
 TestFindThroughAnOutage 45 TestFindWithManyRequests 20 TestFindVeryMany 10
 TestDropWithAFailure 40 TestKilledDuringADrop 20
+TestEditKilled 60 TestEditAnswerCommand 40 TestEditCommandBesideAWindow 30 TestEditOverSFTP 30 TestEditAtATerminal 15 TestEditWithManySaves 20 TestEditWhilePeopleMoveTheFile 15
 TestManyFilesInAnObjectStore 90 TestObjectStoreIsAway 60 TestPauseAndCancelInAnObjectStore 50 TestCancelledDuringTheTryOut 20
 
 internal/rcl/transfer:
@@ -106,10 +115,10 @@ TestEraseOnFTPFollowsNoLinkToTheTrash 20 TestTidyOnFTPGoesOn 20 TestEraseOnFTPWh
 
 # share prints the tests of a folder that are for one of several computers, the longest first. Each test goes to
 # the computer that has the least to do so far. So every one goes somewhere, also if nobody has named it here. The
-# programs with volumes are in the part "mounts".
+# programs with volumes are in the part "mounts", and those that compare folders in the part "jobs".
 share() { # FOLDER NUMBER OF
 	local files others='TestMain'
-	[ "$1" != internal/acceptance ] || others='TestMain|TestVolume.*'
+	[ "$1" != internal/acceptance ] || others='TestMain|TestVolume.*|TestJobs.*'
 	files=$(go list -f '{{join .TestGoFiles " "}} {{join .XTestGoFiles " "}}' "./$1") || return 1
 	(cd "$1" && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files) | cut -c6- | tr -d '(' | grep -vxE "$others" |
 		SECONDS_OF=$seconds awk -v folder="$1:" '
@@ -167,11 +176,12 @@ tests_of() { # FOLDER NUMBER OF
 programs() { # NUMBER OF
 	start "programs-$1-of-$2" tests_of internal/acceptance "$1" "$2"
 	[ "$1" != "$2" ] || start commands packages ./cmd/filebridge
+	need programs TestCertificatesThatTheSystemChecks TestOnlyTheSystemSaysWhoIsTrusted # and on Windows in the part drives
 	if linux; then
 		need programs TestServerBehindABastion TestBastionThatLeadsSomewhereElse TestServerBehindTwoOthers \
 			TestServerOnTheWayWithATransferOfItsOwn TestKilledServerOnTheWay TestFrozenServerOnTheWay TestKilledServerOnTheWayDuringARename \
 			TestLinksAreNotReplacedOnRealServers TestLinksAreDeletedAsLinksOnRealServers \
-			TestRoundTripOnGuardedServers TestUploadsBreakOffOnGuardedServers TestGuardsOfRealServers \
+			TestRoundTripOnGuardedServers TestUploadsBreakOffOnGuardedServers TestGuardsOfRealServers TestOwnCertificatesOfRealServers TestOwnCertificateOfMinIO \
 			TestServersWithFewConnections TestListAfterARestartOfTheServer \
 			TestUnmountedDisk TestNoSpaceOnTheDisk TestCopyWaitsForTheVault TestFirstStartOnADesktop TestVaultThatDoesNotAnswer \
 			TestFolderWithAMountedDiskStays TestMoveToADiskThatIsNotMounted TestDiskInTheTrashStays TestDiskThatWasInTheTrash \
@@ -181,8 +191,8 @@ programs() { # NUMBER OF
 			TestEmptyTheTrashOfOneMove TestWrittenIntoAnOriginalInTheTrash TestMovesBetweenConnectionsInTheWay \
 			TestOriginalsThatChangeMeanwhileStay TestMoveBetweenTwoWaysToOneFolder TestLinksOnAServerGoWithoutWhatTheyLeadTo \
 			TestMoveBetweenConnectionsWithAMountedDisk TestQuestionBeforeManyCopiesInAnObjectStore TestQuestionWithoutASizeInAnObjectStore \
-			TestMoveFromRealServers TestMoveToRealServers TestFindAndSizeOnRealServers TestDropsOnAFullDisk \
-			TestEncryptedFolder TestEncryptedFolderOnRealServers TestEncryptedFolderInAnObjectStore TestKilledInAnEncryptedFolder TestEncryptedFolderWithAWrongPassword TestPasswordOfAnEncryptedFolderStays \
+			TestMoveFromRealServers TestMoveToRealServers TestFindAndSizeOnRealServers TestDropsOnAFullDisk TestEditOnRealServers TestEditAtATerminal \
+			TestEncryptedFolder TestEncryptedFolderOnRealServers TestEncryptedFolderInAnObjectStore TestKilledInAnEncryptedFolder TestEncryptedFolderWithAWrongPassword TestPasswordOfAnEncryptedFolderStays TestSeveralVaults \
 			TestFolderThatOthersNeedStays TestMoveIntoAnEncryptedFolder TestMoveBetweenFoldersSideBySide TestSettingsOfRcloneWithEverythingInThem
 		local server
 		for server in MinIO Versity; do
@@ -192,12 +202,27 @@ programs() { # NUMBER OF
 	fi
 }
 
+# jobs has the programs that compare two folders, over every kind of server. They wait most of the time, so each of their random worlds is played twice.
+jobs() {
+	FILEBRIDGE_ACCEPTANCE_KILLS=${FILEBRIDGE_ACCEPTANCE_KILLS:-20} start jobs packages -run '^TestJobs' -skip 'InBrowser$' ./internal/acceptance
+	if linux; then
+		need jobs TestJobsBetweenAllKindsOfSides TestJobsOfAKilledEngine TestJobsPausedAndCancelled TestJobsWithServersInTrouble TestJobsWithCommands TestJobsWithACode TestJobsWithACertificate TestJobsWithALimit \
+			TestJobsWithADiskThatComesAndGoes TestJobsWhenADiskIsGone TestJobsWhenADiskOfAServerIsGone
+	fi
+}
+
+# compare has the packages for that. With the race detector, their random worlds would keep the part others beyond its time.
+compare() {
+	start compare packages ./internal/compare ./internal/jobs
+	need compare TestMeet TestMeetCases TestServiceModel
+}
+
 # lens runs the tests about files once more, through a connection that is built on another one: an alias, or an encrypted folder with
 # hidden or with readable names. See lensVariable in internal/acceptance/places_test.go. The race detector knows only the tests and not the program, so it says nothing new here.
 lens() { # KIND
 	local files tests
 	files=$(cd internal/acceptance && grep -lE 'onThisComputer|overSFTP|atEveryPlace|overEverySFTP|onEveryRoad' *_test.go) &&
-		tests=$(cd internal/acceptance && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files | cut -c6- | tr -d '(' | grep -vE '^TestMain$|^TestVolume|InBrowser$') || exit 1
+		tests=$(cd internal/acceptance && grep -hoE '^func Test([^a-z(][^(]*)?[(]' $files | cut -c6- | tr -d '(' | grep -vE '^TestMain$|^TestVolume|^TestJobs|InBrowser$') || exit 1
 	RACE='' FILEBRIDGE_LENS=$1 start "lens-$1" packages -run "^($(echo $tests | tr ' ' '|'))\$" ./internal/acceptance
 	if linux; then
 		need "lens-$1" TestMoveRenameDeleteAndPutBack TestDeleteForGood TestReplaceAFolder TestMoveBetweenConnections TestKilledDuringAMove \
@@ -252,8 +277,8 @@ TestDeadEngine TestKilledWhileItMounts TestEngineThatAsksApart TestEngineStartsP
 TestNobodyCanSayWhatIsMounted TestUnmountWhileProgramsUseTheFolder TestFolderBelowTheMount TestSomebodyElseUnmounts
 TestWeakFileWhileAnotherProgramReadsIt TestGitStartsNothing TestFolderWhileTheServerIsAway
 TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine TestVolumeOfAnEngineKilledWhileItMounts
-TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror
-TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside
+TestVolumeWithANewPassword TestVolumeAsksAboutACertificate TestVolumeOfAServerThatWasTrusted TestVolumeWithACode TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror
+TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside TestVolumeBesideAnEdit
 TestWhichCallComesWhen TestWritingIsAsOnADisk TestTwoVolumesAppend TestReadAfterAWrite TestReadAfterAWriteElsewhere
 TestMappedFilesAreWritten
 TestHalfAFileIsNotWhole TestErrorsOfWriting TestChangedReachesTheProgram TestEndedWriterIsGone TestFilesOfAMountThatHasGone
@@ -261,10 +286,55 @@ TestUnmountRightAfterASave TestWriterOfADeadEngine TestFileKeepsItsNumber TestFi
 TestFoldersThatChangePlaces TestOpenFolderBelowARenamedOne TestOpenWhileAnotherProgramReads TestReadWhileAFileIsCut TestWriteWhileAnotherProgramReads
 TestProgramsThatSave TestManyProgramsAtOnce TestRightsThatProgramsSee
 TestVolumeWithProgramsThatSave TestVolumeIsLikeADisk TestVolumeOfAnEngineKilledWhileProgramsSave
-TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithAProgramThatGoesOn TestVolumeWithAKilledProgram TestVolumeStopsAtLinks TestVolumeWithLinks
+TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithOutagesWhileProgramsSave TestVolumeWithAProgramThatGoesOn TestVolumeWithAKilledProgram
+TestVolumeStopsAtLinks TestVolumeWithLinks TestVolumeOfAVault
 TestEndedSaverIsGone TestLockedWhileTheDiskIsBusy TestCreateOfWhatIsThere TestNamesThatAreTooLong TestRoomToSave TestVolumeWithALargeFile
 TestVolumeKeepsRights TestVolumeWithoutRights TestVolumeWithASlashInAName TestVolumeOnAnFTPServer TestVolumeOfAServerThatMoves TestVolumeWithDamagedFiles TestVolumeWhereFilesChangePlaces TestVolumesOverOnePlace TestVolumesWhereFilesChangePlaces
 '
+
+# mounts_on_a_mac is mounts for macOS. A user may mount there without more rights, and there is no world of its own, so on the Mac of a person they
+# run only if somebody wants that: what they mount is there for all programs, for some seconds, and Finder shows it.
+#
+# The first half has the front by itself, and the second one the whole program. Without a number, one half begins when the other one has ended: a computer of the
+# CI has three processors, and with both side by side programs wait so long that they hear "Host is down".
+mounts_on_a_mac() { # [1 | 2]
+	if [ -z "${GITHUB_ACTIONS:-}${FILEBRIDGE_TEST_MOUNTS:-}" ]; then
+		echo "the tests that mount something are left out; if you want them, set FILEBRIDGE_TEST_MOUNTS=1"
+		return
+	fi
+	FILEBRIDGE_TEST_MOUNTS=1 start mounts halves_on_a_mac ${1:-1 2}
+	[ "${1:-1}" != 1 ] || need mounts TestMacReads TestMacUnmountWhileInUse TestMacSomebodyElseUnmounts TestMacDeadEngine TestMacSlowServer \
+		TestMacFolderAboveIsRenamed TestMacNamesInTwoForms TestMacRefusesAPlace TestMacTellsEverybodyTheHandle TestMacConnectsAgain \
+		TestMacFolderWithoutAList TestMacWhileAnotherProgramWaits TestMacWhileSomebodyUnmounts TestMacOtherVolumeIsSilent TestMacManyWaitForASilentServer TestMacEngineThatStandsStill TestMacProgramsHearOfIt \
+		TestMacSaveWhileAnUnmountComes TestMacSaveWhileAProgramHasNoAnswer TestMacErrorIsToldOnce TestMacProgramIsKilledWhileItWaits \
+		TestMacKilledProgramHasGoneBeforeItsFiles TestMacWhoChangesWhat TestClientOfMacOS
+	[ "${1:-2}" != 2 ] || need mounts TestVolume TestVolumeFollowsTheServer TestVolumeOfAServerInTrouble TestVolumeOfAKilledEngine \
+		TestVolumeOfAnEngineKilledWhileItMounts TestVolumeWithANewPassword TestVolumeOfADeletedConnection TestVolumeAtStart TestVolumeInAMirror \
+		TestVolumeInABackup TestVolumeWithAMistakeInItsPath TestVolumeUnmountedFromInside TestVolumeOfAHiddenFolder TestVolumeOfAServerThatIsBack \
+		TestVolumeWithANewStore TestVolumeNeedsItsOwnFolder TestVolumeOnAnotherDisk TestVolumesOverOnePlace \
+		TestVolumeWithProgramsThatSave TestVolumeWithProgramsOfMacOS TestVolumeInFinder TestVolumeWithAProgramThatThinks TestVolumeWithAKilledProgram \
+		TestVolumeOfAnEngineKilledWhileProgramsSave TestVolumeOfAKilledEngineWithOpenFiles TestVolumeGuard TestVolumeWithOutagesWhileProgramsSave \
+		TestVolumeOfAnEngineThatStandsStill TestVolumeOfAnEngineStoppedWhileProgramsSave TestVolumeWithAProgramOfRoot \
+		TestVolumeWithSomebodyElseAndAnOutage TestVolumeWithProgramsThatTakeTurns TestVolumeIsLikeADisk TestVolumeWithDamagedFiles \
+		TestVolumeStopsAtLinks TestVolumeWhereFilesChangePlaces TestVolumesWhereFilesChangePlaces TestVolumeWithAProgramThatGoesOn TestVolumeOfAVault TestVolumeBesideAnEdit
+}
+
+# The last ones have a server that stands still: as long as one on the Mac does not answer, nobody can look into a program that has something open there, and others
+# want to know that.
+halves_on_a_mac() { # 1 | 2 | 1 2
+	local half result=0
+	for half; do
+		if [ "$half" = 1 ]; then
+			packages -skip '^(TestMacEngineThatStandsStill|TestMacManyWaitForASilentServer|TestMacSaveWhileAProgramHasNoAnswer)$' ./internal/volume/nfsfront ./internal/volume/fusefront ./internal/nfs3/... || result=1
+			packages -run '^(TestMacEngineThatStandsStill|TestMacManyWaitForASilentServer|TestMacSaveWhileAProgramHasNoAnswer)$' ./internal/volume/nfsfront || result=1
+		else
+			# Each writable mount asks the system about open files in other processes. With 32 groups on a Mac
+			# even the next engine can miss its startup deadline. Keep all the cases and the same time limits.
+			packages -parallel 8 -run '^TestVolume' ./internal/acceptance || result=1
+		fi
+	done
+	return $result
+}
 
 # mounts has the tests that show a connection as a folder, first alone and then with the whole program. They mount only
 # where nobody else sees it: in a namespace of their own, in which they may do that without root and which leaves nothing
@@ -278,6 +348,10 @@ mounts() {
 		world=$alone alone=
 	elif [ -n "$alone" ]; then
 		alone=${wrapper:+$wrapper }$alone
+	fi
+	if [ "$(uname)" = Darwin ]; then
+		mounts_on_a_mac
+		return
 	fi
 	wrapper=$alone start mounts packages ./internal/volume/fusefront
 	linux || return 0
@@ -297,17 +371,106 @@ people() {
 	need people $tests_of_mounts TestGitStartsNothingWherePeopleWrite # not in a namespace with one user
 }
 
+# drives has the tests that show a server as a drive of Windows. They have a computer for themselves: other tests ask all drives there are, and a
+# drive whose engine stands still lets everybody wait. So they run one after the other. The first one installs WinFsp, if FILEBRIDGE_TEST_WINFSP names
+# the installers; without that it has to be there.
+drives() {
+	windows || { echo "the part drives is only for Windows" >&2 && exit 2; }
+	start drives drives_in_order
+	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then need drives TestDriveAfterTheInstallation; fi
+	need drives TestDrive TestDriveOfAServerInTrouble TestDriveOfAKilledEngine TestDriveOfAnEngineKilledWhileItMounts \
+		TestDrivesOfOtherConnections TestDriveWithAWrongPassword TestDriveWithManyNames TestDriveWithOddNames \
+		TestDriveIsNeverAskedByItsEngine TestDriveLettersThatWindowsKeeps TestDriveKeepsItsLetter TestDriveOfAVault TestDriveComparedWithAServer TestCertificatesThatTheSystemChecks TestOnlyTheSystemSaysWhoIsTrusted
+	need drives TestServiceLetters TestServiceFromAnotherSystem TestDrivesEnter TestCoreModel
+	need drives TestReadThroughADrive TestNobodyCanChangeAnything TestNoFolderLooksEmptyWhileTheServerIsAway TestNoFolderLooksEmptyAfterAKill \
+		TestKilledAtAnyMoment TestEngineThatStandsStill TestEngineNeverWaitsForItself TestAnotherUser TestEngineOfAnotherUser TestLetterThatWasLeftBehind \
+		TestNewVersionWhileTheOldOneIsOpen TestProgramThatWantsAllItCanGet TestPlacesOnTheNetworkStay \
+		TestHowProgramsEnd TestProgramsThatAreEndedWithZero TestMemoryThatOutlivesTheFile TestKilledWhileAFileIsInItsMemory TestUnmountWhileAFileIsInTheMemory \
+		TestTemporaryFileWithANameThatIsTaken TestErrorsOfProgramsThatSave TestWhatADriveDoesNotKeep TestAnotherUserSavesNothing TestHalfOfAKilledProgram TestDelete TestRename
+}
+
+# drives_saving has the tests in which programs save on such a drive, on a computer of their own for the same reasons.
+drives_saving() {
+	windows || { echo "the part drives-saving is only for Windows" >&2 && exit 2; }
+	start drives-saving saving_in_order
+	need drives-saving TestSavingOnADrive TestSavingOnADriveIsLikeADisk TestSavingOnADriveWhileEnginesAreKilled TestSavingOnADriveWithAKilledProgram \
+		TestSavingOnADriveWithSomebodyElseAndAnOutage TestSavingOnTheDrivesOfTwoComputers TestSavingOnADriveDuringOutages TestSavingOnADriveThatGoesByForce \
+		TestSavingOnADriveAtTheEndOfASession TestSavingOnADriveUnderOddNames TestSavingOnADriveWithoutRoom TestWriteModel TestTimesAndDeletionsOnTheRealDisk
+}
+
+saving_in_order() {
+	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then packages -run 'TestDriveAfterTheInstallation$' ./internal/acceptance || return 1; fi
+	FILEBRIDGE_TEST_WINFSP='' FILEBRIDGE_TEST_DRIVES=1 packages -run '^TestSavingOn' ./internal/acceptance
+	local ended=$?
+	packages -run '^TestWrite' ./internal/volume || ended=1
+	packages ./internal/spool || ended=1
+	return $ended
+}
+
+drives_in_order() {
+	if [ -n "${FILEBRIDGE_TEST_WINFSP:-}" ]; then packages -run 'TestDriveAfterTheInstallation$' ./internal/acceptance || return 1; fi
+	FILEBRIDGE_TEST_WINFSP='' FILEBRIDGE_TEST_DRIVES=1 FRONT_TEST_NEEDS_WINFSP=1 packages -run '^(TestDrive.*|TestCertificatesThatTheSystemChecks|TestOnlyTheSystemSaysWhoIsTrusted)$' -skip TestDriveAfterTheInstallation ./internal/acceptance
+	local ended=$?
+	packages -skip '^TestWrite' ./internal/volume || ended=1 # which are in drives-saving
+	FRONT_TEST_NEEDS_WINFSP=1 packages ./internal/volume/winfspfront || ended=1
+	return $ended
+}
+
+# sign_in switches the start at the sign-in on and off for the user of the tests, or for one that it makes on Linux, and signs that one in and out.
+# Nobody would want that on a computer of his own.
+sign_in() {
+	[ -n "${GITHUB_ACTIONS:-}" ] || { echo "the part sign-in is only for the CI" >&2 && exit 2; }
+	wrapper='' FILEBRIDGE_TEST_SIGN_IN=1 start sign-in packages -run '^TestReal' ./internal/autostart
+	need sign-in TestRealSignIn TestRealSignInWithOddPaths
+	if windows; then need sign-in TestRealSignInOpensNoWindow; fi
+}
+
+# engine is for Linux. With the race detector its tests take 20 minutes and more beside the others, because they run one after the other.
+engine() {
+	linux || { echo "the part engine is only for Linux" >&2 && exit 2; }
+	start engine packages ./internal/engine/...
+	need engine TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
+}
+
+# icon shows the icon on the desktop of this computer and clicks there, so on Windows and on a Mac it is only for the CI. On Linux the desktop is one of our
+# own on a bus of its own, and the folders of servers are in a world of their own. At GitHub, that world begins right now, see mounts: a test of people has waited
+# in vain for the end of its mount, because this one had begun in the two seconds in which it was there, and had a copy of it for minutes.
+icon() {
+	local pictures=$LOGS/pictures alone= world=
+	linux || [ -n "${GITHUB_ACTIONS:-}" ] || { echo "the part icon clicks on the desktop of this computer, so it is only for the CI" >&2 && exit 2; }
+	mkdir -p "$pictures"
+	if windows; then pictures=$(cygpath -w "$pictures"); fi
+	if linux && [ -n "${GITHUB_ACTIONS:-}" ]; then
+		world="unshare -Urm" # and no wrapper: nothing may be mounted below TEST_TMPDIR, see people
+	elif linux; then
+		alone="${wrapper:+$wrapper }unshare -Urm"
+	fi
+	RACE='' FILEBRIDGE_TEST_DESKTOP=$pictures wrapper=$alone start icon packages -run '^(TestIconOnTheDesktop|TestNoticeOnTheDesktop)$' ./internal/tray
+	need icon TestIconOnTheDesktop
+	if windows; then need icon TestNoticeOnTheDesktop; fi
+}
+
 # others is everything that is in no other part, so a new package cannot be forgotten. That
 # includes the licence list (internal/licences).
 others() {
 	local all unformatted
-	if ! windows; then somewhere mounts; fi
-	if linux; then somewhere people; fi
+	somewhere sign-in
+	somewhere icon
+	somewhere compare
+	if windows; then
+		somewhere drives
+		somewhere drives-saving
+	elif [ "$(uname)" = Darwin ]; then
+		all_shares mounts 1 2 && somewhere jobs
+	else
+		somewhere mounts && somewhere jobs
+	fi
+	if linux; then somewhere people && somewhere engine; fi
 	unformatted=$(gofmt -l cmd internal) || exit 1
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
-	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront)|cmd/filebridge)(/|$)') || exit 1
+	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront|compare|jobs)|cmd/filebridge)(/|$)') || exit 1
 	if windows; then
-		# Nothing uses these two before a server can be shown as a folder there. And the commands would be with the programs, which do not run
+		# The parts drives and drives-saving have the volumes and the spool. And the commands would be with the programs, of which only those about drives run
 		# there yet.
 		start others packages $(echo "$all" | grep -v -E '/internal/(spool|volume)(/|$)') ./cmd/filebridge
 		# They are skipped where there is only one drive, where a disk makes no short names, or where a user may not do something.
@@ -322,9 +485,16 @@ others() {
 			TestVaultOfWindows TestDamagedDataProtection
 		return
 	fi
+	# The front for a Mac and its server run in the part mounts there, if that mounts anything.
+	if [ "$(uname)" = Darwin ] && [ -n "${GITHUB_ACTIONS:-}${FILEBRIDGE_TEST_MOUNTS:-}" ]; then
+		all=$(echo "$all" | grep -v -E '/internal/(volume/nfsfront|nfs3)(/|$)')
+	fi
+	if linux; then
+		all=$(echo "$all" | grep -v -E '/internal/engine(/|$)')
+	fi
 	start others packages $all
 	if linux; then
-		need others TestGnomeKeyring TestUnlock TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume
+		need others TestGnomeKeyring TestUnlock
 	elif [ -n "${FILEBRIDGE_TEST_KEYCHAIN:-}" ]; then
 		need others TestKeychain
 		# The program is built without cgo, the race detector needs it, and the calls into the
@@ -334,7 +504,7 @@ others() {
 	fi
 }
 
-[ $# -gt 0 ] || set -- queue state programs lens-alias lens-crypt lens-readable rcl others mounts
+[ $# -gt 0 ] || set -- queue state programs jobs compare lens-alias lens-crypt lens-readable rcl others mounts $(if linux; then echo engine; fi)
 for part; do
 	case $part in
 	queue | programs | rcl-files) "${part/-/_}" 1 1 ;;
@@ -344,9 +514,15 @@ for part; do
 		all_shares "$name" "$number" "$of"
 		"${name/-/_}" "$number" "$of"
 		;;
+	mounts-[12]-of-2)
+		[ "$(uname)" = Darwin ] || { echo "only macOS needs two halves" >&2 && exit 2; }
+		all_shares mounts 1 2
+		number=${part%-of-2}
+		mounts_on_a_mac "${number##*-}"
+		;;
 	lens-alias | lens-crypt | lens-readable) lens "${part#lens-}" ;;
 	rcl) rcl_rest && rcl_files 1 1 ;;
-	state | rcl-rest | others | mounts | people) "${part/-/_}" ;;
+	state | jobs | compare | engine | rcl-rest | others | mounts | people | drives | drives-saving | sign-in | icon) "${part/-/_}" ;;
 	*) echo "there is no part $part" >&2 && exit 2 ;;
 	esac
 done
@@ -364,6 +540,10 @@ for i in "${!pids[@]}"; do
 		LC_ALL=C grep -aE '^(FAIL|panic:|--- FAIL)|^ +--- FAIL|_test\.go:[0-9]+:|WARNING: DATA RACE' "$LOGS/$name.out" | LC_ALL=C cut -c1-400
 	fi
 done
+# What macOS does and how long it takes is worth reading also if all is well.
+if [ "${CI:-}" = true ] && [ "$(uname)" = Darwin ] && [ -e "$LOGS/mounts.out" ]; then
+	LC_ALL=C grep -aE '^ *(--- |[a-z_]*darwin_test\.go|\()|^ +' "$LOGS/mounts.out" | LC_ALL=C cut -c1-300
+fi
 if [ "${CI:-}" = true ]; then
 	for entry in "${needed[@]+"${needed[@]}"}"; do
 		test=${entry#* }

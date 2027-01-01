@@ -43,8 +43,9 @@ func (d tellDigest) RoundTrip(req *http.Request) (*http.Response, error) {
 const digestWithin = 3 * time.Second
 
 // digestAtTheRoot is tellDigest for the one question that comes too early for it. If a connection has a root, rclone asks the server
-// about that while it opens the connection. This asks once more, and without the password, so that no server counts a second refusal.
-func digestAtTheRoot(ctx context.Context, refused error, root string, m configmap.Getter) error {
+// about that while it opens the connection. This asks once more, and without the password, so that no server counts a second refusal. change
+// makes the transport like that of the connection.
+func digestAtTheRoot(ctx context.Context, refused error, root string, m configmap.Getter, change func(*http.Transport)) error {
 	answer, ok := errors.AsType[*api.Error](refused)
 	if socket, _ := m.Get("unix_socket"); !ok || answer.StatusCode != http.StatusUnauthorized || socket != "" {
 		return refused
@@ -64,7 +65,7 @@ func digestAtTheRoot(ctx context.Context, refused error, root string, m configma
 	}
 	req.URL.User = nil
 	req.Header.Set("Depth", "0")
-	client := http.Client{Transport: tellDigest{fshttp.NewTransport(ctx)}, CheckRedirect: rest.PreserveMethodRedirectFn}
+	client := http.Client{Transport: tellDigest{fshttp.NewTransportCustom(ctx, change)}, CheckRedirect: rest.PreserveMethodRedirectFn}
 	resp, err := client.Do(req)
 	if err == nil {
 		_ = resp.Body.Close()

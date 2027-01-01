@@ -193,6 +193,9 @@ func (s *Service) trace(ctx context.Context, r *run, t transfer) (finding, error
 	if t.emptied == takenAway || !t.copies() {
 		return noTrace, nil
 	}
+	if t.isPart() {
+		return noTrace, nil // it has no marker, and if somebody deletes the few files that it has just copied, the run must not wait for ever
+	}
 	paths := []string{t.marker}
 	if t.marker == "" {
 		err := s.read(r, func(tx *sql.Tx) (err error) {
@@ -355,8 +358,14 @@ func (s *Service) lookFirst(transfer int64) {
 
 // look makes sure that the target folder is there and has a marker before something goes to it.
 func (s *Service) look(ctx context.Context, r *run, t transfer, m *memory) {
-	err := s.needTarget(ctx, r, t)
+	var err error
+	if t.isPart() {
+		err = s.needOther(ctx, r, t)
+	}
 	if err == nil {
+		err = s.needTarget(ctx, r, t)
+	}
+	if err == nil && !t.isPart() { // a run has hundreds of them, and nobody can pause one to say that they have deleted its marker
 		err = s.mark(ctx, r, t, m)
 	}
 	if err == nil && t.asksForTimes() {
@@ -452,6 +461,11 @@ func (s *Service) unmark(r *run, t transfer, u upload) {
 	_, err := s.sameMount(s.ctx, r, t)
 	if err == nil {
 		found, err = s.has(s.ctx, r, u.Target)
+		if err == nil && !found {
+			// A previous try cleared the receipt before it asked to delete the marker. If the disk went away between
+			// these two questions, the empty folder below it must not make us forget a marker that is still there.
+			_, err = s.sameMount(s.ctx, r, t)
+		}
 	}
 	switch {
 	case err != nil:

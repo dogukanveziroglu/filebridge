@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/term"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -23,7 +24,7 @@ type progress struct {
 	w     io.Writer
 	width int // of the terminal; 0 if there is none
 	line  string
-	state wire.TransferState
+	state string
 	next  time.Time // for the next line without a terminal
 }
 
@@ -41,16 +42,21 @@ func (a *app) newProgress() *progress {
 }
 
 func (p *progress) show(t wire.Transfer, now time.Time) {
-	line := escape(describeTransfer(t))
+	p.write(describeTransfer(t), string(t.State), now)
+}
+
+// write is show for something else that has states.
+func (p *progress) write(text, state string, now time.Time) {
+	line := escape(text)
 	if line == p.line {
 		return
 	}
 	if p.width == 0 {
-		if t.State == p.state && now.Before(p.next) {
+		if state == p.state && now.Before(p.next) {
 			return
 		}
 		fmt.Fprintln(p.w, line)
-		p.line, p.state, p.next = line, t.State, now.Add(plainInterval)
+		p.line, p.state, p.next = line, state, now.Add(plainInterval)
 		return
 	}
 	// A line that wraps could not be written over.
@@ -99,7 +105,7 @@ func wordsFor(t wire.Transfer) words {
 		return words{"deleted for good", "entries deleted for good",
 			mayBeFinished + "What is not gone by then stays in the trash; of a folder that is just being deleted, a part can be gone."}
 	}
-	return words{"copied", "files copied", "Files that were only half copied begin anew."}
+	return words{"copied", "files copied", "Files that were only half copied go on where they were, or begin anew if the server cannot do that."}
 }
 
 // isCopy is also true for an engine that does not say what a transfer does.
@@ -168,7 +174,7 @@ func whereOriginalsAre(t wire.Transfer) string {
 	}
 	switch {
 	case !hasCopied(t) && !hasEnded(t):
-		text += " Files that were only half copied begin anew."
+		text += " Files that were only half copied go on where they were, or begin anew if the server cannot do that."
 	case isLate:
 		text += " " + strings.TrimSpace(mayBeFinished)
 	}
@@ -268,17 +274,20 @@ func describeTransfer(t wire.Transfer) string {
 	if !reading || t.Files.Done > 0 {
 		parts = append(parts,
 			fmt.Sprintf("%d of %d files copied", t.Files.Done, t.Files.Total),
-			fmt.Sprintf("%s of %s", formatSize(t.Bytes.Done), formatSize(t.Bytes.Total)))
+			fmt.Sprintf("%s of %s", units.Size(t.Bytes.Done), units.Size(t.Bytes.Total)))
 	}
 	if reading { // nothing is copied before the end of that
-		parts = append(parts, fmt.Sprintf("not all folders read yet, %d files with %s so far", t.Files.Total, formatSize(t.Bytes.Total)))
+		parts = append(parts, fmt.Sprintf("not all folders read yet, %d files with %s so far", t.Files.Total, units.Size(t.Bytes.Total)))
 	}
 	if t.Originals != nil && hasEnded(t) {
 		parts = append(parts, moved(t.Originals))
 	}
 	parts = append(parts, otherNumbers(t)...)
 	if t.State == wire.TransferActive && t.Speed > 0 {
-		parts = append(parts, formatSize(t.Speed)+"/s")
+		parts = append(parts, units.Size(t.Speed)+"/s")
+	}
+	if t.SpeedLimit > 0 && !hasEnded(t) {
+		parts = append(parts, "limit "+formatSpeed(t.SpeedLimit))
 	}
 	if t.State == wire.TransferActive && t.ETA != nil {
 		parts = append(parts, (time.Duration(*t.ETA)*time.Second).String()+" left")
@@ -305,15 +314,4 @@ func otherNumbers(t wire.Transfer) (parts []string) {
 		}
 	}
 	return parts
-}
-
-func formatSize(n int64) string {
-	if n < 1024 {
-		return fmt.Sprintf("%d B", n)
-	}
-	value, unit := float64(n)/1024, 0
-	for value >= 1024 && unit < 4 {
-		value, unit = value/1024, unit+1
-	}
-	return fmt.Sprintf("%.1f %ciB", value, "KMGTP"[unit])
 }

@@ -37,10 +37,41 @@ type Connection struct {
 	// Settled says that something was written or opened with the password of an encrypted folder, or that the engine has made it. Then the
 	// options never change again, see Store.Settle.
 	Settled bool `json:"settled,omitzero"`
+	// Vault is what is known about the vault of Cryptomator that a connection shows.
+	Vault Vault `json:"vault,omitzero"`
+	// Certificates are those that this computer does not trust and the user has accepted, for this connection alone and each at one address.
+	Certificates []Certificate `json:"certificates,omitzero"`
+}
+
+// Vault is what is kept of a vault of Cryptomator. Whoever has the passphrase of the day opens the vault with the two files, also if the server is
+// away or has lost them.
+type Vault struct {
+	// Mark is the same for two vaults with the same keys, and says nothing about the keys.
+	Mark string `json:"mark,omitzero"`
+	// Config and Key are the last vault.cryptomator and masterkey.cryptomator that have opened it. Config is empty in format 7.
+	Config []byte `json:"config,omitzero"`
+	Key    []byte `json:"key,omitzero"`
+	// Locked says that somebody has locked it, so it stays locked although its passphrase is in the options.
+	Locked bool `json:"locked,omitzero"`
+	// Unmounted are the volumes that were unmounted for that. They come back when somebody unlocks it, also in the next engine.
+	Unmounted []string `json:"unmounted,omitzero"`
+}
+
+// Certificate is what a server with TLS has shown, and the user has accepted.
+type Certificate struct {
+	// Address is host:port as in TrustedKey.
+	Address string `json:"address"`
+	// Content is the certificate itself, in the form in which the server sends it.
+	Content    []byte    `json:"content"`
+	AcceptedAt time.Time `json:"accepted_at"`
 }
 
 // Jump returns the id of the connection through which the server of this one is reached, or "".
 func (c Connection) Jump() string { return c.Options["jump"] }
+
+// AsksOption says in the options that the SSH server of a connection wants something from a person at each sign-in, such as a one-time code. The
+// engine finds that out and sets it. No form has it.
+const AsksOption = "asks"
 
 // Needs returns the ids of the connections without which this one leads nowhere, each once: that of Jump, and those on which it is built.
 func (c Connection) Needs() []string {
@@ -94,6 +125,9 @@ type Store interface {
 	// Settle notes for ever that the password of an encrypted folder stays. c is the connection as it was when somebody has tried its
 	// password. If the store has other options by now, the error is changed, and nothing is noted.
 	Settle(c Connection) error
+	// KeepVault changes what is kept of the vault of a connection. It leaves the backup copy alone, so that locking a vault every evening does not
+	// push out the useful version.
+	KeepVault(id string, change func(*Vault)) error
 	// SetOption is for values that rclone changes by itself, such as refreshed
 	// tokens. It never creates a connection.
 	SetOption(id, name, value string) error

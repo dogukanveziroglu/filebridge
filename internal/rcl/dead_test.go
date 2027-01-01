@@ -37,6 +37,7 @@ func TestAskAgain(t *testing.T) {
 	off := &net.OpError{Op: "dial", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
 	silent := &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}
 	full := &textproto.Error{Code: closing, Msg: "Too many connections"}
+	closes := &textproto.Error{Code: closing, Msg: "Timeout."}
 	for name, test := range map[string]struct {
 		left    []int   // how many old connections there are before each question
 		answers []error // the last one comes again and again
@@ -52,7 +53,9 @@ func TestAskAgain(t *testing.T) {
 		"it is full":                     {[]int{0, 0}, []error{full}, 1},
 		"it says nothing":                {[]int{0, 0}, []error{&smb2.TransportError{Err: silent}}, 1},
 		"one is back after the look":     {[]int{0, 0}, []error{ended, nil}, 2},
-		"it ends each new one":           {[]int{0, 0}, []error{ended}, 2},
+		"three are, one after the other": {[]int{0, 0}, []error{ended, ended, ended, nil}, 4},
+		"one that says why it ends":      {[]int{0, 0}, []error{closes, nil}, 2},
+		"it ends each new one":           {[]int{0, 0}, []error{ended}, maxLate + 1},
 		"an answer":                      {[]int{3, 3}, []error{refused}, 1},
 	} {
 		// The second one is as below crypt, and the third as with combine.

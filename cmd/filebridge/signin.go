@@ -57,7 +57,7 @@ func (a *app) connectionsSignInCommand() *cobra.Command {
 	var flags setupFlags
 	c := &cobra.Command{
 		Use:   "sign-in ID",
-		Short: "Sign in again to the service of a connection",
+		Short: "Sign in again to the service of a connection, or to a server that wants a code",
 		Long: `Sign in again to a service such as Google Drive, for example after it has ended the sign-in
 or you have withdrawn it there. The connection keeps its ID and its settings, and transfers that
 wait for it go on by themselves.
@@ -69,7 +69,11 @@ With -o client_id=ID and --secret client_secret, the new sign-in uses another cl
 when the service does not accept the old one any more, or another secret of the same one. Nothing is
 changed before the sign-in has worked.
 
-For a server with a password, use "filebridge connections change".`,
+An SSH server that wants more than a password or a key, such as a one-time code or a yes on your phone,
+asks you here in its own words. That needs a terminal. All commands at a terminal do the same when they
+need the server. What you enter goes only to that server and is saved nowhere.
+
+For a new password of a server, use "filebridge connections change".`,
 		Example: `  filebridge connections sign-in c_abcdefghijkl
   filebridge connections sign-in c_abcdefghijkl -o client_id=ID --secret client_secret`,
 		Args: usage(cobra.ExactArgs(1)),
@@ -111,6 +115,9 @@ func (a *app) signInAgain(ctx context.Context, n wire.NewDraft, options []string
 	before, form, err := a.connection(ctx, id)
 	if err != nil {
 		return err
+	}
+	if len(options)+len(flags.secrets)+len(flags.answers) == 0 && (before.Type == "sftp" || before.Type == onlyAWay) {
+		return a.signInToServer(ctx, before)
 	}
 	given, asks := policy.SignInOf(before.Type)
 	if asks && slices.Contains(flags.secrets, given.Option) {
@@ -603,7 +610,7 @@ func (s *setup) signIn(ctx context.Context) error {
 	}
 	var failed <-chan error
 	if opens {
-		page, err := s.openPage(in.URL, "Open the sign-in page")
+		page, err := s.openPage(ctx, in.URL, "Open the sign-in page")
 		if err != nil {
 			// The address is on the screen.
 			say(s.errOut, "Cannot open the browser: %s\n", err)

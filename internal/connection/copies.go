@@ -61,7 +61,8 @@ func (s *Service) Copy(ctx context.Context, id string, n wire.NewCopy) (wire.Con
 				Message: "The sign-in stays with the first connection, because only one can use it. Sign in to the new one."})
 		}
 	}
-	c.ID, c.CreatedAt = newID(), time.Now().UTC()
+	c.ID, c.CreatedAt, c.Certificates = newID(), time.Now().UTC(), nil // an accepted certificate is for one connection
+	c.Vault.Unmounted = nil                                            // they show the first one
 	if err := s.checkWay(c); err != nil {
 		return none, err
 	}

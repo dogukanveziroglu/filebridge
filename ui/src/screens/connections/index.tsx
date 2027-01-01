@@ -8,29 +8,33 @@ import { ErrorPanel } from '../../components/ErrorPanel'
 import { Screen } from '../../components/Screen'
 import { EmptyState, Loading } from '../../components/States'
 import { toast } from '../../components/Toast'
+import { CodeDialog } from '../../components/CodeDialog'
 import { TrustDialog } from '../../components/TrustDialog'
 import { isUnsure, toEngineError } from '../../engine/errors'
-import { useChanges, useConnections, useEngine, useEngineState, useTransfers, useVolumes } from '../../engine/hooks'
+import { useChanges, useConnections, useEngine, useEngineState, useJobs, useTransfers, useVolumes } from '../../engine/hooks'
 import { asksTheSame, dependentsOf, type Ways, waysOf } from '../../engine/jump'
-import { isBuilt, isEncrypted, serverTypes } from '../../engine/lens'
+import { isBuilt, isEncrypted, isVault, serverTypes } from '../../engine/lens'
 import { untilText } from '../../engine/links'
 import { lacksSignIn, repairAt } from '../../engine/signin'
 import { canErase } from '../../engine/trash'
-import type { Address, Connection, ConnectionCopy, Match, Transfer } from '../../engine/types'
+import type { Address, Connection, ConnectionCopy, Job, Match, Transfer } from '../../engine/types'
 import { formatCount, plural } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { placeText, startOf } from '../files/place'
 import { PasswordDialog } from '../encrypted/PasswordDialog'
+import { UnlockDialog } from '../encrypted/UnlockDialog'
+import { useLock } from '../encrypted/useLock'
 import { RemoveText } from '../encrypted/RemoveText'
 import { isUnsent } from '../unsent/words'
-import { isAddress, useAddress, useDroppedLink } from './address'
+import { isAddress, isServerAddress, useAddress, useDroppedLink, useHandedAddress } from './address'
 import { BuiltForm } from './BuiltForm'
 import type { Filled, Given } from './change'
-import { challengeIn, type Checked, inTurn, reachedOf, useChecks } from './checks'
+import { challengeIn, type Checked, inTurn, reachedOf, signInFor, useChecks } from './checks'
 import { ConnectionForm } from './ConnectionForm'
 import { ConnectionRow } from './ConnectionRow'
 import { DetailsPage } from './DetailsPage'
 import { DuplicateDialog } from './DuplicateDialog'
+import { ExportDialog } from './ExportDialog'
 import { Imported, NoServers } from './Imported'
 import { ImportPage } from './Import'
 import { someOf } from './importWords'
@@ -42,11 +46,12 @@ import { SignInAgain } from './SignInAgain'
 import { SignInDialog } from './SignInDialog'
 import { providerName, shortName, usersOf } from './texts'
 import { Toolbar } from './Toolbar'
+import { lastUseOf, stillTrue } from './lastUse'
 import { type DraftKeeper, useDraftKeeper } from './useDraftKeeper'
 import { type List, useList } from './useList'
 import { VolumeDialog } from './VolumeDialog'
 import { GoesToo, useReading, Volumes } from './Volumes'
-import { isOnlyHere, volumesOf } from './volumeWords'
+import { isOnlyHere, useThing, volumesOf } from './volumeWords'
 import { WhichConnection } from './WhichConnection'
 
 // At most so many checks at the same time that nobody has asked for one by one.
@@ -115,7 +120,8 @@ export function ConnectionsScreen() {
   }
   /** After something has changed: a new connection, another password, or an answer about the server. */
   const checkAndAsk = async (id: string) => {
-    if (challengeIn(await check(id, true))) setAsking(id)
+    const result = await check(id, true)
+    if (challengeIn(result) || signInFor(result) !== null) setAsking(id)
   }
   /**
    * Checks the others again that have failed for a reason that is settled now, but not before `first` has ended. A check that
@@ -300,7 +306,9 @@ export function ConnectionsScreen() {
           setAsking(null)
           // The answer counts for the server. An import can bring many connections to one, and one can lead to many.
           const answered = challengeIn(checks.last[id])
+          const signedIn = signInFor(checks.last[id])
           void few(() => checkAndAsk(id), true)
+          if (signedIn !== null) checkOthers(id, (result) => signInFor(result) === signedIn)
           if (!answered) return
           checkOthers(id, (result) => {
             const open = challengeIn(result)
@@ -602,16 +610,19 @@ function ConnectionList({
   const engine = useEngine()
   const { data, error } = useConnections()
   const volumes = useVolumes()
+  const thing = useThing()
   const gone = useEngineState((state) => state.gone)
   const alone = (volumes.data ?? []).filter(({ connection }) => gone.has(connection))
   const rows = useRef<HTMLUListElement>(null)
   const [deleting, setDeleting] = useState<Connection | null>(null)
   /** With an address, the second one has its root and opens there. */
+  const [exporting, setExporting] = useState<Connection | null>(null)
   const [copying, setCopying] = useState<{ connection: Connection; root?: string; address?: string } | null>(null)
   // An address that can mean several connections.
   const [unclear, setUnclear] = useState<Address | null>(null)
   const [mounting, setMounting] = useState<Connection | null>(null)
   const [chosen, setChanging] = useState<Connection | null>(null)
+  const { lock, question } = useLock()
   const changing = chosen ?? data?.find((each) => each.id === entering && !each.built_in)
   const endChange = () => {
     setChanging(null)
@@ -647,10 +658,12 @@ function ConnectionList({
     else if (only || found.other_root.length > 0) setUnclear(found)
     else begin(found)
   })
-  const isOver = useDroppedLink((link) => {
+  const enter = (link: string) => {
     search(link)
     void address.read(link)
-  })
+  }
+  const isOver = useDroppedLink(enter)
+  useHandedAddress(enter)
   /** Goes on with the address for which there is a second connection now. */
   const openCopy = async (made: ConnectionCopy, typed: string, isHere: () => boolean) => {
     // Only the engine knows where the place is in it.
@@ -663,7 +676,8 @@ function ConnectionList({
 
   const asked = data?.find((each) => each.id === asking)
   const challenge = asked && challengeIn(checks[asked.id])
-  const isAnother = Boolean(changing || copying || unclear || mounting || deleting)
+  const signingIn = asked ? signInFor(checks[asked.id]) : null
+  const isAnother = Boolean(changing || copying || exporting || unclear || mounting || deleting)
   const hasServers = data?.some((each) => !each.built_in) ?? false
   return (
     <Screen
@@ -694,7 +708,7 @@ function ConnectionList({
       {data && !error && volumes.error && (
         <ErrorPanel
           error={volumes.error}
-          title={volumes.data ? 'What is said here about folders may be out of date' : 'The folders of this computer could not be read'}
+          title={volumes.data ? `What is said here about ${thing}s may be out of date` : `The ${thing}s of this computer could not be read`}
           onRetry={engine.refresh}
         />
       )}
@@ -703,8 +717,8 @@ function ConnectionList({
         <>
           <p>
             {alone.length === 1
-              ? 'The connection of this folder is gone, so nothing can be shown there. Remove it.'
-              : 'The connections of these folders are gone, so nothing can be shown there. Remove them.'}
+              ? `The connection of this ${thing} is gone, so nothing can be shown there. Remove it.`
+              : `The connections of these ${thing}s are gone, so nothing can be shown there. Remove them.`}
           </p>
           <Volumes label="connections that are gone" volumes={alone} connections={data} />
         </>
@@ -714,7 +728,7 @@ function ConnectionList({
       {data && data.length > 0 && list.found === 0 && (
         <EmptyState
           icon="search"
-          title="No connection fits"
+          title={isServerAddress(list.filter.text) ? 'This is an address' : 'No connection fits'}
           action={
             <Button
               onClick={() => {
@@ -726,15 +740,19 @@ function ConnectionList({
             </Button>
           }
         >
-          {isAddress(list.filter.text) && 'This is about the search. If you have entered an address, choose “Connect”.'}
+          {isServerAddress(list.filter.text)
+            ? 'Press Enter, or choose “Connect”, to open it.'
+            : isAddress(list.filter.text) && 'This is about the search. If you have entered an address, choose “Connect”.'}
         </EmptyState>
       )}
       {data && list.rows.length > 0 && (
         <ul ref={rows} className={styles['list']}>
           {list.rows.map((connection) => {
             const { id } = connection
-            const failed = checks[id]?.state === 'failed'
             const own = ways.get(id) ?? { way: [], dependents: [], below: [] }
+            const use = lastUseOf(connection, data, own.dependents)
+            const checked = stillTrue(checks[id], use)
+            const failed = checked?.state === 'failed'
             const folders = volumesOf(id, volumes.data)
             return (
               <ConnectionRow
@@ -745,7 +763,8 @@ function ConnectionList({
                 isBelow={list.below.has(id)}
                 short={list.short}
                 provider={visibleText(nameOf(connection))}
-                checked={checks[id]}
+                checked={checked}
+                use={use}
                 reached={reachedOf(own, checks)}
                 arrived={id === arrived}
                 fresh={fresh?.has(id) ?? false}
@@ -757,9 +776,11 @@ function ConnectionList({
                 onFolder={() => setMounting(connection)}
                 onDetails={() => onLeave({ change: id })}
                 onDuplicate={() => setCopying({ connection })}
+                onExport={() => setExporting(connection)}
                 onDelete={() => setDeleting(connection)}
                 onSignIn={(client) => onLeave({ sign_in: id, ...(client && { client: 'new' }) })}
                 onPassword={() => setChanging(connection)}
+                onLock={() => void lock(connection)}
                 onRepair={(between, refusal) => {
                   const to = repairAt(between, refusal)
                   if ('sign_in' in to) onLeave(to)
@@ -803,6 +824,9 @@ function ConnectionList({
           onClose={() => onAsk(null)}
         />
       )}
+      {asked && signingIn !== null && !isAnother && (
+        <CodeDialog key={`${asked.id} ${signingIn}`} connection={signingIn} onSignedIn={() => onAnswered(asked.id)} onClose={() => onAsk(null)} />
+      )}
       {changing && isEncrypted(changing) && (
         <PasswordDialog
           key={changing.id}
@@ -814,7 +838,19 @@ function ConnectionList({
           }}
         />
       )}
-      {changing && !isEncrypted(changing) && (
+      {question}
+      {changing && isVault(changing) && (
+        <UnlockDialog
+          key={changing.id}
+          connection={changing}
+          onClose={endChange}
+          onUnlocked={() => {
+            endChange()
+            onChanged(changing.id)
+          }}
+        />
+      )}
+      {changing && !isEncrypted(changing) && !isVault(changing) && (
         <SignInDialog
           key={changing.id}
           connection={changing}
@@ -844,6 +880,7 @@ function ConnectionList({
           }}
         />
       )}
+      {exporting && <ExportDialog key={exporting.id} connection={exporting} onClose={() => setExporting(null)} />}
       {unclear && data && (
         <WhichConnection
           address={unclear}
@@ -884,13 +921,15 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
   const all = dependentsOf(id, data ?? [])
   const { built, reached: dependents } = usersOf(all)
   const known = useVolumes()
+  const thing = useThing()
   const volumes = volumesOf(id, known.data)
   const placesOf = (isOff: boolean) => volumes.filter(({ state }) => (state === 'off') === isOff).map(({ place }) => place)
   const [mounted, off] = [placesOf(false), placesOf(true)]
   const changes = useChanges().data?.filter((change) => change.connection === id) ?? null
   const unsent = changes?.filter(isUnsent).length ?? 0
+  const { saved, atWork } = jobsWith(id, useJobs().data)
   const reading = useReading()
-  if (all.length > 0 || mounted.length > 0 || unsent > 0) {
+  if (all.length > 0 || mounted.length > 0 || unsent > 0 || saved.length > 0 || atWork) {
     return (
       <Dialog
         title={`“${visibleText(label)}” is still needed`}
@@ -915,13 +954,24 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
         )}
         {mounted.length > 0 && (
           <p>
-            {someOf(mounted)} {mounted.length === 1 ? 'shows its files. Unmount this folder first.' : 'show its files. Unmount these folders first.'}
+            {someOf(mounted)} {mounted.length === 1 ? `shows its files. Unmount this ${thing} first.` : `show its files. Unmount these ${thing}s first.`}
           </p>
         )}
         {unsent > 0 && (
           <p>
             {plural(unsent, 'file')} that programs have saved for it {unsent === 1 ? 'was' : 'were'} not sent yet.{' '}
             <a {...linkTo('unsent', {}, onClose)}>Look at {unsent === 1 ? 'it' : 'them'}</a> first.
+          </p>
+        )}
+        {saved.length > 0 && (
+          <p>
+            {saved.length === 1 ? 'The job' : 'The jobs'} {someOf(saved.map((job) => job.name))} {saved.length === 1 ? 'compares' : 'compare'} a folder of it.{' '}
+            <a {...linkTo('jobs', saved.length === 1 ? { id: saved[0]?.id } : {}, onClose)}>Remove {saved.length === 1 ? 'it' : 'them'}</a> first.
+          </p>
+        )}
+        {atWork && saved.length === 0 && (
+          <p>
+            A comparison with a folder of it has not ended yet. <a {...linkTo('jobs', { id: atWork.id }, onClose)}>Look at it</a>, and end it or give up its plan first.
           </p>
         )}
       </Dialog>
@@ -942,7 +992,7 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
           const { code, details } = error
           // Nothing gets past a transfer that has not ended, a connection that is reached through this one, a folder that shows it, a file that
           // was not sent, or files that a page is still handing over.
-          if (code === 'in_use' && (details?.connections || details?.volumes || details?.changes)) engine.refresh()
+          if (code === 'in_use' && (details?.connections || details?.volumes || details?.changes || details?.jobs || details?.run)) engine.refresh()
           else if (code === 'in_use' && details?.transfer === undefined && !details?.uses && usedBy(id, engine.getState().transfers.data) === 0) setAnyway(true)
           // Another program was faster, so the list is old, or nobody knows whether it is. After an error of its own, the engine can have
           // deleted the connection all the same, but not its folders.
@@ -954,11 +1004,11 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
       <RemoveText connection={connection} />
       <InUse id={id} />
       {(known.data === null || known.error) && (
-        <p>It is not known at the moment whether folders of this computer show it. filebridge also forgets those that are not mounted.</p>
+        <p>It is not known at the moment whether {thing}s of this computer show it. filebridge also forgets those that are not mounted.</p>
       )}
       {off.length > 0 && (
         <p>
-          It also forgets {off.length === 1 ? 'the folder' : 'the folders'} {someOf(off)} on this computer, where programs have found these files.
+          It also forgets {off.length === 1 ? `the ${thing}` : `the ${thing}s`} {someOf(off)} on this computer, where programs have found these files.
         </p>
       )}
       <GoesToo files={changes && changes.filter(isOnlyHere)} />
@@ -966,6 +1016,12 @@ function DeleteDialog({ connection, onClose }: { connection: Connection; onClose
       <InTrash id={id} types={serverTypes(id, data)} onLeave={onClose} />
     </ConfirmDialog>
   )
+}
+
+/** The saved jobs that have a side in a connection, and a comparison there that has not ended: also one whose plan still waits for somebody. */
+function jobsWith(id: string, all: readonly Job[] | null): { saved: readonly Job[]; atWork: Job | undefined } {
+  const using = (all ?? []).filter(({ a, b }) => a.connection === id || b.connection === id)
+  return { saved: using.filter(({ name }) => name !== ''), atWork: using.find((job) => job.last_run !== null && job.last_run.state !== 'ended') }
 }
 
 /** Says that the links to its files go on working. Without the connection, no list has them. */

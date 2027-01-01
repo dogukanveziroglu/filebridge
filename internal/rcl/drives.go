@@ -3,11 +3,14 @@ package rcl
 import (
 	"path"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"github.com/rclone/rclone/lib/encoder"
 )
 
 // This file is about the built-in connection on Windows. This computer has no root folder there, but a list of drives, and rclone can open
@@ -148,8 +151,31 @@ func (r *Runtime) pathOnDrive(path string) (string, error) {
 	return strings.TrimSuffix(root, "/") + "/" + place.Path, nil // with the slash also for a whole drive, or it would be the folder in which that was left
 }
 
+// OnDisk is Backend.OnDisk for a place on a drive, without a look at the drive. To open its backend would be one already, and the drive can be one
+// that this engine shows itself.
+func (r *Runtime) OnDisk(p Place) (string, error) {
+	root, isDrive := r.rootOfDrive(p.Connection)
+	if !isDrive {
+		return "", wire.Errorf(wire.CodeInternal, "%q is no drive of this computer", p.Connection)
+	}
+	if hasEmptySegment(p.Path) {
+		return "", wire.Errorf(wire.CodeBadRequest, "the path must not contain empty names or end with /").WithField("path")
+	}
+	path := p.Path
+	if !localEncoding.Has(encoder.EncodeSlash) {
+		path = exactPath(path)
+	}
+	if runtime.GOOS == "windows" {
+		root = `\\?\` + root // as rclone does it, so that a path can be long
+	}
+	return filepath.Join(filepath.FromSlash(root), filepath.FromSlash(localEncoding.FromStandardPath(path))), nil
+}
+
 // NetworkPath says why the path of a shared folder does not lead anywhere in the built-in connection.
 func NetworkPath(path string) string {
+	if ours := `\\filebridge\`; len(path) > len(ours) && strings.EqualFold(strings.ReplaceAll(path[:len(ours)], "/", `\`), ours) {
+		return path + " is a server that filebridge shows on this computer. Choose its connection, or the letter of its drive"
+	}
 	return path + " is not on a drive of this computer. For a shared folder of another one, make a connection of the type SMB, or give the folder a drive letter in Windows"
 }
 

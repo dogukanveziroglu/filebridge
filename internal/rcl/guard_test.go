@@ -10,13 +10,16 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	_ "unsafe" // for go:linkname
 
+	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -26,6 +29,7 @@ import (
 	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/fs/fshttp"
 	"github.com/rclone/rclone/fs/object"
+	"github.com/rclone/rclone/lib/env"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -196,6 +200,74 @@ func TestUnencryptedConnectionIsRefused(t *testing.T) {
 		if e.Details == nil || e.Details.Field != test.field {
 			t.Errorf("%s: the error does not name the option: %+v", test.typ, e)
 		}
+	}
+}
+
+// The file can change between the guard and NewFs. A private endpoint must get exactly the credentials that passed the guard.
+func TestGoogleKeyReadAtOpening(t *testing.T) {
+	r, _ := testRuntime(t, nil)
+	const provider = "google cloud storage"
+	ri, err := fs.Find(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "key.json")
+	options := configmap.Simple{"endpoint": "https://example.com", "env_auth": "true", "service_account_file": path}
+	check := func() (configmap.Simple, error) {
+		return r.check(t.Context(), &opening{}, provider, ri.Options, options)
+	}
+	_, err = check()
+	wantCode(t, err, wire.CodeOptionInvalid)
+	const key = `{"type":"service_account","token_uri":"https://oauth2.googleapis.com/token"}`
+	if err := os.WriteFile(path, []byte(key), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	managed, err := check()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if file, ok := managed.Get("service_account_file"); !ok || file != "" || managed["service_account_credentials"] != key || managed["env_auth"] != "false" {
+		t.Error("the backend could read a different file or use the account of this computer")
+	}
+	if options["service_account_credentials"] != "" || options["env_auth"] != "true" {
+		t.Error("checking the key changed the saved connection")
+	}
+	_, err = check()
+	wantCode(t, err, wire.CodeOptionInvalid)
+}
+
+// An empty token at the first read would make the Google backend try the sign-in of this computer at another server.
+func TestGoogleSignInAtOpening(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	const provider = "google cloud storage"
+	ri, err := fs.Find(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const first = `{"access_token":"first"}`
+	const next = `{"access_token":"next"}`
+	s.add("c_1", provider, map[string]string{"endpoint": "https://example.com", "token": first})
+	var called bool
+	backend := func(_ context.Context, _, _ string, m configmap.Mapper) (fs.Fs, error) {
+		called = true
+		if err := r.Edit("c_1", nil, withOptions(map[string]string{"token": next})); err != nil {
+			return nil, err
+		}
+		if token, found := m.Get("token"); !found || token != first {
+			t.Error("the first read lost the checked sign-in")
+		}
+		if _, found := m.Get("token"); found {
+			t.Error("the old backend could read a sign-in again after a change")
+		}
+		m.Set("token", first)
+		return object.MemoryFs, nil
+	}
+	_, err = r.guard(t.Context(), provider, ri.Options, backend, "c_1", "", fs.ConfigMap(ri.Prefix, ri.Options, "c_1", nil))
+	if err != nil || !called || s.token(t, "c_1") != next {
+		t.Errorf("called %t, error %v, or the new sign-in was overwritten", called, err)
 	}
 }
 
@@ -428,9 +500,12 @@ func TestPartsOfSecretsReachTheRedactor(t *testing.T) {
 	r.learnAll("azurefiles", map[string]string{"connection_string": "AccountName=me;AccountKey=YWNjb3VudC1rZXk=;SharedAccessSignature=sv=1&sig=c2Vjb25kLXNpZw%3D%3D"})
 	r.learnAll("http", map[string]string{"url": "https://you:in-the-url@server.example/"})
 	r.learnAll("pixeldrain", map[string]string{"api_key": "drain-4711"})
+	r.learnAll("google cloud storage", map[string]string{"token": `{"AccessToken":"old-access-4711","RefreshToken":"old-refresh-4711"}`})
+	r.learnAll("google cloud storage", map[string]string{"token": `{"access_token":"new-access-4711","AccessToken":5}`})
 	r.learnAll("imagekit", map[string]string{"private_key": "private-4711"})
 	for _, text := range []string{
 		"key-4711-abc", "cookie-4711", "bearer-4711",
+		"old-access-4711", "old-refresh-4711", "new-access-4711",
 		"key-4712-abc", "key-4713-abc", "bearer-4714", "basic-4715", "cookie-4716", "cookie-4717", "name-4718", "Zmlyc3Qtc2ln=",
 		"c2lnNDcxMWFi+Yw==", "c2lnNDcxMWFi%2BYw%3D%3D", "YWNjb3VudC1rZXk=", "c2Vjb25kLXNpZw==",
 		basic("me:hunter2-hunter2"), basic("you:in-the-url"), basic(":drain-4711"), basic("private-4711:"),
@@ -566,5 +641,73 @@ func TestGuardAsksForPathsOfThisComputer(t *testing.T) {
 	}
 	if err := openOnly(r, wire.LocalID); err != nil || asked[len(asked)-1] != "/" {
 		t.Errorf("this computer: %v; asked for %q", err, asked)
+	}
+}
+
+//go:linkname expandForOracle github.com/rclone/rclone/backend/oracleobjectstorage.expandPath
+func expandForOracle(path string) string
+
+// rclone can send what is in a file to a server. So each option that names one is asked about with the path that the backend opens, at each opening and
+// before it, and so is a new one with the next version of rclone.
+func TestGuardAsksForEachFileOfAnOption(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	t.Setenv("FOLDER", "/of a variable")
+	inHome := env.ShellExpand("~/key") // which remembers the home folder of the first time
+	if !filepath.IsAbs(inHome) {
+		t.Fatalf("got %s", inHome)
+	}
+	var asked []string
+	r.MayName = func(file string) error {
+		asked = append(asked, file)
+		return wire.Errorf(wire.CodeBadRequest, "not that one")
+	}
+	seen := 0
+	for _, provider := range fs.Registry {
+		for _, option := range provider.Options {
+			if policy.Classify(describe(provider.Name, option)) != policy.File {
+				continue
+			}
+			seen++
+			for value, want := range map[string]string{"/a/key": "/a/key", "~/key": inHome, "$FOLDER/key": "/of a variable/key"} {
+				if value != "/a/key" && slices.Contains([]string{"config_file", "sse_customer_key_file", "kerberos_ccache", "unix_socket"}, option.Name) {
+					continue // see TestFilesAsBackendsReadThem
+				}
+				id := s.add("c_file", provider.Name, map[string]string{option.Name: value})
+				asked = nil
+				e := wantCode(t, openOnly(r, id), wire.CodeOptionDenied)
+				if e.Details == nil || e.Details.Field != option.Name || !strings.Contains(e.Message, option.Name) || !strings.HasSuffix(e.Message, "not that one") {
+					t.Errorf("%s of %s: %+v", option.Name, provider.Name, e)
+				}
+				if len(asked) != 1 || filepath.ToSlash(asked[0]) != filepath.ToSlash(want) {
+					t.Errorf("%s of %s is %q: asked for %q, want %q", option.Name, provider.Name, value, asked, want)
+				}
+				if _, err := r.Prepare(t.Context(), store.Connection{Type: provider.Name, Options: map[string]string{option.Name: value}}); wire.CodeOf(err) != wire.CodeOptionDenied {
+					t.Errorf("%s of %s in a setup: %v", option.Name, provider.Name, err)
+				}
+				if err := s.Delete(id); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if seen < 14 {
+		t.Errorf("only %d options name a file", seen)
+	}
+}
+
+func TestFilesAsBackendsReadThem(t *testing.T) {
+	t.Setenv("FOLDER", "/of a variable")
+	for _, value := range []string{"/a/key", "/a/../b/key", "~/key", "~//key", "~x/a/key", "~/../key", "$FOLDER/key", "/a/$FOLDER/../key", "key", "./key"} {
+		if got, want := fileOf("oracleobjectstorage", "sse_customer_key_file", value), expandForOracle(value); got != want {
+			t.Errorf("%s: got %q, and the backend opens %q", value, got, want)
+		}
+	}
+	if got, err := os.UserHomeDir(); err != nil || fileOf("oracleobjectstorage", "config_file", "~") != filepath.ToSlash(got) && fileOf("oracleobjectstorage", "config_file", "~") != got {
+		t.Errorf("the home folder alone: %v", err)
+	}
+	for value, want := range map[string]string{"/a/key": "/a/key", "FILE:/a/key": "/a/key", "DIR:/a": "/a", "$FOLDER/key": "$FOLDER/key", "KCM:0": "KCM:0"} {
+		if got := fileOf("smb", "kerberos_ccache", value); got != want {
+			t.Errorf("the ticket %s: got %q", value, got)
+		}
 	}
 }

@@ -38,10 +38,16 @@ func ImportOption(class Class, provider, name, value string) Import {
 			return LeaveOut
 		}
 	}
-	if RunsOnServer(provider, name) && !usualCommand(name, value) || MakesPublic(provider, name, value) {
+	if RunsOnServer(provider, name) && !UsualCommand(name, value) || MakesPublic(provider, name, value) {
 		return LeaveOut
 	}
 	return Keep
+}
+
+// AsksAboutCertificate reports whether the user can accept a certificate that this computer does not trust, for one connection of a provider. A
+// test in internal/rcl compares this with what the engine does.
+func AsksAboutCertificate(provider string) bool {
+	return slices.Contains([]string{"ftp", "http", "s3", "swift", "webdav"}, provider)
 }
 
 // RunsOnServer reports whether an option is a command for the server. It runs there with everything
@@ -50,9 +56,9 @@ func RunsOnServer(provider, name string) bool {
 	return provider == "sftp" && (name == "server_command" || strings.HasSuffix(name, "sum_command"))
 }
 
-// usualCommand reports whether rclone itself could have written the command, after it has found out
+// UsualCommand reports whether rclone itself could have written the command, after it has found out
 // what the server has. It writes some of them into the option of another checksum.
-func usualCommand(name, value string) bool {
+func UsualCommand(name, value string) bool {
 	return value == "" || name != "server_command" && slices.Contains(sumCommands, value)
 }
 
@@ -143,3 +149,12 @@ func TellsApart(name string) bool {
 	return slices.Contains([]string{"user", "username", "email", "apple_id", "account", "account_id", "cloud_name", "project_number",
 		"impersonate", "team_drive", "drive_id", "root_folder_id", "root_folder_slug"}, name)
 }
+
+// NamesUser reports whether an option is the name of a person or an account, with which somebody signs in.
+func NamesUser(name string) bool {
+	return slices.Contains([]string{"user", "username", "email", "apple_id", "account", "account_id", "impersonate", "impersonate_admin", "user_id",
+		"owned_by", "application_credential_name", "application_credential_id"}, name)
+}
+
+// CanHaveSecret reports whether an option that is no secret can still have one in it: the variables for the commands at a server are any text.
+func CanHaveSecret(name string) bool { return name == "set_env" }

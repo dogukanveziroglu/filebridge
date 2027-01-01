@@ -1,0 +1,27 @@
+.strip {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 2px var(--s2) 2px var(--s3);
+  border-bottom: 1px solid var(--line);
+  background: var(--selected);
+}
+
+.strip p {
+  flex: 1;
+  min-width: 0;
+  padding: var(--s1) 0;
+  overflow-wrap: anywhere;
+}
+
+.strip svg {
+  flex: none;
+}
+
+.low {
+  background: var(--warn-soft);
+}
+
+.low > svg {
+  color: var(--warn);
+}

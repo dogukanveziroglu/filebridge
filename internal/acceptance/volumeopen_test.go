@@ -18,6 +18,9 @@ import (
 // size and the content of what it has open, and nothing that was saved is lost, mixed with half a file, or open to others.
 func TestVolumeWithFilesThatStayOpen(t *testing.T) {
 	t.Parallel()
+	if isMac {
+		t.Skip("macOS tells the engine nothing of an open file, and the scripts are about what Linux tells it. See TestSave… in internal/volume/nfsfront")
+	}
 	const begin = `
 import json, mmap, os, signal, subprocess, sys, time, urllib.request
 p, there = [os.environ[root] + "/" + sys.argv[1] for root in ("M", "SERVER")]
@@ -41,7 +44,11 @@ def writer(first, then): # it does the first thing, and the second one before it
     if child == 0: w = first(); os.write(done, b"x"); os.read(goes, 1); then(w); os.kill(os.getpid(), signal.SIGKILL)
     os.read(did, 1)
     return lambda: (os.write(go, b"x"), os.waitpid(child, 0))
-def sent(text): until(lambda: os.path.exists(there) and open(there).read() == text and not states())
+def content(path): # or None, also in the moment in which the server has taken the old file away and the new one has not its name yet
+    try:
+        with open(path) as f: return f.read()
+    except FileNotFoundError: return None
+def sent(text): until(lambda: content(there) == text and not states())
 def says(does):
     try: print(does())
     except OSError as e: print(e.strerror)

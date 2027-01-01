@@ -119,6 +119,7 @@ func TestBlockedConnection(t *testing.T) {
 			{wire.Errorf(wire.CodeStoreLocked, "locked"), func(b *bench, id string) { b.Resume(b.t.Context(), id) }},
 			{wire.Errorf(wire.CodeStoreSaveFailed, "the disk is full"), func(b *bench, id string) { b.Retry(b.t.Context(), id) }},
 			{wire.Errorf(wire.CodeTrustRequired, "new key"), func(b *bench, _ string) { b.Recheck() }},
+			{wire.Errorf(wire.CodeCodeRequired, "sign in"), func(b *bench, _ string) { b.SignedIn() }},
 		} {
 			b := newBench(t)
 			b.files.servers[here].put("a", "a")
@@ -143,6 +144,40 @@ func TestBlockedConnection(t *testing.T) {
 			test.act(b, tr.ID)
 			if tr = b.finish(tr.ID); tr.Files.Done != 2 {
 				t.Errorf("%v: got %+v", test.err, tr.Files)
+			}
+		}
+	})
+}
+
+// A server behind another one wants a code, and that one too. A sign-in lets go on what waits for a person, wherever that is, and nothing that
+// waits for something else: to try a refused password again could lock an account.
+func TestSignInLetsOnlyThatGoOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBench(t, here, "c_1", "c_2", "c_3")
+		b.files.servers[here].put("a", "a")
+		between := &wire.Error{Code: wire.CodeCodeRequired, Message: "sign in", Details: &wire.Details{Connection: "c_gate", SignIn: "c_gate"}}
+		b.files.servers["c_1"].down = between
+		b.files.servers["c_2"].down = wire.Errorf(wire.CodeRemoteAuthFailed, "wrong password")
+		b.files.servers["c_3"].down = wire.Errorf(wire.CodeTrustRequired, "new key")
+		var ids []string
+		for _, target := range []string{"c_1", "c_2", "c_3"} {
+			ids = append(ids, b.create("", at(target, ""), at(here, "a")).ID)
+		}
+		time.Sleep(time.Hour)
+		if d := b.get(ids[0]).Reason.Details; d == nil || d.SignIn != "c_gate" {
+			t.Errorf("the first one waits for %+v", d)
+		}
+		b.files.set(func() {
+			for _, server := range []string{"c_1", "c_2", "c_3"} {
+				b.files.servers[server].down = nil
+			}
+		})
+		b.SignedIn()
+		b.finish(ids[0])
+		time.Sleep(time.Hour)
+		for _, id := range ids[1:] {
+			if tr := b.get(id); tr.State != wire.TransferWaiting {
+				t.Errorf("%s: %s", id, tr.State)
 			}
 		}
 	})
@@ -600,6 +635,48 @@ func TestOtherFileOnTheDiskBelow(t *testing.T) {
 	})
 }
 
+// The answer to a rename is lost, and just while the next try looks, the disk is away. It is back before anybody asks for the disk. The copy has its name there,
+// so it is neither given up nor made a second time, whatever the disk below has.
+func TestDiskIsAwayForOneLookAtACopy(t *testing.T) {
+	t.Parallel()
+	for name, below := range map[string]string{"nothing below": "", "another file below": "usb/a", "a folder below": "usb/a/b"} {
+		for _, rule := range []string{wire.KeepBoth, wire.Skip} {
+			t.Run(name+", "+rule, func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					b := newBench(t)
+					b.files.servers[here].put("a", "content")
+					disk := b.mountDisk()
+					if below != "" {
+						disk.below.put(below, "of somebody else")
+					}
+					looks := 0
+					b.files.before("commit c_1:usb/a", func() error {
+						if looks++; looks == 2 {
+							b.files.set(disk.swapDisk)
+						}
+						return nil
+					})
+					b.files.before("after commit c_1:usb/a", func() error {
+						switch looks {
+						case 1:
+							return errBadLuck
+						case 2:
+							b.files.set(disk.swapDisk)
+						}
+						return nil
+					})
+					tr := b.finish(b.create(rule, at(there, "usb"), at(here, "a")).ID)
+					if it := b.items(tr.ID, "")[0]; it.State != wire.ItemDone || it.Target.Path != "usb/a" || looks != 3 {
+						t.Errorf("after %d looks: %s at %q, %+v", looks, it.State, it.Target.Path, it.Error)
+					}
+					b.wantTree(there, map[string]string{"usb/": "", "usb/a": "content"})
+				})
+			})
+		}
+	}
+}
+
 // Between two tries nothing happens in a transfer, and the user has to see why.
 func TestReasonBetweenTwoTries(t *testing.T) {
 	t.Parallel()
@@ -740,8 +817,8 @@ func TestNewNamesOfManyFolders(t *testing.T) {
 		}
 		b.files.servers[here].put("d00/inside", "x")
 		tr := b.finish(b.create(wire.KeepBoth, at(there, ""), sources...).ID)
-		if last := tr.Warnings[len(tr.Warnings)-1]; len(tr.Warnings) != mostNewNames+1 || !strings.Contains(last, `"filebridge transfers `+tr.ID+`"`) {
-			t.Errorf("got %q", tr.Warnings)
+		if len(tr.Notes) != mostNewNames+1 || len(tr.Warnings) != 0 || !strings.Contains(tr.Notes[mostNewNames], `"filebridge transfers `+tr.ID+`"`) {
+			t.Errorf("got the notes %q and the warnings %q", tr.Notes, tr.Warnings)
 		}
 		page, err := b.Chosen(t.Context(), tr.ID, "")
 		if err != nil || len(page.Items) != len(sources) || page.Next != nil {

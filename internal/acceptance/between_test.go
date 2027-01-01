@@ -296,8 +296,8 @@ func TestMoveBetweenConnections(t *testing.T) {
 				t.Errorf("%q: %s, want a copy at %+v", at, inJSON(entry), goal)
 			}
 		}
-		if len(tr.Warnings) != len(newNames(want)) {
-			t.Errorf("the warnings are %q, want one for each of %q", tr.Warnings, newNames(want))
+		if len(tr.Notes) != len(newNames(want)) || len(tr.Warnings) != 0 {
+			t.Errorf("the notes are %q, want one for each of %q; the warnings are %q", tr.Notes, newNames(want), tr.Warnings)
 		}
 
 		r.whole(r.restore(id), len(chosen))
@@ -713,13 +713,13 @@ func TestMoveToANameThatIsTakenElsewhere(t *testing.T) {
 
 		id = r.move("there", from.sources("photos", "a.txt", "notes.txt")...)
 		tr := r.went(id, wire.FileCounts{Total: 3, Done: 3}, wire.Originals{Total: 3, Done: 3, Bytes: 9})
-		warnings := strings.Join(tr.Warnings, "\n")
+		notes := strings.Join(tr.Notes, "\n")
 		for from, to := range map[string]string{
 			"photos/": "photos (2)/", "photos/new.jpg": "photos (2)/new.jpg", "a.txt": "a (2).txt", "notes.txt": "notes (2).txt",
 		} {
 			there["there/"+to] = all[from]
-			if !strings.Contains(warnings, strings.Split(to, "/")[0]) {
-				t.Errorf("nobody says that %q has another name: %q", from, tr.Warnings)
+			if !strings.Contains(notes, strings.Split(to, "/")[0]) {
+				t.Errorf("nobody says that %q has another name: %q", from, tr.Notes)
 			}
 		}
 		wantTree(t, to.root, there)
@@ -1018,7 +1018,7 @@ func TestInterruptedMoveBetweenConnections(t *testing.T) {
 			t.Errorf("code %d, want 1\n%s%s", code, printed, problems)
 		}
 		wantLines(t, "after Ctrl+C", problems.String(), "The transfer is paused. Go on with: filebridge transfers resume "+id,
-			"The originals are all where they were. Files that were only half copied begin anew.")
+			"The originals are all where they were. Files that were only half copied go on where they were, or begin anew if the server cannot do that.")
 		if tr := r.transfer(http.MethodGet, id, ""); tr.State != wire.TransferPaused || tr.Originals.Done+tr.Originals.Failed != 0 {
 			t.Errorf("%s, %s", summary(tr), inJSON(tr.Originals))
 		}

@@ -5,7 +5,24 @@ import { sentence, visibleText } from '../../lib/text'
 
 /** The program that a file with settings belongs to. */
 export function programName(source: string): string {
-  return { rclone: 'rclone', ssh: 'SSH' }[source] ?? visibleText(source)
+  return programs.get(source) ?? visibleText(source)
+}
+
+const programs = new Map([
+  ['rclone', 'rclone'],
+  ['ssh', 'SSH'],
+  ['filezilla', 'FileZilla'],
+  ['cyberduck', 'Cyberduck and Mountain Duck'],
+  ['winscp', 'WinSCP'],
+  ['filebridge', 'filebridge'],
+])
+
+/** What an entry says about folders and groups, in the words of people. */
+export function wordsOf({ start, download_to: downloads, groups }: ImportEntry): string {
+  return [start && `Begins in ${start}`, downloads && `Downloads go to ${downloads}`, groups.length > 0 && `${groups.length === 1 ? 'Group' : 'Groups'}: ${groups.join(', ')}`]
+    .filter(Boolean)
+    .map((text) => visibleText(String(text)))
+    .join(' · ')
 }
 
 /** A message of the engine as a sentence. The names of programs and of the option keep their first letter. */

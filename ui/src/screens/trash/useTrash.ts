@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useEngine, useEngineState } from '../../engine/hooks'
+import { workedText } from '../../engine/jobs'
 import { PagedList, type PagesView } from '../../engine/pages'
 import type { Transfer, TrashEntry, TrashTotals } from '../../engine/types'
 import { cancelledInStore, isReplacing } from '../transfers/words'
@@ -51,11 +52,12 @@ export function useTrash(connection: string | null, tab: Tab): TrashView {
   const signs = {
     deleted: useEngineState((state) => signsOf(state.transfers.data, 'deleted')),
     replaced: useEngineState((state) => signsOf(state.transfers.data, 'replaced')),
+    runs: useEngineState((state) => workedText(state.jobs.data ?? [])),
   }
   // oxlint-disable-next-line react/exhaustive-effect-dependencies
-  useEffect(() => lists.deleted.touch(), [lists, signs.deleted])
+  useEffect(() => lists.deleted.touch(), [lists, signs.deleted, signs.runs])
   // oxlint-disable-next-line react/exhaustive-effect-dependencies
-  useEffect(() => lists.replaced.touch(), [lists, signs.replaced])
+  useEffect(() => lists.replaced.touch(), [lists, signs.replaced, signs.runs])
   useEffect(() => lists.deleted.open(), [lists])
   useEffect(() => lists.replaced.open(), [lists])
   useEffect(() => {

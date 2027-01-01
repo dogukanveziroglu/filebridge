@@ -90,16 +90,25 @@ const gitInAFolder = `GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=
 var programsThatSave = map[string]string{
 	"shell": `cd "$M/$N" && echo one >f && (echo two; sh -c 'echo three'; echo four) >>f && { echo a; sh -c 'echo b'; echo c; } >g && : >empty && cat f g && ls`,
 	"sed":   `cd "$M/$N" && cp "$S/letter" letter && sed -i s/Ada/Grace/ letter && cat letter && ls`,
-	"flock": `cd "$M/$N" && flock lock echo locked && flock -s lock echo again && ls`,
+	"flock": here(`cd "$M/$N" && flock lock echo locked && flock -s lock echo again && ls`, `cd "$M/$N" && python3 -c '
+import fcntl
+a, b = open("lock", "w"), open("lock")
+for f, how in ((a, fcntl.LOCK_EX), (b, fcntl.LOCK_SH), (a, fcntl.LOCK_UN), (b, fcntl.LOCK_SH)):
+    try: fcntl.flock(f, how | fcntl.LOCK_NB); print("locked")
+    except OSError as e: print(e.strerror)' && ls`),
 	"cp":    `cd "$M/$N" && cp -p "$S/letter" a && cp -rp "$S/tree" . 2>/dev/null; cp a b && stat -c '%s %Y' a tree/one && cat b tree/two/three && ls`,
 	"tar":   `cd "$M/$N" && tar -C "$S" -cf - tree | tar --no-same-owner -xf - && find . | sort && stat -c '%Y' tree/one`,
 	"rsync": `rsync -rt --delete "$S/tree/" "$M/$N/" && rsync -rt --inplace "$S/letter" "$M/$N/one" && cd "$M/$N" && cat one && find . | sort`,
 	"dd": `cd "$M/$N" && dd if="$S/large" of=x bs=64k 2>/dev/null && echo changed | dd of=x bs=1 seek=70000 conv=notrunc 2>/dev/null &&
-		truncate -s 200000 x && truncate -s 210000 x && sha256sum x && dd if="$S/large" of=y bs=1M conv=fsync 2>/dev/null && sha256sum y`,
+		python3 -c 'import os; os.truncate("x", 200000); os.truncate("x", 210000)' && sha256sum x && dd if="$S/large" of=y bs=1024k conv=fsync 2>/dev/null && sha256sum y`,
 	"mv":     `cd "$M/$N" && mkdir -p d/e && echo 1 >d/e/1 && mv d c && echo 2 >>c/e/1 && mv c/e/1 c/2 && cat c/2 && rmdir c/e && rm -r c && ls`,
 	"append": `cd "$M/$N" && rm -f log && for p in a b c; do (for i in $(seq 60); do echo $p $i >>log; done) & done; wait; sort -o log log && cat log`,
 	"vim": `cd "$M/$N" && cp "$S/letter" letter && for how in "nobackup nowritebackup" "nobackup writebackup backupcopy=auto" "backup backupcopy=no" "backup backupcopy=yes"; do
-		HOME="$H" vim -u NONE -N -n -es -c "set $how" -c '$s/$/ and more/' -c wq letter; cat letter; done; ls`,
+		HOME="$H" vim -u NONE -N -n -es -c "set $how" -c '$s/$/ and more/' -c wq letter || echo "vim ends with $?"; cat letter; done; ls`,
+	// The server gets the file while somebody has it in his editor. If that finds another time then, it asks whether to go on, and without a person it saves nothing
+	// and ends with 0.
+	"vim, some seconds later": `cd "$M/$N" && for i in 1 4 7; do (sleep 0.$i; cp "$S/letter" letter$i
+		HOME="$H" vim -u NONE -N -n -es -c 'sleep 2700m' -c '$s/$/ and more/' -c wq letter$i || echo "vim ends with $?") & done; wait; cat letter?; ls`,
 	"git": `cd "$M/$N" && rm -rf .git f && export HOME="$H" ` + gitInAFolder + ` &&
 		git init -q . 2>&1 && for i in 1 2 3; do echo $i >>f && git add f && git -c user.name=ada -c user.email=ada@example.org commit -qm "number $i" || exit; done 2>&1 &&
 		git gc -q 2>&1; git log --format=%s && git status --short && git fsck 2>&1 && git show HEAD~1:f && rm -rf .git`,
@@ -216,13 +225,16 @@ func programsSave(t *testing.T, connect func(e *engine, dir string) string) {
 			compareTrees(t, "the server", texts(t, dir), texts(t, disk))
 		}
 		var all sync.WaitGroup
+		turns := make(chan struct{}, here(len(programsThatSave), 4)) // a Mac of the CI has three processors. With all at once, vim has heard an error there (seen once)
 		for name := range programsThatSave {
-			if name == "vim" {
-				if _, err := exec.LookPath(name); err != nil {
+			if program, _, _ := strings.Cut(name, ","); program == "vim" {
+				if _, err := exec.LookPath(program); err != nil {
 					continue
 				}
 			}
 			all.Go(func() {
+				turns <- struct{}{}
+				defer func() { <-turns }()
 				if got, want := run(name, v.Place), run(name, disk); got != want {
 					t.Errorf("%s, %s:\n%s\nand on a disk:\n%s", name, when, got, want)
 				}
@@ -261,7 +273,7 @@ programs = { # $1 is a file with the text, $2 the new file
     "mv": 'mv "$1" "$2"',
     "rsync": 'rsync -tI "$1" "$2"',
     "dd": 'dd if="$1" of="$2" bs=4k conv=fsync',
-    "tar": 'tar -C "$(dirname "$1")" -cf - --transform "s|.*|$2|" "$(basename "$1")" | tar --no-same-owner -xf -',
+    "tar": 'tar -C "$(dirname "$1")" -cf - ' + ('-s "|.*|$2|"' if sys.platform == "darwin" else '--transform "s|.*|$2|"') + ' "$(basename "$1")" | tar --no-same-owner -xf -',
     "child": '{ cat "$1" && sh -c "printf %s end"; } >"$2"',
 }
 changes = { # of the last file, $1
@@ -271,8 +283,15 @@ changes = { # of the last file, $1
 # When vim starts, it goes to its folder once more by the whole path. If the volume has gone just then, it saves in the empty folder below with all rights,
 # and the next engine leaves that alone. Everybody else gets "Permission denied" there.
 if not shutil.which("vim") or os.geteuid() == 0: del changes["vim"]
+if sys.platform == "darwin": # there a program hears at its close what has not worked
+    del changes["sed"] # that of macOS does not look whether its rename has worked
+    programs["child"] = """python3 -c 'import os, subprocess, sys
+f = open(sys.argv[2], "wb", 0); f.write(open(sys.argv[1], "rb").read())
+subprocess.run(["printf", "%s", "end"], stdout=f, check=True); os.fsync(f.fileno()); f.close()' "$1" "$2" """ # a shell does not look at its close
 
-def run(script, *files): subprocess.run(["sh", "-c", script, "sh", *files], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def run(script, *files):
+    said = subprocess.run(["sh", "-c", script, "sh", *files], check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace").stderr
+    return "" if script == programs["dd"] else " ".join(said.split()) # that one always has something to say
 
 i = 0
 while True:
@@ -281,21 +300,24 @@ while True:
     text = ("%s %d " % (me, i)) * random.choice([1, 100, 3000]) + "end"
     how = random.choice(["new", "rename", "again", "over", "append", "log", *programs, *changes])
     if i == 1: how = "new"
+    began, said = time.time(), ""
     try:
         if how == "log": # all of them add to one file
             line = "%s %d" % (me, i)
-            run('echo "$1" >>log && sync log', line) # a shell does not say that a close has failed, and sync only works if the engine is still there
+            if sys.platform == "darwin": # whose sync takes no name
+                with open("log", "a") as f: f.write(line + "\n")
+            else: run('echo "$1" >>log && sync log', line) # a shell does not say that a close has failed, and sync only works if the engine is still there
             done.write("log\n" + line + "\n"); done.flush()
             continue
         if how in ("over", "append") or how in changes:
             name = last
         if how in programs:
             with open(source, "w") as f: f.write(text)
-            run(programs[how], source, name)
+            said = run(programs[how], source, name)
             if how == "child": text += "end"
         elif how in changes:
             text = whole[:-3] + "by %s end" % how
-            run(changes[how], name)
+            said = run(changes[how], name)
         elif how == "append":
             more, text = text, whole + text
             with open(name, "a") as f: f.write(more)
@@ -309,28 +331,46 @@ while True:
             with open(name, "w") as f: f.write(text)
     except (OSError, subprocess.CalledProcessError) as error:
         if os.path.exists(os.path.join(os.path.dirname(log), "ending")):
-            done.write("perhaps " + name + "\n" + text + "\n"); done.flush() # the engine can have done it, and had no time to answer
+            done.write("perhaps by %s %f %f: %s\n%s\n" % (how, began, time.time(), name, text)); done.flush() # the engine can have done it, and had no time to answer
             sys.exit(0)
         done.write("failed\n%s: %s\n" % (how, error)); done.flush()
         sys.exit(1)
     last, whole = name, text
-    done.write(name + "\n" + text + "\n"); done.flush()
+    if said: # it has heard of an error, and has ended as if all was well
+        how += "!"
+        done.write("said\n%s of %s: %s\n" % (how, name, said))
+    done.write("by %s %f %f: %s\n%s\n" % (how, began, time.time(), name, text)); done.flush()
     time.sleep(random.random() * 0.05)
 `
 
 // The engine is killed again and again while programs save, or ends in good order, as at a logout. Whatever a program has seen succeed is at
 // the server, whole, or it is in the list with all of its content.
 func TestVolumeOfAnEngineKilledWhileProgramsSave(t *testing.T) {
-	withEach(t, killedWhileProgramsSave)
+	withEach(t, func(t *testing.T, connect func(e *engine, dir string) string) {
+		endsWhileProgramsSave(t, connect, 8, syscall.SIGKILL, syscall.SIGTERM)
+	})
 }
 
-func killedWhileProgramsSave(t *testing.T, connect func(e *engine, dir string) string) {
+// The same on a Mac with an engine that only stands still for a while. Elsewhere programs wait until it goes on.
+func TestVolumeOfAnEngineStoppedWhileProgramsSave(t *testing.T) {
+	if !isMac {
+		t.Skip("nobody takes over here")
+	}
+	aloneOnAMac(t)
+	endsWhileProgramsSave(t, onServer, 4, syscall.SIGSTOP)
+}
+
+// endsWhileProgramsSave does one of these after the other to an engine, so many times.
+func endsWhileProgramsSave(t *testing.T, connect func(e *engine, dir string) string, rounds int, ways ...syscall.Signal) {
 	e, home := startAtHome(t)
 	dir := t.TempDir()
 	v := e.mounted(connect(e, dir), "--name", "NAS", "--write", "--at-start") // or it only comes back after a crash
 	saved, perhaps := map[string]string{}, map[string]string{}                // perhaps has the last step of a program, which has ended with an error
+	by := map[string]string{}                                                 // with which program each file was saved, and when
+	failed := map[string]string{}                                             // the same for perhaps
+	overlooks := map[string]bool{}                                            // the files of a program that overlooks an error
 	var added []string                                                        // the lines of the log
-	for round := range 8 {
+	for round := range rounds {
 		var programs []*exec.Cmd
 		var logs []string
 		for i := range 3 {
@@ -345,19 +385,30 @@ func killedWhileProgramsSave(t *testing.T, connect func(e *engine, dir string) s
 		time.Sleep(time.Duration(300+rand.IntN(4000)) * time.Millisecond)
 		ending := filepath.Join(home, "ending")
 		write(t, ending, nil)
-		how := syscall.SIGKILL
-		if round%2 == 1 {
-			how = syscall.SIGTERM
-		}
+		how := ways[round%len(ways)]
 		e.process.Process.Signal(how)
-		select {
-		case <-e.done:
-		case <-time.After(time.Minute):
-			t.Fatalf("the engine does not end after %v", how)
+		end := time.Now()
+		goes := make(chan time.Time, 1)
+		go func() {
+			for isMac && isMounted(t, v.Place) {
+				time.Sleep(20 * time.Millisecond)
+			}
+			goes <- time.Now()
+		}()
+		if how != syscall.SIGSTOP {
+			select {
+			case <-e.done:
+			case <-time.After(time.Minute):
+				t.Fatalf("the engine does not end after %v", how)
+			}
 		}
 		for _, c := range programs {
 			wantEnd(t, c, "a program that saves", 2*time.Minute)
 		}
+		if how == syscall.SIGSTOP && rand.IntN(2) == 0 { // the folder can still be there
+			e.process.Process.Signal(syscall.SIGCONT)
+		}
+		gone := <-goes
 		if err := os.Remove(ending); err != nil {
 			t.Fatal(err)
 		}
@@ -370,18 +421,40 @@ func killedWhileProgramsSave(t *testing.T, connect func(e *engine, dir string) s
 				switch name, text := lines[i], lines[i+1]; name {
 				case "log":
 					added = append(added, text)
+				case "said":
+					t.Logf("a program has ended well, and said: %s", text)
 				case "failed":
 					t.Errorf("a program could not save, although the engine was there: %s", text)
 				default:
-					if name, isUnclear := strings.CutPrefix(name, "perhaps "); isUnclear {
-						perhaps[name] = text
+					name, isUnclear := strings.CutPrefix(name, "perhaps ")
+					who, name, _ := strings.Cut(name, ": ")
+					var with string
+					var from, to float64
+					if _, err := fmt.Sscanf(who, "by %s %f %f", &with, &from, &to); err != nil {
+						t.Fatalf("%q: %v", who, err)
+					}
+					since := func(at float64) time.Duration {
+						return time.UnixMilli(int64(at * 1000)).Sub(end).Round(time.Millisecond)
+					}
+					when := fmt.Sprintf("by %s in round %d from %s to %s after the end of the engine, and the folder had gone after %s",
+						with, round, since(from), since(to), gone.Sub(end).Round(time.Millisecond))
+					if isUnclear {
+						perhaps[name], failed[name] = text, when
 					} else {
-						saved[name] = text
+						saved[name], by[name], overlooks[name] = text, when, isMac && since(to) > 0 && (with == "vim" || strings.HasSuffix(with, "!"))
 					}
 				}
 			}
 		}
-		e.launch()
+		if how == syscall.SIGSTOP {
+			e.process.Process.Signal(syscall.SIGCONT)
+			e.until(v, wire.VolumeOff)
+			if err := e.do(http.MethodPost, "/v1/volumes/"+v.ID+"/mount", nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			e.launch()
+		}
 		e.until(v, wire.VolumeOn)
 	}
 	listed := map[string][]string{}
@@ -402,19 +475,46 @@ func killedWhileProgramsSave(t *testing.T, connect func(e *engine, dir string) s
 		}
 	}
 	atServer := texts(t, dir)
-	lost, newer := 0, 0
+	lost, newer, overlooked := 0, 0, 0
 	for name, text := range saved {
 		isThere := atServer[name] == text
-		if last, isUnclear := perhaps[name]; isUnclear && !isThere && atServer[name] == last {
+		// On a Mac the list can have all of that step: the client had sent it, and vim had put its copy of the version before away.
+		if last, isUnclear := perhaps[name]; isUnclear && !isThere && (atServer[name] == last || isMac && slices.Contains(listed[name], last)) {
 			isThere = true
 			newer++
 		}
 		for _, other := range listed[name] {
-			isThere = isThere || other == text
+			// Whoever adds something right after a save goes on with that version if nobody has seen yet that it was closed. So the list has it with more behind it.
+			isThere = isThere || other == text || strings.HasPrefix(other, text) && strings.HasPrefix(failed[name], "by append")
 		}
-		if !isThere {
+		// While vim saves a file, it can keep the version before under this name, and it heard of an error then.
+		if !isThere && strings.HasPrefix(failed[name], "by vim") && slices.Contains(append(listed[name+"~"], atServer[name+"~"]), text) {
+			isThere = true
+			t.Logf("%s, saved %s, has another name, because it was saved anew %s", name, by[name], failed[name])
+		}
+		// vim of macOS asks for a full sync, and if that is an error, once more in another way. The client tells an error once, so then all is well for vim. See
+		// TestMacErrorIsToldOnce in internal/volume/nfsfront. mv from another disk hears it when it sets the time, says so, and goes on (read: fastcopy).
+		if !isThere && overlooks[name] {
+			overlooked++
+			t.Logf("%s with %d bytes, saved %s, is not there, and the program has overlooked that", name, len(text), by[name])
+		} else if !isThere {
 			if lost++; lost <= 5 {
-				t.Errorf("%s with %d bytes is lost; the server has %d bytes, and the list %d versions", name, len(text), len(atServer[name]), len(listed[name]))
+				t.Errorf("%s with %d bytes, saved %s, is lost; the server has %d bytes, and the list %d versions", name, len(text), by[name], len(atServer[name]), len(listed[name]))
+				if failed[name] != "" {
+					t.Logf("%s was saved anew %s, with an error", name, failed[name])
+				}
+				for other, now := range atServer {
+					if now == text || strings.HasPrefix(other, name) {
+						t.Logf("the server has %s with %d bytes, the same: %t", other, len(now), now == text)
+					}
+				}
+				for other, versions := range listed {
+					for _, now := range versions {
+						if now == text || strings.HasPrefix(other, name) {
+							t.Logf("the list has %s with %d bytes, the same: %t", other, len(now), now == text)
+						}
+					}
+				}
 			}
 		}
 	}
@@ -432,7 +532,8 @@ func killedWhileProgramsSave(t *testing.T, connect func(e *engine, dir string) s
 			t.Errorf("the line %q of the log is lost", line)
 		}
 	}
-	t.Logf("%d saves, %d of them lost, %d replaced by a step that had no answer, %d lines of a log, %d files in the list", len(saved), lost, newer, len(added), len(listed))
+	t.Logf("%d saves, %d of them lost, %d overlooked, %d replaced by a step that had no answer, %d lines of a log, %d files in the list",
+		len(saved), lost, overlooked, newer, len(added), len(listed))
 }
 
 // likeADisk does the same random things in a folder of a volume and in one of a disk, and compares after each of them what a program sees.
@@ -599,21 +700,24 @@ func isLikeADisk(t *testing.T, connect func(e *engine, dir string) string) {
 // What a killed program has written is in the list with its real size, because people decide by that whether they delete it for good. And
 // it can be sent.
 func TestVolumeWithAKilledProgram(t *testing.T) {
-	t.Parallel()
+	if !isMac { // where other tests kill their engines beside this one, and then nobody can see for some seconds who has a file open
+		t.Parallel()
+	}
 	e, _ := startAtHome(t)
 	dir := t.TempDir()
 	v := e.mounted(e.addTrustedWith(testssh.Start(t, testssh.Config{Dir: dir}).Options()), "--name", "NAS", "--write")
 	before := time.Now().Add(-time.Second)
 	sh(t, v, `python3 -c '
-import os, signal, sys
+import os, signal, sys, time
 f = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT)
 os.write(f, b"x" * 5000)
+if sys.platform == "darwin": time.sleep(1) # until the engine has seen that this program has the file open
 os.kill(os.getpid(), signal.SIGKILL)' "$M/text"; :`)
 	left := e.sent()
 	if len(left) != 1 || left[0].State != wire.ChangeInterrupted || left[0].Size != 5000 || left[0].Since.Before(before) {
 		t.Fatalf("after kill -9, the list has %+v", left)
 	}
-	if out, _, _ := e.run("", "unsent"); !strings.Contains(out, "4.9 KiB") || strings.Contains(out, "volume") {
+	if out, _, _ := e.run("", "unsent"); !strings.Contains(out, "5.00 kB") || strings.Contains(out, "volume") {
 		t.Errorf("people read %s", out)
 	}
 	if got := texts(t, dir); len(got) != 0 {
@@ -670,16 +774,32 @@ func TestVolumeWithDamagedFiles(t *testing.T) {
 				t.Errorf("a program that adds something to a damaged file hears %s", got)
 			}
 		}
-		if got := sh(t, v, `cd "$M" && echo one >a && echo two >b.new && cp b.new b && rm b.new && for i in 1 2; do echo $i >c.new && mv c.new c || exit; done && rm d && ls`); got != "a\nb\nc\n" {
+		if got := sh(t, v, `cd "$M" && echo one >a && echo two >b.new && cp b.new b && rm b.new && for i in 1 2; do echo $i >c.new && mv c.new c || exit; done && rm d && ls | grep -v conflict`); got != "a\nb\nc\n" { // see below
 			t.Errorf("the programs say %s", got)
 		}
 		if left := e.sent(); len(left) > 0 {
 			t.Errorf("not sent: %+v", left)
 		}
+		want := map[string]string{"a": "one\n", "b": "two\n", "c": "2\n"}
+		if isMac { // all programs count as one, and that has seen the files as they were, so what is there now is from somebody else
+			for name, text := range want { // the first one who reads another version can hear that the file is stale
+				for end := time.Now().Add(2 * time.Minute); ; time.Sleep(time.Second) { // on a slow Mac, the last list can count for a while
+					got := sh(t, v, `cd "$M" && for i in 1 2; do cat "$1" "$1 (conflict "* 2>&1; done`, name)
+					if strings.HasSuffix(got, text) {
+						break
+					}
+					if time.Now().After(end) {
+						t.Errorf("%s has %q, and the server has %q", name, got, stored(t, dir))
+						break
+					}
+				}
+			}
+			return
+		}
 		if got := sh(t, v, `cd "$M" && ls && cat *`); got != "a\nb\nc\none\ntwo\n2\n" {
 			t.Errorf("in the folder are %s", got)
 		}
-		for name, want := range map[string]string{"a": "one\n", "b": "two\n", "c": "2\n"} { // the old ones in the trash do not open
+		for name, want := range want { // the old ones in the trash do not open
 			if got := readFile(t, filepath.Join(dir, name)); got != want {
 				t.Errorf("at the server, %s has %q", name, got)
 			}
@@ -784,15 +904,36 @@ open(path, "w").write(text + "from here\n")' "$M/letter.txt"`
 	}
 
 	// The cable is out. A program goes on with what it has open, and its save waits, also without the folder and in the next engine.
-	diary, err := os.OpenFile(filepath.Join(v.Place, "diary.txt"), os.O_WRONLY|os.O_APPEND, 0)
-	if err != nil {
+	// Another program does it, because the server is in this process: a sync that waits for that can hold up all of a Go program (tried on a Mac). There nobody
+	// hears that a program has opened a file, so what is in it is fetched with the first write.
+	writes := programAt(v, `python3 -c '
+import os, sys
+f = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND)
+if sys.platform == "darwin": os.write(f, b"Tue"); os.fsync(f)
+print("open", flush=True); sys.stdin.readline()
+os.write(f, b"sday\n" if sys.platform == "darwin" else b"Tuesday\n"); os.fsync(f); os.close(f)' "$M/diary.txt"`)
+	if in, err = writes.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
-	c.setCut(true)
-	if _, err := diary.WriteString("Tuesday\n"); errors.Join(err, diary.Sync(), diary.Close()) != nil {
-		t.Errorf("a save without the server: %v", err)
+	if out, err = writes.StdoutPipe(); err != nil {
+		t.Fatal(err)
 	}
-	for end := time.Now().Add(time.Minute); ; time.Sleep(100 * time.Millisecond) { // until the queue has asked the server
+	problem.Reset()
+	writes.Stderr = &problem
+	if err := writes.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(out).ReadString('\n'); line != "open\n" {
+		wantEnd(t, writes, "the diary", time.Minute)
+		t.Fatalf("the program says %q: %v, %s", line, err, problem.String())
+	}
+	c.setCut(true)
+	io.WriteString(in, "\n")
+	wantEnd(t, writes, "the diary", 2*time.Minute)
+	if problem.Len() > 0 || !writes.ProcessState.Success() {
+		t.Errorf("a save without the server: %s", problem.String())
+	}
+	for end := time.Now().Add(wholeIn); ; time.Sleep(100 * time.Millisecond) { // until the queue has asked the server
 		if some := e.unsent(); len(some) == 1 && some[0].Path == "diary.txt" && some[0].Reason != nil {
 			break
 		} else if time.Now().After(end) {
@@ -800,7 +941,8 @@ open(path, "w").write(text + "from here\n")' "$M/letter.txt"`
 			break
 		}
 	}
-	if got := sh(t, v, `cat "$M/diary.txt"`); got != "Monday\nTuesday\n" {
+	// On a Mac, that is so for as long as the last list of the folder counts, and the server can have been away for longer by now.
+	if got := sh(t, v, `cat "$M/diary.txt"`); got != "Monday\nTuesday\n" && !(isMac && strings.Contains(got, "Host is down")) {
 		t.Errorf("without the server, the file has %q", got)
 	}
 	if _, errOut, code := e.run("", "unmount", "NAS"); code != 0 || !strings.Contains(errOut, "1 file that programs have saved is only on this computer") {
@@ -977,7 +1119,10 @@ func (p *changingPlaces) script(round int) string {
 	say := func(format string, args ...any) { fmt.Fprintf(&script, format+"\n", args...) }
 	say(`cd "$M"; exec 2>&1`)
 	all := strings.Join(p.names, " ")
-	if p.random.IntN(2) == 0 {
+	if p.random.IntN(2) == 0 || isMac { // where all programs count as one, what people have done is a change for them until one has read it
+		if isMac { // the first one who reads another version can hear that the file is stale
+			say("cat %s >/dev/null 2>&1", all)
+		}
 		say("cat %s", all)
 	}
 	isOpen, isWriting := false, false
@@ -1160,7 +1305,8 @@ func TestVolumeWithASlashInAName(t *testing.T) {
 				`mv 1／2.txt 1／2.txt~ && echo "as vim does it" >1／2.txt && rm 1／2.txt~; mv 5／6 9／10; rm 3／4.txt; ls; cat 1／2.txt 9／10/7／8`,
 				// What a program does right after a rename, before the kernel has looked at the new name once more.
 				`mkdir a b && echo in >a/in && echo x >b/x && mv a 1／a && echo new >1／a/new && mkdir 1／a/sub && mv b 1／b && rm -r 1／b; ls; ls 1／a`,
-				`mv 1／a 5／a && rm 5／a/in && echo more >>5／a/new; mv 1／2.txt 7.txt && mv 7.txt 6／7.txt && echo more >>6／7.txt; ls; ls 5／a; cat 5／a/new 6／7.txt`,
+				// On a very slow Mac the first try to delete a file said once that its handle was stale. A person tries it again.
+				`mv 1／a 5／a && { rm 5／a/in 2>/dev/null || rm 5／a/in; } && echo more >>5／a/new; mv 1／2.txt 7.txt && mv 7.txt 6／7.txt && echo more >>6／7.txt; ls; ls 5／a; cat 5／a/new 6／7.txt`,
 				// Two files with one size and one time swap their names, and no program gets the content of the wrong one.
 				`cat one／ two／; mv one／ t && mv two／ one／ && mv t two／; cat one／ two／; sleep 1.2; cat one／ two／`,
 				`mv one／ t && mv two／ one／ && mv t two／; echo more >>one／; echo "even more" >>two／; cat one／ two／`,

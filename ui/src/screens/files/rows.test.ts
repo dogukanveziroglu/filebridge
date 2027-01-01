@@ -128,6 +128,13 @@ describe('what is visible', () => {
     expect(visibleRows(rows, 'a', true)).toMatchObject({ hidden: 0, filtered: 3 })
     expect(visibleRows(rows, '', true).rows).toHaveLength(5)
   })
+
+  test('what is just being copied into a folder is not there yet, but what was left behind is', () => {
+    const rows = toRows([file('fb-x.partial'), file('.fb-y.partial'), folder('fb-z.partial'), file('a')])
+    expect(visibleRows(rows, '', false, true)).toMatchObject({ rows: [{ entry: { name: 'fb-z.partial' } }, { entry: { name: 'a' } }], hidden: 0, trash: false })
+    expect(visibleRows(rows, '', false).rows).toHaveLength(3)
+    expect(visibleRows(rows, '', true, true).rows).toHaveLength(4)
+  })
 })
 
 describe('what is foreign in an encrypted folder', () => {

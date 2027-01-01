@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -32,11 +33,16 @@ type fakeFiles struct {
 	mode   *changes.Mode
 	active int // uploads at the moment
 	most   int // uploads at one time
+	// resumed counts the uploads that went on with a half.
+	resumed int
 
 	// hook is called at the start of each call, between the parts of an upload, and after a
 	// call has changed something, then with "after " in front. What it returns ends the call.
 	hook       func(ctx context.Context, call string) error
-	unverified bool // uploads do not say how they were verified
+	inPause    func(ctx context.Context, call string) // see sendsInAPause
+	pausedNow  func() bool
+	service    *Service // the one of now, see pausesAtRandom
+	unverified bool     // uploads do not say how they were verified
 	// hashes says that a hash is one. Otherwise the content is its own, which is easier to read.
 	hashes bool
 	// dead is set when the engine has crashed. Nothing changes any more. era counts the crashes.
@@ -87,6 +93,12 @@ type server struct {
 	hasModes bool
 	// hidesSizes says that it tells no size of a file that we have not sent, such as a document of an online service.
 	hidesSizes bool
+	// stampsFiles says that its lists have a stamp for each file, see compare.Print. keptTime is what only Detail says of each file, if it is set: a
+	// store can have the time of the original beside the one of its lists.
+	stampsFiles bool
+	keptTime    time.Time
+	// goesOn says that an upload goes on with what an earlier one has left, see Half.
+	goesOn bool
 	// below is the disk below the mount point, while this one is mounted there.
 	below *server
 	renaming
@@ -181,6 +193,7 @@ func (v *server) entry(path string) (wire.Entry, bool) {
 	e := wire.Entry{Name: name, Path: path}
 	if d := v.files[path]; d != nil {
 		size, mtime := int64(len(d.text)), d.mtime
+		e.Stamp = v.stamp(d.text)
 		if e.Kind, e.Size, e.Mode = wire.File, &size, v.mode; !v.noTime[path] {
 			e.MTime = &mtime
 		}
@@ -198,6 +211,14 @@ func (v *server) entry(path string) (wire.Entry, bool) {
 	}
 	e.Kind, e.MTime = wire.Folder, v.timeOf(path)
 	return e, v.folders[path] || v.links[path] != "" || v.storing.way != "" && len(v.objects(path, wire.Folder)) > 0
+}
+
+// stamp is that of a file, if the server has any.
+func (v *server) stamp(text string) string {
+	if !v.stampsFiles {
+		return ""
+	}
+	return "stamp of " + text
 }
 
 // follow returns the path of a file or folder without the links on the way to it.
@@ -294,8 +315,11 @@ func (f *fakeFiles) goOn(ctx context.Context, call string, at wire.Location) (*s
 // pass runs the hook.
 func (f *fakeFiles) pass(ctx context.Context, call string) error {
 	f.mu.Lock()
-	hook := f.hook
+	hook, inPause := f.hook, f.inPause
 	f.mu.Unlock()
+	if inPause != nil {
+		inPause(ctx, call)
+	}
 	if hook != nil {
 		if err := hook(ctx, call); err != nil {
 			return err
@@ -325,7 +349,7 @@ func (f *fakeFiles) IsLocal(at wire.Location) bool { return f.real(at).Connectio
 
 func (v *server) missing(path string) error {
 	if v.vague {
-		return wire.Errorf(wire.CodeRemoteError, "cannot tell whether %q exists", path)
+		return wire.Errorf(wire.CodeRemoteError, "%w", wire.Unseen(fmt.Sprintf("cannot tell whether %q exists", path)))
 	}
 	return missing(path)
 }
@@ -639,6 +663,7 @@ const partSize = 4
 
 func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress)) (Receipt, error) {
 	f.hasMode("upload", u)
+	shownAs := u.Target.Path
 	u.Source, u.Target = f.real(u.Source), f.real(u.Target)
 	call := fmt.Sprintf("upload %s:%s", u.Target.Connection, u.Target.Path)
 	if _, err := f.begin(ctx, "upload", u.Target); err != nil {
@@ -699,6 +724,7 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 	noFolder, holder := !to.folders[dir] && !to.names.VirtualFolders, to.holder(final)
 	isFile, mtime := to.files[holder] != nil, to.timeFor(final, *e.MTime)
 	receipt := Receipt{Verified: "readback", Committed: to.direct, Size: int64(len(text)), SHA256: f.hash(text), Plain: plain}
+	receipt.Shown = compare.Save(wire.Entry{Path: shownAs, Kind: wire.File, Size: &receipt.Size, MTime: &mtime, Stamp: to.stamp(text)})
 	if f.unverified {
 		receipt.Verified = ""
 	}
@@ -715,20 +741,40 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 		return Receipt{}, ErrExists
 	}
 
+	half := Half{Source: fmt.Sprint(packTime(e.MTime), packSize(e.Size)), Over: u.Replaces, GoesOn: true}
+	from0, keeps := 0, u.Half != nil && to.goesOn && !to.direct && u.Turn == nil
 	if !to.direct {
 		if to, err = f.goOn(ctx, "put"+strings.TrimPrefix(call, "upload"), u.Target); err != nil {
 			return Receipt{}, err
 		}
-		if to.files[name] != nil {
-			f.broken = append(f.broken, "two uploads have the id "+u.Item)
+		if u.Half != nil && u.Half.GoesOn {
+			from0 = int(u.Half.Size)
+			switch d := to.files[name]; {
+			case !keeps || half.Source != u.Half.Source || half.Over != u.Half.Over:
+				err = BeginsAnew{"its source has changed"}
+			case d == nil || len(d.text) < from0 || d.text[:from0] != text[:from0]:
+				err = BeginsAnew{"the unfinished copy is not there any more"}
+			}
+			if err != nil {
+				f.mu.Unlock()
+				return Receipt{}, err
+			}
+			f.resumed++
+		} else {
+			if to.files[name] != nil {
+				f.broken = append(f.broken, "two uploads have the id "+u.Item)
+			}
+			to.makeAbove(name)
+			to.files[name] = &data{upload: u.Item, mtime: mtime, mode: u.allows(0)}
 		}
-		to.makeAbove(name)
-		to.files[name] = &data{upload: u.Item, mtime: mtime, mode: u.allows(0)}
 		f.mu.Unlock()
 	}
-	for sent := 0; sent < len(text); {
+	for sent := from0; sent < len(text); {
 		if sent > 0 {
-			progress(Progress{State: wire.ItemCopying, Bytes: int64(sent)})
+			progress(Progress{State: wire.ItemCopying, Bytes: int64(sent), From: int64(from0)})
+		}
+		if half.Size = int64(sent); keeps && sent > from0 {
+			progress(Progress{State: wire.ItemCopying, Bytes: int64(sent), From: int64(from0), Half: new(half)})
 		}
 		if to, err = f.goOn(ctx, call, u.Target); err != nil {
 			return Receipt{}, err
@@ -755,6 +801,9 @@ func (f *fakeFiles) Upload(ctx context.Context, u Upload, progress func(Progress
 		err = wire.Errorf(wire.CodeRemoteError, "the copy differs")
 	}
 	f.mu.Unlock()
+	if err != nil && keeps {
+		progress(Progress{State: wire.ItemVerifying, Half: &Half{}})
+	}
 	return receipt, cmp.Or(err, f.pass(ctx, "after "+call))
 }
 

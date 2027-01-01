@@ -17,12 +17,12 @@ var ErrMissing = errors.New("some of the file is missing")
 
 // The usual limits, see Config.
 const (
-	Most  = 10 << 30
-	Leave = 1 << 30
+	Most  = 10_000_000_000
+	Leave = 1_000_000_000
 )
 
 // Limits says them to people, who cannot know why a disk with some room left is full for filebridge.
-var Limits = fmt.Sprintf("it keeps %d GiB of the disk of this computer free, and at most %d GiB can wait. Make room on that disk, or send or give up what waits", Leave>>30, Most>>30)
+var Limits = fmt.Sprintf("it keeps %d GB of the disk of this computer free, and at most %d GB can wait. Make room on that disk, or send or give up what waits", Leave/1_000_000_000, Most/1_000_000_000)
 
 // ErrFull means that the spool or its disk has no more room. Errors that are ErrFull are a FullError, which says how much is missing.
 var ErrFull = errors.New("filebridge has no room for this file: " + Limits)
@@ -34,6 +34,10 @@ type FullError struct {
 	// OfDisk says that the disk has refused although it should have the room, as with a limit for the user. Then Missing is all that the
 	// call needs, and if it is refused once more after so much has gone, it is of no use to make more room.
 	OfDisk bool
+	// Disk is how much of that the disk lacks. So much can also come from somebody else who deletes something there, such as the copies that stay
+	// on this computer, see Spool.Freed. It is 0 if the spool only has all that it may have: then nothing but its own files helps. Both can lack
+	// something, and then the next try says what is still missing.
+	Disk int64
 }
 
 func (*FullError) Error() string        { return ErrFull.Error() }
@@ -46,7 +50,13 @@ type Config struct {
 	Database string
 	// Most is how many bytes the spool can have, and Leave how many stay free on the disk.
 	Most, Leave int64
+	// IsMade says that the folder was made before. If it is missing by now, or belongs to another database, Open returns ErrNotThere and makes
+	// and moves nothing: its disk can be missing, and then an empty folder is in its place.
+	IsMade bool
 }
+
+// ErrNotThere means that the folder of a spool is missing, or that another one is in its place, see Config.IsMade.
+var ErrNotThere = errors.New("the folder is not there, or has the files of another list")
 
 // Spool is a folder with files. All calls can come at the same time.
 type Spool interface {
@@ -59,6 +69,10 @@ type Spool interface {
 	// It does not wait for the content of a large file: that comes behind whoever uses the copy. It looks as if all of it was there, only
 	// Sync takes as long as the rest needs. If something goes wrong with that, the copy is broken as after a write that has failed.
 	Copy(ctx context.Context, n, from int64) (File, error)
+	// Bring makes a file with the content, the size and the time of a file of another spool, which nobody may change meanwhile. The two can be on
+	// two disks, and nothing that happens to the one changes the other afterwards. It returns when all of the content is there, and only Sync says
+	// that it is on the disk. After an error, also that of ctx, nothing is left of the new file.
+	Bring(ctx context.Context, n int64, from File) (File, error)
 	// Open returns a file that is there. All who have opened one number share it. The error is fs.ErrNotExist if it is gone.
 	Open(n int64) (File, error)
 	// Delete takes a file away. It is no error if it is gone. Whoever has it open goes on, as on every disk.
@@ -67,6 +81,9 @@ type Spool interface {
 	Room() int64
 	// Frees is how much more room there is after Delete. It is 0 if the file is not there, or as long as somebody has it open.
 	Frees(n int64) int64
+	// Freed tells the spool that somebody else has deleted so much on the same disk. Otherwise it would hear of that only when it asks the disk
+	// again, and some disks say so only much later.
+	Freed(room int64)
 	// Tidy is for the start, when nobody has a file open. It deletes those that have no row. If a number is above last, the database is
 	// older than the spool, and nobody can say what has no row for a good reason: then all of these go to a folder in the spool, which is
 	// aside then, and nothing is deleted.

@@ -37,8 +37,11 @@ const (
 	CodeStoreSaveFailed    Code = "store_save_failed"
 	CodeInternal           Code = "internal"
 	CodeRemoteAuthFailed   Code = "remote_auth_failed"
+	CodeCodeRequired       Code = "code_required" // the server wants something at the sign-in that only a person has
 	CodeRemoteDenied       Code = "remote_denied"
 	CodeWrongPassword      Code = "wrong_password" // of an encrypted folder; no server has said it
+	CodeLocked             Code = "locked"         // a vault whose passphrase somebody has to type
+	CodeWrongVault         Code = "wrong_vault"    // another vault is in the place of the one for which a connection was made, or none
 	CodeRemoteError        Code = "remote_error"
 	CodeRemoteUnreachable  Code = "remote_unreachable"
 	CodeEngineStopping     Code = "engine_stopping"
@@ -49,6 +52,9 @@ const (
 	CodeMountUnavailable   Code = "mount_unavailable" // this computer cannot show servers as folders
 	CodeNotSupported       Code = "not_supported"     // this service or connection can never do it
 	CodeNoRoom             Code = "no_room"           // on a disk of this computer
+	CodeCannotOpen         Code = "cannot_open"       // a file that is a program, or for which this computer has none
+	CodeNeedsAnswer        Code = "needs_answer"      // a brake of a run, see StartRun
+	CodePaused             Code = "paused"            // everything is, see Pause; it goes on by itself after that
 )
 
 // Status returns the HTTP status that belongs to the code.
@@ -64,16 +70,16 @@ func (c Code) Status() int {
 		return http.StatusMisdirectedRequest
 	case CodeNotFound, CodePathNotFound:
 		return http.StatusNotFound
-	case CodeTrustRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied:
+	case CodeTrustRequired, CodeCodeRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied, CodeNeedsAnswer:
 		return http.StatusConflict
 	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeSecretsRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
-		CodeCannotWrite, CodeNotSupported, CodeWrongPassword:
+		CodeCannotWrite, CodeCannotOpen, CodeNotSupported, CodeWrongPassword, CodeLocked, CodeWrongVault:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
 		return http.StatusLocked
 	case CodeRemoteAuthFailed, CodeRemoteDenied, CodeRemoteError:
 		return http.StatusBadGateway
-	case CodeRemoteUnreachable, CodeEngineStopping, CodeMountUnavailable:
+	case CodeRemoteUnreachable, CodeEngineStopping, CodeMountUnavailable, CodePaused:
 		return http.StatusServiceUnavailable
 	case CodeRemoteTimeout:
 		return http.StatusGatewayTimeout
@@ -88,7 +94,7 @@ func (c Code) Status() int {
 // by the user.
 func (c Code) Retryable() bool {
 	switch c {
-	case CodeRemoteUnreachable, CodeRemoteTimeout, CodeEngineStopping:
+	case CodeRemoteUnreachable, CodeRemoteTimeout, CodeEngineStopping, CodePaused:
 		return true
 	default:
 		return false
@@ -115,12 +121,18 @@ type Details struct {
 	// way there, or what is below a connection that is built on another one. Connections are those that need this one, for in_use.
 	Connection  string   `json:"connection,omitempty"`
 	Connections []string `json:"connections,omitempty"`
-	// Asked is a question of the server that nobody can answer here, for remote_auth_failed. A new password does not help then.
+	// Asked is the last question of the server that is not about the password, for code_required, and for remote_auth_failed if somebody has
+	// answered it. It has the words of the server, and is missing if nobody has seen one since the engine was started.
 	Asked string `json:"asked,omitempty"`
+	// SignIn is the id of the connection to whose server a person has to sign in, for code_required.
+	SignIn string `json:"sign_in,omitempty"`
 	// Entry is the key of the one that an import cannot take over, and Line the number of the line that nobody can read.
 	Entry string `json:"entry,omitempty"`
 	Line  int    `json:"line,omitempty"`
-	// Missing are the parts of this computer that a mount needs, for mount_unavailable: "fuse3" or "/dev/fuse".
+	// Source is set for password_required if only the passwords in the file are locked, and not the file: an import of this source also goes
+	// on with NewImport.WithoutPassword.
+	Source string `json:"source,omitempty"`
+	// Missing are the parts of this computer that a mount needs, for mount_unavailable: "fuse3" or "/dev/fuse", and on a Mac "/sbin/mount_nfs".
 	Missing []string `json:"missing,omitempty"`
 	// Programs are those that use a folder, and Volumes the ids of the volumes that are in the way, for in_use.
 	Programs []Program `json:"programs,omitempty"`
@@ -136,6 +148,11 @@ type Details struct {
 	SameFiles bool  `json:"same_files,omitempty"`
 	// MakePublic is true if an option is denied only because ConnectionChange does not have it.
 	MakePublic bool `json:"make_public,omitempty"`
+	// Brakes are those that nobody has answered, for needs_answer.
+	Brakes []Brake `json:"brakes,omitempty"`
+	// Run is the id of the run that is in the way, and Jobs are those of the jobs that have a side in a connection, for in_use.
+	Run  string   `json:"run,omitempty"`
+	Jobs []string `json:"jobs,omitempty"`
 }
 
 // Uses are the numbers of things that name places in a connection.
@@ -143,8 +160,9 @@ type Uses struct {
 	Transfers  int `json:"transfers"`  // that have not ended or can be tried again
 	Unfinished int `json:"unfinished"` // copies and moves that no transfer in the list goes on with
 	InTrash    int `json:"in_trash"`
-	Unsent     int `json:"unsent"` // files that programs have saved in volumes, and that the server does not have yet
-	Links      int `json:"links"`  // that still work
+	Unsent     int `json:"unsent"`        // files that programs have saved in volumes, and that the server does not have yet
+	Links      int `json:"links"`         // that still work
+	Jobs       int `json:"jobs,omitzero"` // that have a side there, also comparisons that nobody has saved
 }
 
 // Errorf builds an Error. A %w verb in format sets the cause.

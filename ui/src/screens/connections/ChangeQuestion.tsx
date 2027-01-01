@@ -7,6 +7,7 @@ import { isOnlyAWay } from '../../engine/jump'
 import type { Connection, Details } from '../../engine/types'
 import { plural } from '../../lib/format'
 import { joined } from './importWords'
+import { useThing } from './volumeWords'
 
 /** Asks what the engine wants to hear before it saves a change: whether the files are the same ones, or whether everybody may read them. */
 export function ChangeQuestion({
@@ -26,6 +27,7 @@ export function ChangeQuestion({
   onClose: () => void
 }) {
   const isOwnClick = useOwnClick(true)
+  const thing = useThing()
   if (details.make_public) {
     return (
       <ConfirmDialog danger title="Let everybody read it?" confirm="Yes, let everybody read it" onConfirm={onYes} onClose={onClose}>
@@ -34,7 +36,7 @@ export function ChangeQuestion({
     )
   }
   const isWay = connection !== undefined && isOnlyAWay(connection)
-  const { belongs, wrong } = usesText(details)
+  const { belongs, wrong } = usesText(details, thing)
   return (
     <Dialog
       title={isWay ? 'Does it lead to the same servers?' : 'Are the same files there?'}
@@ -61,8 +63,8 @@ export function ChangeQuestion({
 }
 
 /** What belongs to a connection, and what becomes of it if other files are at the new place. */
-export function usesText({ uses, volumes = [], connections = [] }: Details): { belongs: string; wrong: string } {
-  const { transfers = 0, unfinished = 0, in_trash: inTrash = 0, unsent = 0, links = 0 } = uses ?? {}
+export function usesText({ uses, volumes = [], connections = [] }: Details, thing = 'folder'): { belongs: string; wrong: string } {
+  const { transfers = 0, unfinished = 0, in_trash: inTrash = 0, unsent = 0, links = 0, jobs = 0 } = uses ?? {}
   const all: [n: number, one: string, many: string, wrong: string][] = [
     [transfers, 'transfer', 'transfers', 'these transfers will fail or go on at the wrong place'],
     [unfinished, 'unfinished copy', 'unfinished copies', 'what is left of unfinished copies stays at the old place'],
@@ -70,7 +72,8 @@ export function usesText({ uses, volumes = [], connections = [] }: Details): { b
     // Also what was deleted before it was sent: that goes nowhere by itself, but people can put it back.
     [unsent, 'file that programs have saved and the server does not have', 'files that programs have saved and the server does not have', 'what the server does not have goes to the new place, also if somebody puts it back later'],
     [links, 'link to a file', 'links to files', 'the list “Shared” does not fit them'],
-    [volumes.length, 'folder of this computer', 'folders of this computer', 'programs find those other files in the folders of this computer'],
+    [jobs, 'comparison of two folders', 'comparisons of two folders', 'what jobs know of their last run does not fit them, so the next run can take files for deleted that were never there'],
+    [volumes.length, `${thing} of this computer`, `${thing}s of this computer`, `programs find those other files in the ${thing}s of this computer`],
     [connections.length, 'connection that needs it', 'connections that need it', 'connections that need it may not work any more or show those other files'],
   ]
   const there = all.filter(([n]) => n > 0)

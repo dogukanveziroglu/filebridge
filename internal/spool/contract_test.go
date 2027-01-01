@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -76,6 +77,14 @@ func TestContract(t *testing.T) {
 			if _, err := c.Append([]byte("more")); err != nil || c.Time().Equal(at) || text(t, a) != "onetw\x00\x00!" {
 				t.Errorf("after a write to the copy, the first has %q: %v", text(t, a), err)
 			}
+			brought := must(testspool.New().Bring(context.Background(), 9, a))
+			if !brought.Time().Equal(a.Time()) || text(t, brought) != text(t, a) {
+				t.Errorf("a file of this spool in another one has %q of %v", text(t, brought), brought.Time())
+			}
+			back := must(s.Bring(context.Background(), 4, brought))
+			if text(t, back) != text(t, a) || back.Sync() != nil || back.Close() != nil || s.Delete(4) != nil {
+				t.Errorf("and back again %q", text(t, back))
+			}
 			ended, cancel := context.WithCancel(context.Background())
 			cancel()
 			if _, err := s.Copy(ended, 3, 1); !errors.Is(err, context.Canceled) {
@@ -117,7 +126,11 @@ func is(got, want int64) error {
 func TestOpenAgain(t *testing.T) {
 	folder := filepath.Join(t.TempDir(), "spool")
 	s := newSpool(t, folder)
-	times := []time.Time{time.Unix(0, 1).UTC(), time.Date(2300, 1, 2, 3, 4, 5, 6, time.UTC), time.Date(1890, 1, 1, 0, 0, 0, 0, time.UTC)}
+	first := time.Unix(0, 1).UTC()
+	if runtime.GOOS == "windows" { // which has no shorter time
+		first = time.Unix(0, 100).UTC()
+	}
+	times := []time.Time{first, time.Date(2300, 1, 2, 3, 4, 5, 6, time.UTC), time.Date(1890, 1, 1, 0, 0, 0, 0, time.UTC)}
 	var want []time.Time
 	for i, at := range times {
 		f, err := s.Make(int64(i + 1))

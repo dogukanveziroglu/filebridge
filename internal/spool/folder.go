@@ -49,6 +49,7 @@ type folder struct {
 	owed  int64              // what is still missing in copies, or was never written: the disk does not know that this room is taken
 	asked time.Time
 	gone  []given // how much of free comes from what was deleted, as long as the disk can still be late with it
+	stays []int64 // what could not be deleted, see Delete
 
 	losses int   // how often the disk has lost names
 	lost   error // what it said the last time
@@ -80,6 +81,9 @@ func open(cfg Config, d disk) (s *folder, aside string, err error) {
 			return nil, "", err
 		}
 	}
+	if cfg.IsMade && !isOurs {
+		return nil, "", ErrNotThere
+	}
 	_, s.isOlder = files[olderName]
 	for name := range files {
 		marked, isMark := strings.CutSuffix(name, lateMark)
@@ -102,8 +106,10 @@ func open(cfg Config, d disk) (s *folder, aside string, err error) {
 		}
 		files = nil
 	}
-	if err := d.MakeFolder(cfg.Folder); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, aside, err
+	if !cfg.IsMade {
+		if err := d.MakeFolder(cfg.Folder); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, aside, err
+		}
 	}
 	if !isOurs {
 		if err := s.signs(idName); err != nil {
@@ -140,6 +146,15 @@ func IsThere(cfg Config) bool {
 	}
 	isOurs, err := s.isOurs(files)
 	return err == nil && isOurs
+}
+
+// DatabaseOf returns the name of the database whose files are in a folder, or "" if it is no spool.
+func DatabaseOf(folder string) (string, error) {
+	id, err := os.ReadFile(filepath.Join(folder, idName))
+	if isMissing(err) {
+		return "", nil
+	}
+	return string(id), err
 }
 
 // Number returns the number of a file by its name in the folder of the spool. It is 0 for everything else that can be there.
@@ -271,7 +286,7 @@ func (s *folder) Tidy(rows []int64, last int64) (aside string, err error) {
 		switch {
 		case needed[n]:
 		case !isOlder:
-			_ = s.Delete(n) // if it stays, it only takes room, until the next start
+			_ = s.Delete(n) // if it stays, it only takes room, until it can go or the next start
 		default:
 			foreign = append(foreign, n)
 		}
@@ -430,6 +445,25 @@ func (s *folder) Copy(ctx context.Context, n, from int64) (File, error) {
 	return h, nil
 }
 
+// Bring implements Spool.
+func (s *folder) Bring(ctx context.Context, n int64, from File) (File, error) {
+	// What the disk has lost of it has to show here, and not to look like a whole copy. So has the rest of one that is still being copied.
+	if err := from.Sync(); err != nil {
+		return nil, err
+	}
+	h, err := s.make(n, false, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.brings(ctx, from); err != nil {
+		_ = s.breaks(err, h.content)
+		_ = s.Delete(n) // or the next start does it
+		_ = h.Close()
+		return nil, err
+	}
+	return h, nil
+}
+
 // lostNames returns how often the disk has lost names, and what it said the last time.
 func (s *folder) lostNames() (times int, err error) {
 	s.mu.Lock()
@@ -437,12 +471,32 @@ func (s *folder) lostNames() (times int, err error) {
 	return s.losses, s.lost
 }
 
-// Delete implements Spool.
+// mostTries is how many of the files that have stayed are tried again with each one that goes.
+const mostTries = 10
+
+// Delete implements Spool. On Windows, a scanner or a backup that has a file open can keep it from going, although nobody needs it any more. It would count until the
+// next start, and after some time no program could save anything. So it is tried again.
 func (s *folder) Delete(n int64) error {
+	s.mu.Lock()
+	again := slices.Clone(s.stays[:min(len(s.stays), mostTries)])
+	s.stays = slices.Delete(s.stays, 0, len(again))
+	s.mu.Unlock()
+	for _, other := range again {
+		if other != n {
+			_ = s.deletes(other)
+		}
+	}
+	return s.deletes(n)
+}
+
+func (s *folder) deletes(n int64) error {
 	if h, err := s.open(n); err == nil { // or nobody could tell any more how much room it had
 		defer h.Close()
 	}
 	if err := s.disk.Remove(s.path(n)); err != nil && !isMissing(err) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.stays = append(s.stays, n)
 		return err
 	}
 	if s.forget(n) {
@@ -490,6 +544,16 @@ func (s *folder) Frees(n int64) int64 {
 		}
 	}
 	return max(room, 0)
+}
+
+// Freed implements Spool.
+func (s *folder) Freed(room int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if room > 0 && s.free != unknown {
+		s.free = min(s.free+room, mostFree)
+		s.gone = append(s.gone, given{room, time.Now()})
+	}
 }
 
 // Room implements Spool.

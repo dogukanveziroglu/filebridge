@@ -254,7 +254,11 @@ test('the question says it too if the copy is further down in the list than anyb
   act(() => navigate('trash', { connection: 'local' }))
   await row('204')
   expect(await question('Empty the trash of "This computer"')).not.toContain(stays)
+  act(() => navigate('trash', { connection: 'local', show: 'replaced' }))
+  await row('204')
+  expect(await question('Delete all old versions of "This computer"')).not.toContain(stays)
+  // A run of a job can have replaced something in one.
   act(() => navigate('trash', { show: 'replaced' }))
   await row('204')
-  expect(await question('Delete all old versions')).not.toContain(stays)
+  expect(await question('Delete all old versions')).toContain(stays)
 })

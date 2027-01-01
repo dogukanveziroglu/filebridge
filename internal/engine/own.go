@@ -50,6 +50,8 @@ type ownFiles struct {
 	shown   *shown
 	// incoming is the folder for files that a page hands over, see incomingFolder. A transfer can read there, but nothing is mounted there.
 	incoming string
+	// open is the folder with the copies of files that are open in programs, see openFolder. Nothing is mounted there either.
+	open string
 	// patience is how long a request may wait for the answers of refused. A network drive whose server is off
 	// never gives one.
 	patience time.Duration
@@ -73,8 +75,14 @@ func newOwnFiles(files servers, s store.Store, r *rcl.Runtime, places func() []s
 		o.home = filepath.Clean(home)
 	}
 	_, _ = o.look() // whoever needs a place asks again, and gets the error
-	r.MayRead = o.mayRead
+	r.MayRead, r.MayName = o.mayRead, o.mayName
 	r.MayEnter = func(ctx context.Context, at wire.Location) error { return o.outside(ctx, at.Connection, at.Path) }
+	r.MountedIn = func(folder string) map[string]bool {
+		if all := o.shown.all(); all != nil {
+			return all.MountedIn(folder)
+		}
+		return nil
+	}
 	return o
 }
 
@@ -309,6 +317,30 @@ func (o *ownFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, erro
 	return o.files.Look(ctx, at)
 }
 
+// Detail implements queue.Files.
+func (o *ownFiles) Detail(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return wire.Entry{}, err
+	}
+	return o.files.Detail(ctx, at)
+}
+
+// Facts implements queue.Files.
+func (o *ownFiles) Facts(ctx context.Context, at wire.Location) (queue.Facts, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return queue.Facts{}, err
+	}
+	return o.files.Facts(ctx, at)
+}
+
+// Disks implements queue.Files.
+func (o *ownFiles) Disks(ctx context.Context, at wire.Location) ([]queue.Disk, error) {
+	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
+		return nil, err
+	}
+	return o.files.Disks(ctx, at)
+}
+
 // IsLink implements queue.Files.
 func (o *ownFiles) IsLink(ctx context.Context, at wire.Location, child string) (bool, error) {
 	if err := o.outside(ctx, at.Connection, at.Path); err != nil {
@@ -520,6 +552,34 @@ func (o *ownFiles) mayRead(files []string) error {
 	return nil
 }
 
+// mayName is check for a file that an option of a connection names, see rcl.Runtime.
+func (o *ownFiles) mayName(file string) error {
+	// On Unix the parent of a link's target can differ from the parent of the
+	// link. Keep ".." until follow has seen the link, just as os.Open does.
+	if filepath.Separator == '\\' {
+		absolute, err := filepath.Abs(file)
+		if err != nil {
+			return err
+		}
+		file = absolute
+	} else if !filepath.IsAbs(file) {
+		here, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		file = here + "/" + file
+	}
+	now, err := o.look()
+	if err != nil {
+		return err
+	}
+	own, err := now.ownAt(file)
+	if err == nil && own != "" {
+		err = wire.Errorf(wire.CodeBadRequest, "%q belongs to filebridge itself, which keeps its own files out of every connection", asWritten(own))
+	}
+	return err
+}
+
 // leads is a place without the links on the way to it, and until when that counts. As long as the disk has not answered, it has no end.
 type leads struct {
 	to    wire.Location
@@ -648,11 +708,19 @@ func (o *ownFiles) named(ctx context.Context, connection string, paths []string,
 		ids[i] = places[i].Connection
 	}
 	open := slices.Compact(slices.Sorted(slices.Values(ids)))
+	if o.runtime.HasDrives() && connection == wire.LocalID {
+		open = nil // rclone looks at a drive when it opens it, and this one can show a volume
+	}
 	return o.runtime.Use(ctx, open, func(ctx context.Context, b []*rcl.Backend) error {
 		names := make([]string, len(paths))
 		for i, place := range places {
 			var err error
-			if names[i], err = b[slices.Index(open, ids[i])].OnDisk(place.Path); err != nil {
+			if len(open) == 0 {
+				names[i], err = o.runtime.OnDisk(place)
+			} else {
+				names[i], err = b[slices.Index(open, ids[i])].OnDisk(place.Path)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -691,6 +759,9 @@ type step struct {
 	to   string      // as in way
 }
 
+// homeFolder is way.to of the only one that does not lead to the engine.
+const homeFolder = "your home folder"
+
 func placeAt(path string) (place, error) {
 	info, err := os.Stat(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -724,7 +795,7 @@ func (o *ownFiles) close() {
 func (o *ownFiles) look() (*places, error) {
 	now := &places{shown: o.shown}
 	if o.home != "" { // first, because most people know it better than the places
-		now.ways = append(now.ways, way{o.home, "your home folder"})
+		now.ways = append(now.ways, way{o.home, homeFolder})
 	}
 	for _, path := range o.places() {
 		if path == "" {
@@ -796,13 +867,21 @@ func (p *places) needs(here fs.FileInfo) string {
 // mayUse refuses a path that leads to a place of the engine or to something in it. It follows links. A
 // folder above a place is fine: the home folder is one, and people list it and put things there.
 func (p *places) mayUse(name string) error {
+	own, err := p.ownAt(name)
+	if err == nil && own != "" {
+		err = wire.Errorf(wire.CodeBadRequest, "%q belongs to the engine of filebridge itself; nothing is copied, moved or deleted there", asWritten(own))
+	}
+	return err
+}
+
+// ownAt returns the place of the engine to which a path leads, or "".
+func (p *places) ownAt(name string) (own string, err error) {
 	if err := meansWhatItSays(name); err != nil {
-		return err
+		return "", err
 	}
 	here, rest := follow(name, func(fs.FileInfo) {})
-	own, err := placeAbove(here, p.own)
-	if err != nil {
-		return err
+	if own, err = placeAbove(here, p.own); err != nil {
+		return "", err
 	}
 	// What gets the name of a place that is gone would be the place of the next engine.
 	real := filepath.Join(here, rest)
@@ -811,10 +890,7 @@ func (p *places) mayUse(name string) error {
 			own = place.path
 		}
 	}
-	if own != "" {
-		return wire.Errorf(wire.CodeBadRequest, "%q belongs to the engine of filebridge itself; nothing is copied, moved or deleted there", asWritten(own))
-	}
-	return nil
+	return own, nil
 }
 
 // meansWhatItSays refuses a path at which the system finds something else than follow does, or something

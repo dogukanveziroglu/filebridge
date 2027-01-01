@@ -162,7 +162,11 @@ func runMoveModel(t *testing.T, usual string, bench func(t *testing.T) *bench) {
 	for seed := range uint64(runs) {
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newMoveModel(t, bench(t), seed).run() })
+			synctest.Test(t, func(t *testing.T) {
+				m := newMoveModel(t, bench(t), seed)
+				defer m.pausesAtRandom(uint64(seed))()
+				m.run()
+			})
 		})
 	}
 }

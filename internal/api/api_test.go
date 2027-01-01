@@ -48,8 +48,10 @@ type fake struct {
 	imports fakeImports
 	size    wire.Size
 	sized   []string // the arguments of the last Size
-	support wire.VolumeSupport
-	err     error
+	// answered are the arguments of the last AnswerSignIn or EndSignIn.
+	answered []string
+	support  wire.VolumeSupport
+	err      error
 }
 
 // wait waits for the delay, but not longer than the request lives.
@@ -83,6 +85,9 @@ func (f *fake) Copy(_ context.Context, id string, n wire.NewCopy) (wire.Connecti
 	f.copied = n
 	return wire.ConnectionCopy{Connection: wire.Connection{ID: "copy of " + id, Label: n.Label}, Notes: []wire.ImportNote{}}, f.err
 }
+func (f *fake) Export(n wire.NewExport) (wire.Export, error) {
+	return wire.Export{File: fmt.Sprint(n.Connections, n.Users, n.Notes), Names: []string{}, Added: []string{}, LeftOut: []wire.ExportNote{}, StillNamed: []string{}}, f.err
+}
 func (f *fake) Address(typed wire.TypedAddress) (wire.Address, error) {
 	return wire.Address{Label: fmt.Sprint(typed.Address, typed.Highest)}, f.err
 }
@@ -105,6 +110,12 @@ func (f *fake) NewFile(_ context.Context, id string, n wire.NewFile) (wire.Entry
 	f.file = n
 	return wire.Entry{Name: "of " + id, Path: n.Path, Kind: wire.File}, f.err
 }
+func (f *fake) Distrust(id string) error {
+	if id != "c_1" {
+		return wire.Errorf(wire.CodeNotFound, "wrong arguments")
+	}
+	return f.err
+}
 func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 	if challenge != "ch" || decision != wire.DecisionReplace {
 		return wire.Errorf(wire.CodeNotFound, "wrong arguments")
@@ -115,23 +126,47 @@ func (f *fake) Trust(ctx context.Context, challenge, decision string) error {
 	return f.err
 }
 
+func (f *fake) SignIn(_ context.Context, connection string) (wire.ServerSignIn, error) {
+	return wire.ServerSignIn{ID: "s_1", Connection: connection, State: wire.SignInWorking}, f.err
+}
+func (f *fake) SignInNow(_ context.Context, id string) (wire.ServerSignIn, error) {
+	return wire.ServerSignIn{
+		ID: id, State: wire.SignInAsks, Step: 3, Title: "for " + password, Text: "not " + password, Said: "sent " + password,
+		Questions: []wire.SignInQuestion{{Text: "Code, and not " + password + ":", Echo: true}},
+		Error:     &wire.ErrorPayload{Code: wire.CodeRemoteAuthFailed, Message: "refused " + password},
+	}, f.err
+}
+func (f *fake) AnswerSignIn(_ context.Context, id string, a wire.SignInAnswer) (wire.ServerSignIn, error) {
+	f.answered = append([]string{id, fmt.Sprint(a.Step)}, a.Answers...)
+	return wire.ServerSignIn{ID: id, State: wire.SignInDone}, f.err
+}
+func (f *fake) EndSignIn(id string) error { f.answered = []string{"end of " + id}; return f.err }
+
 type fixture struct {
 	*fake
-	queue   *fakeQueue
-	volumes *fakeVolumes
-	changes *fakeChanges
-	links   *fakeServices
-	walks   *fakeWalks
-	drops   *fakeDrops
-	handler http.Handler
-	log     bytes.Buffer
+	queue    *fakeQueue
+	volumes  *fakeVolumes
+	changes  *fakeChanges
+	links    *fakeServices
+	walks    *fakeWalks
+	drops    *fakeDrops
+	contents *fakeContents
+	speeds   *fakeSpeeds
+	pauses   *fakePauses
+	notices  *fakeNotices
+	contacts *fakeContacts
+	shown    fakeShown
+	jobs     *fakeJobs
+	edits    *fakeEdits
+	handler  http.Handler
+	log      bytes.Buffer
 }
 
-func newFixture() *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}}
+func newFixture(change ...func(f *fixture, cfg *Config)) *fixture {
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}, contents: &fakeContents{}, speeds: &fakeSpeeds{}, pauses: &fakePauses{}, notices: &fakeNotices{}, contacts: &fakeContacts{}, jobs: &fakeJobs{}, edits: &fakeEdits{}}
 	redactor := redact.New()
 	redactor.Add(password)
-	f.handler = New(Config{
+	cfg := Config{
 		Backend:     f.fake,
 		Transfers:   f.queue,
 		Volumes:     f.volumes,
@@ -139,6 +174,14 @@ func newFixture() *fixture {
 		Services:    f.links,
 		Walks:       f.walks,
 		Drops:       f.drops,
+		Speeds:      f.speeds,
+		Pauses:      f.pauses,
+		Notices:     f.notices,
+		Contacts:    f.contacts,
+		Shown:       &f.shown,
+		Contents:    f.contents,
+		Jobs:        f.jobs,
+		Edits:       f.edits,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
 		Address:     address,
 		Logger:      slog.New(redactor.Handler(slog.NewTextHandler(&f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),
@@ -147,7 +190,12 @@ func newFixture() *fixture {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			io.WriteString(w, screen)
 		}),
-	})
+	}
+	for _, one := range change {
+		one(f, &cfg)
+	}
+	f.handler = New(cfg)
+	f.queue.call = "" // it has asked for the parts of the last engine
 	return f
 }
 
@@ -462,6 +510,7 @@ func TestSurplusInput(t *testing.T) {
 		"POST /v1/transfers/t_1/restore?x=1", "GET /v1/trash?state=x", "GET /v1/trash?connection=a&connection=b", "POST /v1/trash/restore?x=1",
 		"POST /v1/connections/c_1/folders?path=a", "POST /v1/connections/c_1/files?path=a",
 		"POST /v1/addresses?x=1", "POST /v1/walks?x=1", "GET /v1/walks/w_1?limit=1", "POST /v1/walks/w_1/go_on?x=1", "DELETE /v1/walks/w_1?x=1",
+		"GET /v1/connections/c_1/preview?path=a&from=1", "GET /v1/connections/c_1/content?path=a&from=0&to=1&version=x", "GET /v1/connections/c_1/info?size=1", "GET /v1/connections/c_1/checksum?kind=file",
 	} {
 		// The fake backend panics on most calls that get through.
 		method, path, _ := strings.Cut(target, " ")
@@ -470,7 +519,7 @@ func TestSurplusInput(t *testing.T) {
 	for _, target := range []string{
 		"GET /v1/engine", "POST /v1/engine/stop", "DELETE /v1/connections/c_1", "POST /v1/connections/c_1/check",
 		"GET /v1/connections/c_1/files", "GET /v1/hello?client=owner&nonce=" + strings.Repeat("0f", 32),
-		"POST /v1/ui/tickets", "GET /v1/ui/tickets/x", "GET /", "GET /assets/index.js",
+		"GET /v1/ui/tickets/x", "GET /", "GET /assets/index.js",
 		"DELETE /v1/transfers/t_1", "POST /v1/transfers/t_1/pause", "POST /v1/transfers/t_1/cancel", "POST /v1/transfers/clear", "GET /v1/events",
 		"POST /v1/transfers/t_1/restore", "GET /v1/trash", "GET /v1/walks/w_1", "POST /v1/walks/w_1/go_on", "DELETE /v1/walks/w_1",
 	} {
@@ -678,6 +727,7 @@ func TestAnswersWithoutBody(t *testing.T) {
 		{http.MethodPost, "/v1/engine/stop", "", http.StatusAccepted},
 		{http.MethodDelete, "/v1/connections/c_1", "", http.StatusNoContent},
 		{http.MethodPost, "/v1/trust/ch", `{"decision":"replace"}`, http.StatusNoContent},
+		{http.MethodDelete, "/v1/connections/c_1/certificates", "", http.StatusNoContent},
 	} {
 		if w := f.do(test.method, test.path, test.body, nil); w.Code != test.status || w.Body.Len() != 0 {
 			t.Errorf("%s %s: got %d %q, want %d", test.method, test.path, w.Code, w.Body, test.status)

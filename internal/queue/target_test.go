@@ -941,6 +941,39 @@ func TestMarker(t *testing.T) {
 			})
 		}
 	})
+	t.Run("disk goes during a second look for the marker", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBench(t)
+			disk := b.mountDisk()
+			b.files.servers[here].put("a", "content")
+			failed := false
+			b.files.hook = func(_ context.Context, call string) error {
+				b.files.mu.Lock()
+				defer b.files.mu.Unlock()
+				switch {
+				case call == "discard c_1:usb/marker" && !failed:
+					failed = true
+					return wire.Errorf(wire.CodeRemoteError, "could not delete the marker")
+				case call == "has c_1:usb/marker" && failed && disk.swaps == 0:
+					// The first question about the mount saw the right disk. Only the folder below it answers the next one.
+					disk.swapDisk()
+				}
+				return nil
+			}
+			id := b.create("", at(there, "usb"), at(here, "a")).ID
+			time.Sleep(time.Hour)
+			b.files.set(func() {
+				if disk.swaps != 1 || disk.below.marker() == "" {
+					t.Error("the disk did not go away with its marker")
+				}
+				disk.swapDisk()
+			})
+			if got := b.finish(id); got.Files.Done != 1 || len(got.Warnings) != 0 {
+				t.Errorf("got %+v, %q", got.Files, got.Warnings)
+			}
+			gone(b, "after the disk came back")
+		})
+	})
 	t.Run("pause and cancel", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			b, target, id := begin(t)

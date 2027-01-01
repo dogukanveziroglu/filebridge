@@ -75,6 +75,7 @@ type handle struct {
 	node     Node
 	timed    *time.Time    // the time that the server has for its file since a program has set that, or nil
 	read     *changes.Base // what this one has read last, if it has not written since: the version of the server, or of a program here
+	rested   time.Time     // since when nobody reads, or zero, see File.Rests
 	isClosed bool
 }
 
@@ -86,13 +87,15 @@ func (h *handle) Node() Node {
 	// As long as it is the server that has it, somebody can change there who can use it.
 	e := h.edit
 	if e == nil {
-		h.node.Mode = w.modeAt(h.at, h.node)
+		h.node.Mode, h.node.IsHere = w.modeAt(h.at, h.node), false // a front can have got the node from an open file
 		return h.node
 	}
 	if e.isPlaced && !e.isShown() {
 		e.mode = w.modeAt(e.row.At, w.nodeOfEdit(e, ""))
 	}
-	return w.nodeOfEdit(e, h.node.Path)
+	n := w.nodeOfEdit(e, h.node.Path)
+	n.IsHere = true
+	return n
 }
 
 // ReadAt implements Reader.
@@ -100,6 +103,7 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	c := h.volume.writes
 	c.mu.Lock()
 	e, r := h.edit, h.reader
+	h.rested = time.Time{}
 	c.mu.Unlock()
 	if e == nil {
 		n, err := r.ReadAt(ctx, p, off)
@@ -133,8 +137,8 @@ func (h *handle) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
 	}
 	e.content.RLock()
 	defer e.content.RUnlock()
-	if e.f == nil {
-		return 0, wire.Errorf(wire.CodeInternal, "the content of %q is not open", h.node.Path)
+	if e.f == nil { // and what the server has by now can be another version
+		return 0, wire.Errorf(wire.CodeChanged, "the content of %q had to make room for what programs save", h.node.Path)
 	}
 	n, err := e.f.ReadAt(p, off)
 	c.mu.Lock()
@@ -280,6 +284,28 @@ func (e *edit) setTime(at time.Time) error {
 	return nil
 }
 
+// Made implements File. As in Create, the bits go to the server with the file.
+func (h *handle) Made(mode fs.FileMode) error {
+	c := h.volume.writes
+	c.mu.Lock()
+	e, n := h.edit, int64(0)
+	if e != nil {
+		n = e.row.N
+	}
+	c.mu.Unlock()
+	if e == nil {
+		return nil
+	}
+	defer c.with.Steps.Hold(n)() // as in SetTime
+	err := c.step(func(tx *sql.Tx) (_, _ []int64, err error) {
+		return []int64{n}, nil, changes.SetMode(tx, n, changes.NewMode(mode, changes.ModeMade))
+	}, func() { e.mode = mode.Perm() })
+	if wire.CodeOf(err) == wire.CodeNotFound && err != nil { // it was deleted meanwhile
+		return nil
+	}
+	return err
+}
+
 // Flush implements File.
 func (h *handle) Flush() error { return h.closes(true) }
 
@@ -295,6 +321,20 @@ func (h *handle) closes(isClose bool) error {
 		return nil
 	}
 	return c.waitsForDisk(func() error { return e.closes(h, isClose) })
+}
+
+// Rests implements File.
+func (h *handle) Rests() {
+	c := h.volume.writes
+	c.mu.Lock()
+	e := h.edit
+	if !h.how.Write {
+		h.rested = time.Now()
+	}
+	c.mu.Unlock()
+	if e != nil {
+		c.whenFree(e, e.ends)
+	}
 }
 
 // Close implements Reader.
@@ -1063,7 +1103,7 @@ func (w *writable) Create(ctx context.Context, folder Node, name string, how Acc
 			return nil, err
 		}
 		var is known
-		if !isThere {
+		if !isThere && !w.with.IsKept(name) { // whatever the server has with a name that stays here, this is another file
 			if err := w.isFreeName(ctx, folder, written, ""); err != nil {
 				return nil, err
 			}
@@ -1976,7 +2016,7 @@ func (w *writable) moves(ctx context.Context, folder Node, name string, from, to
 			// seen what is in it, the deletion must say so.
 			isSent := isOurs && is.Seen != nil && f.isIt(*is.Seen)
 			isOwn := is.Seen == nil || isSent && f.Base.IsOurs()
-			if c.pairs.of(by, is.At) == nil && !isOwn && c.pairs.canHaveLost(by, is.At) {
+			if c.pairs.of(by, is.At) == nil && !isOwn && c.pairs.canHaveLost(by, is.At, is.Seen.MTime) {
 				c.pairs.sees(by, is.At, pair{base: changes.Base{Unknown: true}})
 			}
 			c.hasMade(by, to, wire.File)

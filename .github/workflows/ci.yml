@@ -5,13 +5,26 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch: # by hand, on any branch
+    inputs:
+      repeat:
+        description: Only repeat tests, for so many minutes, to find those that fail by chance
+        default: ""
+      packages:
+        description: Repeat only the tests of these packages, on all three systems
+        default: ""
+      run:
+        description: Of these, only the tests whose name fits this pattern
+        default: ""
+      mounts:
+        description: They mount something
+        type: boolean
 
 permissions:
   contents: read
 
 # A new push to a pull request ends the tests of the one before.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.repeat && '-repeat' || '' }}${{ inputs.packages && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Actions are pinned by commit, because a tag can be moved to other code.
@@ -44,6 +57,7 @@ jobs:
           retention-days: 1
 
   screens-test:
+    if: ${{ !inputs.repeat }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -61,9 +75,22 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
 
-  # The screens in a real browser, first with the fake engine and then with the real one.
+  # The screens in a real browser, first with the fake engine and then with the real one. WebKit is the engine of Safari. It needs twice the time,
+  # so it has two jobs, and it does only the most important things with the real engine: the rest is the same in each browser.
   browser:
+    if: ${{ !inputs.repeat }}
+    name: browser (${{ matrix.name }})
     needs: screens
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: chromium, browser: chromium, install: --only-shell chromium, tests: WebScreens Copy Moves Between Trash Replace Volume ManyTabs Killed Browse LargeFolder Upload Change Encrypted Vault Certificates Preview Edit Code Jobs }
+          - { name: webkit 1 of 2, browser: webkit, install: webkit, options: --workers 4 --shard 1/2 }
+          - { name: webkit 2 of 2, browser: webkit, install: webkit, options: --workers 4 --shard 2/2, tests: WebScreens Copy Moves LargeFolder Preview Browse }
+    env:
+      FILEBRIDGE_BROWSER: ${{ matrix.browser }}
+      WINDOW: ${{ matrix.browser == 'webkit' && 'xvfb-run -a' || '' }} # a few tests need one in WebKit, see ui/playwright.config.ts
     # Playwright 1.59 has no browsers for Ubuntu 26.04, which ubuntu-latest is now.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -88,28 +115,32 @@ jobs:
       # The version of the browser belongs to that of Playwright in package-lock.json. A server of Ubuntu has once said nothing for half an hour.
       - run: |
           for try in 1 2 3; do
-            timeout --kill-after=20s 5m npx playwright install --with-deps --only-shell chromium && exit 0
+            timeout --kill-after=20s 5m npx playwright install --with-deps ${{ matrix.install }} && exit 0
             sleep 20
           done
           exit 1
         working-directory: ui
-      - run: npm run e2e
+      - run: $WINDOW npm run e2e -- ${{ matrix.options }}
         working-directory: ui
       # One test shows a server as a folder of this computer.
-      - run: sudo apt-get install --yes --no-install-recommends fuse3
+      - if: matrix.browser == 'chromium'
+        run: sudo apt-get install --yes --no-install-recommends fuse3
       # Without the variables they would be skipped, and with a wrong name there would be none.
       # "shell: bash" also stops when go test fails.
-      - env:
-          FILEBRIDGE_BROWSER: "1"
+      - if: matrix.tests
+        env:
           FILEBRIDGE_TEST_MOUNTS: "1"
+          TESTS: ${{ matrix.tests }}
         shell: bash
         run: |
-          go test -count=1 -v -timeout 25m -run 'InBrowser$' ./internal/acceptance | tee result.out
-          for name in WebScreens Copy Moves Between Trash Replace Volume ManyTabs Killed Browse Upload Change Encrypted; do grep "^--- PASS: Test${name}InBrowser " result.out; done
+          which='.*'
+          [ "$FILEBRIDGE_BROWSER" = chromium ] || which=${TESTS// /|}
+          $WINDOW go test -count=1 -v -timeout 25m -run "^Test($which)InBrowser\$" ./internal/acceptance | tee result.out
+          for name in $TESTS; do grep "^--- PASS: Test${name}InBrowser " result.out; done
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-failures
+          name: browser-failures ${{ matrix.name }}
           path: ui/node_modules/e2e-results
           if-no-files-found: ignore
           retention-days: 7
@@ -118,6 +149,7 @@ jobs:
   # times slower. So on macOS, the tests that use it most run without it; on Linux, everything runs
   # with it. GitHub runs up to 20 jobs of an account at the same time, and 5 of them on macOS.
   test:
+    if: ${{ !inputs.repeat }}
     needs: screens
     name: test (${{ matrix.os }}, ${{ matrix.parts }})
     strategy:
@@ -133,21 +165,28 @@ jobs:
           - { os: ubuntu-latest, parts: programs-1-of-3, race: -race }
           - { os: ubuntu-latest, parts: programs-2-of-3, race: -race }
           - { os: ubuntu-latest, parts: programs-3-of-3, race: -race }
+          - { os: ubuntu-latest, parts: jobs, race: -race }
+          - { os: ubuntu-latest, parts: compare, race: -race }
           - { os: ubuntu-latest, parts: lens-alias lens-readable }
           - { os: ubuntu-latest, parts: lens-crypt }
           - { os: ubuntu-latest, parts: rcl-files-1-of-2, race: -race }
           - { os: ubuntu-latest, parts: rcl-files-2-of-2 rcl-rest, race: -race }
+          - { os: ubuntu-latest, parts: engine, race: -race }
           - { os: ubuntu-latest, parts: others, race: -race }
           - { os: ubuntu-latest, parts: mounts, race: -race }
-          - { os: ubuntu-latest, parts: people, race: -race }
+          - { os: ubuntu-latest, parts: people sign-in icon, race: -race }
           - { os: macos-latest, parts: rcl-files-1-of-2, race: -race }
           - { os: macos-latest, parts: rcl-files-2-of-2, race: -race }
-          - { os: macos-latest, parts: programs-1-of-2 }
+          - { os: macos-latest, parts: programs-1-of-2 rcl-rest }
           - { os: macos-latest, parts: programs-2-of-2 }
-          - { os: macos-latest, parts: queue state }
-          - { os: macos-latest, parts: rcl-rest others mounts, race: -race }
+          - { os: macos-latest, parts: queue state jobs compare }
+          - { os: macos-latest, parts: others icon, race: -race }
+          # Servers as folders, with the client for NFS of the system.
+          - { os: macos-latest, parts: mounts-1-of-2 }
+          - { os: macos-latest, parts: mounts-2-of-2 sign-in }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # The same part has taken 13 minutes on one of these computers and 26 on another one.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -199,12 +238,15 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: failures ${{ matrix.os }} ${{ matrix.parts }}
-          path: ${{ runner.temp }}/logs/*.out
+          path: |
+            ${{ runner.temp }}/logs/*.out
+            ${{ runner.temp }}/logs/pictures
           if-no-files-found: ignore
           retention-days: 7
 
-  # Windows has no servers for the tests, no volumes yet, and no programs that start others there, so it runs fewer of them.
+  # Windows has no servers for the tests, and no programs that start others there, so it runs fewer of them.
   windows:
+    if: ${{ !inputs.repeat }}
     name: test (windows-latest, ${{ matrix.parts }})
     strategy:
       fail-fast: false
@@ -212,12 +254,16 @@ jobs:
         include:
           - { os: windows-latest, parts: queue-1-of-3 state }
           - { os: windows-latest, parts: queue-2-of-3 }
-          - { os: windows-latest, parts: queue-3-of-3 }
+          - { os: windows-latest, parts: queue-3-of-3 compare }
           - { os: windows-latest, parts: rcl-files-1-of-2 }
           - { os: windows-latest, parts: rcl-files-2-of-2 }
-          - { os: windows-latest, parts: rcl-rest others }
+          - { os: windows-latest, parts: rcl-rest others sign-in }
+          - { os: windows-latest, parts: drives }
+          - { os: windows-latest, parts: drives-saving }
+          - { os: windows-latest, parts: icon }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # The same part has taken 13 minutes on one of these computers and 26 on another one.
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -239,6 +285,18 @@ jobs:
       # only that one makes.
       - if: contains(matrix.parts, 'queue')
         run: printf '%s\n' "TEMP=$RUNNER_TEMP" "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # The driver with which a server is a drive, see internal/volume/winfspfront. A test installs it, first the version that filebridge refuses.
+      - if: contains(matrix.parts, 'drives')
+        run: |
+          get() { curl -fsSL --retry 5 --max-time 300 -o "$RUNNER_TEMP/$1" "https://github.com/winfsp/winfsp/releases/download/$2" && echo "$3 *$RUNNER_TEMP/$1" | sha256sum -c; }
+          get old.msi v2.1/winfsp-2.1.25156.msi 073a70e00f77423e34bed98b86e600def93393ba5822204fac57a29324db9f7a
+          get new.msi v2.2/winfsp-2.2.26323.msi 36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19
+          echo "FILEBRIDGE_TEST_WINFSP=$(cygpath -w "$RUNNER_TEMP/old.msi");$(cygpath -w "$RUNNER_TEMP/new.msi")" >> "$GITHUB_ENV"
+      - if: contains(matrix.parts, 'icon')
+        run: |
+          curl -fsSL --retry 5 --max-time 300 -o "$RUNNER_TEMP/new.msi" https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi
+          echo "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19 *$RUNNER_TEMP/new.msi" | sha256sum -c
+          powershell -Command "Start-Process msiexec -Wait -ArgumentList '/i','$(cygpath -w "$RUNNER_TEMP/new.msi")','/qn'"
       - env:
           RACE: ''
           LOGS: ${{ runner.temp }}/logs
@@ -247,11 +305,14 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: failures ${{ matrix.os }} ${{ matrix.parts }}
-          path: ${{ runner.temp }}/logs/*.out
+          path: |
+            ${{ runner.temp }}/logs/*.out
+            ${{ runner.temp }}/logs/pictures
           if-no-files-found: ignore
           retention-days: 7
 
   build:
+    if: ${{ !inputs.repeat }}
     needs: screens
     strategy:
       fail-fast: false
@@ -284,7 +345,27 @@ jobs:
             echo "::endgroup::"
           done
 
+  # What makes a release, see docs/release.md. One system is enough to find out whether the script and the files in packaging still work.
+  packages:
+    if: ${{ !inputs.repeat }}
+    needs: screens
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screens
+          path: ui/dist
+      - run: scripts/try-packages.sh
+
   vulnerabilities:
+    if: ${{ !inputs.repeat }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -296,11 +377,102 @@ jobs:
           go-version-file: go.mod
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
+  # Only by hand, see scripts/repeat.sh: gh workflow run ci.yml --ref BRANCH -f repeat=35
+  repeat:
+    if: inputs.repeat && !inputs.packages
+    needs: screens
+    name: repeat (${{ matrix.os }}, ${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: queue, packages: ./internal/queue }
+          - { os: ubuntu-latest, name: files, packages: ./internal/rcl/transfer }
+          - { os: ubuntu-latest, name: servers, packages: ./internal/rcl ./internal/rcl/share ./internal/rcl/vaults ./internal/cryptomator ./internal/certificate ./internal/walk }
+          - { os: ubuntu-latest, name: engine, packages: ./internal/engine/... ./internal/api ./internal/client }
+          - { os: ubuntu-latest, name: volumes, packages: ./internal/volume }
+          - { os: ubuntu-latest, name: front for macOS, packages: ./internal/volume/nfsfront ./internal/nfs3/... }
+          - { os: ubuntu-latest, name: front for Linux, packages: ./internal/volume/fusefront, mounts: 1 }
+          - { os: ubuntu-latest, name: front for Linux as people have it, packages: ./internal/volume/fusefront, people: 1 }
+          - { os: ubuntu-latest, name: programs, packages: ./internal/acceptance }
+          - { os: ubuntu-latest, name: programs in folders, packages: ./internal/acceptance, run: ^TestVolume, mounts: 1 }
+          - { os: ubuntu-latest, name: all others, packages: ./internal/changes ./internal/edits ./internal/tray ./internal/home ./internal/spool ./internal/state ./internal/store ./internal/vault ./internal/jobs ./internal/compare ./internal/desktop ./internal/drops ./internal/imports/... ./internal/testssh ./internal/s3test ./cmd/filebridge }
+          - { os: macos-latest, name: queue and others, packages: ./internal/queue ./internal/changes ./internal/edits ./internal/tray ./internal/home ./internal/spool ./internal/jobs }
+          - { os: macos-latest, name: programs in folders, packages: ./internal/acceptance, run: ^TestVolume, mounts: 1 }
+          - { os: windows-latest, name: queue and others, packages: ./internal/queue ./internal/changes ./internal/edits ./internal/tray ./internal/home ./internal/spool ./internal/state ./internal/jobs }
+          - { os: windows-latest, name: files, packages: ./internal/rcl/transfer ./internal/rcl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults: &bash
+      run:
+        shell: bash
+    steps: &repeat
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: screens
+          path: ui/dist
+      - run: go generate ./internal/webui
+      - if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo mkdir /ram
+          sudo mount -t tmpfs -o size=6g,mode=1777 tmpfs /ram
+          echo "TEST_TMPDIR=/ram" >> "$GITHUB_ENV"
+          scripts/ci-packages.sh ~/packages servers
+      - if: runner.os == 'macOS'
+        run: sudo sysctl -w net.inet.ip.portrange.first=10000 net.inet.ip.portrange.hifirst=10000
+      - if: runner.os == 'Windows'
+        run: |
+          netsh int ipv4 set dynamicport tcp start=10000 num=55000
+          echo "FAST_TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - env:
+          MINUTES: ${{ inputs.repeat }}
+          LOGS: ${{ runner.temp }}/logs
+          PACKAGES: ${{ matrix.packages || inputs.packages }}
+          RUN: ${{ matrix.run || inputs.run }}
+          MOUNTS: ${{ runner.os == 'Linux' && (matrix.mounts || inputs.mounts) || '' }}
+          FILEBRIDGE_TEST_MOUNTS: ${{ runner.os == 'macOS' && (matrix.mounts || inputs.mounts) || matrix.people || '' }}
+          # Windows has no compiler for it, and with it SQLite is too slow on a Mac.
+          RACE: ${{ runner.os == 'Linux' && '-race' || '' }}
+        run: |
+          [ -z "$FILEBRIDGE_TEST_MOUNTS" ] || unset TEST_TMPDIR # see people in scripts/test.sh
+          scripts/repeat.sh "$MINUTES" $PACKAGES
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repeated ${{ matrix.os }} ${{ matrix.name || 'chosen' }}
+          path: |
+            ${{ runner.temp }}/logs/*.out
+            ${{ runner.temp }}/logs/failed
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # To try something new on all three systems before everything runs: gh workflow run ci.yml --ref BRANCH -f repeat=5 -f packages="./internal/spool ./internal/state"
+  chosen:
+    if: inputs.repeat && inputs.packages
+    needs: screens
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults: *bash
+    steps: *repeat
+
   # The rules of the main branch ask for this one alone, so all others can be renamed or split.
   all-checks:
     name: all checks
-    if: always()
-    needs: [screens, screens-test, browser, test, windows, build, vulnerabilities]
+    if: always() && !inputs.repeat
+    needs: [screens, screens-test, browser, test, windows, build, packages, vulnerabilities]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

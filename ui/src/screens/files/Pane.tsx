@@ -5,19 +5,24 @@ import { Menu, MenuButton, type MenuItem, type Point } from '../../components/Me
 import { Name } from '../../components/Name'
 import { toast } from '../../components/Toast'
 import { type Column, VirtualList } from '../../components/VirtualList'
-import { useConnections, useEngine } from '../../engine/hooks'
+import { useConnections, useEngine, useEngineState } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
-import { encryptedAround, encryptedIn, encrypts, leavesFiles } from '../../engine/lens'
+import { encryptedAround, encryptedIn, encrypts, isVault, leavesFiles, looksLikeVault, vaultAt } from '../../engine/lens'
 import type { Connection, EntryKind, Location, Operation } from '../../engine/types'
 import type { Followed } from '../../engine/walks'
 import { Icon } from '../../icons/Icon'
 import { cx } from '../../lib/cx'
 import { useKeptFocus } from '../../lib/focus'
 import { formatBytes, formatCount, formatTime, plural } from '../../lib/format'
-import { visibleText } from '../../lib/text'
+import { isMac, keysText } from '../../lib/keys'
+import { readSetting, writeSetting } from '../../lib/storage'
+import { visibleName, visibleText } from '../../lib/text'
 import { AddFolder } from '../encrypted/AddFolder'
 import { NewEncrypted } from '../encrypted/NewEncrypted'
 import { OpenEncrypted } from '../encrypted/OpenEncrypted'
+import { OpenVault } from '../encrypted/OpenVault'
+import { useLock } from '../encrypted/useLock'
+import { readsOnly } from '../encrypted/words'
 import { type Clip, writeClipboard } from './clipboard'
 import { ListNotes, LostStart, NoRows } from './Contents'
 import { beginDrag, canDrop, canLead, type Drag, dropFor, isDrag, useSpring } from './drag'
@@ -32,6 +37,7 @@ import { withoutNested } from './requests'
 import { isTrashFolder, markLocks, type Row } from './rows'
 import { NoHits, SearchBar, WalkNotes } from './SearchNotes'
 import { ShareDialog } from './ShareDialog'
+import type { What } from './useLook'
 import type { PaneState } from './usePane'
 import { VersionsDialog } from './VersionsDialog'
 import { placeBelow, sizeText, whyNotAll } from './walkWords'
@@ -55,13 +61,18 @@ const columns: readonly Column<Row>[] = [
     title: 'Name',
     width: 'minmax(120px, 1fr)',
     sortable: true,
-    render: ({ entry, problem, lock, leaving, isCut }) => (
+    render: ({ entry, entry: { why }, problem, lock, leaving, isCut }) => (
       <>
         <Icon
           name={isTrashFolder(entry) ? 'trash' : entry.kind}
           className={styles[entry.kind === 'folder' ? 'folder' : 'file']}
         />
         <Name>{entry.name}</Name>
+        {entry.volume && (
+          <span className={styles['time']}>
+            <Name>{`shows ${entry.volume}`}</Name>
+          </span>
+        )}
         {kinds[entry.kind] && <span className="visually-hidden">, {kinds[entry.kind]}</span>}
         {leaving && (
           <span className={styles['note']} data-tip={`This is ${leaving}`}>
@@ -82,7 +93,7 @@ const columns: readonly Column<Row>[] = [
           </span>
         )}
         {problem === 'foreign' ? (
-          <span className="visually-hidden">, {problems.foreign.toLowerCase()}</span>
+          <span className="visually-hidden">, {why ? visibleText(why) : problems.foreign.toLowerCase()}</span>
         ) : (
           problem && (
             <span className={styles['problem']} data-tip={problems[problem]}>
@@ -186,6 +197,10 @@ export interface PaneProps {
   onPaste: () => void
   onForget: (clip: Clip) => void
   onOther: () => void
+  /** Shows what is in the selected file, or what is known about what is selected. */
+  onLook: (what: What) => void
+  /** Opens a file in its program, to edit it or only to read. */
+  onOpenFile: (row: Row, isReadOnly: boolean) => void
   /** An old version of a file is in this new file of this computer. */
   onSaved: (file: string | null) => void
   /** What is being dragged. `set` with null ends it, and takes the panes back that have only looked into folders. */
@@ -220,6 +235,8 @@ export function Pane({
   onPaste,
   onForget,
   onOther,
+  onLook,
+  onOpenFile,
   onSaved,
   drag,
   dropNote,
@@ -258,6 +275,7 @@ export function Pane({
     latest.current = pane
   })
   const connections = useConnections().data
+  const doubleClick = useEngineState((state) => state.shown?.double_click) ?? 'preview'
   const spring = useSpring()
   /** The last event of a drag that was about a row. The pane gets it too. */
   const overRow = useRef<Event | null>(null)
@@ -312,6 +330,12 @@ export function Pane({
   const goUp = search ? pane.closeSearch : above && (() => pane.go(above))
   const open = (row: Row) => {
     if (row.entry.kind === 'folder' && row.problem !== 'bytes') goTo(row.entry.path, row)
+    // Not with several of them selected: that would take the others out of the selection.
+    if (row.entry.kind === 'file' && row.problem === null && chosen.length < 2) {
+      pane.select(new Set([row.key]))
+      if (doubleClick === 'edit' || doubleClick === 'read') onOpenFile(row, doubleClick === 'read' || fixed !== undefined)
+      else onLook(doubleClick)
+    }
   }
   const startSearch = () => {
     if (!place || pane.filter === '') return
@@ -322,8 +346,11 @@ export function Pane({
   const [first] = chosen
   const only = chosen.length === 1 && !growing && first?.problem === null ? first : null
   // The one row that can get another name.
-  const named = search ? null : only
-  const canAdd = place !== null && view.folder !== null && !search
+  const vault = (place && connections && vaultAt(place, connections)) ?? undefined
+  /** Why nothing can be changed here, if that is so. */
+  const fixed = vault && readsOnly(vault)
+  const named = search || fixed !== undefined ? null : only
+  const canAdd = place !== null && view.folder !== null && !search && fixed === undefined
   const rename = () => {
     if (named) setAsking({ what: named, place })
   }
@@ -363,13 +390,24 @@ export function Pane({
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget) return
     const command = event.ctrlKey || event.metaKey
+    const isFinder = event.metaKey && isMac() // elsewhere, that key is for the desktop
     if (command && event.key === 'Enter') copy()
     // A Mac has no key for Delete, and its file manager uses this one.
     else if (event.key === 'Delete' || (event.metaKey && event.key === 'Backspace')) remove()
     else if (event.key === 'F2') rename()
+    else if (event.key === 'F3') onLook('preview')
+    else if (event.key === 'F4') {
+      if (only?.entry.kind === 'file') onOpenFile(only, fixed !== undefined)
+    }
+    else if ((event.altKey && event.key === 'Enter') || (isFinder && event.key.toLowerCase() === 'i')) onLook('details')
     else if (event.key === 'F7') add(event.shiftKey ? 'file' : 'folder')
     else if (command && event.key.toLowerCase() === 'f') filterField.current?.focus()
     else if (command && event.key.toLowerCase() === 'd') duplicate()
+    // The keys of the Finder for the folder above and for what is selected.
+    else if (isFinder && event.key === 'ArrowUp') along(goUp)
+    else if (isFinder && event.key === 'ArrowDown') {
+      if (only) open(only)
+    }
     else if (command) return
     else if (event.key === 'Escape') {
       if (clip?.operation === 'move') onForget(clip)
@@ -388,6 +426,7 @@ export function Pane({
   /** Where a drop on this row goes, or a drop next to all rows. Null if it cannot go there. */
   const targetOf = (row: Row | null): Location | null => {
     if (!place) return null
+    if (fixed !== undefined) return null
     if (!row) return search ? null : view.folder && place
     return row.entry.kind === 'folder' && row.problem === null && row.leaving === undefined ? { ...place, path: row.entry.path } : null
   }
@@ -525,13 +564,14 @@ export function Pane({
           place={place}
           server={pane.server}
           root={pane.connection?.root ?? ''}
+          home={pane.connection?.home}
           typing={typing}
           onTyping={(next) => (next ? setTyping(true) : closeField())}
           onGo={goTo}
         />
       )}
       {!search && <LostStart pane={pane} />}
-      {!search && <Noise pane={pane} onOpen={goToConnection} />}
+      {!search && <Noise pane={pane} onOpen={goToConnection} onVault={(at) => build({ what: 'vault', at })} />}
       <SearchBar pane={pane} onSearch={startSearch} />
       {!search && <ListNotes pane={pane} />}
       <VirtualList
@@ -548,30 +588,32 @@ export function Pane({
         }}
         onSelectAll={selectAll}
         onOpen={open}
+        // As in the Finder.
+        onSpace={isMac() ? () => onLook('preview') : undefined}
         onMenu={(clicked, at) => setMenu({ row: clicked, at })}
         onKeyDown={onKeyDown}
         sort={pane.sort}
         onSort={pane.setSort}
         {...(pane.initialKey !== undefined && { initialKey: pane.initialKey })}
         goTo={pane.arrived}
-        {...(search && { onHold: keepRows })}
+        {...((search || pane.fills) && { onHold: keepRows })}
         rowProps={(row) => ({
           draggable: row.leaving === undefined && row.problem !== 'foreign',
           className: cx(over === row.key && styles['overRow'], (row.leaving !== undefined || row.isCut) && styles['leaving'], row.problem === 'foreign' && styles['foreign']),
-          ...(row.problem === 'foreign' && { 'aria-disabled': true, 'data-tip': problems.foreign }),
+          ...(row.problem === 'foreign' && { 'aria-disabled': true, 'data-tip': row.entry.why ? `This ${visibleText(row.entry.why)}` : problems.foreign }),
           onDragStart: (event) => pull(event, row),
           onDragOver: (event) => hover(event, row),
           onDrop: (event) => drop(event, row),
         })}
-        empty={search ? <NoHits pane={pane} search={search} /> : <NoRows pane={pane} onGo={goTo} onStop={pane.leave && (() => along(pane.leave))} />}
+        empty={search ? <NoHits pane={pane} search={search} /> : <NoRows pane={pane} onGo={goTo} onSearch={startSearch} onStop={pane.leave && (() => along(pane.leave))} />}
       />
       <WalkNotes pane={pane} />
       <div className={styles['foot']}>
         <Summary pane={pane} />
         <div role="group" aria-label="Actions" className={styles['actions']}>
           <span className={styles['buttons']}>
-            <IconButton icon="newFolder" label="New folder" tip="New folder (F7)" disabled={!canAdd} onClick={() => add('folder')} />
-            <IconButton icon="newFile" label="New file" tip="New file (Shift+F7)" disabled={!canAdd} onClick={() => add('file')} />
+            <IconButton icon="newFolder" label="New folder" tip={fixed ?? 'New folder (F7)'} disabled={!canAdd} onClick={() => add('folder')} />
+            <IconButton icon="newFile" label="New file" tip={fixed ?? `New file (${keysText('Shift+F7')})`} disabled={!canAdd} onClick={() => add('file')} />
             <MenuButton
               icon="upload"
               iconOnly
@@ -582,12 +624,12 @@ export function Pane({
                 { label: 'A folder…', icon: 'folder', onSelect: () => choose(true) },
               ]}
             />
-            <IconButton icon="edit" label="Rename" tip="Rename (F2)" disabled={!named} onClick={rename} />
+            <IconButton icon="edit" label="Rename" tip={fixed ?? 'Rename (F2)'} disabled={!named} onClick={rename} />
             <IconButton
               icon="trash"
               label="Delete"
-              tip="Delete (Del)"
-              disabled={chosen.length === 0}
+              tip={fixed ?? `Delete (${keysText('Del')})`}
+              disabled={chosen.length === 0 || fixed !== undefined}
               busy={isBusy('delete')}
               onClick={remove}
             />
@@ -595,7 +637,7 @@ export function Pane({
           <Button
             disabled={chosen.length === 0}
             busy={isBusy('move')}
-            off={off}
+            off={fixed ?? off}
             aria-label={`Move to ${visibleText(targetName)}`}
             data-tip={[`Move to ${visibleText(targetName)}`, moveNote].filter(Boolean).join('. ')}
             aria-description={moveNote}
@@ -609,7 +651,7 @@ export function Pane({
             disabled={chosen.length === 0}
             busy={isBusy('copy')}
             off={off}
-            data-tip={['Ctrl+Enter', copyNote].filter(Boolean).join('. ')}
+            data-tip={[keysText('Ctrl+Enter'), copyNote].filter(Boolean).join('. ')}
             aria-description={copyNote}
             className={styles['copy']}
             onClick={copy}
@@ -652,6 +694,7 @@ export function Pane({
           pane={pane}
           targetName={targetName}
           canBring={off === undefined}
+          isFixed={fixed !== undefined}
           canRename={named !== null}
           isOne={only !== null}
           canAdd={canAdd}
@@ -667,6 +710,8 @@ export function Pane({
             if (only && place) setVersionsOf({ ...place, path: only.entry.path })
           }}
           onDuplicate={duplicate}
+          onLook={onLook}
+          onOpenFile={(isReadOnly) => only && onOpenFile(only, isReadOnly)}
           onNew={add}
           onChoose={choose}
           onSelectAll={selectAll}
@@ -718,7 +763,20 @@ export function Pane({
             if (isHere()) goToConnection(opened)
             else tellOf(opened)
           }}
+          onVault={() => build({ what: 'vault', at: building.at })}
           onNew={(isItself) => build({ what: 'new', at: isItself ? building.at : { ...building.at, path: parentOf(building.at.path) }, isItself })}
+          onClose={() => build(null)}
+        />
+      )}
+      {building?.what === 'vault' && (
+        <OpenVault
+          at={building.at}
+          onOpened={(opened, isHere) => {
+            if (built.current !== building) return tellOf(opened)
+            build(null)
+            if (isHere()) goToConnection(opened)
+            else tellOf(opened)
+          }}
           onClose={() => build(null)}
         />
       )}
@@ -737,16 +795,65 @@ export function Pane({
 }
 
 /** A connection that is to be built on a folder: a new encrypted one in it or, if it is empty, in its place; one that is there; or the folder as it is. */
-type Building = { what: 'new'; at: Location; isItself?: boolean } | { what: 'open' | 'add'; at: Location }
+type Building = { what: 'new'; at: Location; isItself?: boolean } | { what: 'open' | 'vault' | 'add'; at: Location }
 
 const noLocks: ReadonlyMap<string, Connection> = new Map()
 
-/** Above the rows of an encrypted folder that somebody has opened at the server itself. */
-function Noise({ pane: { place, view }, onOpen }: { pane: PaneState; onOpen: (connection: Connection) => void }) {
+/** The setting with which nobody hears any more that a folder is a vault. */
+const quietVaults = 'vaults.quiet'
+
+/** Above the rows of an encrypted folder that somebody has opened at the server itself, of a vault that nobody has opened yet, and in one. */
+function Noise({ pane: { place, view }, onOpen, onVault }: { pane: PaneState; onOpen: (connection: Connection) => void; onVault: (at: Location) => void }) {
   const connections = useConnections().data
-  const around = place && connections && encryptedAround(place, connections)
-  if (!around || !view.folder) return null
+  const { lock, question } = useLock()
+  const [isQuiet, setQuiet] = useState(() => readSetting(quietVaults) !== null)
+  if (!place || !connections || !view.folder) return null
+  const own = connections.find(({ id }) => id === place.connection)
+  if (own && isVault(own)) {
+    if (own.vault?.locked) return null
+    return (
+      <>
+        <div role="note" className={styles['found']}>
+          <Icon name="unlock" />
+          <p>This vault of Cryptomator is unlocked. You can see and copy what is in it. filebridge changes nothing there.</p>
+          <Button onClick={() => void lock(own)}>Lock</Button>
+        </div>
+        {question}
+      </>
+    )
+  }
+  const around = encryptedAround(place, connections)
+  if (!around) {
+    if (isQuiet || vaultAt(place, connections) || !looksLikeVault(view.folder.entries.filter(({ kind }) => kind === 'file').map(({ name }) => name))) return null
+    return (
+      <div role="note" className={styles['found']}>
+        <Icon name="lock" />
+        <p>This is a vault of Cryptomator. Its passphrase shows what is in it.</p>
+        <Button variant="primary" onClick={() => onVault(place)}>
+          Open it…
+        </Button>
+        <Button
+          variant="quiet"
+          onClick={() => {
+            writeSetting(quietVaults, 'yes')
+            setQuiet(true)
+          }}
+        >
+          Do not ask again
+        </Button>
+      </div>
+    )
+  }
   const label = visibleText(around.label)
+  if (isVault(around)) {
+    return (
+      <div role="note" className={styles['found']}>
+        <Icon name="lock" />
+        <p>This folder belongs to a vault of Cryptomator. “{label}” shows what is in it. Nothing is changed here, because that could damage it.</p>
+        <Button onClick={() => onOpen(around)}>Open “{label}”</Button>
+      </div>
+    )
+  }
   const hasOnlyNames = leavesFiles(around)
   return (
     <div role="note" className={styles['found']}>
@@ -779,7 +886,7 @@ function AskName({
     const { name, kind } = what.entry
     others.delete(name)
     return (
-      <NameDialog {...common} title={`Rename "${visibleText(name)}"`} label="New name" confirm="Rename" name={name} isFile={kind !== 'folder'} />
+      <NameDialog {...common} title={`Rename "${visibleName(name)}"`} label="New name" confirm="Rename" name={name} isFile={kind !== 'folder'} />
     )
   }
   const folder = place?.path ? nameOf(place.path) : server
@@ -796,6 +903,7 @@ function RowMenu({
   pane: { place, connection, list, chosen, view, search, searchAgain, sizes },
   targetName,
   canBring,
+  isFixed,
   canRename,
   isOne,
   canAdd,
@@ -807,6 +915,8 @@ function RowMenu({
   onShare,
   onVersions,
   onDuplicate,
+  onLook,
+  onOpenFile,
   onNew,
   onChoose,
   onSelectAll,
@@ -826,6 +936,8 @@ function RowMenu({
   targetName: string
   /** Whether something can go to the other pane. */
   canBring: boolean
+  /** Whether nothing can be changed here. */
+  isFixed: boolean
   canRename: boolean
   isOne: boolean
   canAdd: boolean
@@ -837,6 +949,8 @@ function RowMenu({
   onShare: () => void
   onVersions: () => void
   onDuplicate: () => void
+  onLook: (what: What) => void
+  onOpenFile: (isReadOnly: boolean) => void
   onNew: (what: 'folder' | 'file') => void
   /** Uploads files, or a folder. */
   onChoose: (areFolders: boolean) => void
@@ -868,16 +982,25 @@ function RowMenu({
   const versions: MenuItem = { label: 'Old versions…', disabled: !isOne, onSelect: onVersions }
   const items: MenuItem[] = [
     { label: `Copy to ${target}`, icon: 'copy', shortcut: 'Ctrl+Enter', disabled: nothing || !canBring, onSelect: onCopy },
-    { label: `Move to ${target}`, icon: 'moveTo', disabled: nothing || !canBring, onSelect: onMove },
+    { label: `Move to ${target}`, icon: 'moveTo', disabled: nothing || !canBring || isFixed, onSelect: onMove },
     'separator',
-    { label: 'Cut', icon: 'cut', shortcut: 'Ctrl+X', disabled: nothing, onSelect: () => onTake('move') },
+    { label: 'Cut', icon: 'cut', shortcut: 'Ctrl+X', disabled: nothing || isFixed, onSelect: () => onTake('move') },
     { label: 'Copy', shortcut: 'Ctrl+C', disabled: nothing, onSelect: () => onTake('copy') },
     { label: clip ? `Paste ${whatText(clip.picked.rows)}` : 'Paste', shortcut: 'Ctrl+V', disabled: !clip || !canAdd, onSelect: onPaste },
     'separator',
     { label: 'Rename', icon: 'edit', shortcut: 'F2', disabled: nothing || !canRename, onSelect: onRename },
-    { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: nothing, onSelect: onDuplicate },
-    { label: 'Delete', icon: 'trash', shortcut: 'Del', disabled: nothing, onSelect: onDelete },
-    ...(row?.entry.kind === 'file' ? (['separator', ...(connection?.can.includes('links') ? [share] : []), versions] as const) : []),
+    { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: nothing || isFixed, onSelect: onDuplicate },
+    { label: 'Delete', icon: 'trash', shortcut: 'Del', disabled: nothing || isFixed, onSelect: onDelete },
+    'separator',
+    { label: 'Preview', icon: 'eye', shortcut: 'F3', disabled: nothing, onSelect: () => onLook('preview') },
+    { label: 'Details', icon: 'info', shortcut: 'Alt+Enter', disabled: nothing, onSelect: () => onLook('details') },
+    ...(row?.entry.kind === 'file'
+      ? ([
+          { label: 'Edit', icon: 'edit', shortcut: 'F4', disabled: !isOne || isFixed, onSelect: () => onOpenFile(false) },
+          { label: 'Open to read', disabled: !isOne, onSelect: () => onOpenFile(true) },
+        ] as const)
+      : []),
+    ...(row?.entry.kind === 'file' && !isFixed ? ([...(connection?.can.includes('links') ? [share] : []), versions] as const) : []),
     'separator',
     { label: 'New folder', icon: 'newFolder', shortcut: 'F7', disabled: !canAdd, onSelect: () => onNew('folder') },
     { label: 'New file', icon: 'newFile', shortcut: 'Shift+F7', disabled: !canAdd, onSelect: () => onNew('file') },
@@ -888,7 +1011,7 @@ function RowMenu({
     { label: 'Select all', shortcut: 'Ctrl+A', disabled: list.rows.length === 0, onSelect: onSelectAll },
     { label: 'Reload', icon: 'refresh', disabled: !place, onSelect: search ? searchAgain : view.reload },
   ]
-  if (here) {
+  if (here && !isFixed) {
     const make: MenuItem = { label: 'New encrypted folder…', icon: 'lock', onSelect: () => onBuild({ what: 'new', at: here }) }
     const open: MenuItem = { label: 'Open as encrypted folder…', icon: 'key', onSelect: () => onBuild({ what: 'open', at: here }) }
     const add: MenuItem = { label: 'Add as a connection…', icon: 'server', onSelect: () => onBuild({ what: 'add', at: here }) }
@@ -954,7 +1077,7 @@ function ConnectionPicker({ pane: { place, connection, server, go } }: { pane: P
   return (
     <>
       <Button
-        icon={connection?.type === 'local' ? 'computer' : connection && encrypts(connection) ? 'lock' : 'server'}
+        icon={connection?.type === 'local' ? 'computer' : connection && isVault(connection) && !connection.vault?.locked ? 'unlock' : connection && encrypts(connection) ? 'lock' : 'server'}
         aria-haspopup="menu"
         aria-expanded={at !== null}
         className={styles['picker']}

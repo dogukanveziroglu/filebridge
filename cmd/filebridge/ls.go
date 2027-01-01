@@ -17,22 +17,22 @@ import (
 func (a *app) lsCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "ls ID[:PATH]",
-		Short: "List one folder of a connection",
+		Short: "List one folder of a connection or of this computer",
 		Long: `List one folder of a connection: size, time of the last change and name. The path
 is relative to the root of the connection. The name of the connection does it too, and so does
-an address, as for "filebridge cp". A size or time that the server does not tell
+an address, as for "filebridge cp". A folder of this computer begins with /, ./ or ~/. A size or time that the server does not tell
 is shown as "-". On this computer, "link" stands for a symbolic link and "special" for a pipe,
 a socket or a device, in the place of the size. In an encrypted folder, "not encrypted" and a "!" before
 the name stand for something that does not open with its password. No command can do anything with that.
 
 The exit code is 1 if the list may be incomplete. That is always so for FTP servers and
 web pages, which do not tell everything.`,
-		Example: `  filebridge ls local:etc
+		Example: `  filebridge ls ~/Pictures
   filebridge ls NAS:photos
   filebridge ls sftp://nas.example/srv/photos`,
 		Args: usage(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			at, err := a.parseConnection(cmd.Context(), args[0])
+			at, err := a.parseListed(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
@@ -78,8 +78,13 @@ func (a *app) printEntries(entries []wire.Entry) error {
 		switch {
 		case e.Kind == wire.Folder:
 			name += "/"
+			if e.Volume != "" { // a drive of this computer
+				name += "  shows “" + escape(e.Volume) + "”"
+			}
 		case e.Kind == wire.Foreign:
-			size, name = "not encrypted", "! "+name
+			if size, name = "not encrypted", "! "+name; e.Why != "" { // the warnings say more
+				size = "not readable"
+			}
 		case e.Kind != wire.File:
 			size = escape(string(e.Kind))
 		case e.Size != nil:

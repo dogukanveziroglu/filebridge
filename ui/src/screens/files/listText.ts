@@ -1,5 +1,5 @@
 import { formatTime, plural } from '../../lib/format'
-import { visibleText } from '../../lib/text'
+import { visibleLine, visibleName } from '../../lib/text'
 import { fieldText, parentOf } from './place'
 import type { Row } from './rows'
 import { isCounted, whyNotAll } from './walkWords'
@@ -8,13 +8,13 @@ import { isCounted, whyNotAll } from './walkWords'
 export type ListForm = 'names' | 'paths' | 'table'
 
 /**
- * The rows as text, in their order. Names and paths are written as the page shows them, so a line break in one
- * makes no second line, and no hidden character gets into a terminal. The table has the names as they are. With
+ * The rows as text, in their order. Names and paths are written in full, with the same codes as on the page, so
+ * a line break makes no second line, and no hidden character gets into a terminal. The table has the names as they are. With
  * `areHits`, the rows come from many folders, and the table says from which.
  */
 export function listText(rows: readonly Row[], form: ListForm, root = '', areHits = false): string {
-  if (form === 'names') return rows.map(({ entry }) => visibleText(entry.name)).join('\n')
-  if (form === 'paths') return rows.map(({ entry }) => visibleText(fieldText(entry.path, root))).join('\n')
+  if (form === 'names') return rows.map(({ entry }) => visibleLine(entry.name)).join('\n')
+  if (form === 'paths') return rows.map(({ entry }) => visibleLine(fieldText(entry.path, root))).join('\n')
   const lines = rows.map((row) => {
     const { name, path, kind, mtime } = row.entry
     const size = bytesOf(row)
@@ -48,7 +48,7 @@ function cell(name: string): string {
 /** What some rows are, in a few words: "a.txt" with its quotes, "3 files", or "5 entries". */
 export function whatText(rows: readonly Row[]): string {
   const [first] = rows
-  if (rows.length === 1 && first) return `"${visibleText(first.entry.name)}"`
+  if (rows.length === 1 && first) return `"${visibleName(first.entry.name)}"`
   const kind = (['file', 'folder'] as const).find((each) => rows.every(({ entry }) => entry.kind === each))
   return kind ? plural(rows.length, kind) : plural(rows.length, 'entry', 'entries')
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -116,22 +117,30 @@ func compareTimes(a, b *time.Time) int {
 	return 0
 }
 
-// OpenDAVVersion begins to read a version from the list of DAVVersions. The caller compares the size.
-func (b *Backend) OpenDAVVersion(ctx context.Context, v DAVVersion) (io.ReadCloser, error) {
+// OpenDAVVersion begins to read a version from the list of DAVVersions. The caller compares the size. With first, it asks for no more than so many
+// bytes from the beginning. A server that does not know how to send a part sends all of it.
+func (b *Backend) OpenDAVVersion(ctx context.Context, v DAVVersion, first int64) (io.ReadCloser, error) {
 	// Packed, it would have another ETag and no size.
-	resp, err := b.sendDAV(ctx, &rest.Opts{Method: http.MethodGet, RootURL: v.root, Path: v.path, ExtraHeaders: map[string]string{"Accept-Encoding": "identity"}})
+	headers, size := map[string]string{"Accept-Encoding": "identity"}, v.Size
+	if first > 0 && size != nil && *size > first {
+		headers["Range"] = fmt.Sprintf("bytes=0-%d", first-1)
+	}
+	resp, err := b.sendDAV(ctx, &rest.Opts{Method: http.MethodGet, RootURL: v.root, Path: v.path, ExtraHeaders: headers})
 	if httpStatus(err) == http.StatusNotFound {
 		return nil, ErrVersionGone
 	}
 	if err != nil {
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusPartialContent {
+		size = &first
+	}
 	tag := strings.Trim(cmp.Or(resp.Header.Get("OC-ETag"), resp.Header.Get("ETag")), `"`)
-	if v.IsCurrent && tag != "" && tag != v.ID || v.Size != nil && resp.ContentLength >= 0 && resp.ContentLength != *v.Size {
+	if v.IsCurrent && tag != "" && tag != v.ID || size != nil && resp.ContentLength >= 0 && resp.ContentLength != *size {
 		_ = resp.Body.Close()
 		return nil, wire.Errorf(wire.CodeChanged, "the server has sent something else than this version; look at the list again")
 	}
-	return resp.Body, nil
+	return Comes(ctx, resp.Body), nil
 }
 
 // ErrVersionGone is about a version that was in a list.
@@ -150,7 +159,7 @@ type davProps struct {
 
 // time is nil if the server does not say it.
 func (p davProps) time() *time.Time {
-	if t := (*time.Time)(p.Modified); t != nil && t.Unix() != 0 { // as in modTime
+	if t := (*time.Time)(p.Modified); t != nil && SaysTime(*t) {
 		return t
 	}
 	return nil

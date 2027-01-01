@@ -108,12 +108,14 @@ type transfer struct {
 	asked *wire.Location
 	// unencrypted says that its things may go into an encrypted folder as they are, see staysReadable.
 	unencrypted bool
+	speedLimit  int64      // for each of the two ways, in bytes per second, or 0
+	other       *otherSide // of a part, see Part.Other
 }
 
 const transferColumns = `n, id, operation, connections, target_connection, target_path, name, target_has, target_mount, emptied, on_conflict, state,
 	warnings, more_warnings, outdated, created_at, finished_at, total, done, skipped, failed, bytes_total, bytes_done,
 	coalesce((SELECT target_path FROM uploads WHERE transfer = transfers.n AND item = 0 AND receipt IS NOT NULL), ''),
-	time_step, replaced, unchanged, volume, origin, apart, asked, unencrypted`
+	time_step, replaced, unchanged, volume, origin, apart, asked, unencrypted, speed_limit, other`
 
 // scanner is a sql.Row or sql.Rows.
 type scanner interface{ Scan(dest ...any) error }
@@ -123,11 +125,11 @@ func scanTransfer(row scanner) (transfer, error) {
 	var connections, warnings string
 	var createdAt int64
 	var finishedAt sql.NullInt64
-	var asked sql.NullString
+	var asked, other sql.NullString
 	err := row.Scan(&t.n, &t.id, &t.operation, &connections, &t.target.Connection, &t.target.Path, &t.name, &t.targetHas, &t.mount, &t.emptied, &t.onConflict, &t.state,
 		&warnings, &t.moreWarnings, &t.outdated, &createdAt, &finishedAt,
 		&t.files.Total, &t.files.Done, &t.files.Skipped, &t.files.Failed, &t.bytes.Total, &t.bytes.Done, &t.marker,
-		&t.timeStep, &t.files.Replaced, &t.files.Unchanged, &t.volume, &t.origin, &t.apart, &asked, &t.unencrypted)
+		&t.timeStep, &t.files.Replaced, &t.files.Unchanged, &t.volume, &t.origin, &t.apart, &asked, &t.unencrypted, &t.speedLimit, &other)
 	if err != nil {
 		return transfer{}, err
 	}
@@ -138,6 +140,9 @@ func scanTransfer(row scanner) (transfer, error) {
 	}
 	if asked.Valid {
 		err = json.Unmarshal([]byte(asked.String), &t.asked)
+	}
+	if other.Valid {
+		err = errors.Join(err, json.Unmarshal([]byte(other.String), &t.other))
 	}
 	return t, damaged(errors.Join(err, json.Unmarshal([]byte(connections), &t.connections), json.Unmarshal([]byte(warnings), &t.warnings)))
 }
@@ -218,9 +223,11 @@ type item struct {
 	outdated      bool // it was skipped although the file at the target differs; only the transfer counts that
 	how           string
 	seen          seen
-	trash         int64  // the number of what the item brings back from the trash or deletes for good, or 0
-	change        int64  // the one that it sends or deletes for a program in a volume, or 0
-	server        string // see Service.serverOf
+	trash         int64   // the number of what the item brings back from the trash or deletes for good, or 0
+	change        int64   // the one that it sends or deletes for a program in a volume, or 0
+	server        string  // see Service.serverOf
+	entry         int64   // Thing.Key for a part of a run, or 0
+	result        *Result // only for a new item of a part, see saveResult
 }
 
 // isOriginal reports whether an item stands for the original of something that goes to another connection. Its
@@ -258,6 +265,8 @@ type seen struct {
 	Over *seen `json:"over,omitempty"`
 	// Mode is who may use the two files of such a rename, as programs have to find them until its end.
 	Mode uint32 `json:"mode,omitempty"`
+	// Stamp is that of the plan of a run, see compare.Print.
+	Stamp string `json:"stamp,omitempty"`
 }
 
 // inTrashAt is what the item of something in the trash knows about it.
@@ -269,14 +278,14 @@ func inTrashAt(e trashRow) (known seen) {
 }
 
 const itemColumns = `n, transfer, parent, place, kind, source_connection, source_path, target_path,
-	state, size, mtime, verified, attempts, renames, error, inside, existed, problem, how, seen, trash, change, server`
+	state, size, mtime, verified, attempts, renames, error, inside, existed, problem, how, seen, trash, change, server, entry`
 
 func scanItem(row scanner) (item, error) {
 	var it item
 	var size sql.NullInt64
 	var mtime, reason, problem, shown sql.NullString
 	err := row.Scan(&it.n, &it.transfer, &it.parent, &it.place, &it.kind, &it.source.Connection, &it.source.Path, &it.targetPath,
-		&it.state, &size, &mtime, &it.verified, &it.attempts, &it.renames, &reason, &it.inside, &it.existed, &problem, &it.how, &shown, &it.trash, &it.change, &it.server)
+		&it.state, &size, &mtime, &it.verified, &it.attempts, &it.renames, &reason, &it.inside, &it.existed, &problem, &it.how, &shown, &it.trash, &it.change, &it.server, &it.entry)
 	if err != nil {
 		return item{}, err
 	}
@@ -295,12 +304,12 @@ func scanItem(row scanner) (item, error) {
 
 // insertItem adds an item with its values and returns its number.
 const insertItem = `INSERT INTO items (transfer, parent, place, kind, source_connection, source_path, target_path, state, size, mtime, error, inside, existed,
-	verified, how, seen, trash, change, server) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
+	verified, how, seen, trash, change, server, entry, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING n`
 
 func (it item) values() []any {
 	return []any{it.transfer, it.parent, it.place, it.kind, it.source.Connection, it.source.Path, it.targetPath,
 		it.state, packSize(it.size), packTime(it.mtime), packReason(it.reason), it.inside, it.existed,
-		it.verified, cmp.Or(it.how, byCopy), packSeen(it.seen), it.trash, it.change, it.server}
+		it.verified, cmp.Or(it.how, byCopy), packSeen(it.seen), it.trash, it.change, it.server, it.entry, packResult(it.result)}
 }
 
 func packSeen(s seen) any {
@@ -353,14 +362,15 @@ type upload struct {
 }
 
 const uploadColumns = `n, transfer, item, id, source_connection, source_path, size, mtime,
-	target_connection, target_path, receipt, tries, step, way, phase, kind, objects, version`
+	target_connection, target_path, receipt, tries, step, way, phase, kind, objects, version, half, goes_on`
 
 func scanUpload(row scanner) (upload, error) {
 	var u upload
 	var size sql.NullInt64
-	var mtime, receipt sql.NullString
+	var mtime, receipt, half sql.NullString
+	var goes int
 	err := row.Scan(&u.n, &u.transfer, &u.item, &u.Item, &u.Source.Connection, &u.Source.Path, &size, &mtime,
-		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries, &u.step, &u.way, &u.phase, &u.kind, &u.objects, &u.version)
+		&u.Target.Connection, &u.Target.Path, &receipt, &u.tries, &u.step, &u.way, &u.phase, &u.kind, &u.objects, &u.version, &half, &goes)
 	if err != nil {
 		return upload{}, err
 	}
@@ -376,6 +386,9 @@ func scanUpload(row scanner) (upload, error) {
 	if receipt.Valid {
 		u.receipt = new(Receipt)
 		err = damaged(json.Unmarshal([]byte(receipt.String), u.receipt))
+	}
+	if err == nil {
+		u.Half, err = unpackHalf(half, goes)
 	}
 	return u, err
 }
@@ -498,12 +511,22 @@ var errStale = errors.New("nothing to do")
 // write changes the database for a step. It is not cut short when the step is interrupted:
 // what has happened must be written down.
 func (s *Service) write(r *run, f func(*sql.Tx) error) error {
-	return s.written(r, s.db.WriteTogether(f))
+	return s.written(r, s.db.WriteTogether(r.unlessGivenUp(f)))
+}
+
+// unlessGivenUp is asked in the transaction: GiveUp says it in its own, so what comes after that finds it.
+func (r *run) unlessGivenUp(f func(*sql.Tx) error) func(*sql.Tx) error {
+	return func(tx *sql.Tx) error {
+		if r.isGivenUp.Load() {
+			return errStale
+		}
+		return f(tx)
+	}
 }
 
 // writeUntil is write for a large change that can be made again later.
 func (s *Service) writeUntil(ctx context.Context, r *run, f func(*sql.Tx) error) error {
-	err := s.db.Write(ctx, f)
+	err := s.db.Write(ctx, r.unlessGivenUp(f))
 	if err != nil && ctx.Err() != nil {
 		return errInterrupted
 	}

@@ -13,6 +13,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,6 +46,18 @@ type fakeTransfers struct{ api.Transfers }
 
 func (fakeTransfers) Subscribe(func(wire.Transfer), func(string)) {}
 
+func (fakeTransfers) List(context.Context) ([]wire.Transfer, error) { return nil, nil }
+
+type anyJobs = api.Jobs // the field of an api.Jobs would hide its method of that name
+
+type fakeJobs struct{ anyJobs }
+
+func (fakeJobs) Subscribe(func(wire.Job), func(string), func(wire.Run)) {}
+
+type fakeEdits struct{ api.Edits }
+
+func (fakeEdits) Subscribe(func(wire.Edit), func(string)) {}
+
 type fakeVolumes struct{ api.Volumes }
 
 func (fakeVolumes) Subscribe(func(wire.Volume), func(string)) {}
@@ -51,6 +65,25 @@ func (fakeVolumes) Subscribe(func(wire.Volume), func(string)) {}
 type fakeChanges struct{ api.Changes }
 
 func (fakeChanges) Subscribe(func(wire.Change), func(string)) {}
+func (fakeChanges) SubscribeRoom(func(wire.UnsentRoom))       {}
+
+type fakePauses struct{ api.Pauses }
+
+func (fakePauses) SubscribePause(func(wire.Pause)) {}
+
+type anyNotices = api.Notices // as anyJobs
+
+type fakeNotices struct{ anyNotices }
+
+func (fakeNotices) SubscribeNotices(func(wire.Notices)) {}
+
+type fakeSpeeds struct{ api.Speeds }
+
+type fakeContacts struct{}
+
+func (fakeContacts) Subscribe(func(wire.Contact)) {}
+
+func (fakeSpeeds) Subscribe(func(wire.Speed)) {}
 
 // startEngine serves the real API with a fake backend.
 func startEngine(t *testing.T) *httptest.Server { return startWith(t, http.NotFoundHandler()) }
@@ -63,6 +96,12 @@ func startWith(t *testing.T, screens http.Handler) *httptest.Server {
 		Transfers:   fakeTransfers{},
 		Volumes:     fakeVolumes{},
 		Changes:     fakeChanges{},
+		Speeds:      fakeSpeeds{},
+		Pauses:      fakePauses{},
+		Notices:     fakeNotices{},
+		Contacts:    fakeContacts{},
+		Jobs:        fakeJobs{},
+		Edits:       fakeEdits{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),
@@ -89,6 +128,36 @@ func runtimeFile(t *testing.T, address string, change func(*wire.RuntimeFile)) h
 		t.Fatal(err)
 	}
 	return dirs
+}
+
+// The engine of the desktop runs, and a command from cron looks for it. If the two do not fit, "no engine is running" would send people the wrong way.
+func TestFindSaysWhatIsWrongElsewhere(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has two places")
+	}
+	for name, test := range map[string]struct {
+		change func(*wire.RuntimeFile)
+		want   string
+	}{
+		"it fits":             {func(*wire.RuntimeFile) {}, ""},
+		"another version":     {func(f *wire.RuntimeFile) { f.API = 99 }, "speaks version 99 of the API"},
+		"a crash has left it": {func(f *wire.RuntimeFile) { f.URL = "http://127.0.0.1:1" }, home.ErrNoEngine.Error()},
+	} {
+		dirs := runtimeFile(t, startEngine(t).URL, nil)
+		dirs.Root = ""
+		there := dirs
+		there.Runtime = filepath.Join(dirs.Config, "run")
+		f := wire.RuntimeFile{API: wire.APIVersion, URL: startEngine(t).URL, Client: "owner", Token: token, ProofKey: proofKey, PID: os.Getpid(), Config: dirs.Config}
+		test.change(&f)
+		if err := errors.Join(os.MkdirAll(there.Runtime, 0o700), dirs.RemoveRuntime(), there.WriteRuntime(f)); err != nil {
+			t.Fatal(err)
+		}
+		dirs.Runtime = filepath.Join(t.TempDir(), "session")
+		_, at, err := Find(t.Context(), dirs)
+		if test.want == "" && (err != nil || at != there) || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
+			t.Errorf("%s: got %+v, %v", name, at, err)
+		}
+	}
 }
 
 func TestRequests(t *testing.T) {
@@ -298,5 +367,93 @@ func TestBadRuntimeFile(t *testing.T) {
 		if err == nil || errors.Is(err, home.ErrNoEngine) || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%s: got %v, want an error with %q", name, err, test.want)
 		}
+	}
+}
+
+// eventServer proves that it is the engine, and then sends what the test wants as events.
+func eventServer(t *testing.T, send func(w http.ResponseWriter, r *http.Request)) *Client {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/events", send)
+	front := httptest.NewUnstartedServer(mux)
+	mux.HandleFunc("GET /v1/hello", func(w http.ResponseWriter, r *http.Request) { // for its own address
+		key, _ := hex.DecodeString(proofKey)
+		io.WriteString(w, `{"product":"filebridge","api":1,"proof":"`+api.Proof(key, r.URL.Query().Get("nonce"), r.Host)+`"}`)
+	})
+	front.Start()
+	t.Cleanup(func() { front.CloseClientConnections(); front.Close() })
+	c, err := Connect(t.Context(), runtimeFile(t, front.URL, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestEvents(t *testing.T) {
+	large := strings.Repeat("x", 3<<20)
+	sends := "id: a-1\n\n:\n\nid: a-2\nevent: transfer\ndata: {\"id\":\"t: 1\"}\n\nid: a-3\nevent: resync\ndata:\n\nid: a-4\nevent: run\ndata: " + large + "\n\nevent: cut"
+	c := eventServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			t.Error("the stream has no token")
+		}
+		io.WriteString(w, sends)
+	})
+	var got []string
+	began := 0
+	err := c.Events(t.Context(), func() error { began++; return nil }, func(e Event) error {
+		if began != 1 {
+			t.Error("an event has come before the stream has begun")
+		}
+		got = append(got, e.Name+" "+string(e.Data))
+		return nil
+	})
+	if want := []string{"transfer {\"id\":\"t: 1\"}", "resync ", "run " + large}; err == nil || strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("got %d events, %.200q, %v", len(got), got, err)
+	}
+	stop := errors.New("enough")
+	if err := c.Events(t.Context(), func() error { return nil }, func(Event) error { return stop }); err != stop {
+		t.Errorf("got %v", err)
+	}
+	if err := c.Events(t.Context(), func() error { return stop }, nil); err != stop {
+		t.Errorf("got %v", err)
+	}
+}
+
+// An engine that stands still keeps its connections open, and says nothing.
+func TestSilentEvents(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	old := silentFor
+	silentFor = limit
+	defer func() { silentFor = old }()
+	c := eventServer(t, func(w http.ResponseWriter, r *http.Request) {
+		for range 5 {
+			io.WriteString(w, ":\n\n")
+			w.(http.Flusher).Flush()
+			time.Sleep(limit / 2)
+		}
+		<-r.Context().Done()
+	})
+	begin := time.Now()
+	if err := c.Events(t.Context(), func() error { return nil }, func(Event) error { return nil }); err == nil {
+		t.Error("the stream has ended without an error")
+	}
+	if lasted := time.Since(begin); lasted < 2*limit || lasted > 20*time.Second {
+		t.Errorf("it lasted %s", lasted)
+	}
+
+	// It can also stand still before the stream has begun.
+	c = eventServer(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := c.Events(ctx, func() error { t.Error("it has begun"); return nil }, nil); err == nil || ctx.Err() != nil {
+		t.Errorf("an engine that never answers: %v", err)
+	}
+}
+
+func TestOtherVersion(t *testing.T) {
+	dirs := runtimeFile(t, startEngine(t).URL, func(f *wire.RuntimeFile) { f.API = 7 })
+	_, err := Connect(t.Context(), dirs)
+	if e, ok := errors.AsType[OtherVersionError](err); !ok || e != 7 || !strings.Contains(err.Error(), "version 7 of the API, this program speaks version 1") {
+		t.Errorf("got %v", err)
 	}
 }

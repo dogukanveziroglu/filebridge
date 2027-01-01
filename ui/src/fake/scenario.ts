@@ -3,7 +3,7 @@ import type { FakeEngine } from './engine'
 import { payload } from './fail'
 import { nameOf, parentOf } from './moves'
 import { sealed } from './sealed'
-import { daysAgo, type FakeNode, file, files, find, folder } from './tree'
+import { daysAgo, type FakeNode, file, files, find, folder, other } from './tree'
 
 const documents = 'home/user/Documents'
 const pictures = 'home/user/Pictures'
@@ -199,6 +199,19 @@ export function addEncrypted({ connections }: FakeEngine): void {
   connections.find(({ id }) => id === team)?.tree.children.set('Letters', made)
 }
 
+/** Puts a vault of Cryptomator there, with the passphrase "open sesame". */
+export function addVault({ connections }: FakeEngine): void {
+  const inside = folder({
+    'Passport scan.pdf': file(1_840_000, 210),
+    Contracts: folder({ 'Flat 2024.pdf': file(612_000, 400), 'Çalışma sözleşmesi.pdf': file(233_000, 90), 'signed copy': other('link') }),
+    'Family photos': folder(files(180, (n) => `IMG_${String(n).padStart(4, '0')}.jpg`, 4_200_000)),
+    'recovery codes.txt': file(1_200, 14),
+  })
+  const place = () => folder({ KDIZKNPG6EZRWIEE5XX2MPEVWUNUIZ: folder({ '1ApQKcO4QFOjomCFm76C1bMxEoc=.c9r': file(1_304, 14) }) })
+  const vault = folder({ d: folder({ '3Z': place(), J7: place(), NR: place() }), 'masterkey.cryptomator': file(388, 420), 'vault.cryptomator': file(283, 420) })
+  connections.find(({ id }) => id === team)?.tree.children.set('Private vault', { ...vault, vault: { passphrase: 'open sesame', inside } })
+}
+
 /** Gives it some folders of this computer that show a connection. */
 export async function addVolumes({ volumes }: FakeEngine): Promise<void> {
   const add = async (connection: string, path: string, atStart: boolean) => {
@@ -228,4 +241,34 @@ export function addUnsent({ changes, volumes }: FakeEngine): void {
   changes.add(team, 'Minutes/tasks.db', { volume: minutes, state: 'open', version: 0, is_written: true, closed_at: null, size: 1_300_000, since: daysAgo(0.4) })
   changes.add(nas, 'Offers/Quote 118.odt', { volume: idOf('Office NAS'), size: 51_000, since: daysAgo(0.1) })
   changes.add(team, 'Minutes/draft.md', { volume: minutes, state: 'deleted', size: 2_100, since: daysAgo(2) })
+}
+
+/**
+ * Adds two folders that differ, and returns the names of two panes with them. Two saved jobs are there too, one of which has run and needs
+ * somebody.
+ */
+export function addJobs(fake: FakeEngine): Record<'left' | 'right', string> {
+  const { jobs, connections } = fake
+  jobs.pace = { folders: 3, things: 14, bytes: 900_000_000 }
+  jobs.room.set(backup, 212_000_000_000)
+  const tree = (id: string, path: string) => {
+    const at = find(connections.find((each) => each.id === id)?.tree ?? folder(), path)
+    if (at?.kind !== 'folder') throw new Error(`there is no folder "${path}"`)
+    return at.children
+  }
+  const album = () => files(40, (n) => `IMG_${n}.jpg`, 4_200_000, 90)
+  const both = album()
+  tree('local', pictures).set('Album', folder({ ...both, ...files(9, (n) => `new ${n}.jpg`, 5_100_000, 3), 'cover.png': file(640_000, 2), 'latest.jpg': { kind: 'link', size: null, mtime: null } }))
+  tree(backup, 'photos').set('Album', folder({ ...both, ...files(4, (n) => `old ${n}.jpg`, 3_900_000, 300), 'cover.png': file(610_000, 40) }))
+
+  const asked = { mode: 'copy', leave_out: ['*.tmp', 'cache/'], with_system_files: false, keep_both: false, may_delete: null, schedule: null, keep: null } as const
+  const job = (name: string, a: string, to: string, mode: 'copy' | 'mirror' = 'copy') => jobs.add({ ...asked, leave_out: [...asked.leave_out], name, mode, a: local(a), b: { connection: backup, path: to } })
+  tree(backup, '').set('contracts', folder({ 'Contract 2020-002.pdf': file(1, 1) }))
+  const done = job('Contracts', `${documents}/Contracts`, 'contracts')
+  const run = jobs.compare(done.id)
+  const plan = jobs.finish(run.id)
+  jobs.startNow(plan.id)
+  jobs.finish(run.id)
+  job('Garden', `${pictures}/2025 Mountains`, 'photos/2023 Garden', 'mirror')
+  return { left: `local:${pictures}/Album`, right: `${backup}:photos/Album` }
 }

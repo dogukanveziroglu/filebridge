@@ -13,7 +13,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -32,7 +34,7 @@ var (
 	errIsAnother = wire.Errorf(wire.CodeChanged, "the file is another one by now than the one that was listed")
 	errTooLong   = wire.Errorf(wire.CodeRemoteError, "the file has more bytes than the server says")
 	errNothing   = wire.Errorf(wire.CodeRemoteTimeout, "the server has sent nothing for %d seconds", int(silentFor.Seconds()))
-	errNoMiddle  = wire.Errorf(wire.CodeRemoteError, "this server sends a file only from its start, and the place is more than %d MiB behind it", mostDropped>>20)
+	errNoMiddle  = wire.Errorf(wire.CodeRemoteError, "this server sends a file only from its start, and the place is more than %s behind it", units.Size(mostDropped))
 )
 
 func endedEarly(missing int64, err error) error {
@@ -40,7 +42,7 @@ func endedEarly(missing int64, err error) error {
 	if errors.Is(err, errIsAnother) {
 		return errIsAnother
 	}
-	if err == nil || errors.Is(err, io.EOF) { // which would look like the end of an FTP connection
+	if err == nil || err == io.EOF { // which would look like the end of an FTP connection
 		return wire.Errorf(wire.CodeRemoteError, text, missing)
 	}
 	return fmt.Errorf(text+": %w", missing, err)
@@ -205,17 +207,34 @@ func (t *Files) takesOver(at wire.Location, o opening) bool {
 	return isHeld
 }
 
+// opensWithin is how long an open, or a file that has to be read at once, waits for a limit. After that it goes on without: the program has an
+// error after 30 seconds, and the file and its server would count as silent for everybody. Tests change it.
+var opensWithin = 8 * time.Second
+
+// firstPart is volume.FirstPart, or less if that would take much longer than a second or two with the limits of this moment.
+func firstPart(ctx context.Context) int64 {
+	const least = 4 << 10
+	likely := pace.In(ctx).Likely(pace.Down)
+	if likely >= volume.FirstPart {
+		return volume.FirstPart
+	}
+	return max(likely/least*least, least)
+}
+
 // fillStream puts a file into a stream, from a position on.
 func fillStream(ctx context.Context, f file, from, size int64, s *stream) error {
 	if from < 0 || from > size {
 		return wire.Errorf(wire.CodeInternal, "a file with %d bytes has no byte %d", size, from)
 	}
-	end := min(from+volume.FirstPart, size)
+	end := min(from+firstPart(ctx), size)
+	calm := pace.In(ctx).Hurry(opensWithin)
+	defer calm()
 	first, err := f.part(ctx, from, end)
 	if err != nil {
 		return err
 	}
 	s.begin(first)
+	calm()
 	if end < size {
 		if err := s.isWanted(ctx); err != nil {
 			return err
@@ -286,6 +305,7 @@ func (t *Files) Whole(ctx context.Context, at wire.Location, most int64) ([]byte
 			return err
 		}
 		rcl.Patience(ctx, 2*time.Minute) // the service can have to make the file first
+		defer pace.In(ctx).Hurry(opensWithin)()
 		defer func() { f.close(err) }()
 		if f.in, err = f.whole(ctx); err != nil {
 			return err
@@ -313,6 +333,21 @@ func (t *Files) Whole(ctx context.Context, at wire.Location, most int64) ([]byte
 		return nil, wire.Entry{}, err // fn may still be running
 	}
 	return content, now, nil
+}
+
+// Small is rcl.Backend.SmallFiles for some files of one connection.
+func (t *Files) Small(ctx context.Context, connection string, paths []string, most int64) (contents [][]byte, err error) {
+	err = t.useSoon(ctx, connection, func(ctx context.Context, b *rcl.Backend) error {
+		found, err := b.SmallFiles(ctx, paths, most)
+		if err == nil {
+			contents = found
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err // and nobody looks at what a call that is still running makes
+	}
+	return contents, nil
 }
 
 // file is a file that is being read, in the version that openFile has returned. The errors say what the server does wrong, or that
@@ -384,7 +419,7 @@ func (f *sftpFile) isDescribed(ctx context.Context, seen wire.Entry) bool {
 	size := *f.now.Size
 	last := min(size, 1)
 	n, err := f.ReadAt(make([]byte, last+1), size-last)
-	if err != nil && !errors.Is(err, io.EOF) || int64(n) < last {
+	if err != nil && err != io.EOF || int64(n) < last {
 		return false
 	}
 	rcl.Progress(ctx)
@@ -448,7 +483,7 @@ func (f *sftpFile) part(ctx context.Context, from, to int64) ([]byte, error) {
 		// Some systems have files that are made when somebody reads them, and say that these are empty.
 		if n, err := f.ReadAt(make([]byte, 1), from); n > 0 && from == 0 {
 			return nil, errTooLong
-		} else if n == 0 && !errors.Is(err, io.EOF) {
+		} else if n == 0 && err != io.EOF {
 			return nil, err
 		}
 		return nil, nil
@@ -641,7 +676,17 @@ func (f *foundFile) whole(ctx context.Context) (io.ReadCloser, error) {
 	if f.ftp != nil {
 		return f.ftp.Open(0)
 	}
-	return rcl.OpenAlone(ctx, f.o)
+	return f.alone(ctx)
+}
+
+// alone asks for the content of a file that was found. That can go over another connection than the question before, and also meet one that
+// had ended.
+func (f *foundFile) alone(ctx context.Context, options ...fs.OpenOption) (in io.ReadCloser, err error) {
+	err = f.b.AskAgain(ctx, func() error {
+		in, err = rcl.OpenAlone(ctx, f.o, options...)
+		return err
+	})
+	return in, err
 }
 
 // open asks for the content from a position on, to before another one.
@@ -672,7 +717,7 @@ func (f *foundFile) ask(ctx context.Context, from, to int64) (io.ReadCloser, err
 	if to == *f.now.Size && isFTP(f.b) {
 		last = -1 // or rclone cuts off what is too much, which nobody sees then
 	}
-	return rcl.OpenAlone(ctx, f.o, &fs.RangeOption{Start: from, End: last})
+	return f.alone(ctx, &fs.RangeOption{Start: from, End: last})
 }
 
 // canJump reports whether the server sends a file from the place that it is told. One for FTP can say so and send the start of the file
@@ -921,12 +966,17 @@ func (f *foundFile) isStillThere(ctx context.Context) error {
 		now.MTime = now.Listed
 		return f.has(ctx, f.o, now)
 	}
-	o, now, err := f.b.Find(ctx, f.path)
-	if err != nil {
+	var o fs.Object
+	var now wire.Entry
+	err := f.b.AskAgain(ctx, func() (err error) {
+		if o, now, err = f.b.Find(ctx, f.path); err != nil {
+			return err
+		}
+		rcl.Progress(ctx)
+		now, err = describe(ctx, f.b, f.path, o, now)
 		return err
-	}
-	rcl.Progress(ctx)
-	if now, err = describe(ctx, f.b, f.path, o, now); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 	return f.has(ctx, o, now)
@@ -947,7 +997,8 @@ func (t *Files) Room(at wire.Location) volume.Room {
 	room := t.room(at, 0)
 	if room.IsLimited {
 		// Each connection to a server belongs to the lens through which it was opened.
-		room.Together = max(0, room.Together-t.runtime.Left(at.Connection))
+		left := t.runtime.Left(at.Connection)
+		room.Together, room.Most = max(0, room.Together-left), max(0, room.Most-left)
 	}
 	return room
 }
@@ -967,7 +1018,7 @@ func (t *Files) room(at wire.Location, depth int) volume.Room {
 			one := t.room(place, depth+1)
 			room.Streams, room.Lists = min(room.Streams, one.Streams), min(room.Lists, one.Lists)
 			if one.IsLimited && (!room.IsLimited || one.Together < room.Together) {
-				room.IsLimited, room.Together = true, one.Together
+				room.IsLimited, room.Together, room.Most = true, one.Together, one.Most
 			}
 		}
 		return room
@@ -980,7 +1031,7 @@ func (t *Files) room(at wire.Location, depth int) volume.Room {
 	if most, err := strconv.Atoi(limit); err == nil && most > 0 {
 		room.Streams = max(1, min(room.Streams, most-1))
 		room.Lists = max(1, min(room.Lists, most-room.Streams))
-		room.IsLimited, room.Together = true, max(1, most-1)
+		room.IsLimited, room.Together, room.Most = true, max(1, most-1), most
 	}
 	return room
 }

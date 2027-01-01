@@ -77,7 +77,13 @@ export function takenBy(names: readonly string[], entries: readonly Entry[]): En
 }
 
 /** Some names in a sentence: `"a.txt", "b.txt" and 30 more`. */
-export const namesText = (names: readonly string[]) => someOf(names.map((name) => `"${name}"`), 10)
+export const namesText = (names: readonly string[]) => someOf(names.map((name) => `"${shortName(name)}"`), 10)
+
+/** A name of hundreds of letters without its middle: what is said about it must not end up below the edge. */
+function shortName(name: string): string {
+  const letters = Array.from(name)
+  return letters.length <= 80 ? name : `${letters.slice(0, 50).join('')}…${letters.slice(-20).join('')}`
+}
 
 /** What was not copied, by its reasons. */
 export function lostText(lost: readonly Lost[]): string {

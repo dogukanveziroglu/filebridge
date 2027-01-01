@@ -41,6 +41,7 @@ test('what a volume waits for is said in short', () => {
   expect(waiting(payload('remote_auth_failed', 'wrong password'))).toBe('Waiting: the server refused the sign-in')
   expect(waiting(payload('trust_required', 'new key'))).toBe('Waiting: the server key needs your approval')
   expect(waiting(payload('store_locked', 'locked'))).toBe('Waiting: the connections are locked')
+  expect(waiting(payload('mount_unavailable', 'It may still be mounted.'))).toBe('Waiting: this computer has not mounted it as it should')
   // It is another server that is silent, and nobody can see that at this row.
   expect(waiting(payload('remote_unreachable', 'gone', { connection: 'c_n4d7r9m2x5cv' }))).toBe('Waiting: the way through the jump server “Old gateway” does not work')
 })

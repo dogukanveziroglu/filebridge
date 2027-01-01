@@ -18,6 +18,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -42,14 +43,14 @@ var countingLimit = 10 * time.Second
 func yesFlag(c *cobra.Command, yes *bool) { c.Flags().BoolVar(yes, "yes", false, "do not ask") }
 
 // takeAway makes a transfer that moves or deletes things, and asks before that if it means very many copies.
-func (a *app) takeAway(ctx context.Context, n wire.NewTransfer, yes, detach bool) error {
+func (a *app) takeAway(ctx context.Context, n wire.NewTransfer, yes bool, wait waiting) error {
 	// If the input is no terminal, it goes on, because nothing can be lost.
 	if !yes && !a.json && term.IsTerminal(int(a.in.Fd())) {
 		if err := a.askAboutCopies(ctx, n); err != nil {
 			return err
 		}
 	}
-	return a.transfer(ctx, n.Operation, "/v1/transfers", n, detach)
+	return a.transfer(ctx, n.Operation, "/v1/transfers", n, wait)
 }
 
 func (a *app) askAboutCopies(ctx context.Context, n wire.NewTransfer) error {
@@ -77,7 +78,7 @@ func (a *app) askAboutCopies(ctx context.Context, n wire.NewTransfer) error {
 		if !c.complete {
 			least = "at least "
 		}
-		say(a.errOut, "%s %s %s%s, %s.", it, has, least, countLarge(c.objects, "file", "files"), formatSize(c.bytes))
+		say(a.errOut, "%s %s %s%s, %s.", it, has, least, countLarge(c.objects, "file", "files"), units.Size(c.bytes))
 	}
 	so, where, result := "so", "", "nothing was moved"
 	switch {
@@ -448,7 +449,7 @@ func (a *app) sayHowToUndo(w io.Writer, t wire.Transfer) {
 	case t.Operation == wire.OperationDelete:
 		say(w, "Afterwards, put it back with: %s\n", a.command("transfers", "restore", t.ID))
 	case t.Operation == wire.OperationMove && t.Name != "" && len(t.Sources) == 1:
-		say(w, "Afterwards, give it its old name again with: %s\n", a.command("rename", quote(printTarget(t)), quote(nameOf(t.Sources[0]))))
+		say(w, "Afterwards, give it its old name again with: %s\n", a.command("rename", quote(printTarget(t)), named(nameOf(t.Sources[0]))))
 	case t.Operation == wire.OperationMove: // where it can have got another name
 		say(w, "Afterwards, move it back with: %s\n", a.command("mv", "SOURCE...", "TARGET"))
 	case t.Operation == wire.OperationRestore:

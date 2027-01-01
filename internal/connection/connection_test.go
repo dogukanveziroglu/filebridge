@@ -165,6 +165,7 @@ func (f *fake) SetupAgain(_ context.Context, c store.Connection, typed map[strin
 	return f.setup(c, true)
 }
 
+func (f *fake) TakeBack(string) error { return nil }
 func (f *fake) Answer(_ context.Context, challenge string, replace bool) error {
 	if replace {
 		challenge += " replace"
@@ -758,7 +759,7 @@ func TestPassphraseEndsTheUseOfTheAgent(t *testing.T) {
 		"both halves in one file":        {map[string]string{file: both}, map[string]string{pass: secret}, "", ""},
 		"a form that rclone cannot read": {map[string]string{file: openssl}, map[string]string{pass: secret}, "", "ssh-keygen -p -f FILE"},
 		"a cipher that rclone lacks":     {map[string]string{file: cipher}, map[string]string{pass: secret}, "", "ssh-keygen -p -f FILE"},
-		"a key of PuTTY":                 {map[string]string{file: putty}, map[string]string{pass: secret}, "", "puttygen FILE -O private-openssh"},
+		"a key of PuTTY":                 {map[string]string{file: putty}, map[string]string{pass: secret}, "", "is in the form of PuTTY. " + FromPuTTY(runtime.GOOS)},
 		"no key at all":                  {map[string]string{file: broken}, map[string]string{pass: secret}, "", "in a form that cannot be used here"},
 	} {
 		t.Run(name, func(t *testing.T) {

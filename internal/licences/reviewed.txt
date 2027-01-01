@@ -1,7 +1,7 @@
 # Every module linked into filebridge on any supported system, with its licence.
 #
 # Columns: module, licences (SPDX names of all parts, or the chosen one where there
-# is a choice) and a hash of the licence files. A test fails when a module is
+# is a choice) and a hash of the licence files and notices. A test fails when a module is
 # missing here or a licence text changes. Read the text before you edit a line.
 
 cloud.google.com/go/auth                                       Apache-2.0                                d6940caf235948dc
@@ -30,9 +30,9 @@ github.com/a1ex3/zstd-seekable-format-go/pkg                   MIT              
 github.com/adrg/xdg                                            MIT                                       4792487302ee2318
 github.com/anchore/go-lzo                                      MIT                                       84ee57c02ac77fc6
 github.com/andybalholm/cascadia                                BSD-2-Clause                              a21515ab2e6925f4
-github.com/apache/arrow-go/v18                                 Apache-2.0,BSD-3-Clause,MIT               beaf57955c2e905b
+github.com/apache/arrow-go/v18                                 Apache-2.0,BSD-3-Clause,MIT               7292f07d75a3ff83
 github.com/appscode/go-querystring                             BSD-3-Clause                              704f4b6c6f758107
-github.com/aws/aws-sdk-go-v2                                   Apache-2.0,BSD-3-Clause                   9da4abef83eb7fd1
+github.com/aws/aws-sdk-go-v2                                   Apache-2.0,BSD-3-Clause                   9f2596f76914d49f
 github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream          Apache-2.0                                d6940caf235948dc
 github.com/aws/aws-sdk-go-v2/config                            Apache-2.0                                d6940caf235948dc
 github.com/aws/aws-sdk-go-v2/credentials                       Apache-2.0                                d6940caf235948dc
@@ -50,7 +50,7 @@ github.com/aws/aws-sdk-go-v2/service/signin                    Apache-2.0       
 github.com/aws/aws-sdk-go-v2/service/sso                       Apache-2.0                                d6940caf235948dc
 github.com/aws/aws-sdk-go-v2/service/ssooidc                   Apache-2.0                                d6940caf235948dc
 github.com/aws/aws-sdk-go-v2/service/sts                       Apache-2.0                                d6940caf235948dc
-github.com/aws/smithy-go                                       Apache-2.0,BSD-3-Clause                   5c2659daebfd9618
+github.com/aws/smithy-go                                       Apache-2.0,BSD-3-Clause                   963e6f5e9949374d
 github.com/bahlo/generic-list-go                               BSD-3-Clause                              73bdb555f59e75ea
 github.com/beorn7/perks                                        MIT                                       5f2a213f74f653ac
 github.com/boombuler/barcode                                   MIT                                       0b2ee2e738b8d45a
@@ -66,8 +66,8 @@ github.com/cloudinary/cloudinary-go/v2                         MIT              
 github.com/cloudsoda/go-smb2                                   BSD-2-Clause                              01bac88123625b4f
 github.com/cloudsoda/sddl                                      LGPL-3.0                                  0fd5a67a5a5afa01
 github.com/colinmarc/hdfs/v2                                   MIT                                       f16aff2d78ac3989
-github.com/coreos/go-semver                                    Apache-2.0                                d6940caf235948dc
-github.com/coreos/go-systemd/v22                               Apache-2.0                                2ab3876fa87af3a4
+github.com/coreos/go-semver                                    Apache-2.0                                8dbe72da5d2daad1
+github.com/coreos/go-systemd/v22                               Apache-2.0                                710a86e23164679a
 github.com/creasty/defaults                                    MIT                                       7fa8458f50b5ccc5
 github.com/cronokirby/saferith                                 BSD-3-Clause,MIT                          f9d0154468b08f52
 github.com/diskfs/go-diskfs                                    MIT                                       81706ca80960755f
@@ -139,7 +139,7 @@ github.com/munnerz/goautoneg                                   BSD-3-Clause     
 github.com/ncruces/go-strftime                                 MIT                                       a4810404483329b5
 github.com/ncw/swift/v2                                        MIT                                       cd39bfa762865be4
 github.com/oklog/ulid/v2                                       Apache-2.0                                8c4dd882245ac3db
-github.com/oracle/oci-go-sdk/v65                               Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT  643207821df864d7
+github.com/oracle/oci-go-sdk/v65                               Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT  d2d49f88d7843ccc
 github.com/panjf2000/ants/v2                                   MIT                                       e2c25f17206a1217
 github.com/patrickmn/go-cache                                  MIT                                       0bb3db38de41ed44
 github.com/pengsrc/go-shared                                   Apache-2.0                                0f5350ca868d7895
@@ -149,11 +149,11 @@ github.com/pkg/browser                                         BSD-2-Clause     
 github.com/pkg/errors                                          BSD-2-Clause                              bdc8ce2b0b8f306c
 github.com/pkg/sftp                                            BSD-2-Clause                              06dddfc401a60f54
 github.com/pkg/xattr                                           BSD-2-Clause                              748d7c84c8aeea33
-github.com/pquerna/otp                                         Apache-2.0                                d6940caf235948dc
-github.com/prometheus/client_golang                            Apache-2.0                                8c4dd882245ac3db
-github.com/prometheus/client_model                             Apache-2.0                                8c4dd882245ac3db
-github.com/prometheus/common                                   Apache-2.0                                8c4dd882245ac3db
-github.com/prometheus/procfs                                   Apache-2.0                                8c4dd882245ac3db
+github.com/pquerna/otp                                         Apache-2.0                                d8e112fcdc4ff678
+github.com/prometheus/client_golang                            Apache-2.0                                3a4d2def4182e73f
+github.com/prometheus/client_model                             Apache-2.0                                26ea2497ef7fb449
+github.com/prometheus/common                                   Apache-2.0                                258e6aa5c0b1355d
+github.com/prometheus/procfs                                   Apache-2.0                                438f22ba71cb3e93
 github.com/putdotio/go-putio/putio                             MIT                                       10e1fcdb9bd30e8d
 github.com/rclone/Proton-API-Bridge                            MIT                                       0b0870079d0a0389
 github.com/rclone/go-proton-api                                MIT                                       941f1ca4a8aafff8
@@ -183,6 +183,7 @@ github.com/yusufpapurcu/wmi                                    MIT              
 github.com/zeebo/blake3                                        CC0-1.0                                   41417b14381b4367
 github.com/zeebo/errs                                          MIT                                       b60fa4ae52414fa9
 github.com/zeebo/xxh3                                          BSD-2-Clause                              cb6727be0d547659
+go                                                             BSD-3-Clause                              5e09a118a2e34e1d
 go.etcd.io/bbolt                                               MIT                                       853dc9b7f15e0263
 go.opentelemetry.io/auto/sdk                                   Apache-2.0                                8c4dd882245ac3db
 go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp  Apache-2.0,BSD-3-Clause                   0267613735c9afc9
@@ -190,12 +191,12 @@ go.opentelemetry.io/otel                                       Apache-2.0,BSD-3-
 go.opentelemetry.io/otel/log                                   Apache-2.0,BSD-3-Clause                   0267613735c9afc9
 go.opentelemetry.io/otel/metric                                Apache-2.0,BSD-3-Clause                   0267613735c9afc9
 go.opentelemetry.io/otel/trace                                 Apache-2.0,BSD-3-Clause                   0267613735c9afc9
-go.yaml.in/yaml/v2                                             Apache-2.0,MIT                            2e293a1c5517824b
-go.yaml.in/yaml/v3                                             Apache-2.0,MIT                            cdb419d286634021
+go.yaml.in/yaml/v2                                             Apache-2.0,MIT                            c5170272eed817e3
+go.yaml.in/yaml/v3                                             Apache-2.0,MIT                            0a7483de80565c8f
 golang.org/x/crypto                                            BSD-3-Clause                              5e09a118a2e34e1d
 golang.org/x/exp                                               BSD-3-Clause                              5e09a118a2e34e1d
 golang.org/x/image                                             BSD-3-Clause                              5e09a118a2e34e1d
-golang.org/x/net                                               BSD-3-Clause                              5e09a118a2e34e1d
+golang.org/x/net                                               BSD-3-Clause,MPL-2.0                      5e09a118a2e34e1d
 golang.org/x/oauth2                                            BSD-3-Clause                              5e09a118a2e34e1d
 golang.org/x/sync                                              BSD-3-Clause                              5e09a118a2e34e1d
 golang.org/x/sys                                               BSD-3-Clause                              5e09a118a2e34e1d
@@ -204,12 +205,12 @@ golang.org/x/text                                              BSD-3-Clause     
 golang.org/x/time                                              BSD-3-Clause                              5e09a118a2e34e1d
 google.golang.org/api                                          BSD-3-Clause                              254c58af0ad92b27
 google.golang.org/genproto/googleapis/rpc                      Apache-2.0                                d6940caf235948dc
-google.golang.org/grpc                                         Apache-2.0                                d6940caf235948dc
+google.golang.org/grpc                                         Apache-2.0                                ee1bd5832e479c39
 google.golang.org/protobuf                                     BSD-3-Clause                              130d0d2b88645b24
 gopkg.in/natefinch/lumberjack.v2                               MIT                                       f3d5356ce8a18d3a
 gopkg.in/validator.v2                                          Apache-2.0                                8d9f12832cc8e41f
-gopkg.in/yaml.v2                                               Apache-2.0,MIT                            2e293a1c5517824b
-gopkg.in/yaml.v3                                               Apache-2.0,MIT                            cdb419d286634021
+gopkg.in/yaml.v2                                               Apache-2.0,MIT                            c5170272eed817e3
+gopkg.in/yaml.v3                                               Apache-2.0,MIT                            0a7483de80565c8f
 modernc.org/libc                                               BSD-2-Clause,BSD-3-Clause,MIT             42e4ba2fded76302
 modernc.org/mathutil                                           BSD-3-Clause                              dbbfde7f7e1e1b82
 modernc.org/memory                                             BSD-3-Clause                              99dde5ad93db8872

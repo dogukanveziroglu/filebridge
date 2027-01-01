@@ -192,6 +192,8 @@ test('the question says which one of many things with the same name it is about'
   const connections = [{ id: 'local', label: 'This computer', type: 'local', root: '/', options: {}, ...noDetails, built_in: true, counts: false, can: [], created_at: null }]
   const question = questionFor(numbersOf([version(july)]), version(july))
   expect(question).toBe(`Delete the old version of "Budget.xlsx" from ${formatTime(july)} for good?`)
+  const long = version(july, `srv/${'a'.repeat(4096)}Budget.xlsx`)
+  expect(questionFor(numbersOf([long]), long)).toContain('Budget.xlsx" from ')
   expect(questionFor(numbersOf([version(may)]), version(may))).not.toBe(question)
 
   const where = (...entries: TrashEntry[]) => whereTheyWere(entries, connections)

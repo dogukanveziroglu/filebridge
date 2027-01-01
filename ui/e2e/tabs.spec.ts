@@ -33,9 +33,9 @@ test('seven tabs work side by side during a copy', async ({ context }) => {
   }
 
   // A click in one of them takes effect at once, and all others see it.
-  await first.getByRole('button', { name: 'Pause' }).click()
+  await first.getByRole('button', { name: 'Pause', exact: true }).click()
   for (const page of pages) await expect(state(page)).toContainText('Paused')
-  await last.getByRole('button', { name: 'Resume' }).click()
+  await last.getByRole('button', { name: 'Resume', exact: true }).click()
   for (const page of pages) await expect(state(page)).toContainText('Copying')
 
   // Loading a page again needs several connections at once.

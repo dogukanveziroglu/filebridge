@@ -21,11 +21,12 @@ export async function open(page: Page): Promise<void> {
 /** Collects what goes wrong in the page itself. */
 export function watch(page: Page): string[] {
   const problems: string[] = []
-  page.on('pageerror', (error) => problems.push(String(error)))
-  page.on('console', (message) => {
-    // The browser reports every refused request as well, which says nothing about the page.
-    if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) problems.push(message.text())
-  })
+  // The browser reports every refused request as well, which says nothing about the page. WebKit has other words for one that was cut off.
+  const add = (text: string) => {
+    if (!/^(Failed to load resource|(Error: )?Fetch API cannot load .* due to access control checks)/.test(text)) problems.push(text)
+  }
+  page.on('pageerror', (error) => add(String(error)))
+  page.on('console', (message) => message.type() === 'error' && add(message.text()))
   return problems
 }
 

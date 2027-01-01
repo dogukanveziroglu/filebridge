@@ -117,11 +117,15 @@ func (r *Runtime) signInOver(ctx context.Context, o *opening, id string) (over *
 		o.addWay(over)
 		o.addServer(server)
 		open := over.Open
-		if c.ID == o.id { // somebody asks for this server, and not for one behind it
+		// Somebody asks for this server, and not for one behind it. For files, only a person does: each backend comes through here too.
+		if c.ID == o.id && (c.Type == onlyAWay || way.HasPerson(ctx)) {
 			open = over.Check
 		}
 		if err := open(ctx); err != nil {
 			return nil, last, mapError(err)
+		}
+		if way.HasPerson(ctx) { // what waits for this one can go on, whatever becomes of the next one
+			r.signedIn(c.ID)
 		}
 		r.mu.Lock()
 		isForgotten := o.forgotten
@@ -189,6 +193,9 @@ func (r *Runtime) serverOnTheWay(c store.Connection) (server sshServer, options 
 func (r *Runtime) wayOver(ctx context.Context, server sshServer, c store.Connection, before *way.Way, options map[string]string) way.Server {
 	return way.Server{
 		ID:      c.ID,
+		Asks:    r.asksPerson(c),
+		Wants:   func(asks bool) { r.setAsks(c.ID, asks) },
+		Alone:   func() { r.signedIn(c.ID) },
 		Label:   r.nameOf(c),
 		Address: server.Host + ":" + server.Port,
 		Version: sshVersion(ctx),
@@ -281,7 +288,7 @@ func notAbout(err error, id string) error {
 	named, details := *known, *known.Details
 	details.Connection = ""
 	named.Details = &details
-	if details.Field == "" && details.Challenge == nil && details.Asked == "" {
+	if details.Field == "" && details.Challenge == nil && details.Asked == "" && details.SignIn == "" {
 		named.Details = nil
 	}
 	return &named
@@ -289,20 +296,22 @@ func notAbout(err error, id string) error {
 
 // wayError says what has failed on a way, and at which server.
 func wayError(failed *way.Error) error {
-	name := strconv.Quote(failed.Server.Label())
+	name, quoted := strconv.Quote(failed.Server.Label()), "“"+failed.Server.Label()+"”"
 	var e *wire.Error
 	asked := ""
 	switch failed.Kind {
+	case way.Asks:
+		asked = failed.Asked
+		e = wire.Errorf(wire.CodeCodeRequired, "%w", reworded{failed.Err, quoted + " wants something at the sign-in that only you have, such as a one-time code; sign in to it"})
 	case way.NoSignIn:
 		code := errorCode(failed.Err)
 		if known := keyError(failed.Err, name); known != nil {
 			errors.As(known, &e)
 			e = wire.Errorf(e.Code, "cannot sign in to the jump server %s: %w", name, reworded{known, e.Message})
-		} else if failed.Asked != "" && failed.Refused && !triedPassword(failed.Err) {
-			e = wire.Errorf(code, "the jump server %s refused the sign-in; it has asked %q, which filebridge cannot answer yet: %w", name, failed.Asked, failed.Err)
+		} else if failed.Answered && failed.Refused {
+			// The server never says which of the two it was, and the code is the one that has changed since.
+			e = wire.Errorf(code, "%s has not let you in; the code can be wrong, too old or used already, or the server has another password for you by now: %w", quoted, failed.Err)
 			asked = failed.Asked // Clean removes secrets from it, and shortens it only then
-		} else if failed.Asked != "" && failed.Refused {
-			e = wire.Errorf(code, "the jump server %s refused the sign-in; it has asked %q, and filebridge can only answer with the password: %w", name, failed.Asked, failed.Err)
 		} else if code == wire.CodeRemoteAuthFailed {
 			e = wire.Errorf(code, "the jump server %s refused the sign-in: %w", name, failed.Err)
 		} else {
@@ -323,6 +332,9 @@ func wayError(failed *way.Error) error {
 	if failed.About != "" {
 		e.Details = &wire.Details{Connection: failed.About, Asked: asked}
 	}
+	if failed.Kind == way.Asks {
+		e.Details.SignIn = failed.About
+	}
 	return e
 }
 
@@ -336,6 +348,14 @@ func failureOnTheWay(ctx context.Context, err error, openings []*opening) error 
 		return nil
 	}
 	for _, o := range openings {
+		o.mu.Lock()
+		insides := slices.Clone(o.insides)
+		o.mu.Unlock()
+		for _, i := range insides {
+			if failed := i.failure(started); failed != nil {
+				return notAbout(asTarget(failed, i.over.ID), o.id)
+			}
+		}
 		for _, server := range o.sshServers() {
 			if server.before == nil {
 				continue

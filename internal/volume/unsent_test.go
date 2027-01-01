@@ -84,7 +84,7 @@ func newUnsentTest(t *testing.T) *unsentTest {
 	s := &Service{cfg: Config{DB: db, Gates: c.gates, Logger: slog.New(slog.DiscardHandler), Writing: &Writing{Spool: c.spool, Steps: c.queue}}}
 	var stop context.CancelFunc
 	s.running, stop = context.WithCancel(context.Background())
-	c.Unsent = &Unsent{service: s}
+	c.Unsent = &Unsent{service: s, fills: make(chan struct{}, 1)}
 	c.told = func(news changes.News) {
 		c.core = append(c.core, news.Changes...)
 		for _, n := range news.Files {
@@ -117,10 +117,11 @@ func (c *unsentTest) do(f func(tx *sql.Tx) error) {
 func (c *unsentTest) opens(path, text string) (change changes.Change) {
 	c.Helper()
 	at := wire.Location{Connection: "c_1", Path: path}
+	isKept := strings.Contains(path, ".~lock") || strings.Contains(path, "._") || path == ".DS_Store"
 	c.do(func(tx *sql.Tx) (err error) {
 		var ok bool
 		if change, ok, err = changes.At(tx, at); err == nil && !ok {
-			change, err = changes.Begin(tx, changes.New{Volume: "v_1", At: at, File: path, IsKept: strings.Contains(path, ".~lock")})
+			change, err = changes.Begin(tx, changes.New{Volume: "v_1", At: at, File: path, IsKept: isKept})
 		}
 		if err == nil {
 			_, err = changes.Next(tx, change.N, changes.Beginning{Empty: true}, time.Now())
@@ -357,6 +358,30 @@ func TestUnsentRetry(t *testing.T) {
 	c.want(err, wire.CodeNotFound, "")
 }
 
+// Finder of macOS writes into each folder how it shows that. Nobody can do anything with it, so the list does not have it. What stays here with a file of the
+// user, such as its tags, is in the list, and goes only with the volume. If such a file waits for a server all the same, it is one like any other.
+func TestUnsentNamesNoViewsOfFolders(t *testing.T) {
+	c := newUnsentTest(t)
+	hidden := []changes.Change{c.saves(".DS_Store", "how it looks"), c.saves("docs/._.DS_Store", "a tag of that")}
+	c.saves("docs/._letter", "a tag")
+	c.saves("sent/.DS_Store", "of another Mac")
+	list, err := c.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []string
+	for _, one := range list {
+		all = append(all, one.Path+" "+string(one.State))
+	}
+	if want := []string{"docs/._letter kept", "sent/.DS_Store settling"}; !slices.Equal(all, want) {
+		t.Errorf("the list has %q, want %q", all, want)
+	}
+	for _, change := range hidden {
+		_, err := c.Get(t.Context(), change.ID)
+		c.want(err, wire.CodeNotFound, "")
+	}
+}
+
 // A connection can show folders of several servers side by side. If somebody gives a file another place there, the rules for names are those of that
 // place: at one server, two names that differ only in case are one, and in an encrypted folder they are two.
 func TestUnsentRetryInAnotherPart(t *testing.T) {
@@ -519,7 +544,7 @@ func TestUnsentSendIsTooLate(t *testing.T) {
 	log := c.opens("log", "one")
 	c.spool.Set(func(s *testspool.Spool) { s.Most = 4 })
 	_, err := c.Send(t.Context(), log.ID)
-	c.want(err, wire.CodeInternal, "it keeps 1 GiB of the disk of this computer free, and at most 10 GiB can wait")
+	c.want(err, wire.CodeInternal, "it keeps 1 GB of the disk of this computer free, and at most 10 GB can wait")
 	c.spool.Set(func(s *testspool.Spool) {
 		s.Most, s.Fail = 0, func(call string, _ int64) error {
 			if call == "sync" {

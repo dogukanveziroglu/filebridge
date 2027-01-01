@@ -57,6 +57,9 @@ type Files interface {
 	Room(at wire.Location) volume.Room
 	// IsStore reports whether something in a folder can be in an object store, where each list is a request that can cost money.
 	IsStore(at wire.Location) bool
+	// IsSame reports whether a folder is the one above it, because a link leads back, and whether anybody knows that. Most servers show a link as what it
+	// leads to, and some of them do not say what is one.
+	IsSame(ctx context.Context, above, below wire.Location) (isSame, isKnown bool, err error)
 	// Follow remembers where a connection leads, and returns a function that reports whether it still leads to the same files.
 	Follow(connection string) (isSame func() (bool, error), err error)
 }
@@ -366,6 +369,21 @@ func (s *Service) Stop(id string) {
 		s.remove(w)
 		s.pass()
 	}
+}
+
+// Forget ends all walks that go to one of some places, and forgets what they have found: nobody may read there any more.
+func (s *Service) Forget(goes func(at wire.Location) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, w := range slices.Clone(s.walks) {
+		for _, all := range w.named {
+			if slices.ContainsFunc(all, goes) {
+				s.remove(w)
+				break
+			}
+		}
+	}
+	s.pass()
 }
 
 // Close ends all walks. It does not wait for the servers.
@@ -783,8 +801,8 @@ func (s *Service) triesAgain(c *call) bool {
 		// that, so it gets only one more chance.
 		f.tries++
 		return isShut && f.tries < mostTries || f.tries == 1 && c.place.wasShut.After(c.began)
-	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeStoreUninitialised, wire.CodeStoreLocked,
-		wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed: // the user has to do something
+	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeWrongPassword, wire.CodeLocked, wire.CodeWrongVault, wire.CodeStoreUninitialised,
+		wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged, wire.CodeStoreSaveFailed: // the user has to do something
 		return isShut
 	}
 	return false

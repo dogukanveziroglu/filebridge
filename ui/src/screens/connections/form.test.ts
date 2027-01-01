@@ -29,6 +29,7 @@ import {
   willAsk,
   withValue,
 } from './form'
+import { helpOf } from './texts'
 
 /** The form of a provider as the real engine describes it. */
 function form(type: string): Provider {
@@ -83,13 +84,22 @@ test('required fields come first, and nothing gets lost', () => {
   const { main, advanced, refused: closed } = sectionsOf(sftp, {})
   // The way to a server stands next to its address, wherever the provider has put it.
   expect(names(main).slice(0, 5)).toEqual(['host', 'user', 'port', 'jump', 'pass'])
-  expect(advanced.every((each) => each.advanced)).toBe(true)
+  expect(names(advanced.filter((each) => !each.advanced))).toEqual(['pubkey', 'pubkey_file', 'key_use_agent', 'disable_hashcheck'])
   expect([...main, ...advanced, ...closed].toSorted(byName)).toEqual(sftp.fields.toSorted(byName))
 
   const late = { type: 'x', title: 'X', fields: [made('a'), made('b', { required: true }), made('c', { required: true, advanced: true })] }
   expect(names(sectionsOf(late, {}).main)).toEqual(['b', 'c', 'a'])
   const without = { ...late, fields: [made('way', { class: 'through' }), ...late.fields] }
   expect(names(sectionsOf(without, {}).main)).toEqual(['b', 'c', 'a', 'way'])
+})
+
+test('what everybody fills in for a NAS comes without words that few people know', () => {
+  expect(names(sectionsOf(form('smb'), {}).main)).toEqual(['host', 'user', 'port', 'pass'])
+  for (const type of ['sftp', 'smb', 'ftp']) {
+    for (const each of sectionsOf(form(type), {}).main.filter(({ name }) => !name.endsWith('tls'))) {
+      expect(helpOf(each).short).not.toMatch(/PEM|SSH (host|username|port|password)|ssh-agent|SMB|FTP|NTLM|hostname/)
+    }
+  }
 })
 
 const byName = (a: Field, b: Field) => a.name.localeCompare(b.name)

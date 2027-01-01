@@ -57,18 +57,17 @@ func (c *realCore) newSleeper(logger *slog.Logger) *sleeper {
 // sleep stops everything that waits for a server, or lets it go on. After the sleep, most connections are dead without saying so.
 func (c *realCore) sleep(isAsleep bool) {
 	if isAsleep {
+		c.jobs.Sleep()
 		c.volumes.Sleep(true)
 		return
 	}
 	if c.files.own.store.State() == store.Ready {
-		all, _ := c.files.own.store.Connections()
-		for _, one := range all {
-			c.runtime.Invalidate(one.ID)
-		}
+		c.runtime.Awake()
 	}
 	c.volumes.Sleep(false)
 	c.queue.Awake()
 	c.walks.Awake()
+	c.jobs.Awake()
 }
 
 func (s *sleeper) look() {

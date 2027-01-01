@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useId, useRef, useState } from 'react'
 import { Button } from '../../components/Button'
 import { Dialog } from '../../components/Dialog'
 import { ErrorPanel } from '../../components/ErrorPanel'
-import { Checkbox, RadioGroup, TextField } from '../../components/Field'
+import { Checkbox, RadioGroup, Select, TextField } from '../../components/Field'
 import { Loading } from '../../components/States'
 import { toast, toastError } from '../../components/Toast'
 import type { EngineClient } from '../../engine/client'
@@ -11,14 +11,22 @@ import { useFolder } from '../../engine/folder'
 import { useConnections, useEngine, useEngineState, useVolumes } from '../../engine/hooks'
 import { hasSealed } from '../../engine/lens'
 import type { EngineStore } from '../../engine/store'
-import type { Connection, ErrorPayload, NewVolume, Volume } from '../../engine/types'
+import type { Connection, ErrorPayload, NewVolume, Volume, VolumeSupport } from '../../engine/types'
 import { isElsewhere } from '../../lib/focus'
 import { sentence, visibleText } from '../../lib/text'
 import { useMoves } from '../files/moved'
 import { outsideText } from '../files/place'
 import { FolderChoice } from './FolderChoice'
-import { atStartLabel, newName, writeLabel } from './volumeWords'
+import { useRead } from './read'
+import { atStartLabel, madeText, newName, useThing, writeLabel } from './volumeWords'
 import styles from './Volumes.module.css'
+
+/** After a restart of the computer, nothing starts filebridge unless somebody has switched that on, and nobody expects that here. */
+function StartsItself() {
+  const [{ data }] = useRead((client, signal) => client.atSignIn(signal))
+  if (data?.on !== false) return null
+  return <p>filebridge does not start with your computer yet. Switch that on too, with “Start at the sign-in…” in the menu at the top right.</p>
+}
 
 /** Makes a folder of this computer from a connection or from a part of it, or says what is missing for that. */
 export function VolumeDialog({
@@ -33,9 +41,9 @@ export function VolumeDialog({
 }) {
   const engine = useEngine()
   const { data, error } = useEngineState((state) => state.engine)
-  const title = `Use “${visibleText(connection.label)}” as a folder`
+  const title = `Use “${visibleText(connection.label)}” as a ${useThing()}`
   if (data?.volumes.problem) return <Missing title={title} problem={data.volumes.problem} error={error} onClose={onClose} />
-  if (data) return <VolumeForm title={title} connection={connection} folder={data.volumes.folder} onMade={onMade} onClose={onClose} />
+  if (data) return <VolumeForm title={title} connection={connection} support={data.volumes} onMade={onMade} onClose={onClose} />
   return (
     <Dialog title={title} onClose={onClose}>
       {error ? <ErrorPanel error={error} onRetry={engine.refresh} /> : <Loading />}
@@ -83,6 +91,11 @@ function Missing({
     >
       {/* As it is: a full stop at the end would get into the command that the user copies. */}
       <p className="server-text">{problem.message}</p>
+      {problem.details?.missing?.includes('winfsp') && (
+        <p>
+          <Elsewhere to="https://winfsp.dev">Open the page of WinFsp</Elsewhere>
+        </p>
+      )}
       {before === problem.message && !busy && !error && (
         <p key={tries} role="alert">
           It is still the same.
@@ -92,6 +105,13 @@ function Missing({
     </Dialog>
   )
 }
+
+/** A link to a page of somebody else. */
+const Elsewhere = ({ to, children }: { to: string; children: ReactNode }) => (
+  <a href={to} target="_blank" rel="noopener noreferrer">
+    {children}
+  </a>
+)
 
 type Field = 'folder' | 'name' | 'place'
 
@@ -103,14 +123,13 @@ const parts = [
 function VolumeForm({
   title,
   connection,
-  folder,
+  support: { folder, only_read: onlyRead, makes_folders: makesFolders, drives: letters },
   onMade,
   onClose,
 }: {
   title: string
   connection: Connection
-  /** Where the engine makes a folder if nobody names another place. */
-  folder: string
+  support: VolumeSupport
   onMade: () => void
   onClose: () => void
 }) {
@@ -134,6 +153,7 @@ function VolumeForm({
   const folderField = useRef<HTMLInputElement>(null)
   const nameField = useRef<HTMLInputElement>(null)
   const placeField = useRef<HTMLInputElement>(null)
+  const driveField = useRef<HTMLSelectElement>(null)
 
   /** The user has closed it. It is also not open, but still there, while the user is on another screen. */
   const isLeft = useRef(false)
@@ -163,8 +183,11 @@ function VolumeForm({
   }
   const ownName = making ?? newName(path, connection.label, volumes ?? [])
   const name = typedName?.trim() || ownName
-  const ownPlace = folder && `${folder}/${name}`
-  const place = typedPlace?.trim() || ownPlace
+  // The engine has said which letters are free when this page was opened, and the last volume can have got one of them since.
+  const drives = letters?.filter((letter) => making !== null || !volumes?.some((volume) => volume.place === letter)) ?? null
+  const thing = drives ? 'drive' : 'folder'
+  const ownPlace = drives ? (drives[0] ?? '') : folder && `${folder}/${name}`
+  const place = drives && typedPlace !== null && !drives.includes(typedPlace) ? ownPlace : typedPlace?.trim() || ownPlace
 
   const choosePart = (next: string) => {
     setPart(next === 'all' ? 'all' : 'folder')
@@ -174,7 +197,7 @@ function VolumeForm({
   const refuse = (field: Field, text: string, from = document.activeElement) => {
     if (!isOpen.current) return toast({ text: `${title}: ${text}`, tone: 'danger' })
     setProblem({ field, text })
-    const fields = { folder: folderField, name: nameField, place: placeField }
+    const fields = { folder: folderField, name: nameField, place: drives ? driveField : placeField }
     if (!isElsewhere(from)) fields[field].current?.focus()
   }
   const problemOf = (field: Field) => (problem?.field === field ? problem.text : undefined)
@@ -208,7 +231,7 @@ function VolumeForm({
     const { volume, failure, isGone } = await makeAndMount(engine, wanted)
     if (volume) {
       if (failure) toastError(failure) // the line of the volume has the button for another try
-      else toast({ text: `“${volume.name}” is in ${volume.place}. Programs can ${volume.read_only ? 'only read' : 'read and save'} there.`, tone: 'ok' })
+      else toast({ text: madeText(volume), tone: 'ok' })
       if (!isLeft.current) onClose()
       return onMade()
     }
@@ -231,7 +254,7 @@ function VolumeForm({
           {/* What the engine has been asked for cannot be taken back. */}
           <Button onClick={leave}>{making === null ? 'Cancel' : 'Do not wait'}</Button>
           <Button variant="primary" submit busy={making !== null}>
-            Use as a folder
+            Use as a {thing}
           </Button>
         </>
       }
@@ -265,20 +288,41 @@ function VolumeForm({
           forget('name')
         }}
       />
-      <TextField
-        ref={placeField}
-        label="Place"
-        hint="An empty folder of this computer. If it is not there yet, filebridge makes it."
-        value={typedPlace ?? ownPlace}
-        placeholder={ownPlace}
-        error={problemOf('place')}
-        onChange={(next) => {
-          setPlace(next)
-          forget('place')
-        }}
-      />
+      {drives ? (
+        <Select
+          ref={driveField}
+          label="Letter"
+          hint="The drive keeps this letter. If something else has it when filebridge starts, the drive stays off, and the list says why."
+          error={problemOf('place')}
+          options={drives.map((drive) => ({ value: drive, label: drive }))}
+          value={place}
+          onChange={(next) => {
+            setPlace(next)
+            forget('place')
+          }}
+        />
+      ) : (
+        <TextField
+          ref={placeField}
+          label="Place"
+          hint={
+            makesFolders
+              ? 'A folder that is not there yet. On a Mac, filebridge makes it itself, so that no program takes it for an empty one after a crash.'
+              : 'An empty folder of this computer. If it is not there yet, filebridge makes it.'
+          }
+          value={typedPlace ?? ownPlace}
+          placeholder={ownPlace}
+          error={problemOf('place')}
+          onChange={(next) => {
+            setPlace(next)
+            forget('place')
+          }}
+        />
+      )}
       <Checkbox
         label={writeLabel}
+        hint={onlyRead ? sentence(onlyRead) : undefined}
+        disabled={onlyRead !== ''}
         checked={canWrite}
         onChange={(next) => {
           setCanWrite(next)
@@ -286,6 +330,7 @@ function VolumeForm({
         }}
       />
       <Checkbox label={atStartLabel} checked={atStart} onChange={setAtStart} />
+      {atStart && <StartsItself />}
       {canWrite ? (
         <p>
           Programs can use these files as if they were on this computer. What they save is sent a moment after they have closed the
@@ -295,12 +340,29 @@ function VolumeForm({
       ) : (
         <p>Programs can open these files as if they were on this computer, and only read them. Nothing of them stays on this computer.</p>
       )}
-      <p>
-        A backup or a search that goes through this folder downloads everything in it. If the folder is inside of one that you back
-        up, leave it out there.
-      </p>
+      {drives ? (
+        <>
+          <p>
+            A backup or a search that goes through all drives downloads everything on this one, so leave it out there. It is only there
+            while filebridge runs.
+          </p>
+          <p>
+            A program that was started as an administrator does not see the drive. It finds the files at a second path, such as{' '}
+            {'\\\\filebridge\\NAS'}, which the list shows.
+          </p>
+          <p className={styles['muted']}>
+            The drive comes from WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos,{' '}
+            <Elsewhere to="https://github.com/winfsp/winfsp">github.com/winfsp/winfsp</Elsewhere>.
+          </p>
+        </>
+      ) : (
+        <p>
+          A backup or a search that goes through this folder downloads everything in it. If the folder is inside of one that you back
+          up, leave it out there.
+        </p>
+      )}
       {error && <ErrorPanel error={error} />}
-      {error && isDoubtful && <p role="alert">The folder may be there all the same, so look at the list before you try again.</p>}
+      {error && isDoubtful && <p role="alert">The {thing} may be there all the same, so look at the list before you try again.</p>}
     </Dialog>
   )
 }

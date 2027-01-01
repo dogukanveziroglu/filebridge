@@ -15,7 +15,9 @@ import { useRead } from '../connections/read'
 import { useChoice } from '../unsent/dialogs'
 import styles from './Files.module.css'
 import { movedError, useMoved } from './moved'
+import { PreviewBox } from './Look'
 import { fieldText, nameOf } from './place'
+import { toRows } from './rows'
 
 const onItsWay = 'A version is on its way. Stop it, or wait for its end'
 const elsewhere = 'The connection leads somewhere else now'
@@ -35,6 +37,7 @@ export function VersionsDialog({ at: { connection, path }, onSaved, onClose }: {
   // As long as nobody has chosen one, the engine takes the folder for downloads.
   const [folder, setFolder] = useState('')
   const [isChoosing, setChoosing] = useState(false)
+  const [shown, setShown] = useState<FileVersion | null>(null)
   const [saving, setSaving] = useState<{ id: string; request: AbortController } | null>(null)
   /** How the last try with each version has ended, by its id. */
   const [ends, setEnds] = useState<ReadonlyMap<string, string | EngineError>>(new Map())
@@ -46,7 +49,7 @@ export function VersionsDialog({ at: { connection, path }, onSaved, onClose }: {
   const stop = useRef<HTMLButtonElement>(null)
   // No event says that another window or a command has changed the folder for downloads, which this dialog names.
   useEffect(() => store.refresh(), [store])
-  useKeptFocus(box, (near) => near.closest('li')?.querySelector('button') ?? box.current)
+  useKeptFocus(box, (near) => near.closest('li')?.querySelector<HTMLElement>('[data-save]') ?? box.current)
 
   const here = connections?.find((each) => each.built_in)
   const downloads = connections?.find(({ id }) => id === connection)?.download_to || 'the folder for downloads of this computer'
@@ -113,6 +116,7 @@ export function VersionsDialog({ at: { connection, path }, onSaved, onClose }: {
                     saving={saving?.id === version.id ? { stop, onStop: () => saving.request.abort() } : null}
                     off={saving ? onItsWay : isElsewhere ? elsewhere : undefined}
                     end={ends.get(version.id)}
+                    onLook={() => setShown(version)}
                     onSave={() => void save(version.id)}
                     onChoose={here && choose}
                     onReadAgain={() => {
@@ -129,6 +133,29 @@ export function VersionsDialog({ at: { connection, path }, onSaved, onClose }: {
           </div>
         </div>
       </Dialog>
+      {shown && (
+        <Dialog
+          title={`${visibleText(nameOf(path))}, ${formatSecond(shown.time)}`}
+          wide
+          onClose={() => setShown(null)}
+          footer={
+            <Button data-autofocus onClick={() => setShown(null)}>
+              Close
+            </Button>
+          }
+        >
+          <PreviewBox
+            connection={connection}
+            server={connections?.find(({ id }) => id === connection)?.label ?? connection}
+            rows={toRows([{ name: nameOf(path), path, kind: 'file', size: shown.size, mtime: shown.time }])}
+            version={shown.id}
+            onReload={() => {
+              setShown(null)
+              readAgain()
+            }}
+          />
+        </Dialog>
+      )}
       {isChoosing && here && (
         <FolderDialog
           here={here}
@@ -150,6 +177,7 @@ function Line({
   saving,
   off,
   end,
+  onLook,
   onSave,
   onChoose,
   onReadAgain,
@@ -160,6 +188,8 @@ function Line({
   /** Why no other one can be saved now. */
   off: string | undefined
   end: string | EngineError | undefined
+  /** Shows what is in it. */
+  onLook: () => void
   onSave: () => void
   onChoose: (() => void) | undefined
   onReadAgain: () => void
@@ -172,17 +202,23 @@ function Line({
         <span className={styles['versionWhat']}>{deleted ? whatVersion(version) : `${whatVersion(version)} · ${formatBytes(size)}`}</span>
       </div>
       {!deleted && (
-        <Button
-          aria-label={`Save to this computer: ${formatSecond(time)}`}
-          busy={saving !== null}
-          off={saving ? undefined : off}
-          // The second half of a double click would save it twice.
-          onClick={({ detail }) => detail < 2 && onSave()}
-          // And a key that is held down would save it again and again.
-          onKeyDown={(event) => event.repeat && event.key === 'Enter' && event.preventDefault()}
-        >
-          Save to this computer
-        </Button>
+        <div className={styles['versionButtons']}>
+          <Button aria-label={`Preview: ${formatSecond(time)}`} onClick={onLook}>
+            Preview
+          </Button>
+          <Button
+            data-save
+            aria-label={`Save to this computer: ${formatSecond(time)}`}
+            busy={saving !== null}
+            off={saving ? undefined : off}
+            // The second half of a double click would save it twice.
+            onClick={({ detail }) => detail < 2 && onSave()}
+            // And a key that is held down would save it again and again.
+            onKeyDown={(event) => event.repeat && event.key === 'Enter' && event.preventDefault()}
+          >
+            Save to this computer
+          </Button>
+        </div>
       )}
       {saving ? (
         <div key="saving" ref={reveal} className={styles['versionEnd']}>
@@ -197,7 +233,7 @@ function Line({
         end && (
           <div key="error" ref={reveal} className={styles['versionEnd']}>
             {/* Whoever has answered the question about the key of the server still wants the version. */}
-            <ErrorPanel error={end} {...(end.code === 'trust_required' && off === undefined && { onRetry: onSave })} />
+            <ErrorPanel error={end} {...((end.code === 'trust_required' || end.code === 'code_required') && off === undefined && { onRetry: onSave })} />
             {isUnsure(end) && <p>Perhaps the version was saved all the same, so look into the folder.</p>}
             {end.details?.field === 'folder' ? (
               onChoose && (

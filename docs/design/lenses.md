@@ -11,7 +11,7 @@ The first four are no servers. Each of them only says where a thing is in anothe
 4. Nothing is written in an encrypted folder before its password has opened something there, or the whole folder was seen to be empty. A password with which something was written is never given up for another one.
 5. Where a connection leads never changes while another one is built on it or the queue has something there, unless somebody says that the same files are at the new place (`same_files`, see `connections.md`). So a place in the database means the same place for ever, or nothing.
 
-**In this slice:** all four over every kind of connection, also over an object store as far as [objects.md](objects.md) goes; `union`, `chunker` and `compress` as a source of copies; the import of all of them. **Not:** `cache` and `archive`; writing through the other three; changing the password of files; encrypting files where they are; Cryptomator, for which the places are left open that it needs.
+**In this slice:** all four over every kind of connection, also over an object store as far as [objects.md](objects.md) goes; `union`, `chunker` and `compress` as a source of copies; the import of all of them. **Not:** `cache` and `archive`; writing through the other three; changing the password of files; encrypting files where they are; Cryptomator, which has a layer of its own below this one.
 
 ## What a person sees
 
@@ -19,7 +19,7 @@ An encrypted folder is a folder on any server in which other programs see only n
 
 ## The lens
 
-`Below` follows a place through all lenses to the connection whose server has it. It is a calculation: it asks no server, so it does not matter whether something is at the place. (See "Room for Cryptomator".)
+`Below` follows a place through all lenses to the connection whose server has it. It is a calculation: it asks no server, so it does not matter whether something is at the place. A vault of Cryptomator ends the way like a server (see "Cryptomator").
 
 | Asked | Answer |
 |---|---|
@@ -53,7 +53,7 @@ What goes by the type or the backend of a connection asks for the place below fi
 
 **A reference must not lead** into a trash, because an erase could take it, nor to a place of the engine, which only `internal/engine` can check, nor to a connection of the type `ssh`, which has no files.
 
-**Room for Cryptomator.** The tree of a vault is flat at the server, and `Below` has to read there where a folder is. So it has a `ctx`, and the queue never calls it under a lock or in a transaction: it has other functions that never ask, and for a vault `Covers` will be the whole vault. The layer answers `MakeFolder`, `Move` and `TrashFolder` itself where one step is several at the server; the trash of a vault will be a folder of the vault. Names, bytes, the look, the sheet and the screens have the same shape.
+**Cryptomator.** The tree of a vault is flat at the server, and only the server knows where a folder is. So a vault is no lens: `Below` ends there as at a server, and a layer below this one answers for it. That one asks for its own places at the server through all lenses again. So a vault can be in an encrypted folder and in another vault, and an alias, a combine and a hasher can stand on one, without a word about that here. How it works is in [cryptomator.md](cryptomator.md), also what `Covers` says for a vault.
 
 ## Every method of `queue.Files`
 
@@ -230,7 +230,7 @@ CREATE INDEX items_to_do ON items (transfer, state, source_connection, server, n
 | `unknown` | nothing looks encrypted, and after 20 lists there are folders left, or something could not be read; or only one block opens, in a file whose name does not, and there are folders left | not yet; the next look goes on where this one has ended. If that finds nothing either, it looks at everything once more without an end in between: somebody can have written into the first folders meanwhile, and `empty` settles the password. Once a look has said `empty`, each later one before a change is such a look too |
 | `encrypted` | the same as `wrong_password`, if nobody has given a password | – |
 
-- *When:* before a connection is saved, before a new password is saved (if the connection below leads to another server when the look has ended, that is `changed`, and nothing is saved), before the first change through it in the life of the engine, and when a list or a file does not open. If names in a list look encrypted, or disguised where that is the setting, and none that opens says that the password is right, or if a block does not open, the engine looks. A name that says nothing is noise, of which a wrong password opens one name in 254, or that of a folder which everybody can read. Only if the look says `wrong_password`, that is the error, and never an empty or a grey folder. If it says `fits`, these names are foreign, and the file is damaged. An import does not look; the page does it afterwards.
+- *When:* before a connection is saved, before a new password is saved (if the connection below leads to another server when the look has ended, that is `changed`, and nothing is saved), before the first change through it in the life of the engine, and when a list or a file does not open. If names in a list look encrypted, or disguised where that is the setting, or open to noise, and none that opens says that the password is right, or if a block does not open, the engine looks. A name that says nothing is noise, of which a wrong password opens one name in 254, or that of a folder which everybody can read. Only if the look says `wrong_password`, that is the error, and never an empty or a grey folder. If it says `fits`, these names are foreign, and the file is damaged. An import does not look; the page does it afterwards.
 - *What it costs:* mostly one list and 64 KiB, and a few lists more if the files are deeper. With a wrong password it is up to 20 lists and 40 files, and so it is if somebody opens a folder with readable or obfuscated names, because an encrypted name further down would say more.
 - *Somebody who has typed a password waits for the answer.* So that look goes on after 20 lists, for up to 30 seconds, until something there says whether it is right. As long as nothing has settled the password, a check and the look before a change do the same. Not all wait for the end. Whoever only reads waits for 20 lists at most, also beside a check, and hears then that no reason was found. A change waits 15 seconds, because a program in a volume hears after 30 that the server is silent, and that would be wrong. It is refused as with `unknown`, and the look goes on without it. If that has seen everything and says `empty`, the answer is good for as long as the look has taken, so the next change after it, or after a check, goes through.
 - *The folder above.* If the password opens names only deeper, `inside` has the highest folder in which it does. Then somebody has chosen a folder above the encrypted one, and what they copy there would not be in it. So that is no new connection, and the text names the right folder.

@@ -29,7 +29,9 @@ import (
 //   - No receipt: there is no row either. The rest of the upload is deleted, as for every copy.
 
 // replaces reports whether the transfer can give a file the name that another one has.
-func (t transfer) replaces() bool { return t.onConflict == wire.Replace || t.onConflict == wire.Update }
+func (t transfer) replaces() bool {
+	return t.onConflict == wire.Replace || t.onConflict == wire.Update || t.onConflict == exactly
+}
 
 // overOld reports whether an item is to be copied over a file that has its name at the target.
 func (it item) overOld() bool { return it.how == byCopy && it.seen.Kind != "" }
@@ -39,6 +41,8 @@ func (it item) overOld() bool { return it.how == byCopy && it.seen.Kind != "" }
 // trash would name something else then.
 func (t transfer) ruleFor(it item) string {
 	switch {
+	case t.isPart():
+		return exactly
 	case t.takesAway() && it.parent != 0:
 		return wire.KeepBoth // skip is about what was chosen, and its folder is a new one
 	case !t.replaces():
@@ -131,7 +135,7 @@ func seenAs(e wire.Entry) seen {
 // entry is the opposite of seenAs.
 func (c seen) entry() *wire.Entry {
 	mtime, _ := unpackTime(sql.NullString{String: c.MTime, Valid: c.MTime != ""})
-	return &wire.Entry{Kind: c.Kind, Size: c.Size, MTime: mtime}
+	return &wire.Entry{Kind: c.Kind, Size: c.Size, MTime: mtime, Stamp: c.Stamp}
 }
 
 func errNoFile(u upload) error {
@@ -177,6 +181,14 @@ func (s *Service) lookAtOld(ctx context.Context, r *run, t transfer, it *item, u
 	now, isOutdated := seen{}, false
 	var stays error
 	switch {
+	case t.isPart():
+		if now = it.seen; isFree {
+			stays = errGone(u.Target)
+		} else if it.seen.compare(found) != nil {
+			stays = errTaken(u.Target)
+		} else {
+			stays = s.isInside(ctx, r, t, u.Target, false)
+		}
 	case isFree:
 	case found.Kind != wire.File:
 		stays = errNoFile(*u)
@@ -234,17 +246,17 @@ var errUnchanged = errors.New("the target has this file already")
 
 // leaveOld ends a step before anything was sent, because of an error of lookAtOld.
 func (s *Service) leaveOld(ctx context.Context, r *run, t transfer, it item, u upload, err error) {
-	forget := sqlf("DELETE FROM uploads WHERE n = ?", u.n)
+	forget := u.unsent()
 	switch {
 	case errors.Is(err, errUnchanged):
 		_ = s.write(r, func(tx *sql.Tx) error {
-			return exec(tx, forget, sqlf("UPDATE items SET state = 'unchanged', error = NULL, starts = 0 WHERE n = ?", it.n))
+			return exec(tx, append(forget, sqlf("UPDATE items SET state = 'unchanged', error = NULL, starts = 0 WHERE n = ?", it.n))...)
 		})
 	case it.outdated:
-		s.conclude(r, it, queued, err, forget, sqlf("UPDATE transfers SET outdated = outdated + 1 WHERE n = ?", t.n))
+		s.conclude(r, it, queued, err, append(forget, sqlf("UPDATE transfers SET outdated = outdated + 1 WHERE n = ?", t.n))...)
 	default:
 		err = s.refresh(ctx, r, t, &it, err)
-		s.conclude(r, it, queued, err, forget)
+		s.conclude(r, it, queued, err, forget...)
 	}
 	s.leaveFolder(r, t, it, u, err)
 }
@@ -381,6 +393,13 @@ func (s *Service) beginReplace(r *run, t transfer, it item, u upload) (row trash
 	if row.n != 0 || now.state == cancelled {
 		return row, now, nil
 	}
+	if t.isPart() { // to send a large file can have taken hours
+		if err := s.isInside(s.ctx, r, t, u.Target, false); wire.CodeOf(err) == wire.CodeChanged {
+			return row, now, lasting{err}
+		} else if err != nil {
+			return row, now, err
+		}
+	}
 	path, err := s.folderForOld(s.ctx, r, t, u)
 	if err != nil {
 		return row, now, err
@@ -454,7 +473,7 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			return
 		}
 		old := Old{Place: row.place, Ask: now.state == cancelled || last != nil}
-		if now.onConflict == wire.Update {
+		if now.onConflict == wire.Update || now.isPart() {
 			old.Seen = it.seen.entry()
 		}
 		kept, err := s.askReplace(r, now, u, old)
@@ -472,10 +491,10 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			// A relative link leads nowhere from there, and then such a server says that nothing is there.
 			kept.Warning = fmt.Sprintf("%q was replaced, but its old version cannot be seen in the trash, at %q. Most servers do not show a symbolic link that leads nowhere; otherwise somebody has taken it away.",
 				shown(u.Target), shown(wire.Location{Connection: row.connection, Path: row.place}))
-			s.replaced(r, u, kept, settled)
+			s.replaced(r, t, u, kept, settled)
 			return
 		case err == nil:
-			s.replaced(r, u, kept, settled)
+			s.replaced(r, t, u, kept, settled)
 			return
 		case errors.Is(err, ErrExists) && kept.Old != nil: // it is in the trash, and somebody has made a new one
 			if old.Ask || times >= mostNames {
@@ -508,6 +527,9 @@ func (s *Service) replace(r *run, t transfer, it item, u upload) {
 			s.abandon(r, u, failed, wire.Errorf(wire.CodeChanged,
 				"something else has the name of %q, and the copy is gone, so nothing was done with it; perhaps the copy had the name before, and somebody has changed it or the server has damaged it since; look at it, and delete it if you want to copy the file again; the old version is in the trash, at %q",
 				shown(u.Target), shown(wire.Location{Connection: row.connection, Path: row.place})), settled...)
+			return
+		case isChanged && now.isPart():
+			s.abandon(r, u, failed, errTaken(u.Target), settled...)
 			return
 		case isChanged && now.onConflict == wire.Update:
 			s.copyAgain(r, now, it, u, errOtherVersion(u), settled...)
@@ -612,7 +634,7 @@ func (s *Service) waitsFor(r *run, one replacement, copied restOfCopy) string {
 // meanwhile, because neither the list of the trash nor a warning does. More statements belong to the same change.
 func (s *Service) holdOn(r *run, u upload, what string, err error, more ...statement) {
 	code := wire.CodeOf(err)
-	if !isOutage(err) {
+	if !isOutage(err) && code != wire.CodePaused {
 		code = wire.CodeRemoteError // it is tried again, also if this alone would be no reason for that
 	}
 	reason := s.payload(wire.Errorf(code, "%s: %s", what, message(err)))
@@ -658,7 +680,8 @@ func (s *Service) askReplace(r *run, t transfer, u upload, old Old) (kept Kept, 
 }
 
 // replaced writes down that a file has the name of an older one, and where that is.
-func (s *Service) replaced(r *run, u upload, kept Kept, settled []statement) {
+func (s *Service) replaced(r *run, t transfer, u upload, kept Kept, settled []statement) {
+	receipt := s.shownNow(r, t, u, *u.receipt)
 	var news changes.News
 	everywhere := s.seenAt(file, u.Target)
 	err := s.write(r, func(tx *sql.Tx) (err error) {
@@ -670,7 +693,7 @@ func (s *Service) replaced(r *run, u upload, kept Kept, settled []statement) {
 		if news, err = byPeople(tx, false, everywhere); err != nil {
 			return err
 		}
-		return exec(tx, append(settled, named(u, *u.receipt)...)...)
+		return cmp.Or(exec(tx, append(settled, named(u, receipt)...)...), saveResult(tx, u, receipt))
 	})
 	if err == nil {
 		s.report(news)

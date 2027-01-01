@@ -26,12 +26,15 @@ export const safeRule = (rule: Rule): SafeRule => (rule === 'skip' ? 'skip' : 'k
 
 export type Saved = Record<Side, SavedPane> & { active: Side; onConflict: SafeRule }
 
-// The whole state is in the session, like the token, so that names of folders end with the
-// tab. How the lists look has no names in it and is kept for the next tab too.
+/** A window without anything of its own is new. It begins where the last one was, which only the engine knows. */
+export type Loaded = Saved & { isNew: boolean }
+
+// The whole state is in the session, like the token. How the lists look has no names in it, and the browser keeps it for the next tab too.
+// Where the last window was, the engine keeps, which has the names of all folders anyway, see `useShown`.
 const key = 'filebridge.files'
 const setting = 'files'
 
-export function load(): Saved {
+export function load(): Loaded {
   const session = parse(readSession())
   const value = isObject(session) ? session : parse(readSetting(setting))
   return {
@@ -39,6 +42,7 @@ export function load(): Saved {
     right: readPane(get(value, 'right')),
     active: get(value, 'active') === 'right' ? 'right' : 'left',
     onConflict: get(value, 'onConflict') === 'skip' ? 'skip' : 'keep_both',
+    isNew: !isObject(session),
   }
 }
 

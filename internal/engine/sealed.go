@@ -45,7 +45,7 @@ func headOf(p lens.Place) ([]byte, error) {
 type failure struct{ is atomic.Pointer[error] }
 
 func (f *failure) notes(err error) error {
-	if errors.Is(err, lens.ErrDamaged) {
+	if errors.Is(err, lens.ErrDamaged) || err != nil && wire.CodeOf(err) == wire.CodeLocked { // somebody can lock a vault meanwhile
 		f.is.Store(&err)
 	}
 	return err
@@ -159,6 +159,21 @@ func (t *through) openSealed(ctx context.Context, p lens.Place, seen wire.Entry,
 		}
 		isRepeated, begin = true, nil
 	}
+}
+
+// firstPart returns how much of a file comes with the first bytes of a stream. In an encrypted folder that is less than the stream asks for, because
+// only a whole block can be opened. Whoever wants more than that gets a lot more from the server.
+func (t *through) firstPart(ctx context.Context, at wire.Location) int64 {
+	const step = 16 << 10
+	size := int64(volume.FirstPart)
+	if p, err := t.Below(ctx, at, wire.File); err == nil && p.IsSealed() {
+		for size > step && p.Upto(size) > volume.FirstPart {
+			size -= step
+		}
+	} else if first, isVault := t.vaults.firstPart(p.Location); err == nil && isVault {
+		size = first
+	}
+	return size
 }
 
 // isAtStart reports whether the block with a position comes with the first bytes of a stream that begins at the start of the file. size is

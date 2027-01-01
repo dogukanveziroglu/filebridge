@@ -1,6 +1,7 @@
 package connection
 
 import (
+	"slices"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
@@ -33,6 +34,11 @@ func (s *Service) CheckBases(c store.Connection, together []store.Connection) er
 	return s.checkBases(c, together...)
 }
 
+// CheckWay says whether AddAll would refuse a connection because of the servers over which it is reached. together are as for CheckBases.
+func (s *Service) CheckWay(c store.Connection, together []store.Connection) error {
+	return s.checkWay(c, together...)
+}
+
 // AddAll saves connections whose options are in the form of the store already, and the server keys that
 // the user trusts with them. All of them are there afterwards, or none. One can need another one of them. The time in all becomes the one at
 // which they are saved, as in add.
@@ -61,9 +67,16 @@ func (s *Service) AddAll(all []store.Connection, keys []store.TrustedKey) ([]wir
 		if err := check(); err != nil {
 			return err
 		}
+		saved, err := s.store.Connections()
+		if err != nil {
+			return err
+		}
 		now := time.Now().UTC()
 		for i := range all {
 			all[i].CreatedAt = now
+			if len(all[i].Groups) > 0 { // a new one is spelled as the first of them has it
+				all[i].Groups = asSpelled(all[i].Groups, "", slices.Concat(saved, all[:i]))
+			}
 		}
 		return s.store.AddAll(all, keys)
 	})

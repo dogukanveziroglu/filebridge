@@ -1629,7 +1629,7 @@ func (s *bucket) readBoth(ctx context.Context, one, other stored) (bool, error) 
 		if !isTag(aws.ToString(out.ETag), o.etag) || out.ContentLength != nil && *out.ContentLength != one.size { // see isSame
 			return false, nil
 		}
-		bodies[i] = out.Body
+		bodies[i] = rcl.Comes(ctx, out.Body)
 	}
 	buffers := [2][]byte{make([]byte, 256<<10), make([]byte, 256<<10)}
 	for left := one.size; left > 0; {

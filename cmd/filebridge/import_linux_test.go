@@ -323,6 +323,31 @@ func TestImportOfAProtectedFileAtTheTerminal(t *testing.T) {
 	}
 }
 
+// Of a file of FileZilla, only the passwords are locked, so it goes on without the master password. A user name is no secret.
+func TestImportWithAMasterPasswordAtTheTerminal(t *testing.T) {
+	const first, again = "does not keep it.\nMaster password (only Enter goes on without it, and then you enter the passwords one by one): ",
+		"This is not the master password of this file.\nMaster password (only Enter goes on without it, and then you enter the passwords one by one): "
+	for _, test := range []struct {
+		name    string
+		lines   []turn
+		without bool
+	}{
+		{"wrong, then right", []turn{{first, "hunter1\n", true}, {again, "open sesame\n", true}, {"imports nothing: ", "shop\n", false}, {"needs the user name.\nValue (only Enter leaves this out): ", " anna \n", false}}, false},
+		{"without it", []turn{{first, "\n", true}, {"imports nothing: ", "shop\n", false}, {"needs the user name.\nValue (only Enter leaves this out): ", "anna\n", false}}, true},
+	} {
+		f, i := startImport(t)
+		f.Imports = lockedPasswords{i}
+		i.preview.Entries = []wire.ImportEntry{{Key: "shop", Label: "shop", Type: "ftp", State: wire.ImportNeeds, Needs: []string{"user"}, Options: options("host", "shop.example")}}
+		user, program := openTerminal(t)
+		j := f.background(t, program, "import", "filezilla")
+		converse(t, j, user, program, test.lines)
+		if code := j.wait(t); code != exitOK || len(i.choices) != 1 || i.choices[0].Entries[0].Secrets["user"] != "anna" || i.asked[len(i.asked)-1].WithoutPassword != test.without {
+			t.Errorf("%s: exit code %d, chosen %+v, asked %+v, %s", test.name, code, i.choices, i.asked, j.errOut.String())
+		}
+		contains(t, test.name, j.out.String()+j.errOut.String(), "!hunter", "!sesame")
+	}
+}
+
 // The passwords of the file must not stay in the engine when nobody waits for them any more.
 func TestInterruptedImportEndsThePreview(t *testing.T) {
 	f, i := startImport(t)

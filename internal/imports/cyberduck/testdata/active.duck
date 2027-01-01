@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Protocol</key>
+	<string>ftp</string>
+	<key>Nickname</key>
+	<string>Active</string>
+	<key>UUID</key>
+	<string>ffab3872-1bbb-4796-a07b-88eef770e985</string>
+	<key>Hostname</key>
+	<string>ftp.example.com</string>
+	<key>Port</key>
+	<string>21</string>
+	<key>Username</key>
+	<string>anna</string>
+	<key>Encoding</key>
+	<string>ISO-8859-9</string>
+	<key>FTP Connect Mode</key>
+	<string>active</string>
+</dict>
+</plist>

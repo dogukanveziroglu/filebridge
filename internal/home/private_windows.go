@@ -37,10 +37,34 @@ func shut(dir string) error {
 		return err
 	}
 	const only = windows.DACL_SECURITY_INFORMATION | windows.PROTECTED_DACL_SECURITY_INFORMATION
-	if err := windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, only, nil, nil, acl, nil); err != nil {
+	real, err := behindLinks(dir) // or the link gets the list, and the folder on the other disk stays open
+	if err != nil {
+		return err
+	}
+	if err := windows.SetNamedSecurityInfo(real, windows.SE_FILE_OBJECT, only, nil, nil, acl, nil); err != nil {
 		return fmt.Errorf("%s can be used by others (%s), and cannot be closed for them: %w", dir, strings.Join(others, ", "), err)
 	}
 	return checkOwner(dir) // a disk can take the list and keep another one, or none
+}
+
+// behindLinks returns the path of a folder without links and junctions, as the kernel has it.
+func behindLinks(dir string) (string, error) {
+	name, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return "", err
+	}
+	const all = windows.FILE_SHARE_READ | windows.FILE_SHARE_WRITE | windows.FILE_SHARE_DELETE
+	h, err := windows.CreateFile(name, windows.FILE_READ_ATTRIBUTES, all, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS, 0) // the last one is for a folder
+	if err != nil {
+		return "", &os.PathError{Op: "open", Path: dir, Err: err}
+	}
+	defer windows.CloseHandle(h)
+	path := make([]uint16, windows.MAX_LONG_PATH)
+	n, err := windows.GetFinalPathNameByHandle(h, &path[0], uint32(len(path)), 0)
+	if err != nil {
+		return "", &os.PathError{Op: "GetFinalPathNameByHandle", Path: dir, Err: err}
+	}
+	return windows.UTF16ToString(path[:n]), nil
 }
 
 // checkOwner returns an error if anybody but the user of this process, the administrators and the system can use a file or a folder.
@@ -50,6 +74,11 @@ func checkOwner(path string) error {
 }
 
 func isClosed(dir string) bool { return checkOwner(dir) == nil }
+
+// isOpen and keepsNoModes have nothing to say: checkOwner and shut return an error about everybody who can read something.
+func isOpen(string) bool { return false }
+
+func keepsNoModes(string, error) bool { return false }
 
 func errOthers(path string, others []string, isForeign bool, err error) error {
 	switch {
@@ -159,3 +188,6 @@ func standsFor(disk string) string {
 func namesOf(path string) []string {
 	return strings.FieldsFunc(path[len(filepath.VolumeName(path)):], func(r rune) bool { return r == '\\' || r == '/' })
 }
+
+// isBusy reports whether another program has the file open.
+func isBusy(err error) bool { return errors.Is(err, windows.ERROR_SHARING_VIOLATION) }

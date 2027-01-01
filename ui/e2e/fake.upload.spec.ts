@@ -29,7 +29,9 @@ async function open(page: Page, left: string, right: string): Promise<void> {
   await expect(grid(page, 'Right').getByRole('row').nth(1)).toBeVisible()
 }
 
-test('a folder from the disk goes into the folder below the pointer, with everything in it', async ({ page }, info) => {
+test('a folder from the disk goes into the folder below the pointer, with everything in it', async ({ page, browserName }, info) => {
+  // Only Chromium can be given a folder in a test. Whoever drops one in Safari should see the same, which nobody has tried.
+  test.skip(browserName !== 'chromium', 'no test can drop a folder there')
   const disk = (name = '') => join(info.outputDir, 'disk', name)
   const files = Object.fromEntries(Array.from({ length: 250 }, (_, n) => [`Çalışma/notes/note ${n}.txt`, `note ${n}`]))
   put(disk(), { ...files, 'Çalışma/empty/': '', 'Çalışma/film.mov': Buffer.alloc(9_000_000), 'Çalışma/link': '-> film.mov', 'report.pdf': 'a report' })
@@ -116,7 +118,7 @@ test('with the keys alone: files, one of them with a name in use, and then a fol
   let chooser = page.waitForEvent('filechooser')
   await page.getByRole('menuitem', { name: 'Files…' }).press('Enter')
   await (await chooser).setFiles(['one/empty.txt', 'one/report.pdf', 'two/report.pdf'].map((name) => disk(name)))
-  const question = page.getByRole('dialog', { name: '1 of 2 names is in use here' })
+  const question = page.getByRole('dialog', { name: '1 of 2 names is there already' })
   await expect(question).toContainText('"empty.txt" is in "This computer: home/user/Documents" already.')
   await expect(question.getByRole('button', { name: 'Keep both' })).toBeFocused()
   await page.keyboard.press('Enter')
@@ -126,7 +128,8 @@ test('with the keys alone: files, one of them with a name in use, and then a fol
   await button.press('Enter')
   chooser = page.waitForEvent('filechooser')
   await page.getByRole('menuitem', { name: 'A folder…' }).press('Enter')
-  await (await chooser).setFiles(disk('site'))
+  // Nobody waits for the end of this: in WebKit, a test sometimes hears nothing of it, although the page has got the folder.
+  void (await chooser).setFiles(disk('site')).catch(() => {})
   await row(page, 'Left', 'site').dblclick({ timeout: 15_000 })
   await expect(row(page, 'Left', 'img')).toBeVisible()
 })

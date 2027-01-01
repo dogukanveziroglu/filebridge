@@ -1,4 +1,5 @@
 import { errorTitle } from '../../engine/errors'
+import { useEngineState } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
 import type { Change, Connection, ErrorPayload, Volume } from '../../engine/types'
 import { isWithin } from '../../lib/paths'
@@ -7,6 +8,16 @@ import { someOf } from './importWords'
 
 export const atStartLabel = 'Mount it whenever filebridge starts'
 export const writeLabel = 'Programs can save, rename and delete there'
+
+/** What a volume is on this computer: a folder, or a drive with a letter on Windows. */
+export const useThing = (): 'drive' | 'folder' => useEngineState(({ engine: { data } }) => (data?.volumes.drives ? 'drive' : 'folder'))
+
+const isDrive = (place: string) => /^[A-Z]:$/u.test(place)
+
+/** What a new volume is and what programs can do there. */
+export function madeText({ name, place, read_only: readOnly }: Pick<Volume, 'name' | 'place' | 'read_only'>): string {
+  return `“${name}” is ${isDrive(place) ? 'the drive' : 'in'} ${place}. Programs can ${readOnly ? 'only read' : 'read and save'} there.`
+}
 
 /** Whether this computer can show the files of a connection as a folder. Some are here already, and some have none. */
 export function canBeFolder(connection: Pick<Connection, 'built_in' | 'type'>): boolean {
@@ -28,10 +39,14 @@ export function stateText({ state, reason }: Pick<Volume, 'state' | 'reason'>, c
   return state === 'waiting' ? `${text}: ${waitsFor(reason, connections)}` : text
 }
 
+/** Whether what a volume waits for is that the server of its own connection answers. */
+export const isAway = ({ code, details }: ErrorPayload) => ['remote_unreachable', 'remote_timeout'].includes(code) && details?.connection === undefined
+
 /** The end of "Waiting: the server does not answer". */
 export function waitsFor(reason: ErrorPayload, connections: readonly Connection[]): string {
-  const isSilent = ['remote_unreachable', 'remote_timeout'].includes(reason.code)
-  if (isSilent && reason.details?.connection === undefined) return 'the server does not answer'
+  if (isAway(reason)) return 'the server does not answer'
+  // Nobody knows whether the folder is there. The message says more.
+  if (reason.code === 'mount_unavailable') return 'this computer has not mounted it as it should'
   const title = errorTitle(reason, connections)
   return title.charAt(0).toLowerCase() + title.slice(1)
 }
@@ -57,10 +72,10 @@ export function blockedOf(volumes: readonly Volume[]): ErrorPayload | null {
 }
 
 /** Why a folder cannot be unmounted, and what helps. Without a program, only the engine knows the reason. */
-export function inUseText({ message, details }: Pick<ErrorPayload, 'message' | 'details'>): string {
+export function inUseText({ message, details }: Pick<ErrorPayload, 'message' | 'details'>, thing: 'drive' | 'folder' = 'folder'): string {
   const names = [...new Set((details?.programs ?? []).map(({ name }) => name))]
   if (names.length === 0) return sentence(message)
-  return `${someOf(names)} ${names.length === 1 ? 'uses this folder. Close it' : 'use this folder. Close them'} and try again.`
+  return `${someOf(names)} ${names.length === 1 ? 'uses' : 'use'} this ${thing}. Close ${names.length === 1 ? 'it' : 'them'} and try again.`
 }
 
 /**

@@ -124,7 +124,7 @@ func TestVolumeEvents(t *testing.T) {
 func TestVolumesInTheEngine(t *testing.T) {
 	f := newFixture()
 	f.support = wire.VolumeSupport{Folder: "/home/ada/filebridge", Problem: &wire.ErrorPayload{Code: wire.CodeMountUnavailable, Message: "no " + password}}
-	want := `"volumes":{"problem":{"code":"mount_unavailable","message":"no [redacted]","retryable":false},"folder":"/home/ada/filebridge"}`
+	want := `"volumes":{"problem":{"code":"mount_unavailable","message":"no [redacted]","retryable":false},"folder":"/home/ada/filebridge","only_read":"","closes_files":false,"makes_folders":false,"drives":null}`
 	if w := f.do(http.MethodGet, "/v1/engine", "", nil); !strings.Contains(w.Body.String(), want) {
 		t.Errorf("got %s, want %s in it", w.Body, want)
 	}

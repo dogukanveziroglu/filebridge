@@ -383,6 +383,11 @@ func (c *relocation) copyAll() error {
 			return err
 		}
 		if len(todo) == 0 {
+			for part := range c.parts { // what an earlier call has copied, and nobody has written down
+				if err := c.save(part); err != nil {
+					return err
+				}
+			}
 			if err := c.tell("seal", func() error {
 				err := c.on.Seal()
 				c.set(func() { c.known.sealed = c.known.sealed || err == nil })

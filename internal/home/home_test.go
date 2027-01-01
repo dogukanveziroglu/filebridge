@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -153,6 +154,36 @@ func TestCreate(t *testing.T) {
 	checkMode(t, dirs.Runtime, 0o700)
 }
 
+// An engine that runs makes only what the system deletes at the end of a session. What was taken away with its disk must not come back as an empty folder.
+func TestCreateRuntimeMakesNothingElse(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "home")
+	d, err := Resolve(root)
+	if err == nil {
+		err = d.Create()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.Remove(d.State), os.Remove(d.Runtime), d.CreateRuntime(), d.CreateRuntime()); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(d.Runtime); err != nil || !isClosed(d.Runtime) {
+		t.Errorf("the runtime folder is %+v, %v", info, err)
+	}
+	if _, err := os.Stat(d.State); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the state folder is there again: %v", err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CreateRuntime(); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("without the home folder: %v", err)
+	}
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the home folder is there again: %v", err)
+	}
+}
+
 func TestCreateFailsOnAFile(t *testing.T) {
 	dirs := testDirs(t)
 	if err := os.Remove(dirs.Cache); err != nil {
@@ -289,6 +320,48 @@ func example(token string) wire.RuntimeFile {
 		API: 1, URL: "http://127.0.0.1:41733", Client: "owner", Token: token, ProofKey: "proof",
 		PID: 1234, EngineVersion: "0.1.0", StartedAt: time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC),
 	}
+}
+
+// An engine that was started without XDG_RUNTIME_DIR has its file in the config folder. One of another Config, such as that of a test, is not ours.
+func TestElsewhere(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has two places")
+	}
+	dirs := testDirs(t)
+	dirs.Root = ""
+	other := dirs
+	other.Runtime = filepath.Join(dirs.Config, "run")
+	is := func(when string, want ...Dirs) {
+		t.Helper()
+		if got := dirs.Elsewhere(); !slices.Equal(got, want) {
+			t.Errorf("%s: got %+v, want %+v", when, got, want)
+		}
+	}
+	is("nothing is there")
+	if err := os.MkdirAll(other.Runtime, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for config, isOurs := range map[string]bool{"": false, "/home/other/.config/filebridge": false, dirs.Config: true} {
+		f := example("token")
+		f.Config = config
+		if err := other.WriteRuntime(f); err != nil {
+			t.Fatal(err)
+		}
+		if isOurs {
+			is("ours", other)
+		} else {
+			is("of " + config)
+		}
+	}
+	f := example("token")
+	f.Config = dirs.Config
+	if err := other.WriteRuntime(f); err != nil {
+		t.Fatal(err)
+	}
+	dirs.Runtime = other.Runtime
+	is("the place where everybody looks first")
+	dirs.Runtime, dirs.Root = "/nowhere", "/chosen"
+	is("whoever has chosen a folder means that one")
 }
 
 func TestRuntimeFile(t *testing.T) {

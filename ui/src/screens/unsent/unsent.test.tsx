@@ -135,6 +135,25 @@ test('the bar at the bottom counts what is not sent yet, and leads to the list',
   expect(await screen.findAllByRole('listitem', { name: /odt$/ })).toHaveLength(3)
 })
 
+test('a save in a file that is open in a program has no line here, and the page does not say that the servers have everything', async () => {
+  const change = saved('docs/report.docx', { edit: 'e_1', state: 'failed', reason: payload('changed', 'somebody else has changed it') })
+  await show()
+  expect(await said(/1 save in a file that is open in a program is not at the server yet/)).toBeTruthy()
+  expect(screen.getByRole('link', { name: 'Show it' }).getAttribute('href')).toBe('/files')
+  expect(screen.queryByText('The servers have everything')).toBeNull()
+  expect(screen.queryByRole('listitem')).toBeNull()
+  act(() => fake.changes.giveUp(change.id, change.version))
+  expect(await said('The servers have everything')).toBeTruthy()
+
+  // Nobody could take this one, so it is only in its copy.
+  act(() => void fake.edits.create({ connection: backup, path: 'daily/backup-001.tar.zst' }))
+  act(() => fake.edits.step())
+  const [edit] = fake.edits.list()
+  act(() => void fake.edits.change(edit?.id ?? '', { state: 'waiting', reason: payload('no_room', 'the disk is full') }))
+  expect(await said(/1 save in a file that is open in a program is not at the server yet/)).toBeTruthy()
+  expect(screen.queryByText('The servers have everything')).toBeNull()
+})
+
 test('a list that cannot be read is not an empty one', async () => {
   store.stop()
   const damaged = '{"error":{"code":"internal","message":"the database is damaged","retryable":false}}'
@@ -812,6 +831,16 @@ test('a file that waits for a transfer leads to it', async () => {
   expect(within(line).getByRole('link', { name: 'Show the transfer' }).getAttribute('href')).toBe('/transfers?id=t_9')
 })
 
+test('a file that waits for a part of a run leads to the jobs, because no list of transfers has that', async () => {
+  const local = { connection: 'local', path: '' }
+  const job = fake.jobs.add({ name: 'Backup', a: { ...local, path: 'one' }, b: { ...local, path: 'other' }, mode: 'copy', leave_out: [], with_system_files: false, keep_both: false, may_delete: null, schedule: null, keep: null })
+  fake.jobs.compare(job.id)
+  saved('daily/a.odt', { state: 'queued', reason: payload('in_use', 'another transfer works with "daily"', { transfer: 't_9' }) })
+  await show()
+  const line = await row('a.odt')
+  await waitFor(() => expect(within(line).getByRole('link', { name: 'Show the jobs' }).getAttribute('href')).toBe('/jobs'))
+})
+
 test('an error after which the engine tries again needs nobody', async () => {
   saved('daily/a.odt', { state: 'queued', reason: payload('remote_error', 'the server has closed the connection') })
   await show()
@@ -885,6 +914,12 @@ test('whatever is refused because of an unsent file leads to the list', () => {
   const refusal = new EngineError({ code: 'in_use', message: 'not sent yet', retryable: false, details: { changes: ['w_1'] } })
   act(() => showBlocking(refusal).action?.onSelect())
   expect(window.location.pathname).toBe('/unsent')
+})
+
+test('whatever is refused because of a run of a job leads to the jobs, because no list of transfers has its parts', () => {
+  const refusal = new EngineError({ code: 'in_use', message: 'a part of the run r_1', retryable: false, details: { run: 'r_1' } })
+  act(() => showBlocking(refusal).action?.onSelect())
+  expect(window.location.pathname).toBe('/jobs')
 })
 
 test('names of files cannot pretend to be others', async () => {

@@ -1,0 +1,78 @@
+<?xml version="1.0"?>
+<FileZilla3 version="3.69.6" platform="*nix">
+	<Servers>
+		<Server>
+			<Host>2001:db8::5</Host>
+			<Port>990</Port>
+			<Protocol>3</Protocol>
+			<Type>0</Type>
+			<User>office</User>
+			<Logontype>2</Logontype>
+			<PasvMode>MODE_DEFAULT</PasvMode>
+			<EncodingType>Auto</EncodingType>
+			<BypassProxy>0</BypassProxy>
+			<Name>Asks each time</Name>
+			<SyncBrowsing>0</SyncBrowsing>
+			<DirectoryComparison>0</DirectoryComparison>
+		</Server>
+		<Folder expanded="1">Clients<Server>
+				<Host>sftp.example.com</Host>
+				<Port>2222</Port>
+				<Protocol>1</Protocol>
+				<Type>0</Type>
+				<User>deploy</User>
+				<Keyfile>/home/anna/.ssh/deploy.ppk</Keyfile>
+				<Logontype>5</Logontype>
+				<EncodingType>Auto</EncodingType>
+				<BypassProxy>0</BypassProxy>
+				<Name>Deploy</Name>
+				<RemoteDir>1 0 3 srv 3 www</RemoteDir>
+				<SyncBrowsing>0</SyncBrowsing>
+				<DirectoryComparison>0</DirectoryComparison>
+			</Server>
+			<Folder expanded="1">Müller &amp; Söhne<Server>
+					<Host>ftp.example.com</Host>
+					<Port>21</Port>
+					<Protocol>0</Protocol>
+					<Type>0</Type>
+					<User>anna</User>
+					<Pass encoding="crypt" pubkey="uksjQjIp2GBf7ZHr3T5IcF/iujlui+17g+eRCeS+0AwBCA8WHSQrMjlAR05VXGNqcXh/ho2Um6KpsLe+xczT2g">Ac6JmIJztnpjJNWwrEsjNJXN66DgXxen3/o2l7liK2EiwgI/XR9cS1ukHtckWoO21cRVKcmKcfx7GvQ/a/r38TSnFJNFXGpKpWCRE4LZNel2+OX//hu82aJeNrfpiROn</Pass>
+					<Logontype>1</Logontype>
+					<TimezoneOffset>-60</TimezoneOffset>
+					<PasvMode>MODE_ACTIVE</PasvMode>
+					<MaximumMultipleConnections>2</MaximumMultipleConnections>
+					<EncodingType>Custom</EncodingType>
+					<CustomEncoding>ISO-8859-9</CustomEncoding>
+					<BypassProxy>0</BypassProxy>
+					<Name>Web shop</Name>
+					<Comments>Ask Ayşe first.
+Second line</Comments>
+					<Colour>1</Colour>
+					<LocalDir>/home/anna/shop</LocalDir>
+					<RemoteDir>1 0 8 htdocs ü 3 www</RemoteDir>
+					<SyncBrowsing>1</SyncBrowsing>
+					<DirectoryComparison>0</DirectoryComparison>
+					<Bookmark>
+						<Name>images</Name>
+						<RemoteDir>1 0 6 images</RemoteDir>
+						<SyncBrowsing>0</SyncBrowsing>
+						<DirectoryComparison>0</DirectoryComparison>
+					</Bookmark>
+				</Server>
+			</Folder>
+		</Folder>
+		<Server>
+			<Host>mirror.example.org</Host>
+			<Port>21</Port>
+			<Protocol>4</Protocol>
+			<Type>0</Type>
+			<Logontype>0</Logontype>
+			<PasvMode>MODE_DEFAULT</PasvMode>
+			<EncodingType>Auto</EncodingType>
+			<BypassProxy>0</BypassProxy>
+			<Name>Mirror</Name>
+			<SyncBrowsing>0</SyncBrowsing>
+			<DirectoryComparison>0</DirectoryComparison>
+		</Server>
+	</Servers>
+</FileZilla3>

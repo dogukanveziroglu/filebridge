@@ -1,0 +1,24 @@
+.list {
+  display: grid;
+  gap: var(--s3);
+}
+
+.list li {
+  display: flex;
+  gap: var(--s2);
+}
+
+.list p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.list svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--text-muted);
+}
+
+.list .problem svg {
+  color: var(--warn);
+}

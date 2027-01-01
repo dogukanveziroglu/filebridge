@@ -24,6 +24,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -31,7 +32,7 @@ const (
 	// mostFiles is how many one drop can have. A copy from pane to pane has no such limit.
 	mostFiles = 100_000
 	// leave is how much room the disk keeps for others, in bytes.
-	leave = 1 << 30
+	leave = 1_000_000_000
 	// forgottenAfter is how long a drop lives without a piece.
 	forgottenAfter = 10 * time.Minute
 )
@@ -261,15 +262,15 @@ func (s *Service) hasRoom(bytes, needs int64) error {
 	if free = max(0, free-leave-kept); needs <= free { // what has no bytes always finds room
 		return nil
 	}
-	size, others := "have "+inWords(bytes), ""
+	size, others := "have "+units.Size(bytes), ""
 	if needs > bytes {
-		size = "need " + inWords(needs) + ", twice their size because they are copied to the same disk"
+		size = "need " + units.Size(needs) + ", twice their size because they are copied to the same disk"
 	}
 	if kept > 0 {
-		others = " Another " + inWords(kept) + " are kept for files that are still being handed over or copied: wait for their transfers, or cancel them. One that is paused keeps its room until then."
+		others = " Another " + units.Size(kept) + " are kept for files that are still being handed over or copied: wait for their transfers, or cancel them. One that is paused keeps its room until then."
 	}
 	return wire.Errorf(wire.CodeNoRoom, "These files %s, and there is only room for %s on the disk of this computer with %s, where filebridge keeps them until they are copied. It always leaves %s free for other programs.%s Make room there, or open the folder of these files in a pane and copy them from there.",
-		size, inWords(free), s.Folder, inWords(leave), others)
+		size, units.Size(free), s.Folder, units.Size(leave), others)
 }
 
 // take returns a drop that was not sent yet, and locks it. It is nil if there is none.

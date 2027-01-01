@@ -50,6 +50,8 @@ func TestWhatHappensToOptions(t *testing.T) {
 			state: wire.ImportReady, notes: []string{"left_out known_hosts_file"}, gone: []string{"known_hosts_file"}},
 		{name: "less secure", c: one("ftp", files, pass, map[string]string{"no_check_certificate": "true"}),
 			state: wire.ImportReady, notes: []string{"left_out no_check_certificate"}, gone: []string{"no_check_certificate"}},
+		{name: "its own authority", c: one("webdav", map[string]string{"url": "https://nas.example", "user": "me"}, pass, map[string]string{"override.ca_cert": "/etc/nas.pem", "override.no_check_certificate": "true"}),
+			state: wire.ImportReady, notes: []string{"left_out override.ca_cert", "left_out override.no_check_certificate"}, gone: []string{"override.ca_cert", "override.no_check_certificate"}},
 		{name: "settings of the whole program", c: one("sftp", nas, pass, map[string]string{"global.no_check_certificate": "true", "override.dump": "auth"}),
 			state: wire.ImportReady, notes: []string{"left_out global.no_check_certificate", "left_out override.dump"}, gone: []string{"global.no_check_certificate", "override.dump"}},
 		{name: "a setting of an older version", c: one("sftp", nas, pass, map[string]string{"old_option": "1"}),
@@ -1190,6 +1192,24 @@ func TestNamesThatAreTaken(t *testing.T) {
 		done, err := w.TakeOver(t.Context(), i.ID, wire.ImportChoice{Entries: []wire.ChosenEntry{{Key: "two", Label: tt.typed}, {Key: "one"}}})
 		if err != nil || done.Connections[0].Label != tt.first || done.Connections[1].Label != tt.second {
 			t.Errorf("got %+v, %v, want %q and %q", done, err, tt.first, tt.second)
+		}
+	}
+}
+
+// Neither no_check_certificate nor ca_cert is about one certificate, so both stay behind, and the note says what comes in their place.
+func TestNotesAboutCertificates(t *testing.T) {
+	for typ, asks := range map[string]bool{"webdav": true, "ftp": true, "s3": true, "seafile": false} {
+		for _, name := range []string{"override.ca_cert", "override.no_check_certificate", "global.no_check_certificate", "no_check_certificate"} {
+			if name == "no_check_certificate" && typ != "ftp" {
+				continue // no other provider has it as a setting of its own, in rclone neither
+			}
+			class := policy.Classify(policy.Option{Provider: typ, Name: name})
+			if policy.ImportOption(class, typ, name, "true") != policy.LeaveOut {
+				t.Errorf("%s takes %s over", typ, name)
+			}
+			if note := whyLeftOut(class, typ, name, "true"); strings.Contains(note, "filebridge asks you at the first contact") != asks || !strings.Contains(note, "always checks the certificate") {
+				t.Errorf("%s, %s: %s", typ, name, note)
+			}
 		}
 	}
 }

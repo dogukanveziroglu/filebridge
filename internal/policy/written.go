@@ -29,9 +29,10 @@ var writtenBack = map[string]map[string]Written{
 	"pcloud":      {"hostname": Lasting},
 	"pikpak":      {"device_id": Passing, "captcha_token": Passing, "token": Passing}, // as for internxt
 	"protondrive": {"client_uid": Passing, "client_access_token": Passing, "client_refresh_token": Passing, "client_salted_key_pass": Passing},
-	"sftp":        {"shell_type": Passing},
+	"sftp":        {"shell_type": Passing, "asks": Passing}, // the second one is of filebridge, see store.AsksOption
 	"shade":       {"token": Passing, "token_expiry": Passing},
 	"sharefile":   {"endpoint": Lasting},
+	"ssh":         {"asks": Passing},
 	"sugarsync":   {"authorization": Passing, "authorization_expiry": Passing, "user": Lasting, "root_id": Lasting, "deleted_id": Lasting},
 	"zoho":        {"root_folder_id": Lasting},
 }

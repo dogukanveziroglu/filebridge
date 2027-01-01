@@ -1007,6 +1007,7 @@ func TestVisitGateOpensWithoutAProgram(t *testing.T) {
 		wire.CodeRemoteTimeout:     func(b *visits) {},
 		wire.CodeRemoteAuthFailed:  func(b *visits) { b.Changed("c_1") },
 		wire.CodeTrustRequired:     func(b *visits) { b.Recheck() },
+		wire.CodeCodeRequired:      func(b *visits) { b.SignedIn() },
 		wire.CodeStoreLocked:       func(b *visits) { b.StoreOpened() },
 		wire.CodeStoreSaveFailed:   func(b *visits) {},
 	} {
@@ -1988,5 +1989,24 @@ func TestVolumeBesideAnUploadToAFullServer(t *testing.T) {
 				t.Errorf("long after the upload, the volume says %+v", shut)
 			}
 		})
+	}
+}
+
+// Whoever lets the transfers go first counts all their steps at a server, and none that is somewhere else.
+func TestStepsAtAServer(t *testing.T) {
+	b := newBench(t)
+	steps := []*run{{servers: []string{there}}, {servers: []string{"other", there}}, {servers: []string{"other"}}}
+	b.mu.Lock()
+	for _, r := range steps {
+		b.runs[r] = true
+	}
+	b.mu.Unlock()
+	if n := b.Busy(there); n != 2 {
+		t.Errorf("%d steps, want 2", n)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, r := range steps {
+		delete(b.runs, r)
 	}
 }

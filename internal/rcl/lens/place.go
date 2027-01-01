@@ -121,6 +121,7 @@ func (p Place) entry(e wire.Entry) (wire.Entry, opening) {
 	case rest == "": // the name of a base is not the one of the lens
 		e.Name = lastOf(base)
 	case p.IsSealed():
+		e.Hash = "" // it is that of what is stored
 		if rest, is = p.openedPath(rest, e.Kind); is != isOpen {
 			e.Kind = wire.Foreign
 		} else if e.Name = lastOf(rest); e.Kind == wire.File && e.Size != nil {
@@ -189,6 +190,14 @@ func (p Place) Opens(above, name string, kind wire.EntryKind) (plain string, ok 
 func (p Place) Proves(e wire.Entry) bool {
 	return slices.ContainsFunc(p.keys, func(k *Key) bool {
 		return k.KeepsNames() && !names.IsTrash(e.Name) || k.Proves(e.Name) && (e.Kind != wire.Folder || k.hidesFolders)
+	})
+}
+
+// IsNoise reports whether something has opened in the place to a name that nobody can read. A file can have such a name, but a wrong password opens one name
+// in 254 to one.
+func (p Place) IsNoise(e wire.Entry) bool {
+	return slices.ContainsFunc(p.keys, func(k *Key) bool {
+		return k.HidesNames() && (e.Kind != wire.Folder || k.hidesFolders) && !names.IsTrash(e.Name) && !k.Proves(e.Name)
 	})
 }
 
@@ -476,7 +485,7 @@ func (p Place) fitsOnDisks() bool { return len(utf16.Encode([]rune(lastOf(p.Path
 
 func isAboutConnection(code wire.Code) bool {
 	switch code {
-	case wire.CodeTrustRequired, wire.CodeRemoteAuthFailed, wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout:
+	case wire.CodeTrustRequired, wire.CodeCodeRequired, wire.CodeRemoteAuthFailed, wire.CodeRemoteUnreachable, wire.CodeRemoteTimeout, wire.CodeLocked, wire.CodeWrongVault:
 		return true
 	}
 	return false

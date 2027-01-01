@@ -131,6 +131,11 @@ func (q *relocating) wantNoParts() {
 func (q *relocating) restart() {
 	old := q.files
 	eventually(q.t, "the end of the call", func() bool { return !old.isBusy(q.r.ID) })
+	if _, leave, err := old.take(q.t.Context(), q.r.ID); err != nil { // so that nothing of the call comes after what the test does now
+		q.t.Fatal(err)
+	} else {
+		leave()
+	}
 	q.rest()
 	q.files = New(runtime)
 }

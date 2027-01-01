@@ -5,7 +5,8 @@ import { ErrorPanel } from '../../components/ErrorPanel'
 import { FolderWarnings } from '../../components/FolderWarnings'
 import { EmptyState, Loading } from '../../components/States'
 import { type EngineError, errorTitle } from '../../engine/errors'
-import { useConnections, useEngine } from '../../engine/hooks'
+import { useConnections, useEngine, useTransfers } from '../../engine/hooks'
+import { isAnother } from '../../engine/jump'
 import { wrongPasswordOf } from '../../engine/lens'
 import { canSignInAgain, hasPassword, lacksSignIn, needsOtherClient, repairAt, repairOf } from '../../engine/signin'
 import type { Location } from '../../engine/types'
@@ -14,11 +15,18 @@ import { formatCount, plural } from '../../lib/format'
 import { visibleText } from '../../lib/text'
 import { someOf } from '../connections/importWords'
 import styles from './Files.module.css'
-import { parentOf } from './place'
+import { parentOf, samePlace } from './place'
 import type { PaneState } from './usePane'
 
+/** Whether a transfer that has done something already brings things into a folder. */
+function useIsComing(place: Location | null): boolean {
+  const { data } = useTransfers()
+  return (data ?? []).some(({ state, target, files }) => state === 'active' && files.done > 0 && place !== null && target !== null && samePlace(target, place))
+}
+
 /** What stands in the place of the rows when there are none, and says why. */
-export function NoRows({ pane, onGo, onStop }: { pane: PaneState; onGo: (path: string) => void; onStop: (() => void) | null }) {
+export function NoRows({ pane, onGo, onSearch, onStop }: { pane: PaneState; onGo: (path: string) => void; onSearch: () => void; onStop: (() => void) | null }) {
+  const isComing = useIsComing(pane.place)
   const { place, view, list, filter } = pane
   const { folder, loading, error } = view
   if (!place) return <NoPlace />
@@ -32,7 +40,15 @@ export function NoRows({ pane, onGo, onStop }: { pane: PaneState; onGo: (path: s
       <EmptyState
         icon="search"
         title={`Nothing matches "${visibleText(filter)}"`}
-        action={<Button onClick={() => pane.setFilter('')}>Clear the filter</Button>}
+        // Whoever types here looks for something, and the button above the list is easy to miss.
+        action={
+          <span className={styles['choices']}>
+            <Button icon="search" onClick={onSearch}>
+              Search the folders below too
+            </Button>
+            <Button onClick={() => pane.setFilter('')}>Clear the filter</Button>
+          </span>
+        }
       >
         {loading ? 'The folder is still being read.' : `The filter hides ${plural(list.filtered, 'entry', 'entries')}.`}
       </EmptyState>
@@ -58,6 +74,14 @@ export function NoRows({ pane, onGo, onStop }: { pane: PaneState; onGo: (path: s
           Try again
         </Button>
       </div>
+    )
+  }
+  // The next look comes in a moment, and until then "empty" would not be true.
+  if (isComing) {
+    return (
+      <EmptyState icon="folder" title="Something is on its way into this folder" action={<Button onClick={view.reload}>Show what is here already</Button>}>
+        The list shows it in a moment.
+      </EmptyState>
     )
   }
   if (!list.trash) return <EmptyState icon="folder" title="This folder is empty" />
@@ -248,7 +272,7 @@ export function ListNotes({ pane: { place, view } }: { pane: PaneState }) {
   if (!folder) return null
   if (error) {
     // The more important news of the two comes first.
-    const alarm = error.details?.challenge?.old_fingerprint !== undefined
+    const alarm = error.details?.challenge !== undefined && isAnother(error.details.challenge)
     const title = alarm ? `${errorTitle(error, connections)}, and this list is old` : 'This list is old or not complete'
     return (
       <div className={styles['notes']}>

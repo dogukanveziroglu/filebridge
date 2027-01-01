@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config'
 import { realEngine } from './dev/engine'
+import { licences } from './dev/licences'
 
 export default defineConfig(({ command, mode }) => {
   const home = process.env['FILEBRIDGE_HOME']
@@ -8,7 +9,7 @@ export default defineConfig(({ command, mode }) => {
     throw new Error('Set FILEBRIDGE_HOME to that of a running engine, or use the fake one: npm run dev -- --mode fake')
   }
   return {
-    plugins: useEngine && home ? [realEngine(home)] : [],
+    plugins: useEngine && home ? [realEngine(home)] : [licences()],
     // The licence of React asks for its notice in every copy.
     esbuild: { jsx: 'automatic', legalComments: 'eof' },
     server: {
@@ -22,7 +23,7 @@ export default defineConfig(({ command, mode }) => {
       assetsInlineLimit: 0,
     },
     test: {
-      include: ['src/**/*.test.{ts,tsx}'],
+      include: ['src/**/*.test.{ts,tsx}', 'dev/*.test.ts'],
       environment: 'happy-dom',
       setupFiles: ['src/test/setup.ts'],
       // The computers of the CI can be ten times slower than that of a developer.

@@ -1,3 +1,4 @@
+import { limitText } from '../../app/limits'
 import type { Tone } from '../../components/Badge'
 import { errorTitle } from '../../engine/errors'
 import { needsPage, refusesClient } from '../../engine/signin'
@@ -194,27 +195,13 @@ const comesBack = /^".*" is on its way back from the trash\b/s
 const waitsForRoom = / go as soon as other large folders are done\. The originals are all there\.$/
 const isCounted = /^".*" is being counted, and nothing has happened to it yet\.$/s
 
-/** Whether somebody has only made second copies, beside the originals. */
-export function isDuplicate({ operation, sources, target }: Transfer): boolean {
-  return operation === 'copy' && sources.every(({ connection, path }) => connection === target?.connection && parentOf(path) === target.path)
-}
-
 /** What is said of a copy whose name was taken. Nothing is missing then. */
 export const namesCopy = /^".*" exists already at the target, so the copy is called ".*"\.$/
 
-/** The engine keeps so many warnings of a transfer, and fewer of those about new names. The last line counts the others. */
-const mostWarnings = 50
-const isAboutNames = (warning: string, all: readonly string[]) =>
-  namesCopy.test(warning) || (warning.startsWith('Warnings that are not shown here: ') && all.length <= mostWarnings)
-
-/**
- * What the user has to know about a transfer. Of one that is active, its state says already what it works on. That a
- * second copy has a new name is no news.
- */
+/** What the user has to know about a transfer. Of one that is active, its state says already what it works on. */
 export function shownWarnings(transfer: Transfer): readonly string[] {
   const { state, warnings, volume } = transfer
   if (volume && volume.conflicts > 0) return [conflictsText(volume.conflicts), ...warnings]
-  if (isDuplicate(transfer)) return warnings.filter((warning) => !isAboutNames(warning, warnings))
   return state === 'active' ? warnings.filter((warning) => ![goesBack, goesOn, isCounted].some((what) => what.test(warning))) : warnings
 }
 
@@ -435,8 +422,9 @@ export function statusOf(transfer: Transfer): Status {
       if (transfer.objects !== null) return { tone: 'accent', icon: 'transfers', text: phaseOf(transfer) ?? running }
       return { tone: 'accent', icon: 'transfers', text: scanned || files.total > 0 || operation !== 'copy' ? running : 'Reading folders' }
     case 'waiting':
+      if (reason?.code === 'paused') return { tone: 'neutral', icon: 'pause', text: 'Everything is paused' }
       if (!needsUser(transfer)) return { tone: 'warn', icon: 'waiting', text: 'Waiting' }
-      return { tone: 'danger', icon: reason?.code === 'trust_required' ? 'key' : 'error', text: 'Needs you' }
+      return { tone: 'danger', icon: reason?.code === 'trust_required' || reason?.code === 'code_required' ? 'key' : 'error', text: 'Needs you' }
     case 'paused':
       return { tone: 'neutral', icon: 'pause', text: 'Paused' }
     case 'cancelled':
@@ -447,7 +435,7 @@ export function statusOf(transfer: Transfer): Status {
         return { tone: 'danger', icon: 'error', text: files.done > 0 ? 'Not complete' : failedText(transfer) }
       }
       if (leftOver(transfer)) return { tone: 'danger', icon: 'error', text: 'Not complete' }
-      // For example, that a copy has another name than the original.
+      // For example, that something is left at the target. A new name that somebody has chosen is only a note.
       if (shownWarnings(transfer).length > 0) {
         return { tone: 'warn', icon: 'warning', text: files.done > 0 ? `${done}, with warnings` : 'Ended with warnings' }
       }
@@ -515,7 +503,7 @@ export function problemsOf(transfer: Transfer): { tone: Tone; text: string }[] {
 
 /** The numbers of a transfer: files, bytes and, while it runs, percent, speed and time left. */
 export function numbersOf(transfer: Transfer): string[] {
-  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash, originals, objects, volume } = transfer
+  const { state, scanned, files, bytes, speed, eta, operation, erased, in_trash: inTrash, originals, objects, volume, speed_limit: limit } = transfer
   if (volume) {
     const { sent, deleted, moved } = volume
     return ([[sent, 'sent'], [deleted, 'deleted'], [moved, 'renamed or moved']] as const).filter(([n]) => n > 0).map(([n, what]) => `${formatCount(n)} ${what}`)
@@ -542,6 +530,7 @@ export function numbersOf(transfer: Transfer): string[] {
     originals !== null && certainOf(transfer) > 0 && `${plural(certainOf(transfer), 'original')} in the trash`,
     originals !== null && originals.unclear > 0 && `${plural(originals.unclear, 'original')} may be in the trash`,
     active && speed > 0 && formatSpeed(speed),
+    limit > 0 && !hasEnded(transfer) && `limit ${limitText(limit)}`,
     // While folders are still being read, the rest is not known yet.
     active && scanned && eta !== null && timeLeft(eta),
   ].filter((part) => part !== false)
@@ -569,7 +558,7 @@ function timeLeft(seconds: number): string {
 /** What a pause costs. For a large file, that can be hours. */
 export function pauseNote(transfer: Transfer): string | undefined {
   const { operation } = transfer
-  if (copiesFiles(transfer) && !isAtOriginals(transfer)) return 'Files that are only half copied begin again from the start.'
+  if (copiesFiles(transfer) && !isAtOriginals(transfer)) return 'Files that are only half copied go on where they were, or begin anew if the server cannot do that.'
   if (operation === 'erase') return 'What is left cannot be put back before this is cancelled.'
   return undefined
 }
@@ -687,6 +676,7 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
   const { state, reason } = transfer
   if (state !== 'waiting') return null
   if (reason === null) return { title: 'The engine gave no reason', message: '', next: '' }
+  if (reason.code === 'paused') return { title: errorTitle(reason), message: '', next: 'It goes on by itself after that, where it was.' }
   const message = sentence(reason.message)
   if (transfer.volume) {
     // Nobody can pause, cancel or repeat what programs do. What waits has a list of its own.
@@ -709,7 +699,7 @@ export function reasonOf(transfer: Transfer, connections: Connections = null): R
   return { title: errorTitle(reason, connections), message, next: nextStep(reason, connections) }
 }
 
-const isAboutSignIn = ({ code }: ErrorPayload) => ['trust_required', 'remote_auth_failed', 'wrong_password'].includes(code)
+const isAboutSignIn = ({ code }: ErrorPayload) => ['trust_required', 'code_required', 'remote_auth_failed', 'wrong_password'].includes(code)
 
 function nextStep(reason: ErrorPayload, connections: Connections, isOfPrograms = false): string {
   const { code, retryable } = reason
@@ -717,9 +707,10 @@ function nextStep(reason: ErrorPayload, connections: Connections, isOfPrograms =
   if (refusesClient(reason)) return 'Sign in again with another client id, or with a new secret. Then the transfer goes on by itself.'
   switch (code) {
     case 'trust_required':
-      return 'Look at the server key and decide whether you trust it.'
+      return `Look at the ${reason.details?.challenge?.certificate ? 'certificate of the server' : 'server key'} and decide whether you trust it.`
+    case 'code_required':
+      return 'Sign in to the server and answer what it asks. Then the transfer goes on by itself, and so does everything else that waits for this server.'
     case 'remote_auth_failed':
-      if (reason.details?.asked !== undefined) return 'filebridge cannot answer such a question yet. It goes on after a sign-in without one, for example with another user name.'
       if (reason.details?.connection !== undefined) {
         const between = connections?.find(({ id }) => id === reason.details?.connection)
         const what = between && needsPage(between) ? 'Sign in again there' : 'Correct its sign-in, for example if its password was changed or its key has a passphrase'
@@ -731,6 +722,10 @@ function nextStep(reason: ErrorPayload, connections: Connections, isOfPrograms =
         'The reason says what to do. The transfer goes on by itself as soon as a check of the connection finds nothing against it.' +
         (isOfPrograms ? ' Under “Not sent” you can see what waits.' : ' To remove the connection, cancel the transfer first.')
       )
+    case 'locked':
+      return 'Unlock it with its passphrase. Then the transfer goes on by itself, and so does everything else that waits for this vault.'
+    case 'wrong_vault':
+      return 'Put the right vault back into its folder, and unlock it once more. Then the transfer goes on by itself. To remove the connection, cancel the transfer first.'
     case 'store_locked':
     case 'store_wrong_key':
       return 'Unlock the connections, then try again.'
@@ -785,6 +780,7 @@ export const aBrowser = 'a browser'
 /** What it is about: "report.pdf", "report.pdf and notes.txt" or "report.pdf and 5 others". */
 export function titleOf(transfer: Transfer, connections: Connections): string {
   const { sources, operation, files, volume } = transfer
+  if (volume?.id === 'edits') return 'In files that are open in programs'
   if (volume) return volume.name ? `In the folder ${volume.name}` : 'In a folder that is not in the list any more'
   // Only the first 100 are here.
   if (isFromPage(transfer) && sources.length > 1 && files.total > 0) return plural(files.total, 'file')
@@ -869,10 +865,10 @@ export function itemStatus(item: TransferItem, transfer: Transfer): Status {
   const { running, done, left } = fileWordsFor(transfer)
   switch (item.state) {
     case 'queued':
-      return { tone: 'neutral', icon: 'waiting', text: 'Queued' }
+      return { tone: 'neutral', icon: 'waiting', text: item.resumed_at ? `Goes on at ${formatBytes(item.resumed_at)}` : 'Queued' }
     case 'copying': {
       const percent = item.size ? ` ${formatPercent(Math.min(0.99, item.bytes / item.size))}` : ''
-      return { tone: 'accent', icon: 'transfers', text: `Copying${percent}` }
+      return { tone: 'accent', icon: 'transfers', text: `Copying${percent}${item.resumed_at ? `, went on at ${formatBytes(item.resumed_at)}` : ''}` }
     }
     case 'verifying':
       return { tone: 'accent', icon: 'search', text: 'Checking the copy' }

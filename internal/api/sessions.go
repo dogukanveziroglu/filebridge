@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/desktop"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -37,6 +38,7 @@ type ticket struct {
 	expires time.Time
 	used    time.Time // zero: not yet
 	token   [32]byte  // the key of the session it has opened
+	desktop desktop.Session
 	twice   bool
 }
 
@@ -45,8 +47,9 @@ type session struct {
 	context.Context
 	end      context.CancelCauseFunc
 	proofKey []byte
-	running  int       // requests
-	used     time.Time // when the last request began or ended
+	desktop  desktop.Session // of the one who has made the ticket; nil if that one sits in front of none
+	running  int             // requests
+	used     time.Time       // when the last request began or ended
 }
 
 func newSessions() *sessions {
@@ -112,7 +115,7 @@ func (s *sessions) start(secret string) (wire.Session, error) {
 	rand.Read(proofKey)
 	t.used, t.token = time.Now(), sha256.Sum256([]byte(token))
 	ctx, end := context.WithCancelCause(context.Background())
-	s.open[t.token] = &session{Context: ctx, end: end, proofKey: proofKey, used: t.used}
+	s.open[t.token] = &session{Context: ctx, end: end, proofKey: proofKey, desktop: t.desktop, used: t.used}
 	// The id is a hash of the token and no secret.
 	return wire.Session{Client: hex.EncodeToString(t.token[:]), Token: token, ProofKey: hex.EncodeToString(proofKey)}, nil
 }
@@ -144,13 +147,33 @@ func (s *server) newTicket(r *http.Request) (any, error) {
 	if hash, _ := bearer(r); !s.isClient(hash) {
 		return nil, wire.Errorf(wire.CodeBadRequest, "the web screens cannot sign in another browser; use: filebridge ui")
 	}
+	var n wire.NewTicket
+	if r.ContentLength != 0 {
+		if err := decode(r, &n); err != nil {
+			return nil, err
+		}
+	}
 	secret, expires := rand.Text(), time.Now().UTC().Add(ticketLife)
 	s.Redactor.Add(secret)
 	key := sha256.Sum256([]byte(secret))
 	s.sessions.mu.Lock()
 	defer s.sessions.mu.Unlock()
-	s.sessions.tickets[key] = &ticket{expires: expires}
+	s.sessions.tickets[key] = &ticket{expires: expires, desktop: desktop.Only(n.Desktop)}
 	return wire.Ticket{ID: hex.EncodeToString(key[:]), Ticket: secret, ExpiresAt: expires}, nil
+}
+
+// desktopOf returns the desktop in front of which a person sits who uses the web screens, or nil. A program opens files itself, on its own desktop.
+func (s *server) desktopOf(r *http.Request) desktop.Session {
+	hash, ok := bearer(r)
+	if !ok || s.isClient(hash) {
+		return nil
+	}
+	s.sessions.mu.Lock()
+	defer s.sessions.mu.Unlock()
+	if one := s.sessions.open[hash]; one != nil {
+		return one.desktop
+	}
+	return nil
 }
 
 func (s *server) ticket(r *http.Request) (any, error) {

@@ -31,6 +31,7 @@ type fakeQueue struct {
 	err      error
 	changed  func(wire.Transfer)
 	removed  func(string)
+	limit    int64
 }
 
 func (q *fakeQueue) note(name string, args ...any) (wire.Transfer, error) {
@@ -52,6 +53,10 @@ func (q *fakeQueue) List(context.Context) ([]wire.Transfer, error) {
 func (q *fakeQueue) Get(_ context.Context, id string) (wire.Transfer, error) {
 	return q.note("get", id)
 }
+func (q *fakeQueue) Parts(_ context.Context, run string) ([]wire.Transfer, error) {
+	t, err := q.note("parts", run)
+	return []wire.Transfer{t}, err
+}
 func (q *fakeQueue) Items(_ context.Context, id string, state wire.ItemState, cursor string) (wire.TransferItems, error) {
 	_, err := q.note("items", id, state, cursor)
 	return q.items, err
@@ -62,6 +67,10 @@ func (q *fakeQueue) Chosen(_ context.Context, id, cursor string) (wire.TransferI
 }
 func (q *fakeQueue) Pause(_ context.Context, id string) (wire.Transfer, error) {
 	return q.note("pause", id)
+}
+func (q *fakeQueue) SetSpeed(_ context.Context, id string, limit int64) (wire.Transfer, error) {
+	q.limit = limit
+	return q.note("speed", id)
 }
 func (q *fakeQueue) Resume(_ context.Context, id string) (wire.Transfer, error) {
 	return q.note("resume", id)
@@ -156,7 +165,7 @@ func TestTransferRoutes(t *testing.T) {
 // secretive returns a transfer in which a server's text repeats the password.
 func secretive() wire.Transfer {
 	return wire.Transfer{ID: "t_1", State: wire.TransferWaiting,
-		Warnings: []string{"warning " + password},
+		Warnings: []string{"warning " + password}, Notes: []string{"note " + password},
 		Reason: &wire.ErrorPayload{Code: wire.CodeTrustRequired, Message: "reason " + password,
 			Details: &wire.Details{Challenge: &wire.Challenge{ID: "ch"}, Asked: "was it " + password}}}
 }
@@ -168,6 +177,7 @@ func TestSecretsInTransfers(t *testing.T) {
 	for path, want := range map[string]string{
 		"/v1/transfers":                       "warning [redacted]",
 		"/v1/transfers/t_1":                   "reason [redacted]",
+		"/v1/transfers/t_1?":                  "note [redacted]", // which was a warning before
 		"/v1/transfers/t_1/items":             "item [redacted]",
 		"/v1/transfers/t_1/items?chosen=true": "item [redacted]",
 	} {
@@ -340,8 +350,27 @@ func TestEvents(t *testing.T) {
 		if took := time.Since(begin); took != 24*time.Hour {
 			t.Errorf("the event came after %v", took)
 		}
-		if want := 24 * 60 * 4; r.comments < want-1 || r.comments > want {
-			t.Errorf("%d heartbeats in a day, want %d", r.comments, want)
+		if want := 24*60*4 + 4; r.comments < want-1 || r.comments > want {
+			t.Errorf("%d heartbeats in a day, want %d, with the four right after the event", r.comments, want)
+		}
+	})
+}
+
+// WebKit on Linux gives the end of an event to the page only when something else comes.
+func TestAfterAnEventComesASign(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture()
+		r, _ := f.listen(t, "")
+		r.next(t)
+		f.queue.changed(wire.Transfer{ID: "t_1"})
+		r.next(t)
+		begin := time.Now()
+		for _, want := range []time.Duration{afterEvent, 5 * afterEvent, 21 * afterEvent, 85 * afterEvent, heartbeat} { // four, and then silence
+			line, err := r.ReadString('\n')
+			if took := time.Since(begin); err != nil || line != ":\n" || took != want {
+				t.Errorf("got %q, %v after %v, want a comment in %v", line, err, took, want)
+			}
+			r.ReadString('\n')
 		}
 	})
 }
@@ -437,6 +466,11 @@ func TestResync(t *testing.T) {
 				r, _ = f.listen(t, id(run, first))
 				if m := r.next(t); m.event != wire.EventResync || m.data != "" || m.id != fmt.Sprint(run, "-", maxEvents+1) {
 					t.Errorf("got %+v", m)
+				}
+				// WebKit needs another write to see the request to reload, even when the stream is quiet.
+				begin := time.Now()
+				if line, err := r.ReadString('\n'); err != nil || line != ":\n" || time.Since(begin) != afterEvent {
+					t.Errorf("after resync: got %q, %v after %v, want a comment in %v", line, err, time.Since(begin), afterEvent)
 				}
 				f.queue.changed(wire.Transfer{ID: "t_new"}) // later events follow
 				if m := r.next(t); m.event != wire.EventTransfer || !strings.Contains(m.data, "t_new") {

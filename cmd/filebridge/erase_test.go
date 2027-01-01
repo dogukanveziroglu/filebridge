@@ -32,7 +32,7 @@ func TestEmptyTrash(t *testing.T) {
 	if r.code != exitOK || r.out != "Deleted for good: 3\n" {
 		t.Errorf("got %+v", r)
 	}
-	if want := "This deletes 3 things of all connections for good. The files have 2.0 KiB; nobody has counted what is in 1 more thing, such as folders.\n" +
+	if want := "This deletes 3 things of all connections for good. The files have 2.05 kB; nobody has counted what is in 1 more thing, such as folders.\n" +
 		"active, 1 of 3 entries deleted for good, 1200 files and folders gone so far\nfinished, 3 of 3 entries deleted for good\n"; r.errOut != want {
 		t.Errorf("progress:\n%s\nwant:\n%s", r.errOut, want)
 	}
@@ -127,7 +127,7 @@ func TestEmptyOneKindOfTrash(t *testing.T) {
 	deleted, replaced := wire.TrashTotals{Things: 2, Unsized: 2, Holds: 4, Seen: "deleted"}, wire.TrashTotals{Things: 5, Replaced: 5, Bytes: 2048, Seen: "replaced"}
 	both := wire.TrashTotals{Things: 7, Replaced: 5, Bytes: 2048, Unsized: 2, Seen: "both"}
 	f.queue.trash = map[string]wire.Trash{"": {Totals: &both}, " deleted": {Totals: &deleted}, " replaced": {Totals: &replaced}, "c_1 replaced": {Totals: &replaced}}
-	const size = "The files have 2.0 KiB"
+	const size = "The files have 2.05 kB"
 	for _, test := range []struct {
 		args string
 		seen string

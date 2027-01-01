@@ -6,7 +6,8 @@ import { isBuilt } from '../../engine/lens'
 import type { Connection } from '../../engine/types'
 
 /**
- * Forgets what Files has of a connection once that leads somewhere else: it is about other files with the same names.
+ * Forgets what Files has of a connection once that leads somewhere else: it is about other files with the same names. So it does when somebody
+ * locks a vault, whose names must go from the screen.
  * `held` are the ids of the connections of which there is something.
  */
 export function useMoved(held: readonly (string | undefined)[], forget: () => void): void {
@@ -15,7 +16,14 @@ export function useMoved(held: readonly (string | undefined)[], forget: () => vo
   // While rendering, so that nobody can use the old for a moment.
   if (!connections || connections === known) return
   setKnown(connections)
-  if (held.some((id) => hasMoved(id, known, connections))) forget()
+  if (held.some((id) => hasMoved(id, known, connections) || wasLocked(id, known, connections))) forget()
+}
+
+/** Whether somebody has locked a vault that a connection shows or needs. */
+function wasLocked(id: string | undefined, before: readonly Connection[] | null, now: readonly Connection[]): boolean {
+  const old = before?.find((each) => each.id === id)
+  if (!old || !before) return false
+  return [old, ...neededBy(old, before)].some(({ id: each, vault }) => vault?.locked === false && now.find((one) => one.id === each)?.vault?.locked === true)
 }
 
 /** How often a connection has led somewhere else since this is on the screen, for useFolder. */

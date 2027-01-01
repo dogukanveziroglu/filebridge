@@ -260,6 +260,7 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 	for name, test := range map[string]struct {
 		uses    wire.Uses
 		volumes []string
+		jobs    []string
 		behind  bool
 		text    string
 	}{
@@ -268,6 +269,8 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 		"an old copy":    {uses: wire.Uses{Unfinished: 1}, text: "1 unfinished copy,"},
 		"unsent files":   {uses: wire.Uses{Unsent: 2, Links: 1}, text: "2 files that programs have saved and the server does not have and 1 link to a file"},
 		"a volume":       {volumes: []string{"v_1"}, text: "1 folder of this computer"},
+		"a job":          {jobs: []string{"j_1"}, text: "this connection has 1 comparison of folders that remembers its files, and"},
+		"jobs":           {jobs: []string{"j_1", "j_2"}, uses: wire.Uses{InTrash: 1}, text: "1 thing in the trash and 2 comparisons of folders that remember their files"},
 		"a server on it": {behind: true, text: "1 connection that needs it"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -275,6 +278,12 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 				s, f := serviceWith(t, "test", options{"host": "a.example", "user": "me"})
 				f.uses = map[string]wire.Uses{"c_1": test.uses, "c_2": {Transfers: 1}}
 				s.Alone = func(id string, save func([]string) error) error { f.record("alone"); return save(test.volumes) }
+				s.Compared = func(_ context.Context, id string) (jobs []string, run string, err error) {
+					if len(test.jobs) > 0 {
+						run = "r_1"
+					}
+					return test.jobs, run, nil
+				}
 				if test.behind {
 					if err := f.Store.Add(store.Connection{ID: "c_2", Label: "b", Type: "test", Options: options{"host": "inner", "jump": "c_1"}}); err != nil {
 						t.Fatal(err)
@@ -291,7 +300,10 @@ func TestWhatDependsOnAConnection(t *testing.T) {
 					if test.behind {
 						behind = []string{"c_2"}
 					}
-					if d := e.Details; !strings.Contains(e.Message, test.text) || !d.SameFiles || *d.Uses != test.uses || !slices.Equal(d.Volumes, test.volumes) || !slices.Equal(d.Connections, behind) {
+					uses := test.uses
+					uses.Jobs = len(test.jobs)
+					if d := e.Details; !strings.Contains(e.Message, test.text) || !d.SameFiles || *d.Uses != uses || !slices.Equal(d.Volumes, test.volumes) || !slices.Equal(d.Connections, behind) ||
+						!slices.Equal(d.Jobs, test.jobs) || (d.Run == "") != (len(test.jobs) == 0) {
 						t.Errorf("%d: %s, %+v", i, e.Message, d)
 					}
 					if slices.Contains(f.calls, "prepare") || slices.Contains(f.calls, "replace c_1") {

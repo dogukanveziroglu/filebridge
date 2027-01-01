@@ -1211,6 +1211,8 @@ test('an encrypted folder and what filebridge only reads are not made in the lis
   await screen.findByText(/^An encrypted folder begins where it shall be/)
   await user.click(button('Go to Files'))
   await waitFor(() => expect(window.location.pathname).toBe('/files'))
+  await user.click(screen.getByRole('link', { name: 'Connections' }))
+  await screen.findByRole('button', { name: 'Add connection' }) // and not the same page once more
   unmount()
   act(() => navigate('connections', { add: 'union' }))
   render(

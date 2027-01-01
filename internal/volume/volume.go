@@ -44,6 +44,8 @@ type Room struct {
 	// to 0, while there are calls that have ended for the volume and still keep their connection.
 	IsLimited bool
 	Together  int
+	// Most is how many connections that option allows, without those that such calls keep, or 0 if there is no limit.
+	Most int
 	// Longest is how many bytes a name can have there on most servers, or 0 for LongestName. Only an encrypted folder says that, because it is
 	// less there.
 	Longest int
@@ -132,6 +134,9 @@ type Node struct {
 	// then nobody can tell, and nothing of the content may be kept. That of a folder never changes.
 	Version string
 	IsWeak  bool
+	// IsHere says of an open file that a program has written to it, or can do that. So the content is on this computer, and nobody asks the
+	// server for it. Only File.Node says it.
+	IsHere bool
 	// Mode has the nine bits that say who can use it at the server, or will be able to. 0: nobody knows, because many servers say nothing of
 	// that.
 	Mode fs.FileMode
@@ -154,6 +159,8 @@ type Reader interface {
 type Front interface {
 	Problem() error // why this computer cannot show any: mount_unavailable with details.missing, or nil
 	// Mount shows a view at a place that exists and is empty. It asks no server.
+	// If the system may still have the mount after an error, Mount returns it
+	// alongside the error. The caller must keep it until Gone just as on success.
 	Mount(v View, m Mount) (Mounted, error)
 	// CleanUp takes away what a dead engine has left at a place, or wherever the table of mounts has this number, if it is not 0. in_use:
 	// another engine is still at work there, and everything dead is away.
@@ -161,6 +168,47 @@ type Front interface {
 	// Abort ends the mounts of an engine that was killed and cannot end, by their numbers, as far as somebody waits for them. The caller has
 	// made sure of that.
 	Abort(numbers []uint32)
+}
+
+// Limited is a Front that cannot do all that the one for Linux does.
+type Limited interface {
+	// MayWrite returns why programs can save in none of its volumes, whatever the server allows, with cannot_write and in words for the user.
+	MayWrite() error
+	// ClosesFiles says that an unmount with force ends what programs have open there. Otherwise they keep it until they close it.
+	ClosesFiles() bool
+	// MakesFolders says that the engine has to make the folder of a volume itself, because the system takes the mount of a dead engine away. Then programs
+	// see the folder below it again, and one that mirrors it takes a folder of the user for an empty one.
+	MakesFolders() bool
+}
+
+// Lettered is a Front whose places are drives with a letter, such as S:, as on Windows. Then nothing is made or closed on a disk. None of its
+// functions asks a disk or a server.
+type Lettered interface {
+	// Drives says what has a letter, and what the system keeps one for, by the drive.
+	Drives() (map[string]Drive, error)
+	// Leads returns the path for which a drive stands, such as S:\docs for T: after "subst T: S:\docs", or "" if it is one of its own.
+	Leads(drive string) string
+	// Notes are what the user has to know about a drive that was just made, although it works.
+	Notes(drive string) []string
+	// OnNetwork returns the second path of a mount, such as \\filebridge\NAS, for programs that do not see the letter. It is in Places too.
+	OnNetwork(m Mounted) string
+}
+
+// Drive is what has the letter of a drive.
+type Drive struct {
+	What string // for the user, in the middle of a sentence
+	// IsAway says that it is only kept for something that is not there now. Nobody gets such a letter unless he asks for it.
+	IsAway bool
+	// IsKept says that not even then: the system would give it to that at any moment.
+	IsKept bool
+}
+
+// Finder is a Mounted at which programs can see a file under another name than the one at the server, as on Windows, where two names that
+// differ only in case are one.
+type Finder interface {
+	// Find returns the path of something, relative to the folder of the volume, from the names by which programs find it. It can wait for the
+	// server.
+	Find(ctx context.Context, names []string) (path string, err error)
 }
 
 // Mount says what a front shows and where.
@@ -178,6 +226,12 @@ type Mounted interface {
 	// system shows them.
 	Unmount(force bool) error
 	Gone() <-chan struct{}  // closed when the table does not have it any more, whoever has done that
-	Number() uint32         // of its FUSE connection, for Abort
+	Number() uint32         // the one that the system has for it, for CleanUp and Abort
 	Ended() <-chan struct{} // closed when also the last program has closed its files, and the number means nothing any more
+}
+
+// Explained is a Mounted that can know why it has gone.
+type Explained interface {
+	// WhyGone is for people, and empty if it was somebody else.
+	WhyGone() string
 }

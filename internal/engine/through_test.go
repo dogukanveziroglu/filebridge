@@ -8,16 +8,20 @@ import (
 	"io"
 	"io/fs"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
@@ -128,7 +132,9 @@ func (r *recorder) Upload(_ context.Context, u queue.Upload, progress func(queue
 		r.t.Errorf("the upload is %+v", u)
 	}
 	progress(queue.Progress{Bytes: 2})
-	return queue.Receipt{Size: int64(len(r.content()))}, r.note("Upload", u.Source, u.Target)
+	shown := r.entry(u.Target)
+	shown.Stamp = "stamp"
+	return queue.Receipt{Size: int64(len(r.content())), Shown: compare.Save(shown)}, r.note("Upload", u.Source, u.Target)
 }
 func (r *recorder) Commit(_ context.Context, u queue.Upload, _ queue.Receipt) error {
 	return r.note("Commit", u.Source, u.Target)
@@ -151,6 +157,21 @@ func (r *recorder) SHA256(_ context.Context, at wire.Location, _ wire.Entry) (st
 }
 func (r *recorder) Read(_ context.Context, at wire.Location, _ wire.Entry, read func(io.Reader) error) error {
 	return errors.Join(r.note("Read", at), read(bytes.NewReader(r.content())))
+}
+func (r *recorder) Info(_ context.Context, at wire.Location, kind wire.EntryKind) (wire.Info, error) {
+	said := map[string]string{"MD5": "of what the server has"}
+	return wire.Info{Entry: r.entry(at), LeadsTo: r.names("b"), Mode: "rw-r--r--", Type: "text/plain", Hashes: said, More: said}, r.note("Info "+string(kind), at)
+}
+func (r *recorder) Detail(_ context.Context, at wire.Location) (wire.Entry, error) {
+	e := r.entry(at)
+	e.Stamp, e.Hash = "stamp", "md5:123"
+	return e, r.note("Detail", at)
+}
+func (r *recorder) Facts(_ context.Context, at wire.Location) (queue.Facts, error) {
+	return queue.Facts{SideFacts: wire.SideFacts{Writes: true, IgnoreCase: true}}, r.note("Facts", at)
+}
+func (r *recorder) Disks(_ context.Context, at wire.Location) ([]queue.Disk, error) {
+	return []queue.Disk{{ID: "one"}, {Inside: r.names("x/y"), ID: "other"}}, r.note("Disks", at)
 }
 func (r *recorder) IsLink(_ context.Context, at wire.Location, child string) (bool, error) {
 	return true, r.note("IsLink "+child, at)
@@ -198,6 +219,9 @@ func (r *recorder) Open(_ context.Context, at wire.Location, _ wire.Entry, from 
 }
 func (r *recorder) Whole(_ context.Context, at wire.Location, _ int64) ([]byte, wire.Entry, error) {
 	return r.content(), r.entry(at), r.note("Whole", at)
+}
+func (r *recorder) Small(_ context.Context, connection string, paths []string, _ int64) ([][]byte, error) {
+	return make([][]byte, len(paths)), r.note("Small", wire.Location{Connection: connection, Path: strings.Join(paths, " ")})
 }
 func (r *recorder) Space(_ context.Context, at wire.Location) (wire.Space, error) {
 	return wire.Space{Free: new(int64(7))}, r.note("Space", at)
@@ -272,6 +296,21 @@ func every(t *testing.T, l *through, connection, folder string) map[string]func(
 			name, _ := path(list.Entries[0], nil)
 			return name + " " + list.Warnings[0], nil
 		},
+		"Detail": func() (string, error) {
+			e, err := l.Detail(ctx, a)
+			if p, _ := l.Below(ctx, a, wire.File); err == nil && (e.Stamp != "stamp" || (e.Hash == "") != p.IsSealed()) {
+				t.Errorf("the stamp of a file is %q, and its hash %q", e.Stamp, e.Hash)
+			}
+			return path(e, err)
+		},
+		"Facts": func() (string, error) { return is(l.Facts(ctx, a)) },
+		"Disks": func() (said string, err error) {
+			disks, err := l.Disks(ctx, a)
+			for _, disk := range disks {
+				said += disk.Inside + "=" + disk.ID + " "
+			}
+			return said, err
+		},
 		"Folder":     func() (string, error) { return l.Folder(ctx, a) },
 		"HasFolder":  func() (string, error) { return is(l.HasFolder(ctx, a)) },
 		"Has":        func() (string, error) { return is(l.Has(ctx, a)) },
@@ -287,8 +326,8 @@ func every(t *testing.T, l *through, connection, folder string) map[string]func(
 		"Names": func() (string, error) { return is(l.Names(ctx, a)) },
 		"Upload": func() (string, error) {
 			r, err := l.Upload(ctx, u, func(queue.Progress) {})
-			if err == nil && r.Size != 3 {
-				t.Errorf("the receipt is %+v", r)
+			if err == nil && (r.Size != 3 || r.Shown == nil || *r.Shown.Size != 3 || string(r.Shown.Path) != b.Path || r.Shown.Stamp != "stamp") {
+				t.Errorf("the receipt is %+v with %+v", r, r.Shown)
 			}
 			return "", err
 		},
@@ -310,6 +349,13 @@ func every(t *testing.T, l *through, connection, folder string) map[string]func(
 		"Discard":  func() (string, error) { return "", l.Discard(ctx, u) },
 		"SHA256":   func() (string, error) { return is(l.SHA256(ctx, a, wire.Entry{})) },
 		"IsLink":   func() (string, error) { return is(l.IsLink(ctx, a, "child")) },
+		"Info": func() (string, error) {
+			i, err := l.Info(ctx, a, wire.File)
+			if says := i.LeadsTo + i.Type + i.Hashes["MD5"] + i.More["MD5"]; err == nil && i.Encrypted != (says == "") {
+				t.Errorf("the details are %+v, and what holds for the encrypted file is not true for this one", i)
+			}
+			return path(i.Entry, err)
+		},
 		"Move": func() (string, error) {
 			return "", l.Move(ctx, queue.Move{Connection: connection, From: a.Path, To: b.Path})
 		},
@@ -366,6 +412,7 @@ func TestThrough(t *testing.T) {
 	// S and R are how the server writes what comes behind them: the whole path, or only these names. B is the folder on which it is built.
 	expected := map[string]want{
 		"Stat": {"Stat S/a", "a U/a"}, "Look": {"Look S/a", "a U/a"}, "List": {"List S/a", "a U/a/a “U/a/b” is left out"},
+		"Detail": {"Detail S/a", "a U/a"}, "Facts": {"Facts S/a", ""}, "Disks": {"Disks S/a", "=one x/y=other "},
 		"Folder": {"Folder S/a", "/mnt"}, "HasFolder": {"HasFolder S/a", ""}, "Has": {"Has S/a", ""},
 		// Nobody makes the folder anew on which a connection is built.
 		"MakeFolder": {"Names S/a|Folder B|MakeFolder S/a", ""},
@@ -373,7 +420,7 @@ func TestThrough(t *testing.T) {
 		"Upload": {"Upload S/a S/b", ""}, "Commit": {"Commit S/a S/b", ""}, "Discard": {"Discard S/a S/b", ""},
 		"Replace":              {"Replace S/a S/b S/.filebridge-trash/t/b", "U/.filebridge-trash/t/b “U/b” is open"},
 		"Replace for a rename": {"Replace S/a S/b S/.filebridge-trash/t/b", "U/.filebridge-trash/t/b “U/b” is open"},
-		"TimeStep":             {"TimeStep S/a", ""}, "SHA256": {"SHA256 S/a", ""}, "IsLink": {"IsLink R/child S/a", ""}, "Move": {"Move S/a S/b", ""}, "CanMove": {"CanMove S/a", ""},
+		"TimeStep":             {"TimeStep S/a", ""}, "SHA256": {"SHA256 S/a", ""}, "IsLink": {"IsLink R/child S/a", ""}, "Info": {"Info file S/a", "a U/a"}, "Move": {"Move S/a S/b", ""}, "CanMove": {"CanMove S/a", ""},
 		"TrashFolder": {"TrashFolder S/a", "U/a/.filebridge-trash/t"},
 		"Erase":       {"erase R/a R/x/y/.filebridge-trash/u|erase R/b |Erase S/.filebridge-trash/t", "a/x/y/.filebridge-trash a b"},
 		"Store":       {"Store S/a", ""}, "Relocate": {"Relocate S/a S/b", "“U/a” is still there"},
@@ -470,7 +517,7 @@ func TestThrough(t *testing.T) {
 	}
 	// So that a new method does not get past this test.
 	others := []string{"IsLocal", "Tidy", "Room", "Conditions", "KnowsModes"}
-	for _, of := range []reflect.Type{reflect.TypeFor[servers](), reflect.TypeFor[objects]()} {
+	for _, of := range []reflect.Type{reflect.TypeFor[servers](), reflect.TypeFor[objects](), reflect.TypeFor[infos]()} {
 		for i := range of.NumMethod() {
 			if name := of.Method(i).Name; expected[name] == (want{}) && !slices.Contains(others, name) {
 				t.Errorf("this test does not call %s", name)
@@ -617,8 +664,8 @@ func TestOwnFilesThroughLenses(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d.files.files = &recorder{t: t}
 	l, ctx := d.through(), t.Context()
+	d.files.files = &recorder{t: t}
 	fine := at(filepath.Join(d.folder, "docs", "a.txt"))
 	for _, own := range []wire.Location{{Connection: "c_me", Path: ".config/filebridge"}, {Connection: "c_twice", Path: "me/.config/filebridge/connections.sealed"}, {Connection: "c_twice", Path: "disk/.config/filebridge/new"}} {
 		_, list := l.List(ctx, own)
@@ -659,8 +706,8 @@ func TestOwnFilesThroughAUnion(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d.files.files = &recorder{t: t}
 	l, ctx := d.through(), t.Context()
+	d.files.files = &recorder{t: t}
 	fine := at(filepath.Join(d.folder, "docs", "a.txt"))
 	for _, id := range []string{"c_union", "c_chunks", "c_small", "c_behind"} {
 		for _, path := range []string{".config/filebridge", ".config/filebridge/connections.sealed"} {
@@ -765,6 +812,75 @@ func TestOwnFilesAsParts(t *testing.T) {
 			t.Errorf("%s: got %v", at, err)
 		}
 	}
+}
+
+// An Oracle store gets what is in a file as the key with which it is to encrypt, and the key of our store has the form for that. The file is looked at
+// each time that the connection is opened: it can be another one than when somebody has saved the connection.
+func TestOwnFilesInOptions(t *testing.T) {
+	d := newDisk(t)
+	const key, fine = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=", "ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA="
+	var mu sync.Mutex
+	var heard []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		heard = append(heard, r.Header.Get("opc-sse-customer-key"))
+		w.Header().Set("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT")
+	}))
+	t.Cleanup(server.Close)
+	folder := t.TempDir()
+	own, other, link, hard := filepath.Join(folder, "own.key"), filepath.Join(folder, "changes"), filepath.Join(folder, "link"), filepath.Join(folder, "hard")
+	if err := errors.Join(os.WriteFile(d.keyFile, []byte(key), 0o600), os.WriteFile(own, []byte(fine), 0o600), os.WriteFile(other, []byte(fine), 0o600),
+		os.Symlink(d.keyFile, link), os.Link(d.keyFile, hard)); err != nil {
+		t.Fatal(err)
+	}
+	asks := func(file string) error {
+		t.Helper()
+		c := store.Connection{ID: "c_oracle", Label: "O", Type: "oracleobjectstorage", Root: "bucket", Options: map[string]string{
+			"provider": "no_auth", "namespace": "n", "region": "eu-frankfurt-1", "endpoint": server.URL, "sse_customer_key_file": file}}
+		if err := d.connections.Add(c); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = d.connections.Delete(c.ID) }()
+		d.runtime.Invalidate(c.ID)
+		mu.Lock()
+		heard = nil
+		mu.Unlock()
+		return d.runtime.UseSoon(t.Context(), c.ID, func(ctx context.Context, b *rcl.Backend) error {
+			_, err := b.Fs.NewObject(ctx, "a.txt")
+			return err
+		})
+	}
+	hears := func(what string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Contains(heard, what)
+	}
+	isRefused := func(name, file string) {
+		t.Helper()
+		err := asks(file)
+		e, ok := errors.AsType[*wire.Error](err)
+		if !ok || e.Code != wire.CodeOptionDenied || e.Details == nil || e.Details.Field != "sse_customer_key_file" || !strings.Contains(e.Message, "belongs to filebridge itself") {
+			t.Errorf("%s: %v", name, err)
+		}
+		if hears(key) {
+			t.Errorf("%s: the server has the key of the store", name)
+		}
+	}
+	for name, file := range map[string]string{"the key": d.keyFile, "a link": link, "another name of the same file": hard, "from the home folder": "~/link to other/keys/key",
+		"with a detour": strings.Join([]string{filepath.Dir(d.keyFile), "..", "keys", "key"}, string(filepath.Separator)), "the store itself": filepath.Join(d.places[0], "connections.sealed")} {
+		isRefused(name, file)
+	}
+	if err := asks(own); err != nil || !hears(fine) {
+		t.Errorf("a key of the user: %v; the server has heard %q", err, heard)
+	}
+	if err := asks(other); err != nil {
+		t.Error(err)
+	}
+	if err := errors.Join(os.Remove(other), os.Symlink(d.keyFile, other)); err != nil {
+		t.Fatal(err)
+	}
+	isRefused("one that has become a link since", other)
 }
 
 // If somebody has moved the folder of a reference, everything in it is missing, and nothing new gets there.

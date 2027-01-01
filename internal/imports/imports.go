@@ -7,17 +7,20 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/imports/exported"
+	"github.com/dogukanveziroglu/filebridge/internal/imports/filezilla"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/found"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/rcloneconf"
 	"github.com/dogukanveziroglu/filebridge/internal/imports/sshconfig"
+	"github.com/dogukanveziroglu/filebridge/internal/imports/winscp"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/redact"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -38,6 +41,7 @@ type Runtime interface {
 	OtherSecrets(typ string, one, other map[string]string) []string
 	ServerAddress(options map[string]string) (string, error)
 	KeysAdded(addresses []string)
+	ObscureFor(typ string, typed map[string]string, redactor *redact.Redactor) (map[string]string, error)
 	Begins(ctx context.Context, id, absolute string) (begin, written string, err error)
 	IsEmptySecret(typ, name, value string) bool
 	DiskPath(path, encoding string) string
@@ -55,9 +59,12 @@ type Connections interface {
 	Classes(typ string) map[string]policy.Class
 	Show(typ string, options map[string]string) map[string]wire.OptionValue
 	CheckBases(c store.Connection, together []store.Connection) error
+	CheckWay(c store.Connection, together []store.Connection) error
 	Below(folders []wire.Reference, together []store.Connection) []wire.Reference
 	AddAll(all []store.Connection, keys []store.TrustedKey) ([]wire.Connection, error)
 	IsSamePlace(before, now store.Connection) bool
+	FromServer(typ, path string) string
+	DownloadFolder(path string) (string, bool)
 }
 
 // Config is what the service needs. All fields are required.
@@ -71,6 +78,8 @@ type Config struct {
 	MayOpen func(path string) error
 	// MayBuildOn, if set, refuses a folder of the engine itself, or one that shows a volume. It returns the folder as it has to be saved.
 	MayBuildOn func(ctx context.Context, at wire.Reference) (wire.Reference, error)
+	// CheckStart, if set, refuses a folder in which no connection can begin.
+	CheckStart func(path string) error
 }
 
 // Service implements the import routes of the API.
@@ -98,7 +107,7 @@ type preview struct {
 	view     wire.Import
 	entries  map[string]*entry            // by their keys
 	saved    []store.Connection           // at the time of the preview
-	sum      [sha256.Size]byte            // of the file at its usual place
+	sum      [sha256.Size]byte            // of the file at its usual place, or of all in a folder
 	included map[string][sha256.Size]byte // of what each Include in it has found, by the pattern
 	over     *time.Timer
 }
@@ -108,18 +117,28 @@ var errOver = wire.Errorf(wire.CodeNotFound, "this import is over; read the file
 // ImportSources returns the files that are at their usual places, and those places if they are not.
 func (s *Service) ImportSources(context.Context) ([]wire.ImportSource, error) {
 	var sources []wire.ImportSource
-	for _, source := range []string{wire.ImportRclone, wire.ImportSSH} {
+	for _, source := range []string{wire.ImportRclone, wire.ImportSSH, wire.ImportFileZilla, wire.ImportCyberduck, wire.ImportWinSCP} {
 		places, err := s.computer.places(source)
 		if err != nil {
 			return nil, err
 		}
+		if len(places) == 0 { // on this system, the program has none
+			continue
+		}
 		one := wire.ImportSource{Source: source, Path: places[0]}
+		if source == wire.ImportCyberduck {
+			if folder := s.computer.whereBookmarksMayBe(places); folder != "" {
+				one.Path, one.Found = folder, true
+			}
+			sources = append(sources, one)
+			continue
+		}
 		if path := s.computer.firstThatExists(places); path != "" {
 			one.Path, one.Found = path, true
-			if source == wire.ImportRclone {
+			if source == wire.ImportRclone || source == wire.ImportFileZilla {
 				// If it cannot be read, the user hears why after choosing it.
 				data, err := s.computer.readSettings(path)
-				one.Encrypted = err == nil && rcloneconf.IsEncrypted(data)
+				one.Encrypted = err == nil && (rcloneconf.IsEncrypted(data) || filezilla.Is(data) && filezilla.IsLocked(data))
 			}
 		}
 		sources = append(sources, one)
@@ -129,20 +148,25 @@ func (s *Service) ImportSources(context.Context) ([]wire.ImportSource, error) {
 
 // NewImport reads a file and makes a preview.
 func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import, error) {
-	if n.Source != wire.ImportRclone && n.Source != wire.ImportSSH {
-		return wire.Import{}, wire.Errorf(wire.CodeBadRequest, "the source must be %q or %q", wire.ImportRclone, wire.ImportSSH).WithField("source")
+	if err := checkSource(n); err != nil {
+		return wire.Import{}, err
 	}
 	// First, so that nobody types a password and then hears that nothing can be saved.
 	saved, err := s.Store.Connections()
 	if err != nil {
 		return wire.Import{}, err
 	}
-	data, path, err := s.content(ctx, n)
+	files, path, err := s.content(ctx, n)
 	if err != nil {
 		return wire.Import{}, err
 	}
-	p := &preview{saved: saved, sum: sha256.Sum256(data), included: map[string][sha256.Size]byte{}}
-	all, warnings, err := s.read(n, data, path, p)
+	if n.Source == "" {
+		if n.Source, err = sourceOf(files); err != nil {
+			return wire.Import{}, err
+		}
+	}
+	p := &preview{saved: saved, sum: sumOfFiles(files), included: map[string][sha256.Size]byte{}}
+	all, warnings, err := s.read(n, files, path, p)
 	if err != nil {
 		return wire.Import{}, err
 	}
@@ -170,7 +194,7 @@ func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import,
 			b.raws[c.Key] = one
 		}
 	}
-	if slices.ContainsFunc(all, func(c found.Connection) bool { return b.raws[c.Key].typ == "sftp" }) {
+	if slices.ContainsFunc(all, func(c found.Connection) bool { return isSSH(b.raws[c.Key].typ) }) {
 		b.known, warnings = s.computer.knownServers(warnings)
 		b.agentKeys, b.agent = s.computer.askAgent()
 		p.view.Agent = b.agent
@@ -197,30 +221,21 @@ func (s *Service) NewImport(ctx context.Context, n wire.NewImport) (wire.Import,
 	return p.view, nil
 }
 
-// content returns the file: what the client has sent, or what is at the usual place, with its path.
-func (s *Service) content(ctx context.Context, n wire.NewImport) (data []byte, path string, err error) {
-	if n.Data != nil {
-		data, err := base64.StdEncoding.DecodeString(*n.Data)
-		if err != nil {
-			return nil, "", wire.Errorf(wire.CodeBadRequest, "the content of the file is not in base64").WithField("data")
-		}
-		if len(data) > maxFile {
-			return nil, "", tooLarge("the file")
-		}
-		return data, "", nil
-	}
-	places, err := s.computer.places(n.Source)
-	if err != nil {
-		return nil, "", err
-	}
-	return s.computer.readFirst(ctx, places)
-}
-
-// read gives the file to its reader. No error has a part of the file or its password in it.
-func (s *Service) read(n wire.NewImport, data []byte, path string, p *preview) (all []found.Connection, warnings []string, err error) {
-	if n.Source == wire.ImportRclone {
+// read gives the files to their reader. No error has a part of a file or its password in it.
+func (s *Service) read(n wire.NewImport, files []file, path string, p *preview) (all []found.Connection, warnings []string, err error) {
+	data := files[0].data
+	switch n.Source {
+	case wire.ImportRclone:
 		all, warnings, err = s.rclone(data, n.Password)
-	} else {
+	case wire.ImportFileZilla:
+		all, warnings, err = filezilla.Read(data, n.Password, n.WithoutPassword)
+	case wire.ImportCyberduck:
+		all, warnings, err = readBookmarks(files)
+	case wire.ImportWinSCP:
+		all, warnings, err = winscp.Read(data)
+	case wire.ImportFilebridge:
+		all, warnings, err = exported.Read(data, filepath.ToSlash(s.computer.home))
+	default:
 		c := sshconfig.Config{Home: s.computer.home, User: s.computer.user, HostName: s.computer.name, System: s.computer.systemSSH, Exists: s.computer.isFile}
 		if path != "" { // a file from somewhere else must not lead to files of this computer
 			c.Include = func(pattern string) (map[string][]byte, []string, error) {
@@ -237,9 +252,20 @@ func (s *Service) read(n wire.NewImport, data []byte, path string, p *preview) (
 	}
 	var line rcloneconf.LineError
 	var lineOfSSH sshconfig.LineError
+	var lineOfOther found.LineError
 	switch {
 	case err == nil:
 		return all, warnings, nil
+	case errors.Is(err, found.ErrPassword) && n.Password == "":
+		return nil, nil, onlyPasswords(n.Source, "the passwords in the file are locked with the master password of FileZilla")
+	case errors.Is(err, found.ErrPassword):
+		return nil, nil, onlyPasswords(n.Source, "this is not the master password of FileZilla for this file")
+	case errors.Is(err, exported.ErrNewer):
+		return nil, nil, wire.Errorf(wire.CodeFileInvalid, "a newer version of filebridge has made this file; get that version to read it")
+	case errors.As(err, &lineOfOther) && lineOfOther.Line > 0:
+		return nil, nil, wire.Errorf(wire.CodeFileInvalid, "this is not a file of %s: line %d cannot be read", programs[n.Source], lineOfOther.Line).WithLine(lineOfOther.Line)
+	case errors.Is(err, found.ErrInvalid):
+		return nil, nil, wire.Errorf(wire.CodeFileInvalid, "this is not a file of %s", programs[n.Source])
 	case errors.Is(err, rcloneconf.ErrPassword) && n.Password == "":
 		return nil, nil, wire.Errorf(wire.CodePasswordRequired, "the file is protected with a password").WithField("password")
 	case errors.Is(err, rcloneconf.ErrPassword):
@@ -254,6 +280,11 @@ func (s *Service) read(n wire.NewImport, data []byte, path string, p *preview) (
 		// Its text could have a line of the file in it.
 		return nil, nil, wire.Errorf(wire.CodeFileInvalid, "the file cannot be read")
 	}
+}
+
+// onlyPasswords is for a file that can also be read without the password that is missing.
+func onlyPasswords(source, message string) error {
+	return &wire.Error{Code: wire.CodePasswordRequired, Message: message, Details: &wire.Details{Field: "password", Source: source}}
 }
 
 // sumOf stands for the files that an Include has found. One that nobody may read is not among them.

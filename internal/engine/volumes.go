@@ -13,11 +13,11 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/spool"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
-	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -39,8 +39,8 @@ func (c *realCore) openVolumes(logger *slog.Logger, mounts string, unsent spool.
 		Folder: volumesFolder(),
 		Mounts: mounts,
 		Left:   c.left,
-		Shown:  rcl.PathToDisk,
-		Listed: rcl.PathFromDisk,
+		Shown:  nameShown,
+		Listed: rcl.NameFromDisk,
 		Label: func(id string) (string, error) {
 			connection, err := c.Get(id)
 			return connection.Label, err
@@ -48,7 +48,8 @@ func (c *realCore) openVolumes(logger *slog.Logger, mounts string, unsent spool.
 		MayUse:  c.files.own.mayShow,
 		Shows:   c.shows,
 		Locked:  c.locked,
-		Writing: &volume.Writing{Spool: unsent, Steps: steps{c.queue.Steps(), c}, MayWrite: c.files.MayWrite, KnowsModes: c.files.KnowsModes, IsKept: fusefront.IsKept},
+		Paused:  c.queue.WhyAllWaits,
+		Writing: &volume.Writing{Spool: unsent, Steps: steps{c.queue.Steps(), c}, MayWrite: c.files.MayWrite, KnowsModes: c.files.KnowsModes, IsKept: isKept},
 	})
 }
 
@@ -174,8 +175,19 @@ func (v volumes) Mount(ctx context.Context, id string) (wire.Volume, error) {
 // VolumeSupport says whether this computer can show volumes, and where they would be.
 func (c *realCore) VolumeSupport() wire.VolumeSupport {
 	support := wire.VolumeSupport{Folder: volumesFolder()}
+	if c.volumes != nil {
+		if support.Drives = c.volumes.FreeDrives(); support.Drives != nil {
+			support.Folder = ""
+		}
+	}
 	if err := c.front.Problem(); err != nil {
 		support.Problem = refusal(err)
+	}
+	if limited, ok := c.front.(volume.Limited); ok {
+		support.ClosesFiles, support.MakesFolders = limited.ClosesFiles(), limited.MakesFolders()
+		if err := limited.MayWrite(); err != nil {
+			support.OnlyRead = refusal(err).Message
+		}
 	}
 	return support
 }
@@ -247,13 +259,17 @@ func (s *shown) mayOpen(path string) error {
 	if behind == nil {
 		return nil
 	}
-	if !filepath.IsAbs(path) { // rclone takes it from the folder of the engine
+	if names.HasDrives { // each of them has a folder of its own from which a path such as S:docs goes on
+		if full, err := filepath.Abs(path); err == nil {
+			path = full
+		}
+	} else if !filepath.IsAbs(path) { // rclone takes it from the folder of the engine
 		if here, err := os.Getwd(); err == nil {
 			path = here + string(filepath.Separator) + path // as it stands: after a link, ".." leads somewhere else than it seems
 		}
 	}
 	if v, _, ok := behind(path); ok {
-		return wire.Errorf(wire.CodeBadRequest, "%s is in the folder that shows “%s”. A connection cannot use something there, because filebridge would wait for itself. Choose something on this computer.", path, v.Name)
+		return wire.Errorf(wire.CodeBadRequest, "%s is in the %s that shows “%s”. A connection cannot use something there, because filebridge would wait for itself. Choose something on this computer.", path, thingAt(v), v.Name)
 	}
 	return nil
 }
@@ -263,6 +279,14 @@ type inVolume struct{ err *wire.Error }
 
 func (e inVolume) Error() string { return e.err.Error() }
 func (e inVolume) Unwrap() error { return e.err }
+
+// thingAt is what a volume is for the user.
+func thingAt(v wire.Volume) string {
+	if _, _, isDrive := names.CutDrive(v.Place); isDrive {
+		return "drive"
+	}
+	return "folder"
+}
 
 func isInVolume(err error) bool {
 	_, ok := errors.AsType[inVolume](err)
@@ -339,7 +363,7 @@ func asListed(path string, first int, other string) string {
 	names, others := strings.Split(path, "/"), strings.Split(other, "/")
 	for at := len(path); at > first && len(names) > 0 && len(others) > 0; names, others = names[:len(names)-1], others[:len(others)-1] {
 		name, listed := names[len(names)-1], others[len(others)-1]
-		if rcl.PathToDisk(name) != rcl.PathToDisk(listed) {
+		if nameShown(name) != nameShown(listed) {
 			break
 		}
 		at -= len(name) + len("/")
@@ -364,11 +388,14 @@ func (o *ownFiles) outside(ctx context.Context, connection string, paths ...stri
 
 // isIncoming reports whether a place is in the folder for files that a page hands over, also if a link leads there. What is in it goes when
 // it has been copied.
-func (o *ownFiles) isIncoming(place string) bool {
-	if o.incoming == "" {
+func (o *ownFiles) isIncoming(place string) bool { return leadsInto(place, o.incoming) }
+
+// leadsInto reports whether a place is a folder or in it, also if links lead there. Nothing is in a folder without a name.
+func leadsInto(place, folder string) bool {
+	if folder == "" {
 		return false
 	}
-	folder, more := follow(o.incoming, func(fs.FileInfo) {})
+	folder, more := follow(folder, func(fs.FileInfo) {})
 	here, rest := follow(place, func(fs.FileInfo) {})
 	return isWithin(filepath.Join(here, rest), filepath.Join(folder, more))
 }
@@ -393,12 +420,24 @@ func (o *ownFiles) mayKeep(ctx context.Context, target wire.Location) error {
 
 // mayShow refuses a place of the engine as that of a volume.
 func (o *ownFiles) mayShow(_ context.Context, place string) error {
+	if drive, _, isDrive := names.CutDrive(place); isDrive {
+		for _, own := range o.places() { // such as a key file on a stick that is not there now
+			at, _ := o.runtime.FromDisk(own)
+			if on, _, _ := names.CutDrive(at.Path); on == drive {
+				return wire.Errorf(wire.CodeBadRequest, "filebridge itself needs %s, because %s is there. Choose another letter.", drive, own)
+			}
+		}
+		return nil
+	}
 	now, err := o.look()
 	if err == nil {
 		err = now.mayUse(place)
 	}
 	if o.isIncoming(place) {
 		err = wire.Errorf(wire.CodeBadRequest, "in the folder for files that a page hands over")
+	}
+	if leadsInto(place, o.open) {
+		err = wire.Errorf(wire.CodeBadRequest, "in the folder for files that are open in a program")
 	}
 	for _, own := range o.places() { // one that is not there for now, such as a key file on a disk, would be looked for in the volume
 		if here, rest := follow(own, func(fs.FileInfo) {}); own != "" && isWithin(filepath.Join(here, rest), place) {
@@ -420,7 +459,7 @@ func (c *realCore) turn(ctx context.Context, n *wire.NewTransfer) error {
 		if known, err := c.Get(v.Connection); err == nil {
 			connection = known.Label
 		}
-		return wire.Errorf(wire.CodeBadRequest, "This folder shows “%s”. To change something there with filebridge, choose the connection “%s” instead.", v.Name, connection).WithField(field)
+		return wire.Errorf(wire.CodeBadRequest, "This %s shows “%s”. To change something there with filebridge, choose the connection “%s” instead.", thingAt(v), v.Name, connection).WithField(field)
 	}
 	find := func(field, connection string, paths ...string) (map[string]turned, error) {
 		found, err := c.files.findShown(ctx, connection, paths...)
@@ -461,7 +500,9 @@ func (c *realCore) turn(ctx context.Context, n *wire.NewTransfer) error {
 			case one.isAll:
 				return wire.Errorf(wire.CodeBadRequest, "This is all of “%s”. Choose what you need in it.", one.volume.Name).WithField("sources")
 			default:
-				sources[i].Location = one.at
+				if sources[i].Location, err = c.exact(ctx, one); err != nil {
+					return wire.AboutField(err, "sources")
+				}
 			}
 		}
 	}
@@ -476,8 +517,32 @@ func (c *realCore) findSoon(ctx context.Context, id, path string) (map[string]tu
 	return c.files.findShown(ctx, id, path)
 }
 
+// exact returns the place at the server of what programs find at a path in a volume. On Windows that can have another name there, and only the
+// list of the server says so.
+func (c *realCore) exact(ctx context.Context, one turned) (wire.Location, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return c.volumes.Find(ctx, one.volume, one.at)
+}
+
+// withVolumes names the volume at each drive in the list of the drives of this computer that leads to one. Nothing asks the drives for that.
+func (c *realCore) withVolumes(drives wire.Listing) wire.Listing {
+	if behind := c.files.own.shown.behind(); behind != nil {
+		for i, drive := range drives.Entries {
+			if v, _, ok := behind(drive.Name + `\`); ok {
+				drives.Entries[i].Volume = v.Name
+			}
+		}
+	}
+	return drives
+}
+
 // Files implements api.Backend. The list of a folder in a volume comes from the server, with the paths of this computer.
 func (c *realCore) Files(ctx context.Context, id, path string) (wire.Listing, error) {
+	if id == wire.LocalID && path == "" && c.runtime.HasDrives() {
+		drives, err := c.listShown(ctx, id, path)
+		return c.withVolumes(drives), err
+	}
 	if checkPath("path", path) != nil { // which says the same to everybody
 		return c.listShown(ctx, id, path)
 	}
@@ -489,9 +554,17 @@ func (c *realCore) Files(ctx context.Context, id, path string) (wire.Listing, er
 	if !ok {
 		return c.listShown(ctx, id, path)
 	}
-	listing, err := c.listShown(ctx, one.at.Connection, one.at.Path)
+	at, err := c.exact(ctx, one)
+	if err != nil {
+		return wire.Listing{}, wire.AboutField(err, "path")
+	}
+	listing, err := c.listShown(ctx, at.Connection, at.Path)
+	others := asPrograms(listing.Entries)
 	for i, entry := range listing.Entries {
 		name := entry.Path[strings.LastIndex(entry.Path, "/")+1:]
+		if other, ok := others[entry.Name]; ok {
+			name, entry.Name = other, other
+		}
 		listing.Entries[i] = rcl.WithPath(entry, strings.TrimPrefix(path+"/"+name, "/"))
 	}
 	return listing, err
@@ -501,7 +574,7 @@ func (c *realCore) Files(ctx context.Context, id, path string) (wire.Listing, er
 func (c *realCore) notInVolume(ctx context.Context, id, path string) error {
 	found, err := c.findSoon(ctx, id, path)
 	if one, ok := found[path]; ok {
-		return wire.Errorf(wire.CodeBadRequest, "This folder shows “%s”. To change something there with filebridge, choose its connection instead.", one.volume.Name).WithField("path")
+		return wire.Errorf(wire.CodeBadRequest, "This %s shows “%s”. To change something there with filebridge, choose its connection instead.", thingAt(one.volume), one.volume.Name).WithField("path")
 	}
 	return err
 }
@@ -530,7 +603,7 @@ func (c *realCore) alone(id string, save func(volumes []string) error) error {
 }
 
 // Delete refuses while a transfer uses the connection. Also with force, it refuses while a volume of it is not off, because programs can have
-// files open there, while something that they have written was not sent yet, and while a page hands files over for it.
+// files open there, while something that they have written was not sent yet, while a page hands files over for it, and while a job has a side there.
 func (c *realCore) Delete(id string, force bool) error {
 	c.lockUsing()
 	defer c.using.Unlock()
@@ -549,7 +622,7 @@ func (c *realCore) Delete(id string, force bool) error {
 		}
 	}
 	if len(on) > 0 {
-		inUse := wire.Errorf(wire.CodeInUse, "this connection is shown as the folder “%s”; unmount it first", name)
+		inUse := wire.Errorf(wire.CodeInUse, "this connection is shown as the %s “%s”; unmount it first", thingAt(all[0]), name)
 		inUse.Details = &wire.Details{Volumes: on}
 		return inUse
 	}
@@ -560,6 +633,9 @@ func (c *realCore) Delete(id string, force bool) error {
 	if err := c.volumes.Unsent().ConnectionMayGo(context.Background(), label, id); err != nil {
 		return err
 	}
+	if err := c.notCompared(context.Background(), id); err != nil {
+		return err
+	}
 	if n := c.drops.For(id); n > 0 {
 		inUse := wire.Errorf(wire.CodeInUse, "a page is still handing files over that go to this connection; wait for the end of that, or cancel it there. If the page was closed, filebridge forgets them after ten minutes")
 		inUse.Details = &wire.Details{Uses: &wire.Uses{Transfers: n}}
@@ -568,7 +644,10 @@ func (c *realCore) Delete(id string, force bool) error {
 	if err := c.Service.Delete(id, force); err != nil {
 		return err
 	}
+	c.files.vaults.table.Forget(id)
 	c.uses.forget(id)
+	c.contacts.forget(id)
+	c.trusted.forget(id)
 	// Nobody can delete it a second time, so what fails must not keep the rest.
 	var errs []error
 	if err := c.volumes.Forget(context.Background(), id); err != nil {

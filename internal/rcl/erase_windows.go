@@ -220,7 +220,7 @@ func (t *TrashOnDisk) Look(name string) (wire.Entry, error) {
 	case n.attributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 && n.tag != packed: // as in lookOnDisk, where Go decides
 		entry.Kind, entry.Size = wire.Special, nil
 	}
-	if n.mtime.Unix() != 0 { // as in modTime
+	if SaysTime(n.mtime) {
 		entry.MTime = &n.mtime
 	}
 	return entry, nil
@@ -404,7 +404,7 @@ func (w *walk) step() error {
 	if len(f.names) == 0 {
 		var err error
 		f.names, err = f.dir.Readdirnames(batch)
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil && err != io.EOF {
 			return w.giveUp(err)
 		}
 		if len(f.names) == 0 {

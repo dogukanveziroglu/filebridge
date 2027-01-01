@@ -1,7 +1,9 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
@@ -220,7 +223,7 @@ func TestSourceWithMoreThanItsSize(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &reading{ReadCloser: io.NopCloser(strings.NewReader(text)), want: 5, hasher: hasher}
+		r := &reading{ReadCloser: io.NopCloser(strings.NewReader(text)), want: 5, hasher: hasher, proof: sha256.New()}
 		got := make([]byte, 5)
 		n, err := io.ReadFull(r, got)
 		if err != want || want != nil && n >= 5 {
@@ -248,7 +251,7 @@ func TestSourceThatGrowsAfterItsEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &reading{ReadCloser: io.NopCloser(growing{strings.NewReader("12345")}), want: want, hasher: hasher}
+		r := &reading{ReadCloser: io.NopCloser(growing{strings.NewReader("12345")}), want: want, hasher: hasher, proof: sha256.New()}
 		if text, err := io.ReadAll(r); err != nil || string(text) != "12345" {
 			t.Errorf("got %q, %v", text, err)
 		}
@@ -283,6 +286,30 @@ func TestSourceThatPanics(t *testing.T) {
 				t.Errorf("got %d bytes", n)
 			}
 		}
+	}
+}
+
+// brokenFile is a file at a server whose line breaks in the middle of it.
+type brokenFile struct {
+	*object.MemoryObject
+	err error
+}
+
+func (f brokenFile) Open(context.Context, ...fs.OpenOption) (io.ReadCloser, error) {
+	half := f.Content()[:f.Size()/2]
+	return io.NopCloser(io.MultiReader(bytes.NewReader(half), iotest.ErrReader(f.err))), nil
+}
+
+// The library for SFTP says "connection lost: EOF" of a line that has broken. That is not the end of a file which is shorter by now.
+func TestBrokenLineIsNoEnd(t *testing.T) {
+	lost := fmt.Errorf("connection lost: %w", io.EOF)
+	s := &source{Object: brokenFile{object.NewMemoryObject("a", time.Now(), []byte("content")), lost}, retries: 1, sums: hash.NewHashSet(proof)}
+	in, err := s.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := io.ReadAll(in); !errors.Is(err, lost) || string(text) != "con" {
+		t.Errorf("got %q, %v", text, err)
 	}
 }
 
@@ -358,6 +385,8 @@ func TestIsSame(t *testing.T) {
 		{wire.Entry{Size: size(1), MTime: at(0)}, wire.Entry{Size: size(1), MTime: at(0)}, true, true},
 		{wire.Entry{Size: size(1), MTime: at(0)}, wire.Entry{Size: size(1), MTime: at(stepOfDisk)}, false, true},
 		{wire.Entry{Size: size(1), MTime: at(time.Second)}, wire.Entry{Size: size(1), MTime: at(0)}, false, false},
+		{wire.Entry{Size: size(1), MTime: at(0), Stamp: "a"}, wire.Entry{Size: size(1), MTime: at(0), Stamp: "b"}, false, false},
+		{wire.Entry{Size: size(1), MTime: at(0), Stamp: "a"}, wire.Entry{Size: size(1), MTime: at(0)}, true, true},
 	} {
 		if got := isSame(disk, test.a, test.b); got != test.disk {
 			t.Errorf("%d on disk: %v", i, got)

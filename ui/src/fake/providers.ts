@@ -71,6 +71,7 @@ export const providers: ProviderSummary[] = [
   {"type": "chunker", "title": "Transparently chunk/split large files"},
   {"type": "ulozto", "title": "Uloz.to"},
   {"type": "union", "title": "Union merges the contents of several upstream fs"},
+  {"type": "cryptomator", "title": "Vault of Cryptomator"},
   {"type": "webdav", "title": "WebDAV"},
   {"type": "yandex", "title": "Yandex Disk"},
   {"type": "zoho", "title": "Zoho"},
@@ -336,6 +337,12 @@ const builtForms: Provider[] = [
 export const forms: Provider[] = [
   ...ownForms.map((each) => (each.type === 'crypt' ? { ...each, builds_on: one } : each)),
   ...builtForms,
+  {
+    type: 'cryptomator',
+    title: 'Vault of Cryptomator',
+    fields: [{ name: 'password', kind: 'password', help: 'Passphrase of the vault.\n\nWithout it, somebody has to type it after each start of filebridge.', default: '', required: false, advanced: false, class: 'secret', only_choices: false }],
+    builds_on: one,
+  },
   {
     type: 'ssh',
     title: 'SSH server that only leads to others',

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -27,7 +28,7 @@ import (
 type Files interface {
 	// Stat describes one path. It returns path_not_found only when that is certain.
 	Stat(ctx context.Context, at wire.Location) (wire.Entry, error)
-	// List returns one folder, with the rules of Runtime.List.
+	// List returns one folder, with the rules of Runtime.List. See also WithNews.
 	List(ctx context.Context, at wire.Location) (wire.Listing, error)
 	// Folder returns nil only if a path is certainly a folder, and path_not_found only if there
 	// is certainly none. It does not have to read the folder. mount is where the disk is mounted
@@ -70,7 +71,8 @@ type Files interface {
 	// returns ErrExists if the final name is taken, and for one that Replaces also if a server that
 	// ignores case has the name in two spellings. Discard comes after every other error, except for a
 	// Refused one: then nothing was sent. The error is a ConnectionError if it is certain which of the
-	// two connections it is about.
+	// two connections it is about. If the upload has a Half, what that says stays after every error, and the queue decides whether the
+	// next call goes on with it.
 	Upload(ctx context.Context, u Upload, progress func(Progress)) (Receipt, error)
 	// Commit gives an upload its final name. It returns ErrExists if the name is taken, and
 	// nil if an interrupted Commit had already done it. After ErrExists it can be called
@@ -128,8 +130,19 @@ type Files interface {
 	Discard(ctx context.Context, u Upload) error
 
 	// SHA256 reads a file and returns the hash of its content, which is the plain one, see Receipt.Content. The error is changed if it is
-	// another one than seen, or if it changes meanwhile, and Unreadable if it is damaged.
+	// another one than seen, or if it changes meanwhile, and Unreadable if it is damaged. It says how far it is, see WithNews.
 	SHA256(ctx context.Context, at wire.Location, seen wire.Entry) (string, error)
+
+	// Facts says what somebody can rely on who compares a folder with another one. It asks as little as it can, and changes nothing. IgnoreCase is what this
+	// folder does; Names only knows what is so for all of the connection.
+	Facts(ctx context.Context, at wire.Location) (Facts, error)
+	// Disks returns the disks of this computer on which files of a folder are, that of the folder itself first, also if the folder is missing. It
+	// reads the table of the mounts, and asks no disk. It is nil for a server, and for a folder of which nobody can say it.
+	Disks(ctx context.Context, at wire.Location) ([]Disk, error)
+	// Detail asks for this one name, never with a list of its folder, and returns everything that the answer says, also Entry.Stamp and
+	// Entry.Hash, and the time that a copy keeps. path_not_found is a proof. The error is errors.ErrUnsupported, tested with errors.Is, if the
+	// service cannot be asked like that, as over FTP.
+	Detail(ctx context.Context, at wire.Location) (wire.Entry, error)
 
 	// Look describes one thing without reading the folder that it is in, where the server can say
 	// it in another way. A symbolic link of the local disk is a link. Most servers show what a
@@ -500,6 +513,9 @@ type Upload struct {
 	// anything of it, also not under its temporary name. If that cannot be, nothing is sent, and the error is remote_denied. It
 	// means nothing where the target knows no permissions, or says yes to a change and does nothing. The queue has it from the change, so every call needs it anew.
 	Mode *changes.Mode
+	// Half is what an earlier Upload with this Item has left, as its Progress has said it. If it is nil, nobody keeps that: the call says nothing about
+	// it and leaves nothing. If it is empty, there is nothing yet. With GoesOn, the call goes on there, or returns BeginsAnew. Discard needs it too.
+	Half *Half
 	// Renames is only for Replace: no copy gets the name, but Source itself, a file of the same connection. A program in a volume wants that. Nobody has
 	// read it, so Seen proves it, and not the Receipt. It keeps its permissions, and it is never deleted, unless the server has
 	// left it at both names, with the same content. ErrDamaged says then that something else or nothing is at its old place, and the old file has its
@@ -515,12 +531,16 @@ type Upload struct {
 type Turn struct {
 	// Open turns what the source has stored into the plain content. nil: it is stored as it is.
 	Open func(stored io.Reader) (io.Reader, error)
+	// Within is Open from a position of the plain content on: it says where to begin to read what is stored, and opens that. begin are the first OpenHead
+	// bytes of the file. An error means that it does not begin like an encrypted one.
+	Within   func(begin []byte, from int64) (start int64, open func(stored io.Reader) (io.Reader, error), err error)
+	OpenHead int64
 	// NewSeal returns a function that seals for the target, always with the same random number. So everything that is read for one attempt
 	// goes through one, also if a backend opens the source twice, and each attempt gets a new one. nil: the target gets the plain content.
 	//
 	// begin is nil for a new number. Otherwise it is the beginning of a file that the target has, of Head bytes, and the number is that of
-	// this file. Then what comes out may only be compared with it, and never be sent. The error is ErrExists if the file does not begin like
-	// an encrypted one.
+	// this file. Then what comes out may only be compared with it, and never be sent, unless all of it is what was sent with this number
+	// before, see Half.Reach. The error is ErrExists if the file does not begin like an encrypted one.
 	NewSeal func(begin []byte) (func(plain io.Reader) io.Reader, error)
 	Head    int64
 	// Size returns the size at the target of a file that has this size at the source, both as they are stored. The error is remote_error
@@ -556,6 +576,13 @@ type Kept struct {
 type Progress struct {
 	State wire.ItemState // ItemCopying or ItemVerifying
 	Bytes int64          // of the file, while copying
+	// Read is how much of the file was read, if that is more: some services get a large part of it at once. It says that the copy is alive.
+	Read int64
+	// From is how much of Bytes nobody had to send, because an earlier try has. It can grow while the call looks for that.
+	From int64
+	// Half is not nil if the target has more for certain now, and empty if nothing there is of any use. The call waits until that is written down.
+	// If it cannot be written, the context of the call ends before that.
+	Half *Half
 }
 
 // Receipt proves an upload.
@@ -571,6 +598,9 @@ type Receipt struct {
 	// MTime is the time that the server has shown for the copy under its temporary name, as in packTime. Only the queue sets it, for
 	// what a program has written in a volume.
 	MTime string `json:"mtime,omitempty"`
+	// Shown is what the target shows of the copy, as the user sees it, with the time and the stamp that its lists will have as far as anybody
+	// knows. It is nil if nobody has looked. Only a part of a run needs it.
+	Shown *compare.Saved `json:"shown,omitempty"`
 }
 
 // Content returns the hash that Files.SHA256 has for the file.

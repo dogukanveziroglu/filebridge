@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/pace"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -53,7 +54,7 @@ func newSource(ctx context.Context, o fs.Object, to *rcl.Backend, item string) *
 	return &source{
 		Object:  o,
 		retries: fs.GetConfig(ctx).LowLevelRetries,
-		sums:    hash.NewHashSet(proof, serverHash(to)),
+		sums:    others(serverHash(to)),
 		hidden:  hidden,
 		item:    item,
 	}
@@ -61,6 +62,16 @@ func newSource(ctx context.Context, o fs.Object, to *rcl.Backend, item string) *
 
 // proof is the hash that all copies are compared with when they are read back.
 var proof = hash.SHA256
+
+// others are the hashes that a source needs besides the proof.
+func others(types ...hash.Type) (set hash.Set) {
+	for _, t := range types {
+		if t != proof && t != hash.None {
+			set.Add(t)
+		}
+	}
+	return set
+}
 
 var errDiffers = errors.New("the copy is not the same as the source")
 
@@ -137,7 +148,7 @@ func errNotSame(name string) error { return fmt.Errorf("%q %w", name, rcl.ErrOth
 func readBack(ctx context.Context, b *rcl.Backend, o fs.Object, look looker) (content, error) {
 	hasParts := b.Any(isComposed)
 	for range mostReadings {
-		file := &watched{Object: o, look: look, hasParts: hasParts}
+		file := &watched{Object: o, look: look, hasParts: hasParts, flow: pace.In(ctx)}
 		got, err := readOnce(ctx, file)
 		if err != nil || !file.wasAway {
 			return got, err
@@ -191,6 +202,7 @@ type watched struct {
 	file      os.FileInfo // what look has said last
 	// hasParts says that a wrapper opens the parts of the file by itself, and nobody hears of a second try.
 	hasParts bool
+	flow     *pace.Flow // of the call: what waits for a limit is not away
 	opened   int
 	last     io.Reader // what was opened last
 	isKnown  bool      // look has said something
@@ -230,9 +242,9 @@ func (w *watched) Read(p []byte) (int, error) {
 	if w.hasParts {
 		p = p[:min(len(p), 64<<10)] // which also a slow line brings in time, so that the time alone tells enough
 	}
-	opened, begin := w.opened, wallClock()
+	opened, begin, waited := w.opened, wallClock(), w.flow.Waited()
 	n, err := w.Reader.Read(p)
-	if (w.hasParts || w.opened > opened) && isOld(begin) {
+	if (w.hasParts || w.opened > opened) && isOld(begin.Add(w.flow.Waited()-waited)) {
 		w.wasAway = true
 	}
 	return n, err
@@ -289,9 +301,10 @@ func stamp(ctx context.Context, b *rcl.Backend, o fs.Object) (text string, hasID
 }
 
 // isSame reports whether two entries can be the same version of a file. The backend of the
-// file may give its time in one of them with less precision.
+// file may give its time in one of them with less precision. Two stamps that differ are certainly two versions, also if a program has kept the
+// size and the time.
 func isSame(f fs.Fs, a, b wire.Entry) bool {
-	if a.Size != nil && b.Size != nil && *a.Size != *b.Size {
+	if a.Size != nil && b.Size != nil && *a.Size != *b.Size || a.Stamp != "" && b.Stamp != "" && a.Stamp != b.Stamp {
 		return false
 	}
 	if a.MTime == nil || b.MTime == nil || a.MTime.Equal(*b.MTime) {

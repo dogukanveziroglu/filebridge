@@ -2,4 +2,5 @@ package main
 
 import "golang.org/x/sys/unix"
 
-const getTermios, setTermios = unix.TIOCGETA, unix.TIOCSETA
+// setAndForget is setTermios that also forgets what was typed and nobody has read.
+const getTermios, setTermios, setAndForget = unix.TIOCGETA, unix.TIOCSETA, unix.TIOCSETAF

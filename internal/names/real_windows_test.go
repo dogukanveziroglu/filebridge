@@ -42,3 +42,20 @@ func TestRealPathOnWindows(t *testing.T) {
 		}
 	}
 }
+
+// Both marks work wherever the system takes a path, so whoever asks where one leads has to know both.
+func TestBothMarksOfWindows(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file.txt")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mark := range []string{`\\?\`, `\??\`} {
+		if got, err := os.Stat(mark + file); err != nil || !os.SameFile(got, want) || Usual(mark+file) != file {
+			t.Errorf("%s: %v, and it means %s", mark, err, Usual(mark+file))
+		}
+	}
+}

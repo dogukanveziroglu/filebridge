@@ -54,6 +54,9 @@ func TestUsual(t *testing.T) {
 		`C:\Users`:                 `C:\Users`,
 		`\\server\share`:           `\\server\share`,
 		`\\?\Volume{0a-1b}\folder`: `\\?\Volume{0a-1b}\folder`,
+		`\??\C:\Users\me`:          `C:\Users\me`,
+		`\??\UNC\server\share\a`:   `\\server\share\a`,
+		`\??\Volume{0a-1b}\folder`: `\??\Volume{0a-1b}\folder`,
 		`\\?\`:                     `\\?\`,
 		`/home/me`:                 `/home/me`,
 		``:                         ``,
@@ -64,6 +67,7 @@ func TestUsual(t *testing.T) {
 	}
 	for path, want := range map[string]bool{
 		`\\server\share\a`: true, `//server/share`: true, `\\?\UNC\server\share`: true, `\\.\NUL`: true, `\\?\Volume{0a-1b}\`: true,
+		`\??\UNC\server\share`: true, `/??/unc/server/share`: true, `\??\pipe\a`: true, `\??\C:\Users`: false, `/??/C:/Users`: false,
 		`\\?\C:\Users`: false, `C:\Users`: false, `C:/Users`: false, `\Users`: false, ``: false,
 	} {
 		if got := IsNetworkPath(path); got != want {

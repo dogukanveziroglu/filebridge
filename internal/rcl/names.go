@@ -233,6 +233,18 @@ func (*Runtime) DiskPath(path, encoding string) string {
 	return PathFromDisk(drive + mask.FromStandardPath(path[len(drive):]))
 }
 
+// NameToDisk is PathToDisk for one name. A path of Windows can begin with a drive, and a name cannot: "a:b" is the name of a file at a server,
+// and no b on a drive with the letter a.
+func NameToDisk(name string) string {
+	if localEncoding == encoder.EncodeRaw {
+		return PathToDisk(name)
+	}
+	return localEncoding.FromStandardName(name)
+}
+
+// NameFromDisk is the opposite of NameToDisk.
+func NameFromDisk(name string) string { return localEncoding.ToStandardName(name) }
+
 // Names turns the paths of people and other programs, who write names as they are on the server, into those of the engine, and back.
 type Names struct{}
 

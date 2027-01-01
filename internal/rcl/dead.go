@@ -26,32 +26,40 @@ import (
 // answer. If the server is off or full, asking on would only keep the user waiting, and hide the reason behind the time limit. If
 // another question takes the last connection right after this one has looked, this one asks once more than it should. And whoever has used a
 // connection until now, such as a stream that has just ended, can still put it back meanwhile. So how many there were at the beginning says
-// nothing about the end: it comes after maxDead. One can also come back right after this one has found none, and then the question gets that.
-// So if its connection has ended without a word, it is asked once more.
+// nothing about the end: it comes after maxDead. One can also come back right after this one has found none, and then the question gets that,
+// and the next one when it asks again. So it goes on up to maxLate times.
 func askAgain(ctx context.Context, o *opening, ask func() error) error {
-	hasFoundNone := false
+	late := 0
 	for dead := 0; ; dead++ {
 		opensOne := inPool(o) == 0
 		err := ask()
-		if err == nil || ctx.Err() != nil || dead == maxDead || !hasEnded(err) || opensOne && (hasFoundNone || !o.any(hasPool) || isOfNewOne(err)) {
+		if err == nil || ctx.Err() != nil || dead == maxDead || !hasEnded(err) || opensOne && (late >= mostLate(err) || !o.any(hasPool)) {
 			return err
 		}
-		hasFoundNone = hasFoundNone || opensOne
+		if opensOne {
+			late++
+		}
 	}
 }
 
-// isOfNewOne reports whether an error from hasEnded is certainly about a connection that was just opened, or worth no second question: there was
-// not even a connection, the server has said why it ends, or it says nothing at all, and whoever asks has waited for that already.
-func isOfNewOne(err error) bool {
-	if isUnconnected(err) {
-		return true
-	}
+// maxLate is how many connections in a row can come back to the pool right after a question has found none there. Streams end by themselves
+// side by side, and there are seldom more of them. A server that ends each new connection without a word is asked that much more often.
+const maxLate = 3
+
+// mostLate returns how many questions in a row may have met such a connection, if this is their last error. None: there was not even a
+// connection, the server says that it takes no more of them, or it says nothing at all, and whoever asks has waited for that already.
+func mostLate(err error) int {
 	var said *textproto.Error
-	var silent net.Error
+	if isUnconnected(err) || hasNoTime(err) || errors.As(err, &said) && fullTexts.MatchString(said.Msg) {
+		return 0
+	}
 	if lost := (*smb2.TransportError)(nil); errors.As(err, &lost) { // it does not unwrap what it has
 		err = lost.Err
 	}
-	return hasNoTime(err) || errors.As(err, &said) || errors.As(err, &silent) && silent.Timeout()
+	if silent := net.Error(nil); errors.As(err, &silent) && silent.Timeout() {
+		return 0
+	}
+	return maxLate
 }
 
 // AskAgain is askAgain for the callers of Use.

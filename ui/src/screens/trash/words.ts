@@ -6,7 +6,7 @@ import type { Connection, Location, Transfer, TrashEntry, TrashTotals } from '..
 import type { IconName } from '../../icons/Icon'
 import { formatBytes, formatCount, formatDay, formatTime, plural } from '../../lib/format'
 import { folderText, isWithin } from '../../lib/paths'
-import { quoted, sentence, visibleText } from '../../lib/text'
+import { quoted, sentence, visibleName, visibleText } from '../../lib/text'
 import { baseName, namesCopy, parentOf, placeName } from '../transfers/words'
 import { hasNews } from './news'
 import type { Tab } from './useTrash'
@@ -281,7 +281,7 @@ const areOld = ({ things, replaced }: Numbers) => replaced === things
 /** The question before something goes for good. `only` is the only thing that was chosen. */
 export function questionFor(numbers: Numbers, only?: TrashEntry): string {
   if (!only) return `Delete ${plural(numbers.things, areOld(numbers) ? 'old version' : 'thing')} for good?`
-  const name = `"${visibleText(baseName(only.path))}"`
+  const name = `"${visibleName(baseName(only.path))}"`
   // All old versions of a file have its name, and only the time tells them apart.
   return `Delete ${only.replaced ? `the old version of ${name} from ${formatTime(only.deleted_at)}` : name} for good?`
 }

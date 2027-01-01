@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -159,7 +158,7 @@ func (a *app) listConnections(ctx context.Context, group, order string) error {
 	}
 	sortConnections(all, order)
 	if a.json {
-		return json.NewEncoder(a.out).Encode(all)
+		return a.encode(all)
 	}
 	if len(all) == 0 {
 		say(a.errOut, "No connection is in the group “%s”.\n", group)
@@ -191,6 +190,21 @@ func (a *app) listConnections(ctx context.Context, group, order string) error {
 		}},
 		{"GROUPS", slices.ContainsFunc(all, func(c wire.Connection) bool { return len(c.Groups) > 0 }), func(c wire.Connection) string {
 			return cmp.Or(strings.Join(c.Groups, ", "), "-")
+		}},
+		{"CERTIFICATE", slices.ContainsFunc(all, func(c wire.Connection) bool { return len(c.Certificates) > 0 }), func(c wire.Connection) string {
+			if len(c.Certificates) == 0 {
+				return "-"
+			}
+			return "accepted by you"
+		}},
+		{"VAULT", slices.ContainsFunc(all, func(c wire.Connection) bool { return c.Vault != nil }), func(c wire.Connection) string {
+			switch {
+			case c.Vault == nil:
+				return "-"
+			case c.Vault.Locked:
+				return "locked"
+			}
+			return "open"
 		}},
 		{"LABEL", true, func(c wire.Connection) string { return c.Label }}, // the last one, because it can be long
 	}
@@ -298,7 +312,7 @@ func sortConnections(all []wire.Connection, order string) {
 func serverOf(c wire.Connection) string {
 	if host := c.Options["host"].Value; host != "" {
 		if port := c.Options["port"].Value; port != "" {
-			return net.JoinHostPort(host, port)
+			return net.JoinHostPort(strings.Trim(host, "[]"), port) // an address of IPv6 can have them already
 		}
 		return host
 	}

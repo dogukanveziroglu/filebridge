@@ -9,6 +9,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -90,7 +91,7 @@ func (ws *Ways) accept(l net.Listener) {
 func (ws *Ways) serve(c net.Conn) {
 	defer func() { _ = c.Close() }()
 	_ = c.SetDeadline(time.Now().Add(ws.limits.Greeting))
-	w, err := ws.greet(c)
+	w, isInside, err := ws.greet(c)
 	ws.mu.Lock()
 	ws.pending = slices.DeleteFunc(ws.pending, func(other net.Conn) bool { return other == c })
 	ws.mu.Unlock()
@@ -105,6 +106,16 @@ func (ws *Ways) serve(c net.Conn) {
 		return
 	}
 	_ = c.SetDeadline(time.Time{}) // the way has limits of its own
+	if isInside {
+		into, _, err := w.open(w.ctx)
+		w.note(target, err)
+		if err != nil {
+			reply(c, replyFailed)
+		} else if reply(c, replyOK) == nil {
+			w.serveInside(c, into)
+		}
+		return
+	}
 	far, err := w.dial(w.ctx, target)
 	w.note(target, err)
 	if err != nil {
@@ -167,43 +178,44 @@ func (r movingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// greet reads the name and the password, and returns the way that they stand for.
-func (ws *Ways) greet(c net.Conn) (*Way, error) {
+// greet reads the name and the password, and returns the way that they stand for. isInside says that somebody wants a channel in it.
+func (ws *Ways) greet(c net.Conn) (w *Way, isInside bool, err error) {
 	head, err := read(c, 2)
 	if err != nil || head[0] != socksVersion {
-		return nil, errGreeting
+		return nil, false, errGreeting
 	}
 	methods, err := read(c, int(head[1]))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !slices.Contains(methods, withPassword) {
 		_, _ = c.Write([]byte{socksVersion, 0xff})
-		return nil, errGreeting
+		return nil, false, errGreeting
 	}
 	if _, err := c.Write([]byte{socksVersion, withPassword}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if version, err := read(c, 1); err != nil || version[0] != passwordVersion {
-		return nil, errGreeting
+		return nil, false, errGreeting
 	}
 	name, err := readText(c)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	password, err := readText(c)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	name, isInside = strings.CutPrefix(name, insidePrefix)
 	ws.mu.Lock()
-	w := ws.byName[name]
+	w = ws.byName[name]
 	ws.mu.Unlock()
 	if w == nil || subtle.ConstantTimeCompare([]byte(password), []byte(w.password)) != 1 {
 		_, _ = c.Write([]byte{passwordVersion, 1})
-		return nil, errGreeting
+		return nil, false, errGreeting
 	}
 	_, err = c.Write([]byte{passwordVersion, replyOK})
-	return w, err
+	return w, isInside, err
 }
 
 // readTarget reads the request for a connection, and returns the address as host:port. The name of a server stays a name: the

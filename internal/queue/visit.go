@@ -147,6 +147,18 @@ func (s *Service) twice(server string, call func() error) error {
 	return err
 }
 
+// Busy returns how many steps of transfers are on their way at a server, for somebody who lets them go first.
+func (s *Service) Busy(server string) (n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for r := range s.runs {
+		if slices.Contains(r.servers, server) {
+			n++
+		}
+	}
+	return n
+}
+
 // Renewed returns another number after each change of how somebody signs in on the way to a place.
 func (s *Service) Renewed(at wire.Location) uint64 {
 	s.mu.Lock()
@@ -425,6 +437,7 @@ func (s *Service) Watch(changed func()) {
 // Awake tries at once all gates that open by themselves, because the computer has slept. A try from before that has asked over a
 // connection that is dead by now.
 func (s *Service) Awake() {
+	s.looksAtClock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, g := range s.gates {

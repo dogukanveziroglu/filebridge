@@ -1,5 +1,6 @@
 import { Activity, type ReactNode, useEffect, useRef, useState } from 'react'
 import { navigate, useQuery } from '../../app/router'
+import { SpeedNote } from '../../app/Speed'
 import { Button } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { Screen } from '../../components/Screen'
@@ -43,6 +44,7 @@ export function TransfersScreen() {
       {/* The list stays below an open transfer, with its place of scrolling. */}
       <Activity mode={id === null ? 'visible' : 'hidden'}>
         <Screen title="Transfers" nextFocus={linkNear} actions={<ClearButton />}>
+          <SpeedNote />
           <Transfers>
             {transfers?.length === 0 ? (
               <EmptyState icon="transfers" title="No transfers" action={<Button onClick={() => navigate('files')}>Open Files</Button>}>
@@ -83,19 +85,10 @@ function ClearButton() {
   const { data: transfers } = useTransfers()
   const [busy, setBusy] = useState(false)
   if (!transfers?.some(isFine)) return null
-  const removeAll = async () => {
-    // The engine leaves everything with a warning in the list, also a second copy, of which this page shows none.
-    const others = transfers.filter((each) => isFine(each) && each.warnings.length > 0)
-    await store.clearTransfers()
-    for (const { id } of others) {
-      await store.removeTransfer(id).catch((err: unknown) => {
-        if (toEngineError(err).code !== 'not_found') throw err // another window can have been faster
-      })
-    }
-  }
   const clear = () => {
     setBusy(true)
-    removeAll()
+    store
+      .clearTransfers()
       .catch((err: unknown) => {
         if (!isAbort(err)) toastError(toEngineError(err))
       })

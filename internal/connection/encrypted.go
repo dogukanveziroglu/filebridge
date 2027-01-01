@@ -77,12 +77,20 @@ func (s *Service) tryPasswords(ctx context.Context, folder wire.Reference, typed
 
 // Look implements api.Backend.
 func (s *Service) Look(ctx context.Context, n wire.NewLook) (wire.Look, error) {
-	err := s.checkBases(store.Connection{Type: encrypted, BuildsOn: []wire.Reference{{Connection: n.Connection, Path: n.Path}}})
-	if e, ok := errors.AsType[*wire.Error](err); ok && e.Details != nil {
-		return wire.Look{}, e.WithMessage(e.Message).WithField("path")
-	}
-	if err != nil {
-		return wire.Look{}, err
+	for _, typ := range []string{policy.Vault, encrypted} { // which cannot be in all the same places
+		err := s.checkBases(store.Connection{Type: typ, BuildsOn: []wire.Reference{{Connection: n.Connection, Path: n.Path}}})
+		if e, ok := errors.AsType[*wire.Error](err); ok && e.Details != nil {
+			return wire.Look{}, e.WithMessage(e.Message).WithField("path")
+		}
+		if err != nil {
+			return wire.Look{}, err
+		}
+		if typ != policy.Vault {
+			continue
+		}
+		if look, isVault, err := s.lookAtVault(ctx, n); isVault {
+			return look, err
+		}
 	}
 	if n.Password == "" && n.Password2 != "" {
 		return wire.Look{}, wire.Errorf(wire.CodeBadRequest, "the first password is missing").WithField(passwordOption)

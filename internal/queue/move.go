@@ -228,6 +228,9 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 	}
 	u, isTried, err := s.triedMove(ctx, r, t, &it)
 	isTried = isTried && s.goesOn(r, &it, u)
+	if err == nil && t.isPart() {
+		err = s.asksRun(ctx, r, t, it)
+	}
 	if err == nil && !isTried {
 		u, err = s.prepareMove(ctx, r, t, &it)
 		if err == nil && it.how != toTrash && !t.unencrypted {
@@ -241,6 +244,9 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 	}
 	if err == nil && it.isOver() {
 		err = s.lookAtOver(ctx, r, &it, u)
+	}
+	if t.isPart() {
+		err = s.sincePlan(ctx, r, t, it, err)
 	}
 	if err == nil {
 		err = s.beginMove(r, t, &it, &u)
@@ -256,6 +262,9 @@ func (s *Service) moveItem(ctx context.Context, r *run) {
 		s.conclude(r, it, queued, err, sqlf("UPDATE items SET kind = ? WHERE n = ?", it.kind, it.n))
 		if it.how == toTrash {
 			s.tidy(r, u.Target)
+		}
+		if t.isPart() {
+			s.leaveFolder(r, t, it, u, err)
 		}
 		return
 	}
@@ -486,10 +495,13 @@ func (s *Service) prepareMove(ctx context.Context, r *run, t transfer, it *item)
 	if err == nil && found.Kind == wire.Link {
 		var rules Names
 		rules, err = s.rules(ctx, r, it.source)
-		hasShownTarget = !rules.ListsLinks
+		// But a run says after a rename that the file of its plan has the new name, and nobody can say that of such a link.
+		hasShownTarget = !rules.ListsLinks && !(t.isPart() && it.how == byMove)
 	}
 	if err == nil && !hasShownTarget {
-		err = it.seen.compare(found)
+		if err = it.seen.compare(found); err != nil && t.isPart() {
+			err = errOther(it.source)
+		}
 	}
 	if err != nil {
 		return u, err
@@ -646,6 +658,7 @@ func (c seen) compare(found wire.Entry) error {
 	case c.Kind != "" && c.Kind != found.Kind:
 	case found.Kind != wire.File: // the time of a folder changes with everything that is done in it
 		return nil
+	case c.Stamp != "" && found.Stamp != "" && c.Stamp != found.Stamp:
 	case c.Size != nil && found.Size != nil && *c.Size != *found.Size:
 	case mtime != nil && found.MTime != nil && !isSameTime(*mtime, *found.MTime):
 	default:
@@ -671,7 +684,11 @@ func isSameTime(a, b time.Time) bool {
 // needs a look before and after the rename: if its disk is not mounted, the only copy of the thing would
 // disappear below it. What stays in its folder proves the disk by itself.
 func (t transfer) leavesFolder(it item) bool {
-	return t.operation == wire.OperationMove && it.how == byMove && above(it.source) != t.target
+	into := t.target
+	if t.isPart() { // its things go into any folder of that side
+		into = above(it.goal(t))
+	}
+	return t.operation == wire.OperationMove && it.how == byMove && above(it.source) != into
 }
 
 // beginMove writes down a move before the server is asked for it.
@@ -687,7 +704,7 @@ func (s *Service) beginMove(r *run, t transfer, it *item, u *upload) error {
 		}
 		name := key(u.Target.Path, rules.IgnoreCase)
 		if first, err = s.onItsWayTo(tx, u.Target, rules.IgnoreCase, 0); err != nil || first.n != 0 {
-			return err
+			return cmp.Or(err, s.makeWay(tx, first))
 		}
 		err = expectOne(tx.Exec(`UPDATE items SET state = 'copying', error = ?, kind = ?, source_path = ?, size = ?, mtime = ? WHERE n = ? AND state = 'queued' AND `+transferIsActive,
 			packReason(it.lastError()), it.kind, it.source.Path, packSize(it.size), packTime(it.mtime), it.n))
@@ -750,7 +767,7 @@ func (s *Service) wait(r *run, it item, first int64, why error) error {
 	s.mu.Unlock()
 	err := s.write(r, func(tx *sql.Tx) error {
 		// The rows without an item are about the target of a transfer.
-		isIdle, err := has(tx, "SELECT 1 FROM uploads WHERE item = nullif(?1, 0) AND (not_before > ?2 OR way <> '' AND (SELECT state FROM items WHERE n = ?1) = 'queued')", first, time.Now().UnixMilli())
+		isIdle, err := has(tx, "SELECT 1 FROM uploads WHERE item = nullif(?1, 0) AND (not_before > ?2 OR way <> '' AND (SELECT state FROM items WHERE n = ?1) = 'queued' OR "+goesOnLater+")", first, time.Now().UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -840,7 +857,7 @@ func (s *Service) finishMove(r *run, t transfer, it item, u upload, again, ask b
 			// It can be the thing that is at the new place, and something else has its old name.
 			err = errBothPlaces
 		case errors.Is(err, ErrNotMoved), ask && errors.Is(err, ErrExists):
-			s.notMoved(r, t, it, u, nil)
+			s.notMoved(r, t, it, u, whyAgain(t, it, u))
 			return
 		case errors.Is(err, ErrExists):
 			_, name := split(u.Target.Path)
@@ -987,7 +1004,8 @@ func (s *Service) settleMove(r *run, t transfer, it item, u upload) {
 		s.moved(r, t, it, u, "")
 		return
 	}
-	ask := t.state != active || it.n == 0 || u.step == byMove && isInTrash(u.Target.Path)
+	ask := t.state != active || it.n == 0 || u.step == byMove && isInTrash(u.Target.Path) ||
+		t.isPart() // the last look can be days old, so the run looks once more first
 	if t.isVolume() {
 		defer s.stepped(r)
 	}
@@ -1058,7 +1076,11 @@ func (s *Service) settleChanged(r *run, t transfer, it item, u upload) {
 			return
 		}
 		if u.step == toTrash && !rules.HidesLinks { // nobody takes anything out of there
-			s.notMoved(r, t, it, u, errChanged(u.Source.Path))
+			err = errChanged(u.Source.Path)
+			if t.isPart() {
+				err = errOther(u.Source)
+			}
+			s.notMoved(r, t, it, u, err)
 			return
 		}
 		// It can have been moved, and then taken away by somebody who waits for new files there.
@@ -1071,7 +1093,7 @@ func (s *Service) settleChanged(r *run, t transfer, it item, u upload) {
 
 // saysNothing is true for errors after which nobody knows anything about a thing, not even a guess.
 func saysNothing(err error) bool {
-	return unsettled(err) || isOutage(err) || errors.As(err, new(held))
+	return unsettled(err) || isOutage(err) || errors.As(err, new(held)) || errors.Is(err, errAfterPause)
 }
 
 // canAnswerLater is true for errors of a question after which the same one can still get an answer. A server that refuses it has said enough.
@@ -1184,6 +1206,9 @@ func (s *Service) missing(r *run, t transfer, it item, u upload, err error) {
 		if it.isOriginal() && isMissing(lookErr) {
 			lookErr = s.errOriginalGone(r, t, it)
 		}
+		if t.isPart() {
+			lookErr = s.sincePlan(s.ctx, r, t, it, lookErr)
+		}
 		s.notMoved(r, t, it, u, lookErr) // it has gone just now, or nobody can say so
 		return
 	}
@@ -1194,6 +1219,9 @@ func (s *Service) missing(r *run, t transfer, it item, u upload, err error) {
 	}
 	if gone == nil && t.isVolume() && u.step == byMove { // the program has named it, and hears that there is none
 		gone = missingFolder(above(u.Target))
+	}
+	if gone == nil && t.isPart() && u.step == byMove {
+		gone = errNoFolder(above(u.Target))
 	}
 	if gone == nil {
 		gone = wire.Errorf(wire.CodeRemoteError, "the folder for %q is gone: %s", shown(u.Target), message(err))
@@ -1228,7 +1256,7 @@ func notShownText(u upload) string {
 
 // moved writes down that a thing is at its new place. More statements belong to the same change.
 func (s *Service) moved(r *run, t transfer, it item, u upload, warning string, more ...statement) {
-	if u.step == toTrash && it.isOriginal() && u.receipt == nil && u.way == "" { // a relocation has notes of its own
+	if (u.step == toTrash && it.isOriginal() || it.isLookedInto(u)) && u.receipt == nil && u.way == "" { // a relocation has notes of its own
 		// The looks can take long, and a program can make the folder again meanwhile. Without this note, nobody would know
 		// then that the server has said yes. The tries so far were for the rename, and not for a look.
 		err := s.write(r, func(tx *sql.Tx) error {
@@ -1267,7 +1295,7 @@ func (s *Service) moved(r *run, t transfer, it item, u upload, warning string, m
 		if last, hasEnded = s.lastLook(r, t, it, u); !hasEnded {
 			return // the row is still there, and settle looks again
 		}
-		if last.isAbout { // it has looked since
+		if last.isAbout && !last.isOfRun { // it has looked since
 			warning = last.warning
 		}
 	}
@@ -1438,18 +1466,9 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 	if isAway, gone := s.isAway(r, t, it); isAway && s.postpone(r, u, gone) {
 		return
 	}
-	code := wire.CodeOf(err)
-	if !isOutage(err) {
-		code = wire.CodeRemoteError // clients take the others for a proof that nothing has happened
-	}
-	reason := s.payload(wire.Errorf(code, "nobody knows whether %q was moved; look for it %s: %s", shown(u.Source), u.whereToLook(), message(err)))
-	it.seen.Tried, it.seen.Left = u.Item, errors.Is(err, errBothPlaces)
 	rules, rulesErr := s.rules(s.ctx, r, u.Source)
 	s.log.Warn("the end of a move is not known", "transfer", t.id, "from", u.Source.Path, "to", u.Target.Path, "error", err)
 	written := s.writeOutcome(r, u, func(tx *sql.Tx) error {
-		if err := tx.QueryRow("SELECT coalesce(max(n), -1) FROM trash").Scan(&it.seen.Last); err != nil {
-			return err
-		}
 		if isUnseen, err := nobodyLooks(tx, u.transfer); err != nil {
 			return err
 		} else if isUnseen {
@@ -1457,23 +1476,37 @@ func (s *Service) giveUp(r *run, t transfer, it item, u upload, err error, more 
 				return err
 			}
 		}
-		if u.step == toTrash {
-			if err := arrived(tx, u); err != nil {
-				return err
-			}
-		}
-		if err := leaveDoubt(tx, u, it.kind, rulesErr != nil || rules.IgnoreCase); err != nil {
-			return err
-		}
-		return exec(tx, append(append([]statement{
-			sqlf("DELETE FROM uploads WHERE n = ?", u.n),
-			sqlf("UPDATE items SET state = 'failed', error = ?, attempts = ?, not_before = 0, starts = 0, seen = ? WHERE n = ?",
-				packReason(reason), u.tries+1, packSeen(it.seen), u.item),
-		}, it.tellTrash()...), more...)...)
+		return s.leaveMove(tx, it, u, err, rulesErr != nil || rules.IgnoreCase, more...)
 	})
 	if written == nil && u.isOver() {
 		s.tellsStayed(u)
 	}
+}
+
+// leaveMove writes down that nobody knows how a move has ended.
+func (s *Service) leaveMove(tx *sql.Tx, it item, u upload, err error, ignoreCase bool, more ...statement) error {
+	code := wire.CodeOf(err)
+	if !isOutage(err) {
+		code = wire.CodeRemoteError // clients take the others for a proof that nothing has happened
+	}
+	reason := s.payload(wire.Errorf(code, "nobody knows whether %q was moved; look for it %s: %s", shown(u.Source), u.whereToLook(), message(err)))
+	it.seen.Tried, it.seen.Left = u.Item, errors.Is(err, errBothPlaces)
+	if err := tx.QueryRow("SELECT coalesce(max(n), -1) FROM trash").Scan(&it.seen.Last); err != nil {
+		return err
+	}
+	if u.step == toTrash {
+		if err := arrived(tx, u); err != nil {
+			return err
+		}
+	}
+	if err := leaveDoubt(tx, u, it.kind, ignoreCase); err != nil {
+		return err
+	}
+	return exec(tx, append(append([]statement{
+		sqlf("DELETE FROM uploads WHERE n = ?", u.n),
+		sqlf("UPDATE items SET state = 'failed', error = ?, attempts = ?, not_before = 0, starts = 0, seen = ? WHERE n = ?",
+			packReason(reason), u.tries+1, packSeen(it.seen), u.item),
+	}, it.tellTrash()...), more...)...)
 }
 
 // whereToLook names the places at which a thing can be if nobody knows how its move has ended.
@@ -1520,6 +1553,8 @@ func (s *Service) nameInUse(r *run, t transfer, it *item, u *upload, taken []str
 		}); err != nil {
 			return err
 		}
+	case t.isPart():
+		return errTaken(u.Target)
 	default:
 		wanted = t.nameOf(it.source)
 		if t.onConflict != wire.KeepBoth {

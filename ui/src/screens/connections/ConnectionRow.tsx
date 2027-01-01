@@ -1,25 +1,27 @@
-import { type ReactNode, useEffectEvent, useLayoutEffect, useRef } from 'react'
+import { Fragment, type ReactNode, useEffectEvent, useLayoutEffect, useRef } from 'react'
 import { Badge } from '../../components/Badge'
 import { Button, IconButton } from '../../components/Button'
 import { ErrorPanel } from '../../components/ErrorPanel'
 import { MenuButton } from '../../components/Menu'
 import { Name } from '../../components/Name'
 import { toast } from '../../components/Toast'
-import { type EngineError, fromPayload } from '../../engine/errors'
-import { askedServer, isOnlyAWay, type Ways } from '../../engine/jump'
-import { baseText, encrypts, isBuilt, isEncrypted, leavesFiles } from '../../engine/lens'
+import { type EngineError, errorTitle, fromPayload, isUnsure, toEngineError } from '../../engine/errors'
+import { useEngine } from '../../engine/hooks'
+import { askedServer, isAnother, isOnlyAWay, type Ways } from '../../engine/jump'
+import { baseText, encrypts, isBuilt, isEncrypted, isVault as isOfCryptomator, leavesFiles } from '../../engine/lens'
 import { canSignInAgain, hasKey, hasOnlyPassword, hasPassword, lacksSignIn, needsOtherClient, repairOf } from '../../engine/signin'
 import type { Challenge, Connection, Volume } from '../../engine/types'
 import { Icon } from '../../icons/Icon'
 import { formatTime } from '../../lib/format'
 import { sentence, visibleText } from '../../lib/text'
 import { checkText } from '../encrypted/words'
-import { challengeIn, type Checked, isStillAWay } from './checks'
+import { challengeIn, type Checked, isStillAWay, signInFor } from './checks'
 import styles from './ConnectionRow.module.css'
 import { someOf } from './importWords'
 import { firstLine, ignoresConditions, keepsText, labelOf, serverOf, shownValue, usersOf } from './texts'
 import { Volumes } from './Volumes'
-import { blockedOf, canBeFolder } from './volumeWords'
+import type { LastUse } from './lastUse'
+import { blockedOf, canBeFolder, useThing } from './volumeWords'
 
 /** One connection: what it is, whether it works, and what can be done with it. */
 export function ConnectionRow({
@@ -29,6 +31,7 @@ export function ConnectionRow({
   isBelow = false,
   provider,
   checked,
+  use,
   reached,
   arrived,
   fresh = false,
@@ -41,9 +44,11 @@ export function ConnectionRow({
   onFolder,
   onDetails,
   onDuplicate,
+  onExport,
   onDelete,
   onSignIn,
   onPassword,
+  onLock,
   onRepair,
   onChange,
 }: {
@@ -57,6 +62,8 @@ export function ConnectionRow({
   /** The name of its provider. */
   provider: string
   checked: Checked | undefined
+  /** How it was the last time that anything has used it. */
+  use: LastUse
   /** Those whose last check has shown that this one leads to them. */
   reached: readonly Connection[]
   /** It was added just now, so the user is taken to it. `onSeen` ends that. */
@@ -78,11 +85,15 @@ export function ConnectionRow({
   onDetails: () => void
   /** Makes a second one like it. */
   onDuplicate: () => void
+  /** Writes it into a file, for another computer or another person. */
+  onExport: () => void
   onDelete: () => void
   /** Signs in again, for a service that has asked for that before. With `client`, it needs another client id for that. */
   onSignIn: (client: boolean) => void
-  /** Enters a new password. */
+  /** Enters a new password, or unlocks a vault. */
   onPassword: () => void
+  /** Locks a vault of Cryptomator. */
+  onLock: () => void
   /** Repairs a connection on the way to this one, which has refused the sign-in. */
   onRepair: (between: Connection, refusal: EngineError) => void
   /** Enters the settings again. Only for a connection that has never worked. */
@@ -103,6 +114,8 @@ export function ConnectionRow({
   const isOnOthers = isBuilt(connection)
   const isVault = isEncrypted(connection)
   const isSealed = encrypts(connection)
+  const ofCryptomator = isOfCryptomator(connection)
+  const isLocked = connection.vault?.locked === true
   const again = canSignInAgain(connection)
   const password = !isOnOthers && (!again || hasPassword(connection))
   const lacking = lacksSignIn(connection)
@@ -113,34 +126,39 @@ export function ConnectionRow({
   const onlyAWay = isOnlyAWay(connection)
   // The last check knows what is wrong, or a folder that waits for the user.
   const failure = checked?.state === 'failed' ? checked.error : null
-  const blocked = blockedOf(volumes)
+  // Without a check, the last use has found the same. For one that is built on others, that is in their rows.
+  const refusedUse = checked === undefined && use.state === 'refused' && !isOnOthers ? use.failure : null
+  const blocked = blockedOf(volumes) ?? refusedUse
   const refusal = [failure, blocked && fromPayload(blocked)].find((error) => isRefusal(error)) ?? null
   const lookedAt = checked?.state === 'works' ? checkText(checked.encryption, connection) : null
   // Who has refused the sign-in: this one, or a server on the way.
   const refusing = refusal ? (refusal.details?.connection ?? connection.id) : null
   const refused = !builtIn && refusing === connection.id && !isOnOthers
   const between = [...way, ...ways.below].find(({ id }) => id === refusing)
-  const isWrong = isVault && (refusing === connection.id || (checked?.state === 'works' && checked.encryption === 'wrong_password'))
+  const isWrong = (isVault || ofCryptomator) && (refusing === connection.id || (checked?.state === 'works' && checked.encryption === 'wrong_password'))
   const stillAWay = isStillAWay(checked, ways)
   const client = refused && refusal !== null && needsOtherClient(refusal, connection)
   // Not twice: the check has the same question.
   const question = challengeIn(checked) === null ? blocked?.details?.challenge : undefined
   // For example the store of the connections is locked, and a check asks for its key again. Or the server has asked for a code.
+  const thing = useThing()
   const isStuck = blocked !== null && !blocked.details?.challenge && !isRefusal(fromPayload(blocked)) && failure === null
   return (
     <li ref={row} tabIndex={-1} aria-label={name} className={styles['row']} data-short={short || undefined} data-below={isBelow || undefined}>
-      <Icon name={builtIn ? 'computer' : isSealed ? 'lock' : isOnOthers ? 'folder' : 'server'} />
+      <Icon name={builtIn ? 'computer' : isSealed ? (ofCryptomator && !isLocked ? 'unlock' : 'lock') : isOnOthers ? 'folder' : 'server'} />
       <div className={styles['what']}>
         <h2>
           <Name>{label}</Name>
           {fresh && <Badge tone="accent">New</Badge>}
           {onlyAWay && <Badge>Only a way</Badge>}
+          {ofCryptomator && isLocked && <Badge tone="warn">Locked</Badge>}
         </h2>
         <div className={styles['where']}>
-          {!builtIn && <span>{isSealed ? (leavesFiles(connection) ? 'only the names are encrypted' : 'encrypted') : isVault ? 'not encrypted' : provider}</span>}
+          {!builtIn && <span>{ofCryptomator ? 'vault of Cryptomator, only to read' : isSealed ? (leavesFiles(connection) ? 'only the names are encrypted' : 'encrypted') : isVault ? 'not encrypted' : provider}</span>}
           {isOnOthers && <Name>{placeOf(connection, ways.below, isBelow)}</Name>}
           {server && <Name>{server}</Name>}
           {root && <Name>{root}</Name>}
+          {connection.asks_person && <span>asks you at each sign-in</span>}
           {way.length > 0 && <Name>{`through ${way.map((hop) => hop.label).join(', then ')}`}</Name>}
         </div>
         {!short && (groups.length > 0 || note !== '') && (
@@ -155,7 +173,7 @@ export function ConnectionRow({
         )}
       </div>
       <div className={styles['state']} aria-live="polite">
-        <LastCheck checked={checked} stillAWay={stillAWay} lookedAt={lookedAt} />
+        <LastCheck checked={checked} stillAWay={stillAWay} lookedAt={lookedAt} use={builtIn ? null : use} />
       </div>
       <div className={styles['actions']}>
         {!onlyAWay && (
@@ -164,8 +182,8 @@ export function ConnectionRow({
           </Button>
         )}
         {canBeFolder(connection) && (
-          <Button onClick={onFolder} aria-label={`Use as a folder: ${name}`}>
-            Use as a folder…
+          <Button onClick={onFolder} aria-label={`Use as a ${thing}: ${name}`}>
+            Use as a {thing}…
           </Button>
         )}
         <IconButton icon="refresh" label={`Check ${name}`} busy={checked?.state === 'checking'} onClick={onCheck} />
@@ -177,9 +195,13 @@ export function ConnectionRow({
             label={`More for ${name}`}
             items={[
               { label: 'Change…', icon: 'edit', onSelect: onDetails },
+              ...(ofCryptomator
+                ? [isLocked ? { label: 'Unlock…', icon: 'unlock' as const, onSelect: onPassword } : { label: 'Lock', icon: 'lock' as const, onSelect: onLock }]
+                : []),
               ...(isVault ? [{ label: 'Enter another password…', icon: 'key' as const, onSelect: onPassword }] : []),
               { label: 'Duplicate…', icon: 'copy', onSelect: onDuplicate },
               ...(connection.address === '' ? [] : [{ label: 'Copy address', icon: 'link', onSelect: () => void copyAddress(connection.address) } as const]),
+              { label: 'Export…', icon: 'file', onSelect: onExport },
               'separator',
               { label: isOnOthers ? 'Remove…' : 'Delete…', icon: 'trash', danger: true, onSelect: onDelete },
             ]}
@@ -201,23 +223,25 @@ export function ConnectionRow({
             <p>{lookedAt.text}</p>
           </Notice>
         )}
-        {isStuck && (
+        {/* A folder waits for the user, and no check has said it. */}
+        {isStuck && blocked.code === 'code_required' && <ErrorPanel error={fromPayload(blocked)} onRetry={onCheck} />}
+        {isStuck && blocked.code !== 'code_required' && (
           <div className={styles['again']}>
             <Button icon="refresh" busy={checked?.state === 'checking'} onClick={onCheck}>
               Try again
             </Button>
           </div>
         )}
-        {(unsigned || refused || isWrong || between || onChange) && (
+        {(unsigned || refused || isWrong || isLocked || between || onChange) && (
           <div className={styles['again']}>
             {(unsigned || (refused && again)) && (
               <Button icon="key" onClick={() => onSignIn(client)}>
                 {client ? 'Sign in with another client id' : lacking ? 'Sign in' : 'Sign in again'}
               </Button>
             )}
-            {isWrong && (
+            {(isWrong || isLocked) && (
               <Button icon="key" onClick={onPassword}>
-                Enter another password
+                {ofCryptomator ? 'Unlock…' : 'Enter another password'}
               </Button>
             )}
             {refused && password && (
@@ -238,7 +262,7 @@ export function ConnectionRow({
             <span>
               {client
                 ? 'The connection stays the same, and transfers that wait for it go on afterwards.'
-                : isWrong
+                : isWrong || isLocked
                   ? 'Transfers that wait for it go on afterwards.'
                   : unsigned
                     ? 'Nobody has signed in to this connection yet.'
@@ -297,7 +321,7 @@ async function copyAddress(address: string): Promise<void> {
 }
 
 /** Nobody can answer a question of the server that filebridge does not know, so a new password does not help then. */
-const isRefusal = (error: EngineError | null) => error?.code === 'wrong_password' || (error?.code === 'remote_auth_failed' && error.details?.asked === undefined)
+const isRefusal = (error: EngineError | null) => (error !== null && ['wrong_password', 'locked', 'wrong_vault'].includes(error.code)) || (error?.code === 'remote_auth_failed' && error.details?.asked === undefined)
 
 /** Where the folders are on which a connection is built. Right below its server, the path is enough. */
 function placeOf({ builds_on: bases, servers }: Connection, below: readonly Connection[], isBelow: boolean): string {
@@ -307,8 +331,19 @@ function placeOf({ builds_on: bases, servers }: Connection, below: readonly Conn
   return isBelow && first.connection === servers[0] && first.path !== '' ? first.path : baseText(first, below)
 }
 
-function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefined; stillAWay: boolean; lookedAt: ReturnType<typeof checkText> }) {
-  if (!checked) return <span className={styles['muted']}>Not checked yet</span>
+function LastCheck({
+  checked,
+  stillAWay,
+  lookedAt,
+  use,
+}: {
+  checked: Checked | undefined
+  stillAWay: boolean
+  lookedAt: ReturnType<typeof checkText>
+  /** The last use, which everything goes by if nobody has checked it. Null for this computer. */
+  use: LastUse | null
+}) {
+  if (!checked) return use && <AfterUse use={use} />
   if (checked.state === 'checking') return <Badge tone="accent">Checking…</Badge>
   const challenge = challengeIn(checked)
   return (
@@ -318,7 +353,11 @@ function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefi
           {lookedAt.short}
         </Badge>
       ) : checked.state === 'works' ? (
-        checked.complete ? (
+        use?.state === 'silent' ? (
+          <Badge tone="warn" icon="warning">
+            Does not answer now
+          </Badge>
+        ) : checked.complete ? (
           <Badge tone="ok" icon="ok">
             Works
           </Badge>
@@ -327,9 +366,13 @@ function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefi
             Works, but not all is shown
           </Badge>
         )
-      ) : challenge && challenge.old_fingerprint === undefined ? (
+      ) : challenge && !isAnother(challenge) ? (
         <Badge tone="warn" icon="key">
-          Server not approved
+          {challenge.certificate ? 'Certificate not approved' : 'Server not approved'}
+        </Badge>
+      ) : signInFor(checked) !== null ? (
+        <Badge tone="warn" icon="key">
+          Waits for your sign-in
         </Badge>
       ) : stillAWay ? (
         <Badge tone="warn" icon="warning">
@@ -337,12 +380,54 @@ function LastCheck({ checked, stillAWay, lookedAt }: { checked: Checked | undefi
         </Badge>
       ) : (
         <Badge tone="danger" icon={challenge ? 'warning' : 'error'}>
-          {challenge ? 'Server key has changed' : 'Does not work'}
+          {!challenge ? 'Does not work' : !challenge.certificate ? 'Server key has changed' : challenge.old_fingerprint === undefined ? 'Certificate not trusted any more' : 'Certificate has changed'}
         </Badge>
       )}
       <span className={styles['muted']}>Checked {formatTime(checked.at)}</span>
     </>
   )
+}
+
+const says = (text: string) => <span className={styles['muted']}>{text}</span>
+
+/** What stands in the place of a check that nobody has made. */
+function AfterUse({ use }: { use: LastUse }) {
+  switch (use.state) {
+    case 'answered':
+      return (
+        <>
+          <Badge tone="ok" icon="ok">
+            Works
+          </Badge>
+          {says(`Last answer ${formatTime(use.at)}`)}
+        </>
+      )
+    case 'silent':
+      return (
+        <>
+          <Badge tone="warn" icon="warning">
+            Does not answer now
+          </Badge>
+          {says(`Tried ${formatTime(use.at)}`)}
+        </>
+      )
+    case 'refused': {
+      const { code, details } = use.failure
+      const wants = code === 'trust_required' ? (details?.challenge?.certificate ? 'Certificate not approved' : 'Server not approved') : code === 'code_required' ? 'Waits for your sign-in' : null
+      return (
+        <>
+          <Badge tone={wants === null ? 'danger' : 'warn'} icon={wants === null ? 'error' : 'key'}>
+            {wants ?? 'Does not work'}
+          </Badge>
+          {says(`Tried ${formatTime(use.at)}`)}
+        </>
+      )
+    }
+    case 'used':
+      return says(`Last used ${formatTime(use.at)}`)
+    case 'never':
+      return says('Not used yet')
+  }
 }
 
 /** What the last check has to say beyond its state. */
@@ -401,6 +486,20 @@ function KeyNotice({
   const address = visibleText(askedServer(challenge))
   // The servers are asked one after the other, and this one is still on the way.
   const isBetween = (challenge.via?.length ?? 0) < way.length
+  if (challenge.certificate) {
+    const isAlarm = isAnother(challenge)
+    const { title = `This computer does not trust the certificate of ${address}`, text = [] } = challenge.certificate.question ?? {}
+    return (
+      <Notice tone={isAlarm ? 'danger' : 'warn'} title={visibleText(title)}>
+        {text.slice(0, 1).map((each) => (
+          <p key={each}>{visibleText(each)}</p>
+        ))}
+        <Button icon={isAlarm ? 'warning' : 'key'} busy={busy} onClick={onAsk}>
+          Review the certificate
+        </Button>
+      </Notice>
+    )
+  }
   return challenge.old_fingerprint === undefined ? (
     <Notice tone="warn" title={`filebridge does not know ${address} yet`}>
       <p>
@@ -428,6 +527,47 @@ function Notice({ tone, title, children }: { tone: 'warn' | 'danger'; title: str
     <div role="alert" className={styles['notice']} data-tone={tone}>
       <h3>{title}</h3>
       {children}
+    </div>
+  )
+}
+
+/** The certificates that the user has accepted for a connection, one for each address, and the way to take all of that back. */
+function Accepted({ connection }: { connection: Connection }) {
+  const all = connection.certificates
+  const addresses = all.map(({ address }) => visibleText(address)).join(', ')
+  const isOne = all.length === 1
+  const engine = useEngine()
+  const takeBack = async () => {
+    try {
+      await engine.distrust(connection.id)
+      const what = isOne ? 'the certificate' : `all ${all.length} certificates`
+      toast({ text: `filebridge has forgotten ${what} of “${connection.label}”${isOne ? '' : `: ${addresses}`}. The next use of the connection asks again.`, tone: 'ok' })
+    } catch (err) {
+      const failure = toEngineError(err)
+      const isGone = failure.code === 'not_found' // somebody else was faster
+      if (isGone || isUnsure(failure)) engine.refresh()
+      const still = isOne ? 'The certificate still counts' : 'The certificates still count'
+      const now = isGone ? 'Nothing is accepted for this connection any more' : isUnsure(failure) ? 'It may be taken back all the same, so look at the settings again' : still
+      toast({ text: `${errorTitle(failure)}. ${now}.`, tone: 'danger' })
+    }
+  }
+  return (
+    <div className={styles['certificate']}>
+      <h4>{isOne ? 'Certificate that you have accepted' : 'Certificates that you have accepted'}</h4>
+      {all.map((certificate) => (
+        <Fragment key={certificate.address}>
+          <p>
+            This computer does not trust the certificate of {visibleText(certificate.address)}, and you have accepted it
+            {certificate.accepted_at && ` on ${formatTime(certificate.accepted_at)}`}, for this connection only. It says that “
+            {visibleText(certificate.signed_by)}” has signed it, and that it is valid until {formatTime(certificate.valid_until)}.
+          </p>
+          <p>
+            SHA-256: <code>{visibleText(certificate.fingerprint)}</code>
+          </p>
+        </Fragment>
+      ))}
+      {!isOne && <p>You can only take all of them back at once: those for {addresses}.</p>}
+      <Button onClick={() => void takeBack()}>{isOne ? 'Take it back' : `Take all ${all.length} back`}</Button>
     </div>
   )
 }
@@ -461,6 +601,7 @@ function Settings({ connection, way, below, provider }: { connection: Connection
         <dt>Added</dt>
         <dd>{formatTime(connection.created_at)}</dd>
       </dl>
+      {connection.certificates.length > 0 && <Accepted connection={connection} />}
     </details>
   )
 }

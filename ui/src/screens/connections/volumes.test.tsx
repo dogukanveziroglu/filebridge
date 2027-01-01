@@ -725,6 +725,121 @@ test('without fuse3 the dialog says how to get it, and goes on when it is there'
   await screen.findByRole('textbox', { name: 'Name' })
 })
 
+test('where programs can only read, the screens say so before anybody tries it', async () => {
+  const why = 'On this computer, programs can only read in such a folder, and not save there'
+  Object.assign(fake.info.volumes, { only_read: why })
+  await mounted('Backup server', { name: 'NAS' })
+  await show()
+  const there = await line('/home/user/filebridge/NAS')
+  const change = within(there).getByRole<HTMLInputElement>('switch', { name: 'Programs can save, rename and delete there' })
+  expect(change.disabled).toBe(true)
+  expect(there.textContent).toContain(`${why}.`)
+
+  const box = await use('Backup server')
+  const save = within(box).getByRole<HTMLInputElement>('checkbox', { name: 'Programs can save, rename and delete there' })
+  expect(save.disabled).toBe(true)
+  expect(box.textContent).toContain(`${why}.`)
+})
+
+test('on a Mac, programs can save, an unmount ends what they have open, and filebridge makes the folder', async () => {
+  Object.assign(fake.info.volumes, { closes_files: true, makes_folders: true })
+  await mounted('Backup server', { name: 'NAS' })
+  fake.volumes.users.set('NAS', [{ pid: 4711, name: 'LibreOffice' }])
+  await show()
+  const there = await line('/home/user/filebridge/NAS')
+  await user.click(button('Unmount', there))
+  const question = await dialog()
+  await within(question).findByText('LibreOffice uses this folder. Close it and try again.')
+  expect(question.textContent).toContain('that happens at once, and they get errors for the files that they have open.')
+  await user.click(button('Cancel', question))
+
+  const box = await use('Backup server')
+  const save = within(box).getByRole<HTMLInputElement>('checkbox', { name: 'Programs can save, rename and delete there' })
+  expect(save.disabled).toBe(false)
+  await user.click(save)
+  expect(box.textContent).toContain('What they save is sent a moment after they have closed the')
+  expect(box.textContent).toContain('A folder that is not there yet. On a Mac, filebridge makes it itself, so that')
+  expect(box.textContent).not.toContain('An empty folder')
+})
+
+/** A computer with Windows, where a volume is a drive. */
+const onWindows = () => {
+  Object.assign(fake.info.volumes, { folder: '', closes_files: true, drives: ['Z:', 'Y:', 'S:'] })
+}
+
+test('on Windows a connection becomes a drive with a letter', async () => {
+  onWindows()
+  await show()
+  await user.click(button('Use as a drive: Backup server', await row('Backup server')))
+  const box = await dialog()
+  expect(within(box).getByRole('heading', { name: 'Use “Backup server” as a drive' })).toBeDefined()
+  expect(within(box).queryByRole('textbox', { name: 'Place' })).toBeNull()
+  const letter = within(box).getByRole<HTMLSelectElement>('combobox', { name: 'Letter' })
+  expect([...letter.options].map(({ value }) => value)).toEqual(['Z:', 'Y:', 'S:'])
+  expect(letter.value).toBe('Z:')
+  const save = within(box).getByRole<HTMLInputElement>('checkbox', { name: saves })
+  expect(save.disabled).toBe(false)
+  await user.click(save)
+  expect(box.textContent).toContain('What they save is sent a moment after they have closed the')
+  await user.click(save)
+  expect(box.textContent).toContain('A backup or a search that goes through all drives downloads everything on this one')
+  expect(box.textContent).toContain('A program that was started as an administrator does not see the drive.')
+  // Its licence asks for that.
+  expect(box.textContent).toContain('WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos')
+  expect(within(box).getByRole('link', { name: 'github.com/winfsp/winfsp' }).getAttribute('href')).toBe('https://github.com/winfsp/winfsp')
+  expect(box.textContent).not.toContain('this folder')
+
+  await user.selectOptions(letter, 'S:')
+  await user.click(button('Use as a drive', box))
+  const there = await line('S:')
+  await said('“Backup server” is the drive S:. Programs can only read there.')
+  expect(requests('POST /v1/volumes')[0]).toMatchObject({ name: 'Backup server', place: 'S:', read_only: true })
+  expect(there.textContent).toContain('Also at \\\\filebridge\\Backup server, for programs that were started as an administrator')
+
+  fake.volumes.users.set('Backup server', [{ pid: 4711, name: 'explorer.exe' }])
+  await user.click(button('Unmount', there))
+  const question = await dialog()
+  await within(question).findByText('explorer.exe uses this drive. Close it and try again.')
+  expect(question.textContent).toContain('A terminal counts too, as long as it is on this drive, and so does a window of the Explorer.')
+  await user.click(button('Unmount all the same', question))
+  await within(there).findByText('Off')
+  expect(there.textContent).not.toContain('Also at')
+  await user.click(button('Remove', there))
+  expect(within(await dialog()).getByRole('heading', { name: 'Remove the drive “Backup server”?' })).toBeDefined()
+})
+
+test('a letter that somebody else has by now is said at its field, and the first one is chosen by the engine', async () => {
+  onWindows()
+  await mounted('Team documents', { name: 'docs', place: 'Z:' })
+  fake.volumes.taken.set('S:', 'a disk of this computer')
+  await show()
+  await user.click(button('Use as a drive: Backup server', await row('Backup server')))
+  const letter = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Letter' })
+  expect([...letter.options].map(({ value }) => value)).toEqual(['Y:', 'S:'])
+  await user.selectOptions(letter, 'S:')
+  await user.click(button('Use as a drive', await dialog()))
+  await said('S: is a disk of this computer. Choose another letter.')
+  expect(document.activeElement).toBe(letter)
+  await user.selectOptions(letter, 'Y:')
+  await user.click(button('Use as a drive', await dialog()))
+  await line('Y:')
+  expect(requests('POST /v1/volumes').filter(Boolean).at(-1)).toMatchObject({ place: '' })
+})
+
+test('without WinFsp the dialog says what it is and where it comes from', async () => {
+  onWindows()
+  const text = 'To show a server as a drive, Windows needs WinFsp. Get it from https://winfsp.dev, and let an administrator install it once.'
+  fake.info.volumes.problem = payload('mount_unavailable', text, { missing: ['winfsp'] })
+  await show()
+  await user.click(button('Use as a drive: Backup server', await row('Backup server')))
+  const box = await dialog()
+  expect(within(box).getByText(text)).toBeDefined()
+  expect(within(box).getByRole('link', { name: 'Open the page of WinFsp' }).getAttribute('href')).toBe('https://winfsp.dev')
+  fake.info.volumes.problem = null
+  await user.click(button('Try again', box))
+  await screen.findByRole('combobox', { name: 'Letter' })
+})
+
 test('what goes missing while the form is open takes its place', async () => {
   await show()
   await use('Backup server')
@@ -1003,6 +1118,33 @@ test('after a mount, the server is asked although it has refused the sign-in som
   expect(requests(`POST /v1/connections/${id}/check`)).toHaveLength(1)
 })
 
+test('a check that has worked is not the last word while a folder waits for the server', async () => {
+  const { place } = await mounted('Backup server')
+  await show()
+  const server = await row('Backup server')
+  await user.click(button('Check Backup server', server))
+  await within(server).findByText('Works')
+  const { id } = connection('Backup server')
+  connection('Backup server').fails = ['remote_unreachable', '192.0.2.10 does not answer at port 22']
+  // A program looks into the folder, and nobody clicks on anything here.
+  await act(() => store.client.files(id, '', null).catch(() => fake.volumes.tell()))
+  await within(await line(place)).findByText('Waiting: the server does not answer')
+  await within(server).findByText('Does not answer now')
+  expect(within(server).queryByText('Works')).toBeNull()
+  delete connection('Backup server').fails
+  await act(() => store.client.files(id, '', null).then(() => fake.volumes.tell()))
+  await within(server).findByText('Works')
+})
+
+test('whoever wants a folder at each start hears that filebridge does not start with the computer', async () => {
+  await show()
+  const box = await use('Backup server')
+  const note = /^filebridge does not start with your computer yet/
+  expect(within(box).queryByText(note)).toBeNull()
+  await user.click(screen.getByRole('checkbox', { name: 'Mount it whenever filebridge starts' }))
+  await within(box).findByText(note)
+})
+
 test('a folder that waits for an answer about a key has the question in its row', async () => {
   const { place } = await mounted('New web server')
   await show()
@@ -1083,17 +1225,16 @@ test('a folder that waits for the store asks for it with another try', async () 
   await waitFor(() => expect(requests(`POST /v1/connections/${connection('Backup server').id}/check`)).toHaveLength(1))
 })
 
-test('a folder of a server with a question that nobody can answer yet has another try', async () => {
-  connection('Backup server').fails = ['remote_auth_failed', 'the server has asked "Code:"', { asked: 'Code:' }]
+test('a folder of a server that asks for a code leads to the sign-in', async () => {
+  connection('Backup server').asks = { text: 'Code:', echo: false, takes: ['1'] }
   await mounted('Backup server')
   await show()
   const server = await row('Backup server')
   expect(within(server).queryByRole('button', { name: 'Enter a new password' })).toBeNull()
-  delete connection('Backup server').fails
-  await user.click(button('Try again', server))
+  await user.click(button('Sign in', server))
+  await user.type(within(await dialog()).getByLabelText('Code:'), '1{Enter}')
   await within(server).findByText('Works')
-  act(() => fake.volumes.tell())
-  await waitFor(() => expect(within(server).queryByRole('button', { name: 'Try again' })).toBeNull())
+  await waitFor(() => expect(within(server).queryByRole('button', { name: 'Sign in' })).toBeNull())
 })
 
 test('what programs have met in a folder is said below it', async () => {

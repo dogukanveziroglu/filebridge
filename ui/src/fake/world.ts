@@ -7,6 +7,8 @@ export interface FakeConnection extends Connection {
   /** The server key that the user has to approve before anything else works. */
   key?: Omit<Challenge, 'id' | 'expires_at'>
   fails?: [code: Code, message: string, details?: Details]
+  /** What the server asks at each sign-in, and the answers that it takes. Nobody has signed in as long as `asks_person` is not over. */
+  asks?: { text: string; echo: boolean; takes: string[]; isIn?: boolean }
   /** False if files have the time of the upload there, or none. An update cannot work with that. */
   keepsTimes?: false
   /**
@@ -75,10 +77,10 @@ const withVersions = (nodes: Record<string, FakeNode>, earlier: number): Record<
 const option = (value: string) => ({ value })
 const secret = { set: true }
 
-type Chosen = Pick<Connection, 'note' | 'groups' | 'start' | 'download_to' | 'address' | 'used_at' | 'where' | 'builds_on' | 'used_by' | 'servers'>
+type Chosen = Pick<Connection, 'note' | 'groups' | 'start' | 'download_to' | 'address' | 'used_at' | 'contact' | 'where' | 'builds_on' | 'used_by' | 'servers' | 'certificates' | 'asks_person'>
 
 /** A connection for which nobody has chosen anything, and that nobody has used. None of them leads to another server yet. */
-export const noDetails: Chosen = { note: '', groups: [], start: '', download_to: '', address: '', used_at: null, where: 'w_1', builds_on: [], used_by: [], servers: [] }
+export const noDetails: Chosen = { note: '', groups: [], start: '', download_to: '', address: '', used_at: null, contact: { connection: '', answered_at: null, failed_at: null, failure: null }, where: 'w_1', builds_on: [], used_by: [], servers: [], certificates: [], asks_person: false }
 
 /** The connections at the start. Each has one difficulty that the screens must show. */
 export function connections(): FakeConnection[] {

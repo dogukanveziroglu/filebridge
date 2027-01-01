@@ -49,11 +49,11 @@ func (r *Runtime) use(ctx context.Context, id string, fn func(ctx context.Contex
 
 // run is do for work on acquired backends. It releases them.
 func (r *Runtime) run(ctx context.Context, calls []*call, fn func(ctx context.Context) error) error {
-	openings := make([]*opening, len(calls))
+	openings, begun := make([]*opening, len(calls)), time.Now()
 	for i, c := range calls {
 		openings[i] = c.opening
 	}
-	return r.do(ctx, openings, func(ctx context.Context) error {
+	err := r.do(ctx, openings, func(ctx context.Context) error {
 		// Not outside of do: fn can still be running when do returns.
 		context.AfterFunc(ctx, func() { r.leave(calls) })
 		defer func() {
@@ -65,6 +65,7 @@ func (r *Runtime) run(ctx context.Context, calls []*call, fn func(ctx context.Co
 			for _, c := range calls {
 				r.answered(c) // first, so that the call has waited for the limit when ctx ends
 			}
+			r.hears(calls, begun, nil)
 			progress(ctx)
 		}
 		pause := func(isPaused bool) {
@@ -80,12 +81,30 @@ func (r *Runtime) run(ctx context.Context, calls []*call, fn func(ctx context.Co
 		inner := context.WithValue(ctx, progressKey{}, answered) // answered and pause need the outer one
 		return fn(context.WithValue(inner, pauseKey{}, pause))
 	})
+	if err != nil {
+		r.hears(calls, begun, err)
+	}
+	return err
+}
+
+// hears passes on what work with a connection says about its server.
+func (r *Runtime) hears(calls []*call, begun time.Time, err error) {
+	if len(calls) == 1 {
+		r.heard(calls[0].opening.id, begun, err)
+	}
+}
+
+func (r *Runtime) heard(id string, begun time.Time, err error) {
+	isHere := id == wire.LocalID || strings.HasPrefix(id, wire.LocalID+"/") // the last one is a drive
+	if r.Heard != nil && !isHere && !errors.Is(err, context.Canceled) {     // whoever has given up knows nothing
+		r.Heard(id, begun, err)
+	}
 }
 
 // do is Do for work that uses the backends of openings. With openings, which the caller
 // has acquired, it always calls fn.
 func (r *Runtime) do(ctx context.Context, openings []*opening, fn func(ctx context.Context) error) error {
-	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, startedKey{}, time.Now()))
+	ctx, cancel := context.WithCancelCause(context.WithValue(r.withFlow(ctx), startedKey{}, time.Now()))
 	defer cancel(nil)
 	unhook := context.AfterFunc(r.running, func() { cancel(context.Cause(r.running)) })
 	defer unhook()
@@ -143,15 +162,21 @@ func (r *Runtime) explain(ctx context.Context, err error, openings ...*opening) 
 	if failed := failureOnTheWay(ctx, err, openings); failed != nil {
 		return r.Clean(failed)
 	}
+	if asked := r.newlyAsked(err, openings); asked != nil {
+		return r.Clean(asked)
+	}
 	if len(openings) > 0 && isHandshakeError(err) {
 		progress(ctx)
 		for _, o := range openings {
 			for _, server := range o.sshServers() {
 				if changed := r.keys.changed(ctx, server); changed != nil {
-					return about(changed, server.leads)
+					return notAbout(about(changed, server.leads), o.id)
 				}
 			}
 		}
+	}
+	if asked := r.aboutCertificate(ctx, err, openings); asked != nil {
+		return r.Clean(asked)
 	}
 	if over := r.beginAnew(ctx, err, openings); over != nil {
 		return r.Clean(over)

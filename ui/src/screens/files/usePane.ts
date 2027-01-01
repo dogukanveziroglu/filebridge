@@ -1,11 +1,12 @@
-import { useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import { navigate, useQuery } from '../../app/router'
+import { useDeferredValue, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { navigate, useQuery, useScreen } from '../../app/router'
 import type { Sort } from '../../components/VirtualList'
 import { type Folder, type FolderView, hasGone, useFolder } from '../../engine/folder'
 import { useConnections, useEngineState, useTransfers } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
-import { canChange, isBuilt } from '../../engine/lens'
-import type { Connection, Location, Transfer } from '../../engine/types'
+import { workedText } from '../../engine/jobs'
+import { canChange, isBuilt, stepsBelow } from '../../engine/lens'
+import type { Connection, Job, Location, Transfer } from '../../engine/types'
 import { cancelledInStore, copiesFiles, isLeaving, unsettledOf } from '../transfers/words'
 import { useFolderSizes } from './folderSizes'
 import { useMoved } from './moved'
@@ -24,6 +25,8 @@ export interface PaneState {
   server: string
   /** The folder itself, also while the list shows what a search has found below it. */
   view: FolderView & { reload: () => void }
+  /** Things come into the folder while somebody looks at it, or have done so, and no row may move under the pointer. */
+  fills: boolean
   /** The folder that the connection should show first, if it does not exist. Then the pane has the one where the connection begins. */
   lostStart: string | null
   /** What the list shows in place of the folder, or null. */
@@ -105,7 +108,12 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
 
   // The address says where the pane is. Without it, the pane is where it was before.
   const first = side === 'left' ? connections?.[0] : (connections?.find((each) => !each.built_in && !isOnlyAWay(each)) ?? connections?.[0])
-  const asked = readPlace(query.get(side)) ?? placeAt(trail) ?? (first ? startOf(first) : null)
+  // Where the last window was, also before a restart of the engine. A connection of that time can be gone.
+  const last = useEngineState((state) => state.shown)
+  const kept = last?.[side] ?? null
+  const isKept = kept !== null && (connections?.some((each) => each.id === kept.connection && !isOnlyAWay(each)) ?? false)
+  const beginning = last === undefined ? null : isKept ? kept : first ? startOf(first) : null
+  const asked = readPlace(query.get(side)) ?? placeAt(trail) ?? beginning
   const here = asked && placeText(asked)
   // The same object as long as it is the same place.
   const place = useMemo(() => readPlace(here), [here])
@@ -113,6 +121,12 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     const next = follow(trail, place)
     if (placeAt(trail) !== placeAt(next)) setTrail(next)
   }
+
+  /** The place of the last window as long as this one has gone nowhere else. */
+  const [begun, setBegun] = useState<string | null>(null)
+  /** The next step to a folder that is still there. */
+  const [climb, setClimb] = useState<{ from: string; to: string } | null>(null)
+  if (isKept && asked === kept && begun !== here) setBegun(here)
 
   const [moves, setMoves] = useState(0)
   /** The first folder of the connection, if it does not exist. */
@@ -127,7 +141,9 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     setArrived(undefined)
   })
 
-  const view = useFolder(place?.connection ?? null, place?.path ?? '', moves)
+  // A vault that somebody locks or unlocks shows nothing of what was there before.
+  const isLocked = place !== null && stepsBelow(place, connections ?? []).some(({ connection: id }) => connections?.find((each) => each.id === id)?.vault?.locked)
+  const view = useFolder(place?.connection ?? null, place?.path ?? '', isLocked ? -1 - moves : moves)
   const searching = useSearch(place)
   const { search } = searching
   const listKey = search?.key ?? here
@@ -141,7 +157,14 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   const wanted = useDeferredValue(search ? '' : text)
   const leaving = useLeaving(place, view.folder, view.error !== null)
   const isSearch = search !== null
-  const visible = useMemo(() => visibleRows(sorted, wanted, showHidden), [sorted, wanted, showHidden])
+  const connection = connections?.find((each) => each.id === place?.connection)
+  const fills = useFilling(place, connection?.counts ?? false, view, connections, isSearch)
+  const isArriving = useEngineState((state) => arriving(place, connection?.counts ?? false, state.transfers.data, connections).length > 0)
+  // The last list from before the end still has what was being copied, until the next one is there.
+  const [halfway, setHalfway] = useState<typeof view.folder>(null)
+  if (isArriving && halfway !== view.folder) setHalfway(view.folder)
+  const isFilling = isArriving || (halfway !== null && halfway === view.folder)
+  const visible = useMemo(() => visibleRows(sorted, wanted, showHidden, isFilling), [sorted, wanted, showHidden, isFilling])
   const takenAway = searching.taken
   const marked = useMemo(
     () => (isSearch ? markTaken(visible.rows, takenAway) : markLeaving(visible.rows, leaving)),
@@ -165,7 +188,6 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     setSelection({ place: expected.place, keys: new Set([expected.key]), all: false })
   }
 
-  const connection = connections?.find((each) => each.id === place?.connection)
   // The hits stay as long as somebody looks at them. The folder itself is only the way back then.
   const isLost = !isSearch && place !== null && place.path !== '' && place.path === connection?.start && view.error !== null && hasGone(view.error)
   if (isLost && !samePlace(lost, place)) setLost(place)
@@ -178,6 +200,20 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
   useEffect(() => {
     if (isLost) leaveLost()
   }, [isLost])
+  // The folder of the last window can be gone by now. Then the one above it is the closest.
+  const isBeginning = here !== null && (here === begun || here === climb?.to)
+  if (isBeginning && !isSearch && !isLost && place && place.path !== '' && view.error && hasGone(view.error) && climb?.from !== here) {
+    setClimb({ from: here, to: placeText({ ...place, path: parentOf(place.path) }) })
+  }
+  const goAbove = useEffectEvent((to: string) => {
+    const present = Object.fromEntries(new URLSearchParams(window.location.search)) // as in leaveLost
+    navigate('files', { ...present, [side]: to }, { replace: true })
+  })
+  useEffect(() => {
+    if (climb) goAbove(climb.to)
+  }, [climb])
+  const left = readPlace(climb?.from ?? null)
+  if (left && place && here === climb?.to && trail.places.some((each) => samePlace(each, left))) setTrail(without(trail, left, place))
   const isAtBeginning = lost !== null && place !== null && samePlace(place, { ...lost, path: '' })
   if (isAtBeginning && trail.places.some((each) => samePlace(each, lost))) setTrail(without(trail, lost, place))
   // It can come back, for example because the user makes it. A server that lists it but does not open it has it no more than before.
@@ -232,6 +268,7 @@ export function usePane(side: Side, begin: SavedPane): PaneState {
     connection,
     server,
     view,
+    fills,
     // The user can have chosen another one meanwhile.
     lostStart: isAtBeginning && connection?.start === lost.path ? lost.path : null,
     search,
@@ -318,21 +355,22 @@ function useLeaving(place: Location | null, folder: Folder | null, isOld: boolea
   return isOld ? now : leaving
 }
 
-/** Reads the folder again when a transfer has ended that changes it, and when the engine is back. */
+/** Reads the folder again when a transfer or a run of a job has ended that changes it, and when the engine is back. */
 function useReloads(here: string | null, place: Location | null, isInStore: boolean, { error, reload }: FolderView & { reload: () => void }, connections: readonly Connection[] | null) {
   const ended = useEngineState((state) => endedIn(place, isInStore, state.transfers.data, connections))
   const open = useEngineState((state) => openIn(place, isInStore, state.transfers.data, connections))
-  const seen = useRef({ here, isInStore, ended, open })
+  const worked = useEngineState((state) => workedIn(place, state.jobs.data, connections))
+  const seen = useRef({ here, isInStore, ended, open, worked })
   useEffect(() => {
     const before = seen.current
-    seen.current = { here, isInStore, ended, open }
+    seen.current = { here, isInStore, ended, open, worked }
     // What kind of connection it is can be known only after a moment.
     if (before.here !== here || before.isInStore !== isInStore || before.ended === null) return
     // One that is not in the list any more has ended too, only that nobody here has seen it.
     const still = new Set(open.split(','))
     const isGone = before.open.split(',').some((id) => id !== '' && !still.has(id))
-    if (before.ended !== ended || isGone) reload()
-  }, [here, isInStore, ended, open, reload])
+    if (before.ended !== ended || isGone || (before.worked !== null && worked !== '' && before.worked !== worked)) reload()
+  }, [here, isInStore, ended, open, worked, reload])
 
   const online = useEngineState((state) => state.link.state === 'online')
   const readAgain = useEffectEvent(() => {
@@ -341,6 +379,68 @@ function useReloads(here: string | null, place: Location | null, isInStore: bool
   useEffect(() => {
     if (online) readAgain()
   }, [online])
+}
+
+/** How long the list of a folder is left alone while things come into it, in milliseconds. In an object store, each look costs requests. */
+const pauses = { usual: 3000, inStore: 30_000 }
+/** And at least so many times as long as the last look has taken, for slow servers and very large folders. */
+const pauseFor = 5
+
+/**
+ * Looks into the folder now and then while a transfer brings something there, as long as somebody looks at the page. The end of the transfer
+ * reads it once more, see `useReloads`. Returns whether that is so, or was so since the folder was opened.
+ */
+function useFilling(
+  place: Location | null,
+  isInStore: boolean,
+  { loading, reading, look }: ReturnType<typeof useFolder>,
+  connections: readonly Connection[] | null,
+  isSearch: boolean,
+): boolean {
+  const arrived = useEngineState((state) => arrivedIn(place, isInStore, state.transfers.data, connections))
+  const isSeen = useIsSeen() && !isSearch
+  const known = useRef(arrived) // what had come by the last look
+  const [filled, setFilled] = useState<Location | null>(null)
+  if (arrived !== '' && filled !== place) setFilled(place)
+  useEffect(() => {
+    if (!isSeen || loading || reading === null || arrived === '' || arrived === known.current) return
+    const pause = Math.max(isInStore ? pauses.inStore : pauses.usual, pauseFor * reading.took)
+    const timer = setTimeout(() => {
+      known.current = arrived
+      look()
+    }, reading.ended + pause - performance.now())
+    return () => clearTimeout(timer)
+  }, [arrived, isInStore, isSeen, loading, look, reading])
+  return place !== null && filled === place
+}
+
+/** How many files each transfer has brought into a place or a folder below which it is, as one text. Without any, it is empty. */
+function arrivedIn(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null, connections: readonly Connection[] | null): string {
+  return arriving(place, isInStore, transfers, connections)
+    .filter(({ state, files }) => state === 'active' && files.done > 0)
+    .map(({ id, files }) => `${id} ${files.done}`)
+    .join()
+}
+
+/** The transfers that are bringing files into a place, or into a folder below which it is. */
+function arriving(place: Location | null, isInStore: boolean, transfers: readonly Transfer[] | null, connections: readonly Connection[] | null): readonly Transfer[] {
+  if (!place) return []
+  const all = connections?.some(isBuilt) ? connections : []
+  return changing(place, isInStore, transfers, connections).filter(
+    (transfer) => (transfer.state === 'active' || transfer.state === 'waiting') && transfer.target !== null && copiesFiles(transfer) && canChange(transfer.target, place, all),
+  )
+}
+
+/** Whether somebody can see the files: neither another screen nor another tab is in front of them. */
+function useIsSeen(): boolean {
+  const isHidden = useSyncExternalStore(
+    (listener) => {
+      document.addEventListener('visibilitychange', listener)
+      return () => document.removeEventListener('visibilitychange', listener)
+    },
+    () => document.visibilityState === 'hidden',
+  )
+  return useScreen() === 'files' && !isHidden
 }
 
 /**
@@ -378,6 +478,13 @@ function endedIn(place: Location | null, isInStore: boolean, transfers: readonly
       return `${id} ${finished_at} ${files.done} ${(originals?.done ?? 0) + (originals?.failed ?? 0)} ${cancelledInStore(transfer)}`
     })
     .join()
+}
+
+/** The runs of jobs that have changed something there, and have ended or were paused after that. No list has the transfers that they are made of. */
+function workedIn(place: Location | null, jobs: readonly Job[] | null, connections: readonly Connection[] | null): string | null {
+  if (!place || !jobs) return null
+  const all = connections?.some(isBuilt) ? connections : []
+  return workedText(jobs.filter(({ b }) => canChange(b, place, all)))
 }
 
 /** The ids of those that have not ended. */

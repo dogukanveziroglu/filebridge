@@ -305,3 +305,23 @@ test('where the user has scrolled to stays when the pointer leaves', () => {
   rerender(<List items={newer(55)} onHold={() => {}} />)
   expect(list().scrollTop).toBe(65 * 28)
 })
+
+test('on a Mac, a click with Ctrl opens the menu for what is selected', () => {
+  vi.spyOn(navigator, 'platform', 'get').mockReturnValue('MacIntel')
+  const onMenu = vi.fn<(item: Item | null) => void>()
+  render(<List onMenu={onMenu} />)
+  const row = (name: string) => screen.getByRole('row', { name })
+  const click = (name: string, keys: object) => {
+    fireEvent.mouseDown(row(name), keys)
+    if ('ctrlKey' in keys) fireEvent.contextMenu(row(name), keys)
+    fireEvent.mouseUp(row(name), keys)
+    fireEvent.click(row(name), keys)
+  }
+  click('apple', {})
+  click('banana', { metaKey: true })
+  click('banana', { ctrlKey: true })
+  expect(selection).toEqual(['apple', 'banana'])
+  click('cherry', { ctrlKey: true })
+  expect(selection).toEqual(['cherry'])
+  expect(onMenu.mock.calls.map(([item]) => item?.id)).toEqual(['banana', 'cherry'])
+})

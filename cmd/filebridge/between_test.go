@@ -26,7 +26,7 @@ func between(state wire.TransferState, files, originals int64) wire.Transfer {
 const (
 	movedBin = ".filebridge-trash/2026-12-25_100841_x"
 	inBin    = "In the trash: c_1:docs/" + movedBin + "\n"
-	takesUp  = "The originals still take up 120.0 MiB. "
+	takesUp  = "The originals still take up 126 MB. "
 )
 
 // movedAway is the entry of an original in the trash.
@@ -70,7 +70,7 @@ func TestMoveToAnotherConnection(t *testing.T) {
 	if r.code != exitOK || r.out != want {
 		t.Errorf("got %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
-	if want := "33%, 40 of 120 files copied, 40.0 MiB of 120.0 MiB\nfinished, 120 of 120 files copied, 120.0 MiB of 120.0 MiB, 3 of 3 originals moved to the trash\n"; r.errOut != want {
+	if want := "33%, 40 of 120 files copied, 41.9 MB of 126 MB\nfinished, 120 of 120 files copied, 126 MB of 126 MB, 3 of 3 originals moved to the trash\n"; r.errOut != want {
 		t.Errorf("progress:\n%s\nwant:\n%s", r.errOut, want)
 	}
 	if n := f.queue.created; n.Operation != wire.OperationMove || n.OnConflict != wire.KeepBoth || n.Name != "" || n.Target.Connection != "c_2" || len(n.Sources) != 3 {
@@ -102,7 +102,7 @@ func TestOriginalsThatHaveStayed(t *testing.T) {
 	retry, back, them := "Try the failed files again with: "+home+" transfers retry t_1\n", "Put the originals back with: "+all, "Put them back with: "+all
 	const (
 		moved = "Moved to c_2:archive: 2\n"
-		there = inBin + "The originals there take up 120.0 MiB."
+		there = inBin + "The originals there take up 126 MB."
 	)
 	free := inBin + takesUp + "Delete them for good with: " + home + " trash empty --transfer t_1\n"
 	look := there + " Look at them before you delete them for good. The reasons are in: " + home + " trash --transfer t_1\n"
@@ -319,10 +319,10 @@ func TestHowToDeleteOriginals(t *testing.T) {
 		entries []wire.TrashEntry
 		want    string
 	}{
-		"something new":     {[]wire.TrashEntry{file, lookedAt(folder, true, wire.CodeChanged, "it was changed")}, inBin + "The originals there take up 120.0 MiB. " + look},
-		"nobody has looked": {[]wire.TrashEntry{file, lookedAt(folder, true, wire.CodeRemoteUnreachable, "no answer")}, inBin + "The originals there take up 120.0 MiB. " + look},
+		"something new":     {[]wire.TrashEntry{file, lookedAt(folder, true, wire.CodeChanged, "it was changed")}, inBin + "The originals there take up 126 MB. " + look},
+		"nobody has looked": {[]wire.TrashEntry{file, lookedAt(folder, true, wire.CodeRemoteUnreachable, "no answer")}, inBin + "The originals there take up 126 MB. " + look},
 		// It is not known to be in the folder that the list has for it, so that is not named.
-		"unclear": {[]wire.TrashEntry{file, unclear}, inBin + "1 of 3 originals is in the trash, and nobody knows whether 1 more is. Look for it at its old place too.\nThe originals there take up 120.0 MiB. " + look},
+		"unclear": {[]wire.TrashEntry{file, unclear}, inBin + "1 of 3 originals is in the trash, and nobody knows whether 1 more is. Look for it at its old place too.\nThe originals there take up 126 MB. " + look},
 	} {
 		for _, typ := range []string{"sftp", "drive"} {
 			end := between(wire.TransferFinished, 120, 3)
@@ -370,7 +370,7 @@ func TestHowToDeleteOriginals(t *testing.T) {
 
 func TestInterruptedMoveToAnotherConnection(t *testing.T) {
 	const (
-		half     = " Files that were only half copied begin anew.\n"
+		half     = " Files that were only half copied go on where they were, or begin anew if the server cannot do that.\n"
 		maybe    = " What the server is doing now may still be finished.\n"
 		asKnown  = ", as far as is known." + maybe
 		noAnswer = `It is not known yet whether "docs" got to the trash as it was copied. Until then, look for it there and at "docs".`
@@ -477,8 +477,8 @@ func TestPausedAndCancelledMoves(t *testing.T) {
 		{"cancel", unclear(with(cancelled, 120, 1), 2), "1 of 3 originals is in the trash, and nobody knows whether 2 more are. Look for them at their old place too.\n", ""},
 		{"pause", unclear(with(paused, 120, 0), 1), "Nobody knows whether 1 of 3 originals is in the trash. Look for it at its old place too. The others are where they were, as far as is known." + late + "\n", ""},
 		{"pause", unclear(with(paused, 120, 0, noAnswer), 1), "Nobody knows whether 1 of 3 originals is in the trash. Look for it at its old place too. It is not known yet where all of the others are." + late + "\n", noAnswer},
-		{"pause", unclear(with(paused, 40, 0), 3), "Nobody knows whether 3 of 3 originals are in the trash. Look for them at their old place too. Files that were only half copied begin anew.\n", ""},
-		{"pause", with(paused, 40, 0), "The originals are all where they were. Files that were only half copied begin anew.\n", ""},
+		{"pause", unclear(with(paused, 40, 0), 3), "Nobody knows whether 3 of 3 originals are in the trash. Look for them at their old place too. Files that were only half copied go on where they were, or begin anew if the server cannot do that.\n", ""},
+		{"pause", with(paused, 40, 0), "The originals are all where they were. Files that were only half copied go on where they were, or begin anew if the server cannot do that.\n", ""},
 		{"cancel", with(wire.TransferFinished, 120, 3), "", ""}, // it had ended before
 		// Somebody has put them back, or deleted them for good.
 		{"cancel", left(with(cancelled, 120, 3), 3), "3 of 3 originals went to the trash, and nothing of that is left to put back.\n", ""},
@@ -606,10 +606,10 @@ func TestDescribeMoveToAnotherConnection(t *testing.T) {
 		t.Reason = &wire.ErrorPayload{Code: wire.CodeRemoteUnreachable, Message: "the server cannot be reached"}
 	}
 	for want, transfer := range map[string]wire.Transfer{
-		"active, not all folders read yet, 120 files with 120.0 MiB so far":                                with(between(active, 0, 0), func(t *wire.Transfer) { t.Scanned = false }),
-		"33%, 40 of 120 files copied, 40.0 MiB of 120.0 MiB, 2.0 KiB/s":                                    with(between(active, 40, 0), func(t *wire.Transfer) { t.Speed = 2048 }),
-		"99%, 119 of 120 files copied, 120.0 MiB of 120.0 MiB":                                             with(between(active, 119, 0), func(t *wire.Transfer) { t.Bytes.Done = t.Bytes.Total }),
-		"waiting: the server cannot be reached, 40 of 120 files copied, 40.0 MiB of 120.0 MiB":             with(between(waiting, 40, 0), away),
+		"active, not all folders read yet, 120 files with 126 MB so far":                                   with(between(active, 0, 0), func(t *wire.Transfer) { t.Scanned = false }),
+		"33%, 40 of 120 files copied, 41.9 MB of 126 MB, 2.05 kB/s":                                        with(between(active, 40, 0), func(t *wire.Transfer) { t.Speed = 2048 }),
+		"99%, 119 of 120 files copied, 126 MB of 126 MB":                                                   with(between(active, 119, 0), func(t *wire.Transfer) { t.Bytes.Done = t.Bytes.Total }),
+		"waiting: the server cannot be reached, 40 of 120 files copied, 41.9 MB of 126 MB":                 with(between(waiting, 40, 0), away),
 		"all 120 files copied, looking at the originals once more":                                         between(active, 120, 0),
 		"115 of 120 files copied, 5 were not, looking at the originals once more":                          with(between(active, 115, 0), missing),
 		"115 of 120 files copied, 5 were not, 1 of 3 originals moved to the trash":                         with(between(active, 115, 1), missing),
@@ -624,10 +624,10 @@ func TestDescribeMoveToAnotherConnection(t *testing.T) {
 			away(t)
 			t.Warnings = []string{`It is not known yet whether "docs" got to the trash as it was copied.`}
 		}),
-		"paused, all 120 files copied, 1 of 3 originals moved to the trash, as far as is known, 1 failed":                     with(between(paused, 120, 1), func(t *wire.Transfer) { t.Originals.Failed, t.Originals.Unclear = 1, 1 }),
-		"cancelled, 40 of 120 files copied, 40.0 MiB of 120.0 MiB, 0 of 3 originals moved to the trash":                       between(wire.TransferCancelled, 40, 0),
-		"finished, 118 of 120 files copied, 118.0 MiB of 120.0 MiB, 1 of 3 originals moved to the trash, 2 failed":            with(between(wire.TransferFinished, 118, 1), func(t *wire.Transfer) { t.Files.Failed, t.Originals.Failed = 1, 1; t.Files.Done = 118 }),
-		"finished, 120 of 120 files copied, 120.0 MiB of 120.0 MiB, 1 of 3 originals moved to the trash, 1 skipped, 2 failed": with(between(wire.TransferFinished, 120, 1), func(t *wire.Transfer) { t.Files.Skipped, t.Originals.Failed = 1, 2 }),
+		"paused, all 120 files copied, 1 of 3 originals moved to the trash, as far as is known, 1 failed":               with(between(paused, 120, 1), func(t *wire.Transfer) { t.Originals.Failed, t.Originals.Unclear = 1, 1 }),
+		"cancelled, 40 of 120 files copied, 41.9 MB of 126 MB, 0 of 3 originals moved to the trash":                     between(wire.TransferCancelled, 40, 0),
+		"finished, 118 of 120 files copied, 124 MB of 126 MB, 1 of 3 originals moved to the trash, 2 failed":            with(between(wire.TransferFinished, 118, 1), func(t *wire.Transfer) { t.Files.Failed, t.Originals.Failed = 1, 1; t.Files.Done = 118 }),
+		"finished, 120 of 120 files copied, 126 MB of 126 MB, 1 of 3 originals moved to the trash, 1 skipped, 2 failed": with(between(wire.TransferFinished, 120, 1), func(t *wire.Transfer) { t.Files.Skipped, t.Originals.Failed = 1, 2 }),
 	} {
 		if got := describeTransfer(transfer); got != want {
 			t.Errorf("got  %s\nwant %s", got, want)
@@ -641,7 +641,7 @@ func TestDescribeMoveToAnotherConnection(t *testing.T) {
 	// The list of transfers has the size of what is copied, and counts the originals that have failed.
 	f := startFake(t)
 	f.queue.set(with(between(wire.TransferFinished, 119, 2), func(t *wire.Transfer) { t.Files.Failed, t.Originals.Failed = 1, 1 }))
-	contains(t, "the list", f.run(t, "", "transfers").out, "t_1  move  finished, 2 failed  119/120  120.0 MiB  ", "c_1:docs and 2 more  c_2:archive\n")
+	contains(t, "the list", f.run(t, "", "transfers").out, "t_1  move  finished, 2 failed  119/120  126 MB  ", "c_1:docs and 2 more  c_2:archive\n")
 }
 
 func TestCopiesStayAfterARestore(t *testing.T) {
@@ -731,8 +731,8 @@ func TestTrashOfOneTransfer(t *testing.T) {
 	}
 
 	for args, want := range map[string]string{
-		"--transfer t_1": "This deletes 2 things of all connections for good, only what t_1 has put there. The files have 48.0 GiB.\n",
-		"--transfer t_1 c_1 --deleted --older-than 1d": "This deletes 2 things of c_1 for good, only what t_1 has put there and was deleted or moved more than 1 day ago. The files have 48.0 GiB.\n",
+		"--transfer t_1": "This deletes 2 things of all connections for good, only what t_1 has put there. The files have 51.5 GB.\n",
+		"--transfer t_1 c_1 --deleted --older-than 1d": "This deletes 2 things of c_1 for good, only what t_1 has put there and was deleted or moved more than 1 day ago. The files have 51.5 GB.\n",
 	} {
 		f.queue.erases = nil
 		r := f.run(t, "", append([]string{"trash", "empty", "--yes"}, strings.Fields(args)...)...)

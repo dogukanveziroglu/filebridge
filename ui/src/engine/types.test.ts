@@ -5,9 +5,11 @@ import ours from './types.ts?raw'
 // added there must be added here too, or the screens would never learn about it.
 const sources = import.meta.glob<string>('../../../internal/wire/*.go', { query: '?raw', import: 'default', eager: true })
 const go = Object.values(sources).join('\n')
+// The words of a plan are those of the rules.
+const [rules = ''] = Object.values(import.meta.glob<string>('../../../internal/compare/decide.go', { query: '?raw', import: 'default', eager: true }))
 
-// Types that only programs outside of the browser need.
-const notForBrowsers = ['RuntimeFile', 'Ticket', 'Error']
+// Types that only programs outside of the browser need, and one that is no JSON but a part of an address.
+const notForBrowsers = ['RuntimeFile', 'NewTicket', 'Ticket', 'Error', 'Content', 'Seen', 'Front']
 
 // Where this side says more than a plain "string".
 const narrower: Record<string, string> = {
@@ -16,7 +18,30 @@ const narrower: Record<string, string> = {
   'Check.trash': "Way | ''",
   'Check.encryption': "LookState | ''",
   'FileVersions.kept': "'yes' | 'no' | ''",
+  'VolumeSupport.drives': 'string[] | null',
+  'Shown.active': "'left' | 'right'",
+  'Shown.double_click': 'DoubleClick',
+  'Edit.question': "EditQuestion | ''",
+  'Preview.kind': "'picture' | 'text' | 'nothing'",
   'TrustDecision.decision': "'accept' | 'replace'",
+  'Job.needs': "'waits' | 'stopped' | 'not_seen' | 'late' | 'empty' | 'entries' | ''",
+  'SideFacts.sees': "'stamp' | 'time' | 'size'",
+  'Run.result': "RunResult | ''",
+  'GroupCount.group': 'RunGroup',
+  'GroupCount.to': "Side | ''",
+  'Brake.kind': 'BrakeKind',
+  'Brake.side': 'Side',
+  'RunEntry.group': "RunGroup | ''",
+  'RunEntry.step': "'copy' | 'move' | 'delete' | 'both' | 'none' | ''",
+  'RunEntry.to': "Side | ''",
+  'RunEntry.choices': 'RunChoice[]',
+  'RunEntry.choice': 'RunChoice',
+  'RunEntry.state': "'open' | 'given' | 'done' | 'failed' | 'left'",
+  'Choose.group': 'RunGroup',
+  'Choose.to': 'Side',
+  'Choose.choice': 'RunChoice',
+  'StartRun.accept': 'BrakeKind[]',
+  'StartRun.hold': 'BrakeKind[]',
 }
 
 const simple: Record<string, string> = {
@@ -32,6 +57,8 @@ function typeOf(goType: string, optional: boolean): string {
     const inner = typeOf(goType.slice(1), false)
     return optional ? inner : `${inner} | null`
   }
+  const patch = /^Patch\[(.+)\]$/.exec(goType) // what a change of a job has, also as null
+  if (patch?.[1]) return typeOf(patch[1], false)
   if (goType.startsWith('[]')) return `${typeOf(goType.slice(2), false)}[]`
   const map = /^map\[string\](.+)$/.exec(goType)
   if (map?.[1]) return `Record<string, ${typeOf(map[1], false)}>`
@@ -93,9 +120,24 @@ test.each([
   ['ChangeState', 'ChangeState'],
   ['WalkState', 'WalkState'],
   ['LookState', 'LookState'],
+  ['Mode', 'Mode'],
+  ['RunState', 'RunState'],
+  ['RunResult', 'RunResult'],
+  ['RunBy', 'RunBy'],
 ])('%s has the same values as in Go', (goName, name) => {
   const expected = [...go.matchAll(new RegExp(`^\\t\\w+\\s+${goName}\\s+= "(\\w+)"`, 'gm'))].map((match) => match[1])
   const union = new RegExp(`^export type ${name} =([^\\n]*(?:\\n  .*)*)`, 'm').exec(ours)?.[1] ?? ''
   expect(expected.length).toBeGreaterThan(1)
+  expect([...union.matchAll(/'(\w+)'/g)].map((match) => match[1])).toEqual(expected)
+})
+
+test.each([
+  ['BrakeKind', go, /^\tBrake\w+\s+= "(\w+)"/gm],
+  ['RunGroup', rules, /^\tGroup\w+\s+Group = "(\w+)"/gm],
+  ['RunChoice', rules, /^\tChoice\w+\s+Choice = "(\w*)"/gm],
+])('%s has the same words as in Go', (name, source, words) => {
+  const expected = [...source.matchAll(words)].map((match) => (match[1] === '' ? 'nothing' : match[1]))
+  const union = new RegExp(`^export type ${name} =([^\\n]*(?:\\n {2}.*)*)`, 'm').exec(ours)?.[1] ?? ''
+  expect(expected.length).toBeGreaterThan(5)
   expect([...union.matchAll(/'(\w+)'/g)].map((match) => match[1])).toEqual(expected)
 })

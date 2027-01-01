@@ -223,7 +223,7 @@ func (p Place) Within(begin []byte, from int64) (start int64, open func(stored i
 				}
 				return io.NopCloser(bytes.NewReader(head)), nil
 			}, positions[i], -1)
-			if errors.Is(err, io.EOF) || errors.Is(err, crypt.ErrorBadSeek) {
+			if err == io.EOF || errors.Is(err, crypt.ErrorBadSeek) {
 				return bytes.NewReader(nil), nil
 			}
 			if err != nil {

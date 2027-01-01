@@ -46,9 +46,9 @@ import (
 var program string
 
 func TestMain(m *testing.M) {
-	flag.Parse()
-	// The slow tests only wait for time limits, so they need no processor of their own.
+	// Many tests spend most of their time waiting. Let a caller running real mounts set a lower limit.
 	flag.Set("test.parallel", "32")
+	flag.Parse()
 	os.Exit(buildAndRun(m))
 }
 
@@ -88,7 +88,8 @@ func writeOverlay(dir string) (overlay string, err error) {
 	if err != nil {
 		return "", err
 	}
-	waits := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(index))), "rcl", "transfer", "waits.go")
+	internal := filepath.Dir(filepath.Dir(filepath.Dir(index)))
+	waits := filepath.Join(internal, "rcl", "transfer", "waits.go")
 	source, err := os.ReadFile(waits)
 	if err != nil {
 		return "", err
@@ -100,6 +101,24 @@ func writeOverlay(dir string) (overlay string, err error) {
 	replace := map[string]string{waits: filepath.Join(dir, "waits.go")}
 	if err := os.WriteFile(replace[waits], []byte(short), 0o600); err != nil {
 		return "", err
+	}
+	// The Mac uses an absolute path, so a test PATH would still open files on the user's desktop.
+	// Only TestOpenCommand supplies the program in its place.
+	if isMac {
+		opener := filepath.Join(internal, "desktop", "open_darwin.go")
+		src, err := os.ReadFile(opener)
+		if err != nil {
+			return "", err
+		}
+		const system = `"/usr/bin/open"`
+		if strings.Count(string(src), system) != 1 {
+			return "", errors.New("open_darwin.go has another way of opening files now")
+		}
+		fake := strings.Replace(string(src), system, fmt.Sprintf("%q", filepath.Join(dir, "open")), 1)
+		replace[opener] = filepath.Join(dir, "open_darwin.go")
+		if err := os.WriteFile(replace[opener], []byte(fake), 0o600); err != nil {
+			return "", err
+		}
 	}
 	if _, err := os.Stat(index); errors.Is(err, fs.ErrNotExist) {
 		replace[index] = filepath.Join(dir, "index.html")
@@ -126,10 +145,13 @@ type engine struct {
 	env     []string
 	keyFile string          // holds the key of the store
 	wrap    func(*exec.Cmd) // changes how the engine is started
+	options []string        // of "engine run"
 	process *exec.Cmd
 	done    chan struct{} // closed when the process has ended
 	log     string        // the path of the log
 	secrets []string
+	// accepts says yes to the certificate that a real server shows, see startBehind.
+	accepts bool
 }
 
 // start runs an engine until the test ends. Servers that are started after it are closed
@@ -188,7 +210,7 @@ func (e *engine) launch() {
 		e.t.Fatal(err)
 	}
 	defer log.Close()
-	process, done := e.command("engine", "run", "--debug"), make(chan struct{})
+	process, done := e.command(append([]string{"engine", "run", "--debug"}, e.options...)...), make(chan struct{})
 	if e.wrap != nil {
 		e.wrap(process)
 		testssh.EndWithTests(process)
@@ -247,8 +269,13 @@ func (e *engine) stop(signal os.Signal) int {
 	select {
 	case <-e.done:
 	case <-time.After(30 * time.Second):
-		e.process.Process.Kill()
-		<-e.done
+		_ = e.process.Process.Kill()
+		select {
+		case <-e.done:
+		case <-time.After(10 * time.Second):
+			e.t.Errorf("engine %d did not end even after SIGKILL", e.process.Process.Pid)
+			return -1
+		}
 		e.t.Error("the engine did not stop")
 	}
 	return e.process.ProcessState.ExitCode()

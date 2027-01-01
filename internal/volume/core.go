@@ -82,6 +82,18 @@ func hasNoSize(version string) bool {
 	return strings.HasPrefix(version, noSize) || strings.HasPrefix(version, wasWhole)
 }
 
+// IsUnmeasured reports whether nobody knows the size of a file yet. The first Open finds it out, and says changed. A front whose client reads no more than
+// the size that it was told has to do that before anybody reads.
+func (n Node) IsUnmeasured() bool {
+	return n.Kind == wire.File && strings.HasPrefix(n.Version, noSize)
+}
+
+// IsOurs reports whether programs have saved this version here, and it is whole. If the server has it, it can be weak, because somebody else can save as many
+// bytes in the same second. But it keeps the time that they know.
+func (n Node) IsOurs() bool {
+	return n.Kind == wire.File && strings.HasPrefix(n.Version, ours) && !strings.HasSuffix(n.Version, half)
+}
+
 // nodeOf turns what a server has said about something into a node. said is when it was asked. isWhole says that the list has no size for
 // the file, and that this one was found out by reading it.
 func nodeOf(path string, e wire.Entry, said time.Time, isWhole bool) Node {

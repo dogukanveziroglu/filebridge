@@ -21,6 +21,15 @@ type Program struct {
 	Start time.Time
 }
 
+// everybody is no number of a process.
+const everybody = -1
+
+// Everybody stands for all programs since the start of this computer. It is for a front whose system does not say which of them asks: what one of them has
+// seen of a file, all have. So a program that saves over what somebody else has changed since does not replace that, as if it was known who it is. The price is
+// a conflict too many, if it has never read the file and another one had read the version before. Nobody can say what such a program has seen before a crash of
+// the engine, so there the version counts with which it comes: otherwise the first save in each file would be a conflict, see pairs.canHaveLost.
+func Everybody(booted time.Time) Program { return Program{PID: everybody, Start: booted} }
+
 // Access is how a program opens a file.
 type Access struct {
 	Write  bool
@@ -91,11 +100,17 @@ type Writable interface {
 	IsShared() bool
 	// Room is how much programs can still save here before something was sent. Space says only what the server has.
 	Room() int64
+	// MakesRoom is for a front whose system tells programs too late that a new file has no room. If there is none at all, what was deleted goes, the oldest
+	// first. ErrFull: that was not enough.
+	MakesRoom() error
 	// Longest is how many bytes a name can have in a folder on most servers. It asks nobody, and only the server refuses a name.
 	Longest(folder Node) int
 	// Written is how the server writes a name that programs see in a folder. It asks nobody. false: nobody has seen that yet, but what a step has
 	// just brought there or taken away is known.
 	Written(folder Node, name string) (written string, ok bool)
+	// Here finds a file by its name that programs of this computer have saved and that was not sent yet, or stays here. It asks nobody. It is for names for
+	// which a system looks all the time.
+	Here(folder Node, name string) (Node, bool)
 }
 
 // File is an open file of a Writable. All with the same Node.File have the same content at every moment, through each volume.
@@ -113,12 +128,18 @@ type File interface {
 	Truncate(ctx context.Context, size int64) error
 	// SetTime is for a file that this program has written to. Otherwise the error is errors.ErrUnsupported.
 	SetTime(ctx context.Context, at time.Time) error
+	// Made is Access.Mode for a front that hears of it only after Create.
+	Made(mode fs.FileMode) error
 	// Flush is one close of a program, and there can be several. Sync is fsync. They wait for the disk of this computer, and never for
 	// a server. If the program ends meanwhile, the work goes on without it. After nil, no crash takes away what was written before. If
 	// nothing was written through this open file, Flush does nothing. Sync is for all of the file, because what a program writes into a
 	// mapping comes through any open file.
 	Flush() error
 	Sync() error
+	// Rests says that nobody has read for a while. It is for a front that hears of no close, and only for an open file that is not for writing. As long as a program
+	// has a file open that another one has written here, nobody else on this computer can save there, also after all was sent. One that rests does not count for
+	// that until somebody reads on, and that one gets the same version, whatever has come there since, or changed if programs have needed its room meanwhile.
+	Rests()
 	// Abandon is Close if the kernel has gone away, or if a program was ended while it wrote. Nobody knows whether it was done, so its version is
 	// interrupted. If isLeft is not nil, it is asked last, after the wait for the disk: another program can have gone on with the file by then, and
 	// says itself when all of it is whole.

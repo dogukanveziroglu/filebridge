@@ -46,7 +46,7 @@ func (a *app) showProvider(cmd *cobra.Command, typ string) error {
 	}
 	say(a.out, "%s: %s\n", p.Type, p.Title)
 	switch {
-	case p.Type == encrypted:
+	case p.Type == encrypted, p.Type == policy.Vault:
 		say(a.out, "It is built on a folder of another connection. Make or open one with: %s\n", a.command("encrypt", "ID:PATH"))
 	case p.BuildsOn != nil && p.BuildsOn.Named:
 		say(a.out, "It is built on folders of other connections, each with a name: --on NAME=ID:PATH\n")

@@ -292,6 +292,31 @@ func (l *layer) Look(ctx context.Context, at wire.Location) (wire.Entry, error) 
 	return l.look(at, func(at wire.Location) (wire.Entry, error) { return l.fakeFiles.Look(ctx, at) })
 }
 
+func (l *layer) Detail(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	return l.look(at, func(at wire.Location) (wire.Entry, error) { return l.fakeFiles.Detail(ctx, at) })
+}
+
+func (l *layer) Facts(ctx context.Context, at wire.Location) (Facts, error) {
+	p, err := l.place(at, wire.Folder)
+	if err != nil {
+		return Facts{}, err
+	}
+	facts, err := l.fakeFiles.Facts(ctx, p.Location)
+	if isHidden, _ := p.Names(); isHidden {
+		facts.IgnoreCase = false
+	}
+	return facts, p.Error(err)
+}
+
+func (l *layer) Disks(ctx context.Context, at wire.Location) ([]Disk, error) {
+	p, err := l.place(at, wire.Folder)
+	if err != nil {
+		return nil, err
+	}
+	disks, err := l.fakeFiles.Disks(ctx, p.Location)
+	return disks, p.Error(err)
+}
+
 func (l *layer) List(ctx context.Context, at wire.Location) (wire.Listing, error) {
 	p, err := l.to(at, wire.Folder)
 	if err != nil || p.Parts != nil {

@@ -62,6 +62,8 @@ func (w writable) in(folder volume.Node, name string) string {
 
 func (w writable) IsShared() bool { return w.isShared }
 
+func (w writable) Here(volume.Node, string) (volume.Node, bool) { return volume.Node{}, false }
+
 func (w writable) Look(ctx context.Context, folder volume.Node, name string) (volume.Node, error) {
 	return w.memory.Look(ctx, w.Now(folder), name)
 }
@@ -113,6 +115,8 @@ func (w writable) Room() int64 {
 	defer w.mu.Unlock()
 	return cmp.Or(w.room, math.MaxInt64)
 }
+
+func (w writable) MakesRoom() error { return nil }
 
 func (w writable) Longest(volume.Node) int {
 	w.mu.Lock()
@@ -295,7 +299,9 @@ func (f *writableFile) does(ctx context.Context, what string) error {
 func (f *writableFile) Node() volume.Node {
 	f.w.mu.Lock()
 	defer f.w.mu.Unlock()
-	return f.node
+	n := f.node
+	n.IsHere = f.isHere
+	return n
 }
 
 func (f *writableFile) ReadAt(ctx context.Context, p []byte, off int64) (int, error) {
@@ -349,6 +355,8 @@ func (f *writableFile) Truncate(ctx context.Context, size int64) error {
 	return nil
 }
 
+func (*writableFile) Made(iofs.FileMode) error { return nil }
+
 func (f *writableFile) SetTime(ctx context.Context, at time.Time) error {
 	f.w.mu.Lock()
 	isWriter := f.isWriter
@@ -367,6 +375,7 @@ func (f *writableFile) SetTime(ctx context.Context, at time.Time) error {
 
 func (f *writableFile) Flush() error { return f.does(context.Background(), "flush") }
 func (f *writableFile) Sync() error  { return f.does(context.Background(), "sync") }
+func (*writableFile) Rests()         {}
 
 func (f *writableFile) Close() error {
 	f.ends("close")

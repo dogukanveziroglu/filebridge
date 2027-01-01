@@ -10,7 +10,7 @@ import (
 func TestGiveUpAtTheTerminal(t *testing.T) {
 	f := startFake(t)
 	f.changes.all = []wire.Change{unsentFile("w_1", wire.ChangeFailed, nil)}
-	question := "This deletes what programs have saved in c_1:docs/w_1, and no server has it: 2.0 KiB, since " + savedAt.Local().Format(timeFormat) +
+	question := "This deletes what programs have saved in c_1:docs/w_1, and no server has it: 2.05 kB, since " + savedAt.Local().Format(timeFormat) +
 		".\nNobody can bring that back. To go on, type \"delete\": "
 	if r := f.atTerminal(t, []string{"unsent", "give-up", "w_1"}, talk{question, "yes\n"}); r.code != exitError || f.changes.took() != "" {
 		t.Errorf("after another word: %+v", r)

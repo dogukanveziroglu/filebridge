@@ -50,7 +50,11 @@ func runDoubtModel(t *testing.T, bench func(t *testing.T) *bench) {
 		seed += first
 		t.Run(fmt.Sprint("seed=", seed), func(t *testing.T) {
 			t.Parallel()
-			synctest.Test(t, func(t *testing.T) { newDoubtModel(t, bench(t), seed).run() })
+			synctest.Test(t, func(t *testing.T) {
+				m := newDoubtModel(t, bench(t), seed)
+				defer m.pausesAtRandom(uint64(seed))()
+				m.run()
+			})
 		})
 	}
 }

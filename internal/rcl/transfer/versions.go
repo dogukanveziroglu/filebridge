@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -227,8 +228,12 @@ type oldFile struct {
 	end func(err error) error
 }
 
-func (s *bucket) openVersion(ctx context.Context, key, id string) (*oldFile, error) {
+// openVersion begins to read a version. With first, it asks for no more than so many bytes from the beginning.
+func (s *bucket) openVersion(ctx context.Context, key, id string, first int64) (*oldFile, error) {
 	in := &s3.GetObjectInput{Bucket: &s.name, Key: &key, VersionId: &id, RequestPayer: s.s3.Payer}
+	if first > 0 {
+		in.Range = aws.String(fmt.Sprintf("bytes=0-%d", first-1))
+	}
 	tag, isWithoutID := strings.CutPrefix(id, withoutID)
 	if isWithoutID {
 		in.VersionId, in.IfMatch = aws.String(noVersion), aws.String(`"`+tag+`"`)
@@ -245,6 +250,8 @@ func (s *bucket) openVersion(ctx context.Context, key, id string) (*oldFile, err
 	err = rcl.Said(err)
 	switch {
 	case err == nil:
+	case first > 0 && statusOf(err) == http.StatusRequestedRangeNotSatisfiable: // it is empty, so it has no first byte
+		return s.openVersion(ctx, key, id, 0)
 	case serviceCode(err) == "InvalidObjectState":
 		return nil, wire.Errorf(wire.CodeNotSupported, "this version is in an archive, and nobody can read it there; restore it on the page of the service first: %w", err)
 	case statusOf(err) == http.StatusMethodNotAllowed:
@@ -263,10 +270,19 @@ func (s *bucket) openVersion(ctx context.Context, key, id string) (*oldFile, err
 		_ = out.Body.Close()
 		return nil, wire.Errorf(wire.CodeRemoteError, "the service has not said that it sends this version, so nothing was saved")
 	}
-	return &oldFile{Reader: out.Body, size: out.ContentLength, time: out.LastModified, end: func(error) error { return out.Body.Close() }}, nil
+	size := out.ContentLength
+	if part := aws.ToString(out.ContentRange); part != "" { // "bytes 0-262143/9437184", and * if the service does not say it
+		size = nil
+		if _, whole, _ := strings.Cut(part, "/"); whole != "" {
+			if n, err := strconv.ParseInt(whole, 10, 64); err == nil {
+				size = &n
+			}
+		}
+	}
+	return &oldFile{Reader: rcl.Comes(ctx, out.Body), size: size, time: out.LastModified, end: func(error) error { return out.Body.Close() }}, nil
 }
 
-func openOnDAV(ctx context.Context, b *rcl.Backend, path, id string, waits func(isWaiting bool)) (*oldFile, error) {
+func openOnDAV(ctx context.Context, b *rcl.Backend, path, id string, first int64, waits func(isWaiting bool)) (*oldFile, error) {
 	all, _, err := versionsOnDAV(ctx, b, path)
 	if err != nil {
 		return nil, err
@@ -276,7 +292,7 @@ func openOnDAV(ctx context.Context, b *rcl.Backend, path, id string, waits func(
 		return nil, rcl.ErrVersionGone
 	}
 	waits(true)
-	body, err := b.OpenDAVVersion(ctx, all[n])
+	body, err := b.OpenDAVVersion(ctx, all[n], first)
 	if err != nil {
 		return nil, err
 	}
@@ -382,7 +398,7 @@ func (t *Files) SaveVersion(ctx context.Context, v Saving) (string, error) {
 				silent.Reset(t.quietFor)
 			}
 		}
-		old, err := t.openOld(ctx, b[0], v, waits)
+		old, err := t.openOld(ctx, b[0], v, 0, waits)
 		if err == nil {
 			err = save(ctx, old, name, waits)
 		}
@@ -411,17 +427,18 @@ func (t *Files) SaveVersion(ctx context.Context, v Saving) (string, error) {
 	return to.Back(saved), nil
 }
 
-func (t *Files) openOld(ctx context.Context, b *rcl.Backend, v Saving, waits func(isWaiting bool)) (*oldFile, error) {
+// openOld begins to read a version. first is as in openVersion, and counts only for what the service has kept.
+func (t *Files) openOld(ctx context.Context, b *rcl.Backend, v Saving, first int64, waits func(isWaiting bool)) (*oldFile, error) {
 	if v.Place != "" {
 		return openInTrash(ctx, b, v)
 	}
 	s, key, err := t.versionedBucket(ctx, b, v.At.Path)
 	if errors.Is(err, errors.ErrUnsupported) {
-		return openOnDAV(ctx, b, v.At.Path, v.Version, waits)
+		return openOnDAV(ctx, b, v.At.Path, v.Version, first, waits)
 	} else if err != nil {
 		return nil, err
 	}
-	return s.openVersion(ctx, key, v.Version)
+	return s.openVersion(ctx, key, v.Version, first)
 }
 
 // save writes a version into a new file. waits is called when the server has to answer, and when it has, because the disk may take its
@@ -454,7 +471,7 @@ func save(ctx context.Context, old *oldFile, name string, waits func(isWaiting b
 		if _, err := file.Write(part[:n]); err != nil {
 			return notSaved(err)
 		}
-		if size += int64(n); errors.Is(err, io.EOF) {
+		if size += int64(n); err == io.EOF {
 			break
 		} else if errors.Is(err, io.ErrUnexpectedEOF) {
 			return wire.Errorf(wire.CodeRemoteUnreachable, "the connection has ended before the whole version was here, so nothing was saved; try again: %w", err)

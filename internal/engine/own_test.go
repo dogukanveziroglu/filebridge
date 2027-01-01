@@ -66,6 +66,7 @@ type disk struct {
 	files        *ownFiles
 	passed       passed
 	uses         *uses
+	trusted      *trusted
 }
 
 // at is a place in the connection that is always there.
@@ -150,11 +151,15 @@ func newDisk(t *testing.T) *disk {
 	if err == nil {
 		d.uses, err = openUses(t.Context(), db)
 	}
+	if err == nil {
+		d.trusted, err = openTrusted(t.Context(), db)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		d.uses.close()
+		d.trusted.close()
 		_ = db.Close()
 	})
 	d.files = newOwnFiles(d.passed, d.connections, d.runtime, func() []string { return d.places })
@@ -236,6 +241,37 @@ func TestNobodyWaitsTwiceForALink(t *testing.T) {
 	defer cancelStop()
 	if err := d.runtime.Close(stopping); err != nil {
 		t.Errorf("a disk does not answer: %v", err)
+	}
+}
+
+func TestOptionUsesTheParentOfTheLinkTarget(t *testing.T) {
+	notOnWindows(t, "Windows resolves parent components before following links")
+	d := newDisk(t)
+	inside := d.places[0]
+	outside := filepath.Join(d.folder, "docs")
+	for _, test := range []struct {
+		link, target string
+		own          bool
+	}{
+		{outside, inside, true},
+		{inside, outside, false},
+	} {
+		if err := os.MkdirAll(filepath.Join(test.target, "child"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(test.target, "example"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(test.target, "child"), filepath.Join(test.link, "there")); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(test.link)
+		for _, path := range []string{"there/../example", test.link + "/there/../example"} {
+			err := d.files.mayName(path)
+			if test.own && wire.CodeOf(err) != wire.CodeBadRequest || !test.own && err != nil {
+				t.Errorf("path %q in %q, engine file %t: %v", path, test.link, test.own, err)
+			}
+		}
 	}
 }
 

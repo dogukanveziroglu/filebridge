@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/changes"
+	"github.com/dogukanveziroglu/filebridge/internal/compare"
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
@@ -29,6 +30,13 @@ type disks interface {
 	servers
 	objects
 	content
+	infos
+	small
+}
+
+// small reads many small files with as few ways to a server as possible, see rcl.Backend.SmallFiles.
+type small interface {
+	Small(ctx context.Context, connection string, paths []string, most int64) ([][]byte, error)
 }
 
 // withDrives returns the files as they are if this computer has one root folder.
@@ -191,6 +199,9 @@ func (o onDrives) Upload(ctx context.Context, u queue.Upload, progress func(queu
 		}
 		err = &queue.ConnectionError{Connection: at, Err: about.Err}
 	}
+	if err == nil && receipt.Shown != nil {
+		receipt.Shown = compare.Save(to.Entry(receipt.Shown.Entry()))
+	}
 	return receipt, to.Error(err, from)
 }
 
@@ -273,6 +284,39 @@ func (o onDrives) Look(ctx context.Context, at wire.Location) (wire.Entry, error
 		return wire.Entry{Kind: wire.Folder}, nil
 	}
 	return entryOn(place)(o.files.Look(ctx, place.Location))
+}
+
+// Detail implements queue.Files.
+func (o onDrives) Detail(ctx context.Context, at wire.Location) (wire.Entry, error) {
+	place, err := o.runtime.OnDrive(at)
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	if place.IsList() {
+		return wire.Entry{Kind: wire.Folder}, nil
+	}
+	return entryOn(place)(o.files.Detail(ctx, place.Location))
+}
+
+// Facts implements queue.Files. The drives together are no folder that somebody can compare: each has rules of its own, and nothing can be made
+// beside them.
+func (o onDrives) Facts(ctx context.Context, at wire.Location) (queue.Facts, error) {
+	place, err := o.on(at)
+	if err != nil {
+		return queue.Facts{}, err
+	}
+	facts, err := o.files.Facts(ctx, place.Location)
+	return facts, place.Error(err)
+}
+
+// Disks implements queue.Files, like Facts.
+func (o onDrives) Disks(ctx context.Context, at wire.Location) ([]queue.Disk, error) {
+	place, err := o.on(at)
+	if err != nil {
+		return nil, err
+	}
+	disks, err := o.files.Disks(ctx, place.Location)
+	return disks, place.Error(err)
 }
 
 // IsLink implements queue.Files.
@@ -435,6 +479,21 @@ func (o onDrives) Read(ctx context.Context, at wire.Location, seen wire.Entry, r
 	return place.Error(o.files.Read(ctx, place.Location, seen, read))
 }
 
+// Info implements infos.
+func (o onDrives) Info(ctx context.Context, at wire.Location, kind wire.EntryKind) (wire.Info, error) {
+	place, err := o.runtime.OnDrive(at)
+	if err != nil || place.IsList() {
+		return wire.Info{Entry: wire.Entry{Kind: wire.Folder}}, err
+	}
+	if place.IsDrive() { // its disk has no name for it, so it is only looked at
+		entry, err := o.Look(ctx, at)
+		return wire.Info{Entry: entry}, err
+	}
+	info, err := o.files.Info(ctx, place.Location, kind)
+	info.Entry = place.Entry(info.Entry)
+	return info, place.Error(err)
+}
+
 // Size implements objects. No disk is an object store, see Store.
 func (o onDrives) Size(ctx context.Context, at wire.Location, kind wire.EntryKind, operation wire.Operation) (wire.Size, error) {
 	place, err := o.runtime.OnDrive(at)
@@ -483,4 +542,12 @@ func (o onDrives) MayWrite(at wire.Location) error {
 func (o onDrives) KnowsModes(at wire.Location) bool {
 	_, err := o.on(at)
 	return err == nil && o.files.KnowsModes(at)
+}
+
+// Small implements small. A drive has no far server behind it.
+func (o onDrives) Small(ctx context.Context, connection string, paths []string, most int64) ([][]byte, error) {
+	if connection == wire.LocalID {
+		return nil, errors.ErrUnsupported
+	}
+	return o.files.Small(ctx, connection, paths, most)
 }

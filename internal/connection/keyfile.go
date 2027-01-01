@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -35,9 +36,17 @@ var (
 	ErrPassphrase = wire.Errorf(wire.CodeOptionInvalid, "this passphrase does not open the key").WithField("key_file_pass")
 	errKeyForm    = wire.Errorf(wire.CodeOptionInvalid, "the key of this connection is in a form that cannot be used here; ssh-keygen -p -f FILE writes it in the usual one").
 			WithField("key_file_pass")
-	errPuTTYKey = wire.Errorf(wire.CodeOptionInvalid, "the key of this connection is in the form of PuTTY; puttygen FILE -O private-openssh -o NEWFILE makes one that can be used here").
+	errPuTTYKey = wire.Errorf(wire.CodeOptionInvalid, "the key of this connection is in the form of PuTTY. %s", FromPuTTY(runtime.GOOS)).
 			WithField("key_file_pass")
 )
+
+// FromPuTTY says how somebody makes a usual key out of one of PuTTY. For Windows, its program has only a window.
+func FromPuTTY(system string) string {
+	if system == "windows" {
+		return "To make one in the usual form, load it in PuTTYgen, and choose Conversions, Export OpenSSH key"
+	}
+	return "This makes one in the usual form: puttygen FILE -O private-openssh -o NEWFILE"
+}
 
 // ReadUsual reads a usual file with at most so many bytes. A pipe or a device could hold it up for ever.
 func ReadUsual(path string, most int64) ([]byte, fs.FileInfo, error) {

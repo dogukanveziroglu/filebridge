@@ -82,6 +82,7 @@ func (r *room) press(now time.Time) (pause time.Duration) {
 	if wanted == 0 {
 		return pause
 	}
+	r.sendsAway()
 	idle := []*stream{}
 	leaving := 0
 	for s := range r.streams.streams {
@@ -740,7 +741,7 @@ func (g *pull) read(r *room, b []byte, off int64, quiet *time.Time) (n int, hasC
 			}
 		}
 		if err != nil && n < len(b) {
-			if errors.Is(err, io.EOF) {
+			if err == io.EOF {
 				err = wire.Errorf(wire.CodeRemoteError, "the file has ended %d bytes too early", s.size-s.pos)
 			}
 			if !now.Before(quiet.Add(answerLimit)) {

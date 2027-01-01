@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/dogukanveziroglu/filebridge/internal/units"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -65,6 +66,7 @@ with the skipped and the failed files, if there are any.`,
 	}
 	c.AddCommand(
 		a.transfersRestoreCommand(),
+		a.transfersLimitCommand(),
 		action("pause", "Pause a transfer", `Pause a transfer. "filebridge transfers resume" goes on with it.
 
 Files that have arrived stay. Those that are being copied, up to four at a time, begin anew
@@ -153,7 +155,7 @@ func (a *app) listTransfers(ctx context.Context) error {
 		}
 		// "finished" alone would look like a success.
 		state := strings.Join(append([]string{string(t.State)}, otherNumbers(t)...), ", ")
-		what, size := cmp.Or(string(t.Operation), string(wire.OperationCopy)), formatSize(t.Bytes.Total)
+		what, size := cmp.Or(string(t.Operation), string(wire.OperationCopy)), units.Size(t.Bytes.Total)
 		if !copiesFiles(t) {
 			size = "-"
 		}
@@ -200,6 +202,30 @@ func (a *app) showProblems(ctx context.Context, id string) (t wire.Transfer, fai
 	return t, failed, nil
 }
 
+// sayHalves names the files of a copy that go on where they were. Only the few that were on their way have come so far, and they are among the first.
+func (a *app) sayHalves(ctx context.Context, t wire.Transfer) error {
+	if hasEnded(t) || !copiesFiles(t) || t.Bytes.Done == 0 {
+		return nil
+	}
+	for _, state := range []wire.ItemState{wire.ItemCopying, wire.ItemQueued} {
+		var page wire.TransferItems
+		if _, err := a.call(ctx, http.MethodGet, transferPath(t.ID, "/items?"+url.Values{"state": {string(state)}}.Encode()), nil, &page); err != nil {
+			return err
+		}
+		for _, item := range page.Items {
+			if item.ResumedAt == nil {
+				continue
+			}
+			goes := "goes on"
+			if state == wire.ItemCopying {
+				goes = "went on"
+			}
+			say(a.out, "%s %s at %s\n", printSource(t, item.Source), goes, units.Size(*item.ResumedAt))
+		}
+	}
+	return nil
+}
+
 // showTransfer prints a transfer and what was not done. It also returns what has failed.
 func (a *app) showTransfer(ctx context.Context, id string) (t wire.Transfer, failed []wire.TransferItem, err error) {
 	t, failed, err = a.showProblems(ctx, id)
@@ -207,7 +233,11 @@ func (a *app) showTransfer(ctx context.Context, id string) (t wire.Transfer, fai
 		return t, failed, err
 	}
 	a.warn(warningsOf(t))
+	a.sayNotes(t)
 	if err := a.sayNewNames(ctx, t); err != nil {
+		return t, failed, err
+	}
+	if err := a.sayHalves(ctx, t); err != nil {
 		return t, failed, err
 	}
 	if isDropped(t) {
@@ -297,7 +327,7 @@ func (a *app) sayWhatNext(ctx context.Context, t wire.Transfer, failed []wire.Tr
 		areNamed = t.State == wire.TransferFinished && a.sayWhereOriginalsAre(ctx, t, found)
 	}
 	isMissing := func(item wire.TransferItem) bool { return isAboutTarget(item, wire.CodePathNotFound) }
-	if t.Operation == wire.OperationMove && t.Name == "" && t.Target != nil && slices.ContainsFunc(failed, isMissing) {
+	if (t.Operation == wire.OperationMove && t.Name == "" || isCopy(t)) && t.Target != nil && slices.ContainsFunc(failed, isMissing) {
 		// In an object store, a folder goes with the last thing in it, so it can be the one that something has just left.
 		makeIt := []string{"mkdir", quote(printPlace(*t.Target))}
 		if !a.connectionOf(ctx, t.Target.Connection).Counts {
@@ -393,9 +423,22 @@ func (a *app) printItems(ctx context.Context, t wire.Transfer, state wire.ItemSt
 // moreWarnings is how the warning begins that says how many others there are. A warning has no code.
 const moreWarnings = "Warnings that are not shown here: "
 
+// moreNames is the same for the notes.
+const moreNames = "New names that are not shown here: "
+
+// sayNotes prints what the user has chosen himself, and what is no warning because of that.
+func (a *app) sayNotes(t wire.Transfer) {
+	for _, note := range t.Notes {
+		say(a.errOut, "Note: %s\n", note)
+	}
+}
+
 // sayNewNames names everything that has got another name, if the warnings had no room for all of it.
 func (a *app) sayNewNames(ctx context.Context, t wire.Transfer) error {
-	if !slices.ContainsFunc(t.Warnings, func(warning string) bool { return strings.HasPrefix(warning, moreWarnings) }) {
+	hasMore := func(text string) bool {
+		return strings.HasPrefix(text, moreWarnings) || strings.HasPrefix(text, moreNames)
+	}
+	if !slices.ContainsFunc(slices.Concat(t.Warnings, t.Notes), hasMore) {
 		return nil
 	}
 	query, n := url.Values{"chosen": {"true"}}, 0
@@ -439,6 +482,8 @@ func printSource(t wire.Transfer, at wire.Location) string {
 // printTarget is where a transfer puts things.
 func printTarget(t wire.Transfer) string {
 	switch {
+	case t.Volume != nil && t.Volume.ID == wire.EditsID:
+		return "files that are open in programs"
 	case t.Volume != nil && t.Volume.Name == "": // somebody has put a file back after the folder was removed
 		return "a folder that is not in the list any more"
 	case t.Volume != nil:

@@ -108,6 +108,12 @@ export function challengeIn(checked: Checked | undefined) {
   return checked.error.details?.challenge ?? null
 }
 
+/** The connection to whose server the user has to sign in with an answer that only people have, or null. */
+export function signInFor(checked: Checked | undefined): string | null {
+  if (checked?.state !== 'failed' || checked.error.code !== 'code_required') return null
+  return checked.error.details?.sign_in ?? null
+}
+
 /** Whether a server that others are reached through only has no files to give. That can be as it should, so it must not look broken. */
 export function isStillAWay(checked: Checked | undefined, ways: Ways | undefined): boolean {
   return checked?.state === 'failed' && (ways?.dependents.some((each) => !isBuilt(each)) ?? false) && givesNoFiles(checked.error)

@@ -40,7 +40,7 @@ test('things go to a server, come back with one key, go again, and then the orig
   })
 
   await test.step('one key brings the original back, and the copy stays', async () => {
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     await expect(last(page, 'restore')).toContainText(`1 entry put back. The copies are still in "${label}: Archive".`)
     await expect(row(left(page), 'Trip')).toBeVisible()
     await expect(row(right(page), 'Trip')).toBeVisible()
@@ -48,7 +48,7 @@ test('things go to a server, come back with one key, go again, and then the orig
 
   await test.step('the second copy has another name, and the original can go for good', async () => {
     await move()
-    await expect(last(page, 'move')).toContainText('1 entry moved, with warnings.', { timeout: 60_000 })
+    await expect(last(page, 'move')).toContainText('1 entry moved. The original', { timeout: 60_000 })
     await expect(row(right(page), 'Trip \\(2\\)')).toBeVisible()
     await page.getByRole('button', { name: 'Delete the originals…' }).click()
     const question = page.getByRole('dialog', { name: 'Delete 1 thing for good?' })
@@ -64,7 +64,7 @@ test('things go to a server, come back with one key, go again, and then the orig
     await expect(last(page, 'move')).toContainText(/Nothing was moved: Nothing of ".*Linked" was copied, because something in it cannot be: .* is a symbolic link/)
     await expect(row(left(page), 'Linked')).toBeVisible()
     await expect(row(right(page), 'Linked')).toHaveCount(0)
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     await expect(page.getByText('Nothing of the last move is left to put back.')).toBeVisible()
   })
 

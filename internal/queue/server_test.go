@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -78,12 +79,23 @@ func TestRealBackend(t *testing.T) {
 				id := "c_saves_" + server
 				saveOnServer(t, runtime, id, connectServer(t, runtime, connections, id, server))
 			})
+			t.Run("parts of a run to "+server, func(t *testing.T) {
+				t.Parallel()
+				id := "c_parts_" + server
+				disk := connectServer(t, runtime, connections, id, server)
+				doParts(t, runtime, wire.Location{Connection: id, Path: "usb/backup"}, server, filepath.Join(disk, "backup"))
+			})
 			t.Run("move between this computer and "+server, func(t *testing.T) {
 				t.Parallel()
 				id := "c_between_" + server
 				moveBetween(t, runtime, id, server, connectServer(t, runtime, connections, id, server))
 			})
 		}
+		t.Run("parts of a run to this computer", func(t *testing.T) {
+			t.Parallel()
+			disk := filepath.Join(t.TempDir(), "backup")
+			doParts(t, runtime, ofBackends(runtime, disk), "disk", disk)
+		})
 		n := 0
 		for _, server := range []string{"sftp", "webdav", "ftp"} {
 			for _, earlier := range []bool{false, true} {
@@ -389,6 +401,139 @@ func moveBetween(t *testing.T, runtime *rcl.Runtime, connection, kind, disk stri
 	}
 }
 
+// asItIs is a run that finds everything as in its plan.
+type asItIs struct{}
+
+func (asItIs) Before(context.Context, int64) error               { return nil }
+func (asItIs) After(context.Context, int64, wire.Location) error { return nil }
+
+// doParts makes the folder root, which is disk on this computer, like another one, in the way of a run: with what the lists say, and one part for each
+// kind of step. Then the same plan once more finds nothing as it was.
+func doParts(t *testing.T, runtime *rcl.Runtime, root wire.Location, kind, disk string) {
+	q, local, files := openQueue(t, runtime), t.TempDir(), transfer.New(runtime)
+	q.Use(asItIs{})
+	a := func(path string) wire.Location {
+		return ofBackends(runtime, filepath.Join(local, filepath.FromSlash(path)))
+	}
+	b := func(path string) wire.Location {
+		return wire.Location{Connection: root.Connection, Path: strings.TrimSuffix(root.Path+"/"+path, "/")}
+	}
+	for path, text := range map[string]string{"same": "1", "new": "2", "docs/deep/new": "3", "changed": "second version", "docs/moved here": "4"} {
+		write(t, filepath.Join(local, filepath.FromSlash(path)), text)
+	}
+	for path, text := range map[string]string{"same": "1", "changed": "first", "moved": "4", "gone": "5", "old/deep/one": "6", "old/two": "7"} {
+		write(t, filepath.Join(disk, filepath.FromSlash(path)), text)
+	}
+	mount, err := files.Folder(t.Context(), root)
+	if err != nil || (mount != "") != (kind == "disk") {
+		t.Fatalf("the disk is mounted at %q, %v", mount, err)
+	}
+	inList := func(at wire.Location) wire.Entry { // as a look has it
+		t.Helper()
+		folder, name := at, at.Path[strings.LastIndexByte(at.Path, '/')+1:]
+		folder.Path = strings.TrimSuffix(at.Path[:len(at.Path)-len(name)], "/")
+		l, err := files.List(t.Context(), folder)
+		for _, e := range l.Entries {
+			if e.Name == name {
+				return e
+			}
+		}
+		t.Fatalf("%v is not in its list: %v", at, err)
+		return wire.Entry{}
+	}
+	copied := func(key int64, path string, kind wire.EntryKind) queue.Thing {
+		return queue.Thing{Key: key, Kind: kind, Source: a(path), Seen: inList(a(path)), Path: b(path).Path}
+	}
+	goes := func(key int64, path string, kind wire.EntryKind) queue.Thing {
+		return queue.Thing{Key: key, Kind: kind, Source: b(path), Seen: inList(b(path))}
+	}
+	over, moved, old := copied(4, "changed", wire.File), goes(6, "moved", wire.File), inList(b("changed"))
+	over.Old, moved.Path = &old, b("docs/moved here").Path
+	gone := []queue.Thing{goes(7, "gone", wire.File)}
+	if kind != "ftp" { // whose lists do not prove that this was all, so no folder goes there
+		gone = append(gone, goes(8, "old", wire.Folder))
+	}
+	parts := []queue.Part{
+		{Operation: wire.OperationCopy, Things: []queue.Thing{copied(1, "docs", wire.Folder), copied(2, "docs/deep", wire.Folder)}},
+		{Operation: wire.OperationMove, Things: []queue.Thing{moved}},
+		{Operation: wire.OperationCopy, Things: []queue.Thing{copied(3, "new", wire.File), copied(5, "docs/deep/new", wire.File), over}},
+		{Operation: wire.OperationDelete, Things: gone},
+	}
+	do := func(p queue.Part) (results []queue.Result) {
+		t.Helper()
+		p.Run, p.Target, p.Other, p.Mount = "r_1", root, a(""), mount
+		var id string
+		err := q.db.Write(t.Context(), func(tx *sql.Tx) (err error) {
+			id, err = q.AddPart(tx, p)
+			return err
+		})
+		if q.Told(id); err != nil {
+			t.Fatal(err)
+		}
+		tr, err := q.Get(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.of(tr).until(t, "finished", isFinished)
+		err = q.db.Write(t.Context(), func(tx *sql.Tx) (err error) {
+			results, err = q.TakePart(tx, id)
+			return err
+		})
+		if err != nil || len(results) != len(p.Things) {
+			t.Fatalf("got %+v, %v", results, err)
+		}
+		return results
+	}
+	content := func() map[string]string {
+		all := map[string]string{}
+		err := filepath.WalkDir(disk, func(full string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			text, err := os.ReadFile(full)
+			path, _ := filepath.Rel(disk, full)
+			if path = filepath.ToSlash(path); strings.Contains(path, "filebridge-trash") {
+				path = "trash: " + string(text)
+			}
+			all[path] = string(text)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	for _, p := range parts {
+		for _, r := range do(p) {
+			if r.State != wire.ItemDone {
+				t.Errorf("%d: got %+v, %+v", r.Key, r, r.Error)
+			}
+			if isFile := r.Key >= 3 && r.Key <= 5; isFile != (r.Source != nil) || isFile != (r.SHA256 != "") || (r.Trash != "") != (r.Key == 4 || r.Key >= 7) {
+				t.Errorf("%d: got %+v", r.Key, r)
+			}
+		}
+	}
+	want := map[string]string{"same": "1", "new": "2", "docs/deep/new": "3", "changed": "second version", "docs/moved here": "4", "trash: first": "first", "trash: 5": "5"}
+	if kind == "ftp" {
+		want["old/deep/one"], want["old/two"] = "6", "7"
+	} else {
+		want["trash: 6"], want["trash: 7"] = "6", "7"
+	}
+	if got := content(); !maps.Equal(got, want) {
+		t.Errorf("the server has %v, want %v", got, want)
+	}
+	for _, p := range parts[1:] { // the folders are there already, and to make them again is no error
+		for _, r := range do(p) {
+			if r.State != wire.ItemFailed || r.Error.Code != wire.CodeChanged || r.Trash != "" {
+				t.Errorf("%d once more: got %+v, %+v", r.Key, r, r.Error)
+			}
+		}
+	}
+	if got := content(); !maps.Equal(got, want) {
+		t.Errorf("after the same plan once more, the server has %v, want %v", got, want)
+	}
+}
+
 // afterCommit are files with which something happens after each copy has got its name.
 type afterCommit struct {
 	queue.Files
@@ -533,11 +678,16 @@ func copyAndUnmount(t *testing.T, runtime *rcl.Runtime, connection, disk string,
 	rename := func(from, to string) {
 		t.Helper()
 		err := os.Rename(from, to)
-		for end := time.Now().Add(20 * time.Second); err != nil && os.PathSeparator == '\\' && time.Now().Before(end); err = os.Rename(from, to) {
-			time.Sleep(time.Millisecond) // Windows refuses it as long as the server has a file open there
+		// Windows refuses it as long as the server has a file open there. And in the moment in which there is no disk at all, a file that is just being sent can
+		// make its folders again: rclone does so before each file. What it has put there is on no disk that counts here.
+		for begin := time.Now(); err != nil && (os.PathSeparator == '\\' || errors.Is(err, fs.ErrExist)) && time.Since(begin) < 20*time.Second; err = os.Rename(from, to) {
+			if time.Sleep(time.Millisecond); to == disk && errors.Is(err, fs.ErrExist) && time.Since(begin) > time.Second {
+				t.Logf("without a disk, the folder was made again, with %q in it", filesIn(t, to))
+				_ = os.RemoveAll(to)
+			}
 		}
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("%v; there are %q", err, filesIn(t, to))
 		}
 	}
 	rename(disk, away)

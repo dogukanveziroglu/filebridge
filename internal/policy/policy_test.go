@@ -127,6 +127,30 @@ func TestCheckTransport(t *testing.T) {
 		{"google key http for storage", "google cloud storage", opts{"service_account_credentials": `{"token_uri":"http://example.com/token"}`}, denied, "service_account_credentials"},
 		{"google key loopback", "drive", opts{"service_account_credentials": `{"token_uri":"http://127.0.0.1:1/token"}`}, "", ""},
 		{"no google key", "drive", opts{"service_account_credentials": "x"}, "", ""},
+		{"account at Google", "google cloud storage", opts{"env_auth": "true"}, "", ""},
+		{"account at Google, in a region", "google cloud storage", opts{"env_auth": "true", "endpoint": "https://storage.me-central2.rep.GoogleAPIs.com/storage/v1/"}, "", ""},
+		{"account at Google, somewhere else", "google cloud storage", opts{"env_auth": "true", "endpoint": "https://example.com"}, invalid, "endpoint"},
+		{"account at Google, on this computer", "google cloud storage", opts{"env_auth": "true", "endpoint": "http://127.0.0.1:4443"}, invalid, "endpoint"},
+		{"account at Google, at one that ends like it", "google cloud storage", opts{"env_auth": "true", "endpoint": "https://evilgoogleapis.com"}, invalid, "endpoint"},
+		{"account at Google, at one that begins like it", "google cloud storage", opts{"env_auth": "true", "endpoint": "https://storage.googleapis.com.evil.example"}, invalid, "endpoint"},
+		{"account at Google, with a token too", "google cloud storage", opts{"env_auth": "true", "endpoint": "https://example.com", "access_token": "x"}, invalid, "endpoint"},
+		{"nobody signs in", "google cloud storage", opts{"endpoint": "http://127.0.0.1:4443", "anonymous": "true"}, "", ""},
+		{"a key for this server", "google cloud storage", opts{"endpoint": "https://example.com", "service_account_file": "/a"}, "", ""},
+		{"a key before env_auth", "google cloud storage", opts{"endpoint": "https://example.com", "service_account_file": "/a", "env_auth": "true"}, "", ""},
+		{"a token for this server", "google cloud storage", opts{"endpoint": "https://example.com", "access_token": "x"}, "", ""},
+		{"identity in Azure", "azureblob", opts{"use_msi": "true", "account": "a"}, "", ""},
+		{"identity in Azure, at a server there", "azurefiles", opts{"use_msi": "true", "endpoint": "https://a.z01.file.storage.azure.net"}, "", ""},
+		{"identity in Azure, somewhere else", "azureblob", opts{"use_msi": "true", "endpoint": "https://example.com"}, invalid, "endpoint"},
+		{"identity in Azure, for a program", "azurefiles", opts{"msi_client_id": "x", "client_id": "y", "tenant": "z", "endpoint": "https://core.windows.net.evil.example"}, invalid, "endpoint"},
+		{"a key for this server of Azure", "azureblob", opts{"account": "a", "key": "k", "endpoint": "https://example.com"}, "", ""},
+		{"a shared key before MSI", "azureblob", opts{"account": "a", "key": "k", "use_msi": "true", "endpoint": "https://example.com"}, "", ""},
+		{"a shared key before MSI for files", "azurefiles", opts{"account": "a", "key": "k", "use_msi": "true", "endpoint": "https://example.com"}, "", ""},
+		{"a shared key before workload identity", "azureblob", opts{"account": "a", "key": "k", "msi_client_id": "x", "client_id": "y", "tenant": "z", "endpoint": "https://example.com"}, "", ""},
+		{"a shared key with a client id for files", "azurefiles", opts{"account": "a", "key": "k", "msi_client_id": "x", "endpoint": "https://example.com"}, "", ""},
+		{"env_auth alone before a shared key", "azurefiles", opts{"env_auth": "true", "account": "a", "key": "k", "endpoint": "https://example.com"}, invalid, "endpoint"},
+		{"a key alone cannot replace MSI", "azureblob", opts{"key": "k", "use_msi": "true", "endpoint": "https://example.com"}, invalid, "endpoint"},
+		{"an account alone cannot replace MSI", "azurefiles", opts{"account": "a", "use_msi": "true", "endpoint": "https://example.com"}, invalid, "endpoint"},
+		{"env_auth before a shared key", "azureblob", opts{"env_auth": "true", "account": "a", "key": "k", "use_msi": "true", "endpoint": "https://example.com"}, invalid, "endpoint"},
 		{"proxies are not servers", "sftp", opts{"http_proxy": "http://proxy.example.com:3128", "socks_proxy": "a:b@c:1"}, "", ""},
 
 		{"netstorage", "netstorage", opts{"protocol": "https", "host": "example.com/path"}, "", ""},
@@ -188,6 +212,11 @@ func TestHasUser(t *testing.T) {
 	} {
 		if HasUser(address) != want {
 			t.Errorf("%q: want %v", address, want)
+		}
+	}
+	for address, want := range map[string]string{"https://me:pw@nas.example": "me", "me%40home@nas.example": "me@home", "https://@nas.example": "", "https://nas.example/me@home": ""} {
+		if got := UserIn(address); got != want {
+			t.Errorf("%q: got %q, want %q", address, got, want)
 		}
 	}
 }

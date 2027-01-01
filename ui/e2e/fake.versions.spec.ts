@@ -64,7 +64,7 @@ test('with the keys alone: a version is saved, stopped, and saved in another fol
   await dialog(page).getByRole('button', { name: 'Choose another folder' }).press('Enter')
   const choice = page.getByRole('dialog', { name: 'Save old versions in another folder' })
   await expect(choice.getByRole('textbox', { name: 'Folder' })).toBeFocused()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.type('/srv')
   await page.keyboard.press('Enter')
   await expect(choice.getByRole('button', { name: 'backup' })).toBeVisible()
@@ -150,6 +150,6 @@ test('the last one of 1,000 versions can be saved', async ({ page }) => {
   // By their elements: to find out what so many buttons are called takes longer than everything else here.
   const all = page.locator('dialog[open] li')
   await expect(all).toHaveCount(1_000)
-  await all.last().locator('button').click()
+  await all.last().getByRole('button', { name: /^Save to this computer/ }).click()
   await expect(all.last()).toContainText('Saved as “/home/user/Downloads/index (')
 })

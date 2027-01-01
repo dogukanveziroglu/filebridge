@@ -1,6 +1,6 @@
-import { baseText, encryptedAround, isBuilt, isEncrypted, isOnlyRead, leavesFiles, stepsBelow } from '../engine/lens'
+import { baseText, encryptedAround, isBuilt, isEncrypted, isOnlyRead, leavesFiles, stepsBelow, vaultAt } from '../engine/lens'
 import { isTrash } from '../engine/trash'
-import type { Look, Location, NewConnection, NewLook, NewTransfer, Provider, Recovery, Reference } from '../engine/types'
+import type { Look, Location, NewConnection, NewLook, NewTransfer, Provider, Recovery, Reference, Unlock } from '../engine/types'
 import { Failure } from './fail'
 import { join, nameOf } from './moves'
 import { lookAt, newPassword, type Secret, unsealed } from './sealed'
@@ -42,6 +42,7 @@ export class FakeLenses {
     const [base] = bases
     const below = base && this.folderAt(base)
     if (!below) return missing(base)
+    if (type === 'cryptomator') return below.vault?.inside ?? missing(base)
     return secret ? unsealed(below, secret) : below
   }
 
@@ -71,6 +72,10 @@ export class FakeLenses {
   mustOpen(at: Location): void {
     for (const { connection: id } of stepsBelow(at, this.around.connections)) {
       const each = this.around.connections.find((one) => one.id === id)
+      if (each?.vault?.locked) {
+        const text = `${quote(each.label)} is locked. Unlock it with its passphrase, and everything that waits for it goes on.`
+        throw new Failure('locked', text, id === at.connection ? undefined : { connection: id })
+      }
       if (each?.secret === undefined || this.stateOf(each) !== 'wrong_password') continue
       const text = `This is not the password of ${quote(each.label)}, or its second password is missing or wrong. Nothing was written. Enter the right one, and everything that waits goes on.`
       throw new Failure('wrong_password', text, id === at.connection ? undefined : { connection: id })
@@ -84,6 +89,9 @@ export class FakeLenses {
 
   look({ connection, path, password, password2 = '', options }: NewLook): Look {
     this.mustBeThere({ connection, path })
+    if (this.folderAt({ connection, path })?.vault) {
+      return { state: 'vault', format: 8, options: {}, names: [], entries: 0, foreign: 0, first: '', unsure: [], ours: false }
+    }
     return lookAt(this.folderAt({ connection, path }), password === undefined ? undefined : { password, password2 }, options)
   }
 
@@ -98,9 +106,17 @@ export class FakeLenses {
   }
 
   /** What a new connection of this kind has beside its name, once everything about it is right. */
-  make({ type = '', root = '', options = {}, builds_on: bases = [], make_password: makes = false }: Partial<NewConnection>, form: Provider): Pick<FakeConnection, 'builds_on' | 'options' | 'secret'> & { recovery?: Recovery } {
+  make({ type = '', root = '', options = {}, builds_on: bases = [], make_password: makes = false, remember = true }: Partial<NewConnection>, form: Provider): Pick<FakeConnection, 'builds_on' | 'options' | 'secret' | 'vault'> & { recovery?: Recovery } {
     this.checkBases(type, root, bases, form)
     if (isOnlyRead(type)) throw new Failure('not_supported', `filebridge cannot build a connection of the type ${type} on another one yet`)
+    if (type === 'cryptomator') {
+      const [base = { connection: '', path: '' }] = bases
+      this.mustBeThere(base)
+      const name = quote(nameOf(base.path) || this.labelOf(base.connection))
+      if (!this.folderAt(base)?.vault) throw new Failure('path_not_found', `There is no vault of Cryptomator in ${name}: it has neither vault.cryptomator nor masterkey.cryptomator.`)
+      this.mustFit(base, options['password'], `This is not the passphrase of the vault in ${name}. Nothing was changed.`)
+      return { builds_on: bases, options: remember ? { password: { set: true } } : {}, vault: { locked: false, remembered: remember } }
+    }
     if (type !== 'crypt') return { builds_on: bases, options: Object.fromEntries(Object.entries(options).map(([name, value]) => [name, { value }])) }
     const [base = { connection: '', path: '' }] = bases
     const { password: typed, password2 = '', ...settings } = options
@@ -114,6 +130,18 @@ export class FakeLenses {
       secret: { ...secret, isSettled: makes || state === 'fits' },
       recovery: { password: secret.password, ...(password2 !== '' && { password2 }), sheet: this.sheet(base, secret) },
     }
+  }
+
+  private mustFit(base: Reference, passphrase: string | undefined, text: string): void {
+    if (this.folderAt(base)?.vault?.passphrase !== passphrase) throw new Failure('wrong_password', text, { field: 'password' })
+  }
+
+  unlock(connection: FakeConnection, { password, remember }: Unlock): void {
+    const { builds_on: [base], label } = connection
+    if (!base || !connection.vault) throw new Failure('bad_request', `${quote(label)} is no vault, so nothing can be unlocked there`)
+    this.mustFit(base, password, `This is not the passphrase of ${quote(label)}. Nothing was changed.`)
+    connection.vault = { locked: false, remembered: remember }
+    connection.options = remember ? { password: { set: true } } : {}
   }
 
   /** Refuses a folder in which something is that does not open with the password. */
@@ -183,6 +211,7 @@ export class FakeLenses {
 
   /** Refuses a place in an encrypted folder that does not lead through the connection that would encrypt it. */
   mustNotBePast(field: string, at: Location): void {
+    this.mustNotBeInVault(at)
     const around = encryptedAround(at, this.around.connections)
     if (!around) return
     const label = quote(around.label)
@@ -192,8 +221,20 @@ export class FakeLenses {
     throw new Failure('bad_request', why, { field, connection: around.id })
   }
 
-  mayGoTo({ sources, target, name, unencrypted = false }: NewTransfer): void {
+  /** filebridge only reads in a vault, through its connection and past it. */
+  private mustNotBeInVault(at: Location): void {
+    const vault = vaultAt(at, this.around.connections)
+    if (!vault) return
+    if (stepsBelow(at, this.around.connections).some(({ connection }) => connection === vault.id)) {
+      throw new Failure('cannot_write', `filebridge only reads in ${quote(vault.label)}, because it is a vault of Cryptomator. You can copy out of it. To change something in it, use the app of Cryptomator.`)
+    }
+    throw new Failure('cannot_write', `This folder belongs to ${quote(vault.label)}, a vault of Cryptomator. A change in it past the vault could damage it, so filebridge only reads there.`, { connection: vault.id })
+  }
+
+  mayGoTo({ operation, sources, target, name, unencrypted = false }: NewTransfer): void {
+    if (operation !== 'copy') for (const source of sources) this.mustNotBeInVault(source)
     if (!target) return
+    this.mustNotBeInVault(target)
     const own = this.around.connections.find(({ id }) => id === target.connection)
     if (own?.type === 'combine' && target.path === '') {
       throw new Failure('bad_request', 'nothing can be beside the folders that this connection shows side by side; choose one of them', { field: 'target' })

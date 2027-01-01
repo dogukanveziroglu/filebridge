@@ -279,7 +279,7 @@ func TestRecoveryWithoutFilebridge(t *testing.T) {
 	source, scratch := sourceOfRclone(t), t.TempDir()
 	program := filepath.Join(scratch, "rclone") + map[bool]string{true: ".exe"}[system.GOOS == "windows"]
 	build := exec.Command("go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", program, ".")
-	build.Dir, build.Env = source, append(os.Environ(), "GOFLAGS=")
+	build.Dir, build.Env = source, append(os.Environ(), "GOFLAGS=", "SSL_CERT_FILE=") // it can have to fetch something, and TestMain has set the second one
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("cannot build rclone: %v\n%s", err, out)
 	}

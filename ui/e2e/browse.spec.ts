@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { addKey, clipboard } from './desktop'
 import { ask, lastCopy, left, open, right, watch } from './engine'
 
 // New files, second copies, the clipboard, dragging, and what a search has found, with the real engine, on this computer and at an SSH server.
@@ -6,7 +7,7 @@ import { ask, lastCopy, left, open, right, watch } from './engine'
 
 const row = (pane: ReturnType<typeof left>, name: string) => pane.getByRole('row', { name: new RegExp(`^${name.replaceAll(/[.()]/g, String.raw`\$&`)}`) })
 
-test('new files, second copies, the clipboard, and dragging', async ({ page, context }) => {
+test('new files, second copies, the clipboard, and dragging', { tag: '@clipboard' }, async ({ page }) => {
   test.setTimeout(120_000)
   const problems = watch(page)
   // "filebridge ui ID:web" has opened this folder on the left, and nobody has clicked.
@@ -15,7 +16,6 @@ test('new files, second copies, the clipboard, and dragging', async ({ page, con
   const { home, server } = await ask<{ home: string; server: string }>('places')
   expect(new URL(page.url()).searchParams.get('left')).toBe(`${server}:web`)
   await page.goto(`${new URL(page.url()).origin}/files?${new URLSearchParams({ left: `${server}:web`, right: `local:${home}` })}`)
-  await context.grantPermissions(['clipboard-read'], { origin: new URL(page.url()).origin })
   await expect(row(right(page), 'Inbox')).toBeVisible()
 
   await test.step('a new file never takes the place of one that somebody has just made', async () => {
@@ -55,7 +55,7 @@ test('new files, second copies, the clipboard, and dragging', async ({ page, con
     await row(right(page), '=sum.csv').click({ button: 'right' })
     await page.getByRole('menuitem', { name: 'Copy the list as…' }).click()
     await page.getByRole('menuitem', { name: 'Table' }).click()
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^Name\t.*\n'=sum\.csv\tfile\t3\t\d{4}-/)
+    expect(await clipboard(page)).toMatch(/^Name\t.*\n'=sum\.csv\tfile\t3\t\d{4}-/)
     await right(page).getByRole('grid').focus()
     await page.keyboard.press('ControlOrMeta+v')
     await expect(page.getByText(/something else was copied after these files/)).toBeVisible()
@@ -89,7 +89,7 @@ test('new files, second copies, the clipboard, and dragging', async ({ page, con
     const hit = (folder: string) => row(left(page), 'plan.md').filter({ has: page.getByRole('gridcell', { name: folder, exact: true }) })
     const both = async () => {
       await hit('notes').click()
-      await hit('img/deep').click({ modifiers: ['ControlOrMeta'] })
+      await hit('img/deep').click({ modifiers: [addKey(page)] })
     }
     await left(page).getByRole('searchbox').fill('plan*')
     await left(page).getByRole('searchbox').press('Shift+Enter')

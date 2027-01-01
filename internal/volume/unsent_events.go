@@ -64,6 +64,10 @@ func (u *Unsent) Subscribe(changed func(wire.Change), removed func(id string)) {
 // Heard says that something has happened to some changes, by their number, or to any of them if there is no number. Whoever has made a
 // step of a change calls it after the transaction. It does not wait.
 func (u *Unsent) Heard(numbers ...int64) {
+	select {
+	case u.fills <- struct{}{}:
+	default:
+	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, r := range u.listeners {

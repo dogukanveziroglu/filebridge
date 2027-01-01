@@ -150,6 +150,7 @@ var bases = map[string]wire.Bases{
 	"combine":  {Least: 1, Named: true},
 	"compress": {Least: 1, Most: 1},
 	"crypt":    {Least: 1, Most: 1},
+	Vault:      {Least: 1, Most: 1},
 	"hasher":   {Least: 1, Most: 1},
 	"union":    {Least: 2}, // rclone opens none with only one folder
 }
@@ -208,6 +209,10 @@ var notSecret = map[string]bool{
 	"workstation":                 true,
 }
 
+// Vault is the type of a connection that shows a vault of Cryptomator. rclone does not know it. It is no lens: only the server knows where a folder is
+// there, so for everybody else the vault is a server itself. filebridge only reads in it.
+const Vault = "cryptomator"
+
 // Bases says on how many folders of other connections one of a type is built, or nil if that is not possible.
 func Bases(provider string) *wire.Bases {
 	if b, ok := bases[provider]; ok {
@@ -233,6 +238,12 @@ func TopOf(provider string) string {
 	return ""
 }
 
+// CanBeBelow reports whether a connection of a type can be built on a vault of Cryptomator. The others are opened by rclone, which knows no vault, or
+// need a place where they can write.
+func CanBeBelow(vault, provider string) bool {
+	return vault != Vault || provider == Vault || IsLens(provider) && provider != "crypt"
+}
+
 // IsReadOnly reports whether filebridge only reads through connections of a type, because one file there is in several places. rclone
 // opens them.
 func IsReadOnly(provider string) bool {
@@ -241,5 +252,5 @@ func IsReadOnly(provider string) bool {
 
 // OnlyReads reports whether nothing can ever be written through a connection of a type, because of filebridge or because of the service.
 func OnlyReads(provider string) bool {
-	return IsReadOnly(provider) || provider == "doi" || provider == "http"
+	return IsReadOnly(provider) || provider == "doi" || provider == "http" || provider == Vault
 }

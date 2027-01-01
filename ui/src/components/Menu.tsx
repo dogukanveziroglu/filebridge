@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { Icon, type IconName } from '../icons/Icon'
 import { cx } from '../lib/cx'
+import { keysText } from '../lib/keys'
 import { Button, IconButton } from './Button'
 import styles from './Menu.module.css'
 
@@ -18,7 +19,7 @@ export type MenuItem =
   | {
       label: string
       icon?: IconName
-      /** Shown on the right, such as "Delete". The screen itself has to react to the key. */
+      /** Shown on the right, such as "Ctrl+C", which becomes "⌘C" on a Mac. The screen itself has to react to the key. */
       shortcut?: string
       danger?: boolean
       disabled?: boolean
@@ -128,7 +129,7 @@ export function Menu({
           >
             {item.checked === undefined ? item.icon ? <Icon name={item.icon} /> : <i /> : item.checked ? <Icon name="check" /> : <i />}
             <span>{item.label}</span>
-            {item.shortcut && <kbd>{item.shortcut}</kbd>}
+            {item.shortcut && <kbd>{keysText(item.shortcut)}</kbd>}
           </button>
         ),
       )}

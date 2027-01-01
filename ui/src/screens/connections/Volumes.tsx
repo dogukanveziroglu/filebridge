@@ -11,7 +11,7 @@ import { useOwnClick } from '../../components/ownClick'
 import { Loading } from '../../components/States'
 import { toast, toastError } from '../../components/Toast'
 import { type EngineError, toEngineError } from '../../engine/errors'
-import { useChanges, useConnections, useEngine, useVolumes } from '../../engine/hooks'
+import { useChanges, useConnections, useEngine, useEngineState, useVolumes } from '../../engine/hooks'
 import { hasSealed } from '../../engine/lens'
 import type { Change, Connection, Volume } from '../../engine/types'
 import { Icon, type IconName } from '../../icons/Icon'
@@ -21,15 +21,16 @@ import { sentence, visibleText } from '../../lib/text'
 import { baseName } from '../transfers/words'
 import { isUnsent } from '../unsent/words'
 import { someOf } from './importWords'
-import { atStartLabel, inUseText, keptIn, stateText, writeLabel } from './volumeWords'
+import { atStartLabel, inUseText, keptIn, stateText, useThing, writeLabel } from './volumeWords'
 import styles from './Volumes.module.css'
 
 /** The folders of this computer that show a connection, one line for each. */
 export function Volumes({ label, volumes, connections }: { label: string; volumes: readonly Volume[]; connections: readonly Connection[] }) {
   const { data } = useConnections()
+  const things = useThing() === 'drive' ? 'Drives' : 'Folders'
   if (volumes.length === 0) return null
   return (
-    <ul aria-label={`Folders of ${visibleText(label)}`} className={styles['volumes']}>
+    <ul aria-label={`${things} of ${visibleText(label)}`} className={styles['volumes']}>
       {volumes.map((volume) => (
         <Line key={volume.id} volume={volume} connections={connections} isEncrypted={hasSealed(volume, data ?? [])} />
       ))}
@@ -53,7 +54,12 @@ const Line = memo(function Line({ volume, connections, isEncrypted }: { volume: 
   const { id, path, state, reason, warnings, read_only: readOnly, at_start: atStart } = volume
   const isOff = state === 'off'
   const isMoving = state === 'starting' || state === 'stopping'
-  const writeHint = [isEncrypted && 'What they save waits on this computer without encryption until it is sent.', !isOff && 'Unmount it to change this.'].filter(Boolean).join(' ')
+  const onlyRead = useEngineState(({ engine: { data } }) => data?.volumes.only_read ?? '')
+  // One that comes from another computer can still be switched off.
+  const cannotWrite = readOnly && onlyRead !== ''
+  const writeHint = cannotWrite
+    ? sentence(onlyRead)
+    : [isEncrypted && 'What they save waits on this computer without encryption until it is sent.', !isOff && 'Unmount it to change this.'].filter(Boolean).join(' ')
   const { tone, icon } = looks[state] ?? (isOff && reason !== null ? { tone: 'warn' as const, icon: 'warning' as const } : {})
 
   // The folder can go while the question is open, and the question must not come back with the next mount.
@@ -86,6 +92,11 @@ const Line = memo(function Line({ volume, connections, isEncrypted }: { volume: 
         <div className={styles['muted']}>
           <Name>{path === '' ? 'Shows everything' : `Shows ${path}`}</Name>
         </div>
+        {volume.network_path && (
+          <div className={styles['muted']}>
+            <Name>{`Also at ${volume.network_path}, for programs that were started as an administrator`}</Name>
+          </div>
+        )}
       </div>
       <div className={styles['actions']}>
         {/* One button, which keeps the focus. */}
@@ -111,7 +122,7 @@ const Line = memo(function Line({ volume, connections, isEncrypted }: { volume: 
           {...common}
           label={writeLabel}
           hint={writeHint || undefined}
-          disabled={!isOff}
+          disabled={!isOff || cannotWrite}
           checked={!readOnly}
           onChange={(wanted) => {
             if (!busy.write) void run('write', () => engine.changeVolume(id, { read_only: !wanted }))
@@ -140,6 +151,7 @@ function RemoveDialog({ volume, onClose }: { volume: Volume; onClose: () => void
   const changes = useChanges().data
   const volumes = useVolumes().data ?? []
   const reading = useReading()
+  const thing = useThing()
   const unsent = (changes ?? []).filter((change) => change.volume === id && isUnsent(change)).length
   if (unsent > 0) {
     return (
@@ -162,13 +174,13 @@ function RemoveDialog({ volume, onClose }: { volume: Volume; onClose: () => void
   }
   return (
     <ConfirmDialog
-      title={`Remove the folder “${visibleText(name)}”?`}
-      confirm="Remove the folder"
+      title={`Remove the ${thing} “${visibleText(name)}”?`}
+      confirm={`Remove the ${thing}`}
       off={reading}
       onConfirm={() => engine.removeVolume(id)}
       onClose={onClose}
     >
-      <p>filebridge does not show this folder any more. The files on the server stay as they are.</p>
+      <p>filebridge does not show this {thing} any more. The files on the server stay as they are.</p>
       <GoesToo files={changes && keptIn(volume, volumes, changes)} />
     </ConfirmDialog>
   )
@@ -249,6 +261,8 @@ function InUse({
   onClose: () => void
 }) {
   const engine = useEngine()
+  const closesFiles = useEngineState((state) => state.engine.data?.volumes.closes_files ?? false)
+  const thing = useThing()
   const [busy, setBusy] = useState<'again' | 'force' | null>(null)
   const [tries, setTries] = useState(0)
   const [error, setError] = useState<EngineError | null>(null)
@@ -299,8 +313,11 @@ function InUse({
         </>
       }
     >
-      <p>{inUseText(reason)}</p>
-      <p>A terminal counts too, as long as it is in this folder. If programs use it and you unmount it all the same, that happens at once, and they keep the files that they have open.</p>
+      <p>{inUseText(reason, thing)}</p>
+      <p>
+        A terminal counts too, as long as it is {thing === 'drive' ? 'on this drive, and so does a window of the Explorer' : 'in this folder'}. If programs use it and you unmount it all the same, that happens at once,{' '}
+        {closesFiles ? 'and they get errors for the files that they have open' : 'and they keep the files that they have open'}.
+      </p>
       {/* Another element each time, or nobody would hear the same answer twice. */}
       {tries > 0 && !error && busy === null && (
         <p key={tries} role="alert">

@@ -690,7 +690,7 @@ func (w *writes) told(news changes.News) {
 	w.mu.Lock()
 	var idle []*edit
 	for _, n := range news.Changes {
-		if e := w.edits[n]; e != nil && len(e.handles) == 0 && !e.isShown() {
+		if e := w.edits[n]; e != nil && e.isUnused() && !e.isShown() {
 			idle = append(idle, e)
 		}
 	}
@@ -826,7 +826,8 @@ func (w *writes) attaches(e *edit) {
 }
 
 // withRoom does something on the disk of this computer. If there is no room, what was deleted goes, the oldest first, but no more than is
-// needed, and nothing if that is not enough: it can still be put back, and this computer has the only copy.
+// needed, and nothing if that is not enough: it can still be put back, and this computer has the only copy. What only those keep who have not read it for a while
+// goes before that, because the server has it.
 func (w *writes) withRoom(do func() error) error {
 	for isRefused := false; ; {
 		err := do()
@@ -834,6 +835,9 @@ func (w *writes) withRoom(do func() error) error {
 		// What is missing stays so, whatever goes.
 		if !errors.As(err, &full) || errors.Is(err, spool.ErrMissing) || full.OfDisk && isRefused {
 			return err
+		}
+		if w.sparesOne() {
+			continue
 		}
 		isRefused = full.OfDisk
 		var gone []int64
@@ -849,6 +853,61 @@ func (w *writes) withRoom(do func() error) error {
 	}
 }
 
+// spare returns the edits of which all was sent, and whose content is here only for open files that rest. The one that has rested longest is the first. The caller
+// holds the lock.
+func (w *writes) spare() (all []*edit) {
+	for n, e := range w.contents {
+		if n == e.n && !e.isPlaced && len(e.handles) > 0 && e.isUnused() && slices.Contains(e.mine, n) {
+			all = append(all, e)
+		}
+	}
+	last := func(e *edit) (at time.Time) {
+		for h := range e.handles {
+			if h.rested.After(at) {
+				at = h.rested
+			}
+		}
+		return at
+	}
+	slices.SortFunc(all, func(a, b *edit) int { return last(a).Compare(last(b)) })
+	return all
+}
+
+// sparesOne takes the content of one of them away, and reports whether there was one. Whoever reads on there gets an error.
+func (w *writes) sparesOne() bool {
+	w.mu.Lock()
+	all := w.spare()
+	w.mu.Unlock()
+	for _, e := range all {
+		select {
+		case e.turn <- struct{}{}:
+		default: // the caller can have the turn of another one, so nobody waits here
+			continue
+		}
+		w.mu.Lock()
+		isSpare := slices.Contains(w.spare(), e) // or somebody has read on meanwhile
+		w.mu.Unlock()
+		if isSpare {
+			e.puts(nil, 0)
+		}
+		e.free()
+		if isSpare {
+			return true
+		}
+	}
+	return false
+}
+
+// MakesRoom implements Writable.
+func (w *writable) MakesRoom() error {
+	return w.writes.withRoom(func() error {
+		if w.with.Spool.Room() < 1 {
+			return &spool.FullError{Missing: 1}
+		}
+		return nil
+	})
+}
+
 // baseFor is the version that a program may replace, if the server has something at the place: the one that it has seen, or if it has seen
 // none, what the server has. The caller holds the lock.
 func (w *writes) baseFor(by Program, at wire.Location, server *changes.Base) *changes.Base {
@@ -862,7 +921,7 @@ func (w *writes) baseFor(by Program, at wire.Location, server *changes.Base) *ch
 		return new(p.base)
 	}
 	// It can have read an older version. The time of the file says nothing about that: whoever has copied another one there can have kept it.
-	if by != (Program{}) && !server.IsOurs() && w.pairs.canHaveLost(by, at) {
+	if by != (Program{}) && !server.IsOurs() && w.pairs.canHaveLost(by, at, server.MTime) {
 		return &changes.Base{Size: server.Size, MTime: server.MTime, Unknown: true}
 	}
 	return server
@@ -1192,7 +1251,7 @@ func (e *edit) breaks(as wire.ChangeState, why error) {
 			if w.edits[n] == e { // what is left of the change is another file for programs
 				delete(w.edits, n)
 			}
-			e.file, e.isWeak, e.text = ownFile(e.file), true, e.text+"-" // the kernel forgets what it has of it then
+			e.file, e.isWeak, e.text = ownFile(e.file), true, e.text+half // the kernel forgets what it has of it then
 		})
 		if err == nil && left.N != 0 {
 			w.tells(left.N)
@@ -1313,7 +1372,17 @@ func (e *edit) finish() error {
 	return nil
 }
 
-// ends is for an edit that no program has open any more. The caller has the turn.
+// isUnused reports whether no program seems to have an edit open any more, see File.Rests. The caller holds the lock.
+func (e *edit) isUnused() bool {
+	for h := range e.handles {
+		if h.rested.IsZero() {
+			return false
+		}
+	}
+	return true
+}
+
+// ends is for an edit that no program has open any more, or only some that rest. Those keep the content, and not the place. The caller has the turn.
 func (e *edit) ends() { e.writes.untilDone(e, e.end) }
 
 func (e *edit) end() error {
@@ -1322,12 +1391,15 @@ func (e *edit) end() error {
 	defer w.stepping.Unlock()
 	w.mu.Lock()
 	n, isPlaced, row := e.row.N, e.isPlaced, e.row
-	isOpen := len(e.handles) > 0
+	isOpen, isUnused := len(e.handles) > 0, e.isUnused()
+	isKept := isOpen && (e.isShown() || e.fetch != nil) // those that rest read what is not sent yet, as everybody does
 	w.mu.Unlock()
-	if isOpen || isPlaced && row.Next != 0 && row.Next == e.n { // finish still tries
+	if !isUnused || isKept || isPlaced && row.Next != 0 && row.Next == e.n { // finish still tries
 		return nil
 	}
-	e.puts(nil, 0)
+	if !isOpen {
+		e.puts(nil, 0)
+	}
 	if isPlaced && (row.Fetched != 0 || row.Whole == 0 || row.Next != 0) {
 		err := w.steps(func(tx *sql.Tx) (_, gone []int64, err error) {
 			never, err := changes.NotBegun(tx, n, row.Next) // its file was never made
@@ -1340,6 +1412,9 @@ func (e *edit) end() error {
 		if err != nil {
 			return err
 		}
+	}
+	if isOpen {
+		return nil
 	}
 	w.mu.Lock()
 	gone := e.mine

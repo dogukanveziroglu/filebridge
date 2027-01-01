@@ -29,6 +29,7 @@ type RuntimeFile struct {
 	PID           int       `json:"pid"`
 	EngineVersion string    `json:"engine_version"`
 	StartedAt     time.Time `json:"started_at"`
+	Config        string    `json:"config"` // the folder with the connections
 }
 
 // Engine answers GET /v1/engine.
@@ -131,6 +132,25 @@ type NewConnection struct {
 	BuildsOn []Reference `json:"builds_on,omitzero"`
 	// MakePassword asks for a password that nobody can guess, for crypt; not together with one in Options.
 	MakePassword bool `json:"make_password,omitzero"`
+	// Remember is false if the passphrase of a vault of Cryptomator shall not be saved. Then somebody has to type it after each start of the engine.
+	Remember *bool `json:"remember,omitzero"`
+}
+
+// Vault says how a connection is that shows a vault of Cryptomator.
+type Vault struct {
+	Locked     bool `json:"locked"`     // nothing can be read before somebody types the passphrase, see Unlock
+	Remembered bool `json:"remembered"` // the passphrase is saved
+}
+
+// Unlock is the body of POST /v1/connections/{id}/unlock. The answer is the connection.
+type Unlock struct {
+	Password string `json:"password"`
+	Remember bool   `json:"remember"` // save the passphrase, or take the saved one away
+}
+
+// Lock is the body of POST /v1/connections/{id}/lock. The volumes of the vault are unmounted first. in_use: a transfer or a program is at work there.
+type Lock struct {
+	Anyway bool `json:"anyway,omitzero"`
 }
 
 // Created answers POST /v1/connections. Only here, and in the answer to POST /v1/connections/{id}/recovery, does a password leave the
@@ -222,6 +242,30 @@ type Connection struct {
 	// UsedAt is when somebody has opened a folder of the connection, made a transfer with it or mounted it for the last time, or null.
 	// It can be a minute old, and it gets lost with the list of transfers.
 	UsedAt *time.Time `json:"used_at"`
+	// Contact is what its server has said to the last use. For a connection that is built on others, the contacts of its Servers say that.
+	Contact Contact `json:"contact"`
+	// Certificates are those of its server that this computer does not trust and the user has accepted, for this connection alone.
+	Certificates []Certificate `json:"certificates"`
+	// Vault is only there for a connection that shows a vault of Cryptomator.
+	Vault *Vault `json:"vault,omitempty"`
+	// AsksPerson is true if its SSH server has wanted something from a person at the last sign-in, such as a one-time code. Then nothing happens
+	// there until somebody signs in, see ServerSignIn.
+	AsksPerson bool `json:"asks_person"`
+}
+
+// EventContact comes when a server begins to answer or stops doing so, and once a minute while it goes on answering. Its data is a Contact.
+const EventContact = "contact"
+
+// Contact says how it was when the engine has used the server of a connection for the last time, whatever that was for: a list, a transfer, or
+// a program in a mounted folder. All of it is null as long as nothing was asked since the engine has started, or since the connection was changed.
+type Contact struct {
+	Connection string `json:"connection"`
+	// AnsweredAt is when the server has answered for the last time. It can be a minute old.
+	AnsweredAt *time.Time `json:"answered_at"`
+	// FailedAt and Failure are about the last use if that has not come through: the server is away, wants another sign-in, or its key is new.
+	// They are null as soon as it answers again.
+	FailedAt *time.Time    `json:"failed_at"`
+	Failure  *ErrorPayload `json:"failure"`
 }
 
 // OptionValue is a stored option. For a secret only Set is filled in. For an
@@ -255,6 +299,11 @@ type Entry struct {
 	Kind    EntryKind  `json:"kind"`
 	Size    *int64     `json:"size"`
 	MTime   *time.Time `json:"mtime"`
+	// Volume is the name of a volume for a drive of this computer that shows it, in the list of the drives. For all other things it is empty.
+	Volume string `json:"volume,omitempty"`
+	// Why says for people what is the matter with something foreign, as in "is damaged: its folder is missing". It is empty for all other things, and
+	// for what is not encrypted with the password of its folder.
+	Why string `json:"why,omitempty"`
 	// Listed is the time that a list has of a file if its server says MTime only when it is asked for this file alone: when a store has
 	// got the object, or the minute of the last change in the list of an FTP server, in the time of that server. Volumes show it, or
 	// programs would see a file without a time. Only the engine itself needs that.
@@ -263,6 +312,10 @@ type Entry struct {
 	// have it, and so has what an open says there. It is 0 if nobody has said it, and that of the owner alone if nobody may use it. Only the
 	// engine itself needs that.
 	Mode uint32 `json:"-"`
+	// Stamp changes whenever the content of a file does, and Hash is "<type>:<hash>" of its content. Both are "" unless a list has them without
+	// a further request. Only a comparison of two folders needs them, see docs/design/sync.md.
+	Stamp string `json:"-"`
+	Hash  string `json:"-"`
 }
 
 // Listing is one folder. Only a listing with Complete set may prove that
@@ -284,6 +337,9 @@ type Listing struct {
 	// FollowsLinks is true if a folder in it can be a link, and the server does not tell, see names.LeadsBack. Object stores and most
 	// services have no links. Only the engine itself needs that.
 	FollowsLinks bool `json:"-"`
+	// NoLoops says that no folder in it leads back to one above it, whatever they have in common, because each has a number of its own that was
+	// compared, as in a vault of Cryptomator. Only the engine itself needs that.
+	NoLoops bool `json:"-"`
 }
 
 // Check answers POST /v1/connections/{id}/check.
@@ -303,7 +359,7 @@ type Check struct {
 	Encryption LookState `json:"encryption"`
 }
 
-// Challenge asks the user to approve an SSH server key.
+// Challenge asks the user to approve an SSH server key, or a certificate that this computer does not trust.
 type Challenge struct {
 	ID             string    `json:"id"`
 	Address        string    `json:"address"`
@@ -314,6 +370,42 @@ type Challenge struct {
 	// Via are the servers on the way to this one, from the outside in. The user has approved their keys, and the engine has
 	// signed in to them.
 	Via []Hop `json:"via,omitempty"`
+	// Certificate is there if the question is about one. Then KeyType is "", the fingerprints are those of certificates, and the words are
+	// the ones of its Question.
+	Certificate *Certificate `json:"certificate,omitempty"`
+}
+
+// Certificate is what a server with TLS shows to say who it is.
+type Certificate struct {
+	Address     string    `json:"address"`              // host:port of the server
+	Fingerprint string    `json:"fingerprint"`          // SHA-256, as other programs show it
+	Names       []string  `json:"names"`                // the first of the addresses for which it is
+	MoreNames   int       `json:"more_names,omitempty"` // how many more there are
+	SignedBy    string    `json:"signed_by"`            // as the certificate says, and anybody can write any name there
+	SelfSigned  bool      `json:"self_signed"`
+	ValidFrom   time.Time `json:"valid_from"`
+	ValidUntil  time.Time `json:"valid_until"`
+	// AcceptedAt is when the user has accepted it, for one of Connection.Certificates.
+	AcceptedAt *time.Time `json:"accepted_at,omitempty"`
+	// Why has sentences that say why this computer does not trust it, and Question the words in which every client asks about it.
+	Why      []string             `json:"why,omitempty"`
+	Question *CertificateQuestion `json:"question,omitempty"`
+}
+
+// CertificateQuestion is for people who do not know what a certificate is.
+type CertificateQuestion struct {
+	Title  string   `json:"title"`
+	Text   []string `json:"text"`   // what has happened, before Certificate.Why and what else is in the certificate
+	Advice []string `json:"advice"` // how to compare, and what a yes means
+	Yes    string   `json:"yes"`
+	// Word is what somebody has to type for a yes, because the server was trusted before and somebody else can answer now. Then only
+	// DecisionReplace is a yes. Without it, a button is enough.
+	Word string `json:"word,omitempty"`
+}
+
+// NeedsReplace reports whether only DecisionReplace answers the question: the server has shown another key or another certificate before.
+func (c Challenge) NeedsReplace() bool {
+	return c.OldFingerprint != "" || c.Certificate != nil && c.Certificate.Question != nil && c.Certificate.Question.Word != ""
 }
 
 // Hop is a server on the way to another one.

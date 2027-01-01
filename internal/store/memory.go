@@ -142,6 +142,14 @@ func (m *Memory) Settle(c Connection) error {
 	return nil
 }
 
+// KeepVault implements Store.
+func (m *Memory) KeepVault(id string, change func(*Vault)) error {
+	return m.Edit(id, nil, func(c *Connection) error {
+		change(&c.Vault)
+		return nil
+	})
+}
+
 // SetOption implements Store.
 func (m *Memory) SetOption(id, name, value string) error {
 	return m.Edit(id, nil, func(c *Connection) error {
@@ -209,15 +217,23 @@ func (m *Memory) version() int {
 	version := withoutJumps
 	for _, c := range m.connections {
 		switch {
+		case !c.Vault.isEmpty():
+			return withVaults
+		case len(c.Certificates) > 0:
+			version = max(version, withCertificates)
 		case len(c.BuildsOn) > 0 || c.Settled:
-			return withLenses
+			version = max(version, withLenses)
 		case !c.Details.isEmpty():
-			version = withDetails
+			version = max(version, withDetails)
 		case c.Jump() != "":
 			version = max(version, withJumps)
 		}
 	}
 	return version
+}
+
+func (v Vault) isEmpty() bool {
+	return v.Mark == "" && len(v.Config)+len(v.Key) == 0 && !v.Locked && len(v.Unmounted) == 0
 }
 
 func (m *Memory) clone() *Memory { return newContent(m.payload()) }
@@ -230,7 +246,24 @@ func copyConnection(c Connection) Connection {
 	if c.BuildsOn = slices.Clone(c.BuildsOn); len(c.BuildsOn) == 0 {
 		c.BuildsOn = nil // as in copyDetails
 	}
+	if c.Certificates = slices.Clone(c.Certificates); len(c.Certificates) == 0 {
+		c.Certificates = nil
+	}
+	c.Vault = copyVault(c.Vault)
 	return c
+}
+
+func copyVault(v Vault) Vault {
+	if v.Config = slices.Clone(v.Config); len(v.Config) == 0 {
+		v.Config = nil
+	}
+	if v.Key = slices.Clone(v.Key); len(v.Key) == 0 {
+		v.Key = nil
+	}
+	if v.Unmounted = slices.Clone(v.Unmounted); len(v.Unmounted) == 0 {
+		v.Unmounted = nil
+	}
+	return v
 }
 
 func notFound(id string) error {

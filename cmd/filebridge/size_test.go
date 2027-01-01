@@ -138,13 +138,13 @@ func TestTotalsOfVersions(t *testing.T) {
 	totals.Seen = "9-2"
 	f.queue.trash = map[string]wire.Trash{"": {Entries: []wire.TrashEntry{folder, file}, Totals: &totals}}
 	r := f.run(t, "", "trash", "empty", "--yes")
-	contains(t, "errors", r.errOut, "This deletes 2 things of all connections for good. The files have 3.0 KiB. With them go 3,120 earlier versions, 41.0 GiB.\n", "!cannot delete")
+	contains(t, "errors", r.errOut, "This deletes 2 things of all connections for good. The files have 3.07 kB. With them go 3,120 earlier versions, 44.0 GB.\n", "!cannot delete")
 	totals.Earlier = wire.Versions{Count: 1, Bytes: 1}
 	r = f.run(t, "", "trash", "empty", "--yes")
 	contains(t, "errors", r.errOut, "With them go 1 earlier version, 1 B.\n")
 	totals.Earlier = wire.Versions{}
 	r = f.run(t, "", "trash", "empty", "--yes")
-	contains(t, "errors", r.errOut, "The files have 3.0 KiB.\n")
+	contains(t, "errors", r.errOut, "The files have 3.07 kB.\n")
 }
 
 // Nobody is told to delete by hand what has the old name: that can be a new file.
@@ -474,6 +474,20 @@ func TestMoveIntoAFolderThatHasGone(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A copy goes into a folder that is there, and people forget to make it. On most servers a name with another case is another folder.
+func TestCopyIntoAFolderThatIsNotThere(t *testing.T) {
+	f := startFake(t)
+	ended := taking(wire.OperationCopy, wire.TransferFinished, 0)
+	ended.Sources, ended.Target = ended.Sources[:1], &wire.Location{Connection: "c_1", Path: "backup"}
+	ended.Files = wire.FileCounts{Total: 1, Failed: 1}
+	f.queue.set(ended)
+	f.queue.pages = map[string]wire.TransferItems{"failed": {Items: []wire.TransferItem{{Source: ended.Sources[0], State: wire.ItemFailed,
+		Error: &wire.ErrorPayload{Code: wire.CodePathNotFound, Message: `the target cannot be used: "backup" does not exist`, Details: &wire.Details{Field: "target"}}}}}}
+	for _, command := range [][]string{{"cp", "c_1:docs", "c_1:backup"}, {"transfers", "t_1"}} {
+		contains(t, command[0], f.run(t, "", command...).out, "To make the folder, use: filebridge", " mkdir -p c_1:backup\nTry the failed ")
 	}
 }
 

@@ -3,6 +3,7 @@
 package connection
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/dogukanveziroglu/filebridge/internal/certificate"
 	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
@@ -48,6 +50,8 @@ type Runtime interface {
 	// KeysAdded ends open questions about servers whose keys were saved in another way.
 	KeysAdded(addresses []string)
 	Answer(ctx context.Context, challengeID string, replace bool) error
+	// TakeBack forgets the certificates that the user has accepted for a connection. not_found: there are none.
+	TakeBack(id string) error
 	// Lenses says where the things of connections are that are built on others. It asks no server.
 	Lenses() *lens.Table
 	// TryPassword looks whether a password opens what is in a folder. It changes nothing there.
@@ -97,10 +101,17 @@ type Service struct {
 	MayOpen func(path string) error
 	// LastUsed, if set, says when somebody has used a connection for the last time, or nil.
 	LastUsed func(id string) *time.Time
+	// LastContact, if set, says what the server of a connection has said to the last use.
+	LastContact func(id string) wire.Contact
 	// Alone, if set, calls save while no transfer and no volume can begin to use a connection, with the ids of the volumes that show it.
 	Alone func(id string, save func(volumes []string) error) error
+	// Compared, if set, returns the ids of the jobs that have a side in a connection, also of comparisons that nobody has saved, and that of a
+	// run that has not ended, or "". It is asked before a connection leads somewhere else: the memory of a job is about the files that were there.
+	Compared func(ctx context.Context, id string) (jobs []string, run string, err error)
 	// Names writes paths as rclone does. Without it, they stay as they are.
 	Names Names
+	// Vaults, if set, opens vaults of Cryptomator.
+	Vaults Vaults
 	// HasDrives says that the built-in connection begins with a list of drives, as on Windows, and not with one root folder.
 	HasDrives bool
 
@@ -182,6 +193,8 @@ func (s *Service) Create(ctx context.Context, n wire.NewConnection) (wire.Create
 	switch {
 	case c.Type == encrypted:
 		return s.createEncrypted(ctx, c, n.MakePassword)
+	case c.Type == policy.Vault:
+		return s.createVault(ctx, c, n.Remember == nil || *n.Remember)
 	case policy.Bases(c.Type) != nil: // without a password or a sign-in, so its options are saved as they were typed
 	default:
 		c.Options, err = s.runtime.Prepare(ctx, c)
@@ -358,6 +371,28 @@ func saysWho(typ, name string) bool {
 	return false
 }
 
+// User returns the names with which somebody signs in with a connection, as clients may see them, or "" if none of its options says that. Another one can
+// have other files at the same paths.
+func (s *Service) User(c store.Connection) string {
+	classes, defaults := s.classes(c.Type), s.defaults(c.Type)
+	var all []string
+	for _, name := range slices.Sorted(maps.Keys(classes)) {
+		class, value := classes[name], cmp.Or(c.Options[name], defaults[name])
+		switch {
+		case class == policy.URL:
+			value = policy.UserIn(value)
+		case saysWho(c.Type, name) && policy.WrittenBack(c.Type, name) == policy.ByUser: // the others come with the first sign-in
+			value = maskValue(class, name, value).Value
+		default:
+			continue
+		}
+		if value != "" {
+			all = append(all, value)
+		}
+	}
+	return strings.Join(all, ", ")
+}
+
 // Delete removes a connection. The built-in one cannot be deleted, and neither can one through which others
 // lead, or that an unfinished transfer uses. Without the connection, nobody could delete a half-copied file
 // at the server any more, or put back what is in the trash there, so only force leaves them behind.
@@ -469,6 +504,14 @@ func (s *Service) Trust(ctx context.Context, challengeID, decision string) error
 	}
 }
 
+// Distrust forgets the certificates that the user has accepted for a connection. What is on its way ends as it began.
+func (s *Service) Distrust(id string) error {
+	if isLocal(id) {
+		return wire.Errorf(wire.CodeNotFound, "nobody has accepted a certificate for this computer")
+	}
+	return s.runtime.TakeBack(id)
+}
+
 func isLocal(id string) bool { return id == wire.LocalID }
 
 // local is the built-in connection to the user's own disk. It is not in the store. Its root is
@@ -493,6 +536,8 @@ func (s *Service) local() wire.Connection {
 		BuildsOn: []wire.Reference{},
 		UsedBy:   []string{},
 		Servers:  []string{wire.LocalID},
+
+		Certificates: []wire.Certificate{},
 	}
 }
 
@@ -531,13 +576,29 @@ func (s *Service) view(c store.Connection) wire.Connection {
 		BuildsOn:   append([]wire.Reference{}, c.BuildsOn...),
 		UsedBy:     []string{}, // see withUsers
 		Servers:    []string{},
+
+		Certificates: []wire.Certificate{},
+	}
+	delete(options, store.AsksOption) // which is no option for people
+	v.AsksPerson = c.Options[store.AsksOption] != ""
+	for _, accepted := range c.Certificates {
+		v.Certificates = append(v.Certificates, certificate.DescribeStored(accepted.Content, accepted.Address, accepted.AcceptedAt))
 	}
 	for _, server := range s.serversOf(c, "", 0) {
 		v.Servers = append(v.Servers, server.ID)
 		v.Counts = v.Counts || server.Type == "s3" // through a union nothing can be deleted, and that has its files itself
 	}
+	if v.Counts && s.isInVault(c, 0) { // where nothing can be deleted either, and a folder is one like on a disk
+		v.Counts = false
+	}
+	if c.Type == policy.Vault {
+		v.Vault = &wire.Vault{Locked: s.Vaults != nil && s.Vaults.IsLocked(c), Remembered: c.Options[passwordOption] != ""}
+	}
 	if s.LastUsed != nil {
 		v.UsedAt = s.LastUsed(c.ID)
+	}
+	if s.LastContact != nil {
+		v.Contact = s.LastContact(c.ID)
 	}
 	return v
 }

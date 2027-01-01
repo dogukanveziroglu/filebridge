@@ -2,6 +2,7 @@ import { type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react'
 import { Breadcrumb } from '../../components/Breadcrumb'
 import { IconButton } from '../../components/Button'
 import type { Location } from '../../engine/types'
+import { isServerAddress, openAddress } from '../connections/address'
 import styles from './Files.module.css'
 import { fieldText, nameOf, outsideText, readField, stepsTo } from './place'
 
@@ -10,6 +11,7 @@ export function PathBar({
   place,
   server,
   root,
+  home,
   typing,
   onTyping,
   onGo,
@@ -18,11 +20,13 @@ export function PathBar({
   server: string
   /** The root of the connection, which the typed path can begin with. */
   root: string
+  /** The home folder of this computer. A server has none. */
+  home: string | undefined
   typing: boolean
   onTyping: (typing: boolean) => void
   onGo: (path: string) => void
 }) {
-  if (typing) return <PathField path={place.path} root={root} isHere={place.connection === 'local'} onGo={onGo} onClose={() => onTyping(false)} />
+  if (typing) return <PathField path={place.path} root={root} home={home} onGo={onGo} onClose={() => onTyping(false)} />
   return (
     <div className={styles['path']}>
       <Breadcrumb
@@ -40,13 +44,13 @@ export function PathBar({
 function PathField({
   path,
   root,
-  isHere,
+  home,
   onGo,
   onClose,
 }: {
   path: string
   root: string
-  isHere: boolean
+  home: string | undefined
   onGo: (path: string) => void
   onClose: () => void
 }) {
@@ -68,7 +72,13 @@ function PathField({
       className={styles['path']}
       onSubmit={(event) => {
         event.preventDefault()
-        const next = readField(text, root, isHere)
+        // Somebody has sent it, and this is where the place stands in every browser and every file manager.
+        if (isServerAddress(text)) {
+          onClose()
+          openAddress(text)
+          return
+        }
+        const next = readField(text, root, home)
         if (next === null) setOutside(true)
         else onGo(next)
       }}

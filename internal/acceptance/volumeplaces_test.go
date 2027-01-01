@@ -71,7 +71,7 @@ func TestVolumesOverOnePlace(t *testing.T) {
 				v.place = e.mounted(v.connection, "--name", fmt.Sprintf("view %d", i), "--write")
 			}
 			reads := func(v *view) []string {
-				return strings.Split(sh(t, v.place, `cd "$M"; for f; do sha256sum <"$f" 2>&1; done`, v.shows("docs/a"), v.shows("docs/b")), "\n")[:2]
+				return strings.Split(sh(t, v.place, `cd "$M"; for f; do cksum <"$f" 2>&1; done`, v.shows("docs/a"), v.shows("docs/b")), "\n")[:2]
 			}
 			was := map[*view][]string{}
 			for _, v := range views {
@@ -79,14 +79,18 @@ func TestVolumesOverOnePlace(t *testing.T) {
 					t.Fatalf("%s shows %q", v.connection, was[v])
 				}
 			}
+			patience := 10 * time.Second
+			if isMac { // for so long after a read, nobody there looks whether the file is still the same
+				patience *= 2
+			}
 			// shows waits until each of them has what isRight says about the two files.
 			shows := func(how string, isRight func(v *view, now []string) bool) {
 				t.Helper()
 				time.Sleep(1100 * time.Millisecond) // so long, the system shows what was there
 				for i, v := range views {
-					for end := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) { // the news goes to the volumes on its own
+					for end := time.Now().Add(patience); ; time.Sleep(100 * time.Millisecond) { // the news goes to the volumes on its own
 						now := reads(v)
-						if isRight(v, now) {
+						if isStale := strings.Contains(strings.Join(now, ""), "Stale"); !isStale && isRight(v, now) { // on a Mac, the first one who reads a new version can hear that
 							was[v] = now
 							break
 						} else if time.Now().After(end) {
@@ -128,13 +132,17 @@ func TestVolumesOverOnePlace(t *testing.T) {
 					t.Fatalf("view %d: %s, not sent: %+v", i, out, left)
 				}
 				time.Sleep(1100 * time.Millisecond)
-				out = sh(t, other.place, `cd "$M/$2" && cat a b && exec 3>>a && cd "$1" && mv a t && mv b a && mv t b && echo " more" >&3; exec 3>&-`,
+				// On a Mac nobody hears that the shell has it open, and for another connection the file has another number. Then what is added is an error.
+				adds := here(`echo " more" >&3`, `{ python3 -c 'import os; os.write(3, b" more\n"); os.fsync(3)' 2>/dev/null || echo refused; }`)
+				out = sh(t, other.place, `cd "$M/$2" && cat a b && exec 3>>a && cd "$1" && mv a t && mv b a && mv t b && `+adds+`; exec 3>&-`,
 					path.Join(v.place.Place, v.shows(fmt.Sprintf("docs/%d", i))), other.shows(fmt.Sprintf("docs/%d", i)))
-				if left := e.sent(); out != "9091" || len(left) > 0 {
+				isRefused := isMac && strings.HasSuffix(out, "refused\n")
+				if left := e.sent(); !isRefused && out != "9091" || len(left) > 0 {
 					t.Fatalf("view %d: %s, not sent: %+v", i, out, left)
 				}
 				time.Sleep(5 * time.Second) // until a list from before is too old
-				if out := sh(t, v.place, `cd "$M/$1"; for f in *; do printf "%s: " "$f"; cat "$f"; echo; done`, v.shows(fmt.Sprintf("docs/%d", i))); !strings.Contains(out, "a: 91\n") || !strings.Contains(out, ": 90 more\n") {
+				if out := sh(t, v.place, `cd "$M/$1"; for f in *; do printf "%s: " "$f"; cat "$f"; echo; done`, v.shows(fmt.Sprintf("docs/%d", i))); !strings.Contains(out, "a: 91\n") || !strings.Contains(out, here(": 90 more\n", ": 90")) ||
+					isMac && isRefused == strings.Contains(out, ": 90 more\n") {
 					t.Errorf("while a shell in view %d had a file open, a program in the next one has made this of two: %s", i, out)
 				}
 			}
