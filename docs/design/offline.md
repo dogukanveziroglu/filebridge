@@ -1,6 +1,6 @@
 # Files that stay on this computer
 
-This belongs to [volumes.md](volumes.md) and to section 9 of `engine.md`, where a volume with the mode `smart` is this one. It is about the rows M2, M5, M6, M26, M27, M31, M42 to M50, M52, M162 and M163 of `docs/coverage.md`, and about what a badge (M24) has to know. **Nothing of it is built.** *Tried* means that a small program or a run on Linux has shown it, with kernel 7.0, rsync 3.5.2 and SQLite as in `go.mod`. *Read* means that it is in the source of filebridge. What nobody has checked is called open.
+This belongs to [volumes.md](volumes.md) and to section 9 of `engine.md`, where a volume with the mode `smart` is this one. It is about the rows M2, M5, M6, M26, M27, M31, M42 to M50, M52, M162 and M163 of `docs/coverage.md`, and about what a badge (M24) has to know. **Built so far: the store** (`internal/copies`, with what `internal/spool` needed for it). Nobody calls it yet, so nothing stays on a computer. Where the code has shown that this paper was wrong, the text says what is so now, and section 16 says why. *Tried* means that a small program or a run on Linux has shown it, with kernel 7.0, rsync 3.5.2 and SQLite as in `go.mod`. *Read* means that it is in the source of filebridge. What nobody has checked is called open.
 
 What programs have **saved** in a mounted folder waits on this computer until it is at the server. What they have **read** is gone after a moment, and without a network the folder has no list and no file. With this design, what somebody has opened stays here as far as there is room, chosen folders stay here as a whole, and people can go on working without a network: open, save, make folders, rename and delete.
 
@@ -66,6 +66,22 @@ A program gets a copy only if all of this is so. Otherwise it reads from the ser
 - *A time that says nothing* (`isFixed`, the files of packages) is the same as none.
 - *Left over:* a program that changes a file and puts its time back, or two people whose clients set the same time. That is the accepted risk of `volumes.md`, but for longer.
 
+**Where that is decided.** `IsFirm` in `internal/copies/firm.go` is a function without a memory: it gets the first sight of the version, from when to when its content was read, and the last sight. The store calls it once for each file that a stream has brought (`Catch.Whole`), and the keeper will do it for what the queue fetches. Whoever calls keeps the first sight of each version since the engine has started. How long the version has to be known before the first byte was asked for:
+
+| The two sights have | Known for |
+|---|---|
+| the same stamp, or the same hash of the server | nothing: both cover the whole read |
+| a time with seconds or fractions of them | 2 seconds, because on FAT each time stands for two of them |
+| a time of a full minute | 1 minute |
+| a time of a full day | 2 days |
+| no time in common, or one that says nothing | never firm |
+| another time, size, stamp or hash | never firm |
+
+- *A time counts only if it has the clock of the process in it.* The one on the wall can be turned between two sights, so without the other one the answer is no. If that clock stands still while the computer sleeps, the wait only becomes longer.
+- *Both sights have to say the time in the same way.* The minute of an FTP list and the second of the file are two things: a file that is known to the list for an hour can have been saved twice in the last second.
+- *What we have sent ourselves is never firm,* however often somebody looks at it. If a colleague has replaced it in the same second, every later look shows just that version. Only reading the file at the server tells, and that makes a copy of its own.
+- *Whether a fresh line shows the version of a copy* says `Copy.Matches`. It compares what `isSameLine` does, and the stamps and hashes too. If the time says nothing, a stamp or a hash has to say yes.
+
 **Somebody saves on top of it.** Before an online edit, check the current version again. Copy the chosen bytes to the spool and verify their hash before relying on them. On damage, fetch the expected version again or fail the edit. For an offline edit keep the base of the bytes actually shown, even if a newer entry is known. A hash in `changes.Base` alone is insufficient. `isBase` in `internal/queue/send.go` can accept equal size and time without reading those bytes. Use `Base.InDoubt()` for a base from the store and keep that requirement through `baseOf` and any rename. With a hash, require the content check. Without one, use `Unknown` and save a conflict if the name is taken. A version number in `sent` must never weaken that rule.
 
 **Steps of people** say `News.Touched`, because the next file at the place can have the same size and time. Then the copies there are not firm any more, and what is kept is fetched again.
@@ -102,11 +118,20 @@ A network outage permits a stored answer. A locked store or vault, a changed ser
 
 **What is stored** is the answer of the server, as it came (`wire.Listing`), with the time at which it was asked for. It goes through the same function as a fresh one (`view.read`), so names, doubles, links and everything that is hidden follow one rule. What an open has found out about a file is stored with its copy, and the request that began later in the same generation counts. A late reply from a previous generation is discarded.
 
-Use a versioned disk format for the private fields. The JSON used by the API omits `Listed`, `Mode`, `Stamp`, `Hash`, `Lost`, `Unseen`, `Dead`, `FollowsLinks` and `NoLoops` (`internal/wire/wire.go`). Preserve these fields, byte paths, unknown sizes and times, and whether this was one lookup or a full listing. On a missing field required for safety or an unreadable record, return an error offline and refresh online. Never infer a complete list.
+A versioned disk format has the private fields. The JSON used by the API omits `Listed`, `Mode`, `Stamp`, `Hash`, `Lost`, `Unseen`, `Dead`, `FollowsLinks` and `NoLoops` (`internal/wire/wire.go`). The records keep these fields, byte paths, unknown sizes and times, and whether this was one lookup or a full listing (`internal/copies/packed.go`). A test goes through the fields of `wire.Entry` and `wire.Listing`, so a new one stops it until somebody has put it into the records and given the format a new number. A record of another format, a cut one and one that does not fit to its print is no answer, and never an empty or a complete list.
 
-**It is written down before a program gets it,** not some seconds later. After a successful commit a process crash leaves it there. Power loss can undo recent commits to `copies.db`. A failed write marks the folder as needing a refresh. An older snapshot cannot prove that a name is free. A list of 50 files needs 0.05 ms in `copies.db`, and 2.5 ms in `state.db` with `synchronous=FULL` (*tried*). A file costs about 130 bytes in lists of 50, and 20 in a folder with a million. Reading that one back takes 0.2 seconds (*tried*). A list that is the same as the stored one is not written again, and one that nobody would keep today, because a step of ours was faster (`isFrom`), is not stored either.
+**It is written down before a program gets it,** not some seconds later. After a successful commit a process crash leaves it there. Power loss can undo recent commits to `copies.db`. A failed write marks the folder as needing a refresh. An older snapshot cannot prove that a name is free. With `internal/copies`, on ext4, a list of 50 files needs 0.07 to 0.09 ms, one of 1,000 0.4 to 0.6 ms, and one of a million 0.3 seconds, of which the database needs a twentieth (*tried*). In `state.db` with `synchronous=FULL`, one of 50 was 2.5 ms. A file costs 18 bytes in a folder with a million. Reading that one back takes 0.3 seconds and 341 MB (*tried*). If the disk of the store stands still, the first program waits for two seconds and all others not at all, until it goes on. A list that is the same as the stored one is not written again, and one that nobody would keep today, because a step of ours was faster (`isFrom`), is not stored either.
 
 **Our own steps.** While the store is enabled, a queue transaction that changes a name advances the connection's generation in `state.db` and records the affected places there, including both ends of a rename. Update or invalidate those lists and copies in `copies.db` in generation order. Store the last applied generation there in the same transaction. `changes.News` can come twice and after a later event. It wakes this work and cannot supply the order or prove that a move took place. On restart or a gap, replay the retained records or invalidate the affected snapshots before serving them. If the precise places are lost, invalidate that connection. A rollback of `copies.db` can cost offline access, never an acknowledged edit.
+
+How the store does it (`Store.Follow`, `internal/copies/steps.go`):
+- *What counts.* Each row has the generation at which its server was asked, and the connection the last step that the store has followed. An answer counts at a generation if the later one of the two is just that. So nothing is given out between a step and the moment in which the store hears of it, but for what was asked after the step.
+- *A step is not written into the list.* A list can have a million names, and each save would write all of them anew. What a name has now is a row of its own, as if somebody had asked for this name alone, and `List` lays these rows over the list. A step costs 0.1 ms, whatever the size of the folder (*tried*). The next list takes the place of both. Such a row never goes before its list, or the list would show again what was there before the step.
+- *What a step has to say:* `Moved` with both places, `Gone`, `Came` with the entry, and for a new time or other rights also `Same`. With only `Touched`, as in the news after a step of people, nobody knows what is there, and the list of the folder is lost until the next one. So that step should write down `Gone` and `Came` too.
+- *The copy of a file that we have replaced goes,* also if the new one has the same size and time: after `cp -p` nobody could tell them apart, and the old content would be shown as the new version. `Take` brings the new one. What a person keeps stays until then, unless the two look the same.
+- *A late answer from before a step counts all the same* if the step was somewhere else. Otherwise the list of a folder would never be stored while programs save in another one. The store remembers the last 1,000 steps of each connection for that.
+- *A gap, or a `state.db` with an older generation:* the lists of the connection go, and its copies are in doubt: nobody gets one before a list has shown its version once more, and it is not firm then. The same doubt holds after a refusal and after a connection leads elsewhere (`Store.Forget`). *Rejected:* a fresh store for that. It would cost all other connections, and what is aside.
+- *If an answer could not be stored,* what is there from before is not given out any more, as long as the engine runs.
 
 **Without the server:**
 - *A folder that was seen* has its last list with the same limits. Preserve `Lost` and `Unseen`. Linux can return entries then an error. On a Mac an incomplete list can mean an error on opening the folder. A list without `Complete`, even when FTP gives no error, proves no absence.
@@ -122,7 +147,7 @@ Use a versioned disk format for the private fields. The JSON used by the API omi
 
 ## 5. What comes here, and what stays
 
-**What programs open,** in a volume that keeps it. While a stream reads a file from its start on, its bytes go into a file of the store as well (`pull.read`). A seek, a gap or a retry from another version ends this attempt. Only a contiguous read from byte zero, with the expected length, a clean end and the final version check, can become whole. Sync the file before publishing it. Hold a reference while it is open. A disk that is too slow for that, or full, ends the copy and not the read.
+**What programs open,** in a volume that keeps it. While a stream reads a file from its start on, its bytes go into a file of the store as well (`pull.read`). A seek, a gap or a retry from another version ends this attempt. Only a contiguous read from byte zero, with the expected length, a clean end and the final version check, can become whole. Sync the file before publishing it. Hold a reference while it is open. A disk that is too slow for that, or full, ends the copy and not the read: up to 8 MB of a file wait for it in memory, and 32 MB of all. The first 256 KiB stay there, so a program that only looks at files writes nothing.
 - *A program that reads here and there,* such as one for PDFs, leaves a file with holes. If it has at most 100 MB and the program wanted more than its first part, the queue fetches it once the program has closed it. Otherwise what has come goes again. So a program that looks at the first bytes of 100,000 pictures brings nothing here but the pictures that are no larger than that.
 - *A film* of more than a quarter of the limit is not written down while somebody watches it. Who wants it in the train keeps it.
 - *What programs save* can become a copy after the upload was verified, if there is room. Failure to keep a copy never turns a successful upload into a failed one.
@@ -150,14 +175,16 @@ A NAS can start without its disk, or come back from a backup that lacks a week's
 | pins, their only usable versions, and copies held by open files | never while held. Without room, nothing more comes |
 | what was not sent, and the steps that wait | never |
 
+- **An hour** is another one if the last one that counts has begun at least an hour ago. With those of the clock, a program that reads something at 10:59 and at 11:01 would have used it in two.
+- **A list** goes only after everything below its folder, because nothing there could be found without it.
 - **The limit** is for what nobody keeps: 10 GB for all connections together. It can be changed. The per-bookmark limit of M45 remains open. *Rejected: a limit for each connection,* as Mountain Duck has it: five of them are five times the disk, and nobody knows which one is meant when it is full. *Rejected: the largest first.* That is the film that somebody has just opened.
-- **The disk** reserves 5 GB for other work. This exceeds the 1 GB reserve of the spool so that saving takes priority. Count temporary copies, replacements alongside open versions and overlapping pins once per file. Reserve room before each fetch, recheck while writing and stop if the disk fills. Only a shortage on the same physical disk (`FullError.OfDisk`) can be helped by freeing copies. An exhausted spool limit or a missing disk cannot. `withRoom` retries after room has actually been freed.
-- **The age** limit for unpinned copies is 30 days of disuse, seven for copies set aside. Count elapsed time per connection while it is known to be reachable, using a monotonic clock. Save that counter periodically. Ignore time across restart, sleep, an outage or an unverified change of disk. Age alone never removes a pin or an unsent change. A wall clock that jumps to next year must not empty the store.
+- **The disk** reserves 5 GB for other work. This exceeds the 1 GB reserve of the spool so that saving takes priority. Count temporary copies, replacements alongside open versions and overlapping pins once per file. Reserve room before each fetch, recheck while writing and stop if the disk fills. Only a shortage on the same physical disk can be helped by freeing copies. An exhausted spool limit or a missing disk cannot. `FullError.Disk` says how much the disk lacks. (`OfDisk` is something else: the disk has refused although it should have the room.) `withRoom` asks `Store.Frees` for that much, tells the spool with `Freed`, and tries again if something has gone. If all that can go would not be enough, nothing goes.
+- **The age** limit for unpinned copies is 30 days of disuse, seven for copies set aside. Count elapsed time per connection while it is known to be reachable, using a monotonic clock. Save that counter periodically. The store has no clock for that: whoever knows the gates says how much time has passed (`Store.Passed`), and what is too old goes in that call. Ignore time across restart, sleep, an outage or an unverified change of disk. Age alone never removes a pin or an unsent change. A wall clock that jumps to next year must not empty the store.
 - **One click** takes away everything in the first two lines of the table, for all, for a connection or for a folder (M27). What is aside has a button of its own, because it is nowhere else. A file that a program has open is gone from the disk when it closes it. If a server is away at that moment, the question says so: "The server of these 300 files does not answer. You cannot open them before it does."
 - **Another mode** of a volume: "412 files, 3.1 GB, go from this computer. 2 files that were not sent yet stay until they are" (M6, M50). If another volume over the same place keeps what it opens, only the limits decide.
 - **A connection that leads elsewhere** (`policy.SaysWhere`, [connections.md](connections.md)): pins and copies are something that depends on it, so the change asks "Are the same files there?". With yes, no copy is firm until a list has shown it again, and until then it is not for a time without the server either, because nobody knows whose file it is. With no, show the affected pins and recovery copies before dropping them. A change of user, root or underlying connection also requires this check. While any step or unsent change depends on the old location, refuse the switch. *A new password* for the same identity keeps the copies. *A connection that is deleted* takes its lists, copies and pins along. Pending steps or edits block removal of the connection or the volume that owns them with `in_use`.
 
-**The folder** is `kept` beside the spool in the state folder, with the mode 0700. Not the folder for caches: programs that tidy up empty that, and a kept folder would be gone in the morning of the journey. It can be another one (M48), on a disk of this computer. A disk that was pulled out is no error for a file at the server: an open reads from there. The folder is made once, when it is chosen, and has the random name of its database in it. If it is missing later, nothing is made in its place, nothing is kept, and a warning says which disk is missing. Refuse a mismatched store id. Hold an exclusive lock on the chosen directory, also during a move. Two homes can point to one disk. Require private permissions or their Windows equivalent and reject links into a mounted volume, the spool or another engine folder. Register this location with the engine's own-file checks before it can hold data.
+**The folder** is `kept` beside the spool in the state folder, with the mode 0700. Not the folder for caches: programs that tidy up empty that, and a kept folder would be gone in the morning of the journey. It can be another one (M48), on a disk of this computer. A disk that was pulled out is no error for a file at the server: an open reads from there. The folder is made once, when it is chosen, and has the random name of its database in it. If it is missing later, nothing is made in its place, nothing is kept, and a warning says which disk is missing. Refuse a mismatched store id. Hold an exclusive lock on the chosen directory, also during a move. Two homes can point to one disk. Require private permissions or their Windows equivalent, so a disk that keeps none is refused, and reject links into a mounted volume, the spool or another engine folder. The last one is for the engine, which knows these places: `Store.Folder` is the path without links. Register this location with the engine's own-file checks before it can hold data.
 
 ## 7. Work without a network
 
@@ -252,15 +279,16 @@ If something ends under another name than it was meant, redirect only dependants
 |---|---|---|
 | after a list was committed, before a program has it | the list, possibly older than `state.db` | reconcile the generation before serving it |
 | the power fails | recent commits in `copies.db` may be missing | invalidate mismatches with `state.db` and reject missing or truncated data. Never trust a stored list for deletion |
-| while a copy comes | a row `coming`, and a part of a file | one of the queue goes on. One that was written beside a program goes |
+| while a copy comes | a part of a file without a row | deletes it. What the queue fetches has its state there, and goes on (slice 2) |
 | after the last byte, before the row says `whole` | the same | deletes it: a file counts only when it was synced before the row |
 | while a sent version is copied from the spool | its source is held and the destination can be partial | discard the incomplete destination or finish from the held version |
-| while a copy is thrown away: first the row, then the file | a file without a row | deletes it |
+| while a copy is thrown away: first the row, then the file | a file without a row | deletes it. After a failure of the power it can be the other way: a row without a file is no copy |
 | after the server has got what a program has saved, before the store knows | a durable handover in `state.db` holds that version | try the handover once more or release the hold and report the missing offline copy |
 | after a step was written down, before the program has its yes | the step, and the places of the changes, in one transaction of `state.db` | does it. The program has had an error, as with every crash |
 | during a step at the server | the durable attempt of `later`, and the linked queue item if one is used | reconcile it before any dependent step. Keep an ambiguous result for a person |
 | between a step and its later ones | the later ones, written anew if that was needed | goes on |
-| the database of the store is damaged | pins and steps survive in `state.db` | set aside the damaged store, warn about recovery copies and rebuild into a new one. Do not erase the only local copy on a guess |
+| the database of the store is damaged, missing or that of another store | pins and steps survive in `state.db` | set aside first the files and then the database, warn about both at each start until somebody has deleted them, and begin anew. Do not erase the only local copy on a guess |
+| the disk has changed or lost something of a copy | the file, and a checksum for each 64 KiB in the database | nobody gets a byte of such a part. The copy goes, unless it is aside |
 | `state.db` is damaged | no pins and no steps | as today: a warning, and the files of the spool go to a folder. The copies stay for whoever is asked for them |
 
 - **Two engines** of one home folder do not exist (the lock). Two with two home folders have two stores, and are two computers for each other.
@@ -331,45 +359,21 @@ CREATE INDEX later_by_connection ON later (connection, n);
 ALTER TABLE volumes ADD COLUMN keeps TEXT NOT NULL DEFAULT 'nothing';
 ```
 
-In the folder `kept`: files with numbers, as in the spool, `CACHEDIR.TAG`, the random name, and `copies.db` with `synchronous=NORMAL`:
+In the folder `kept`: files with numbers, as in the spool, `CACHEDIR.TAG`, a lock, the random name in the file `database`, and `copies.db` with `synchronous=NORMAL`. Its tables are in `internal/copies/database.go`:
 
-```sql
-CREATE TABLE lists (
-	connection        TEXT NOT NULL,
-	folder            TEXT NOT NULL, -- its path; of an encrypted folder a keyed hash of it
-	name              TEXT NOT NULL DEFAULT '', -- keyed for a sealed lookup, empty for a folder list
-	began             INTEGER NOT NULL, -- when the server was asked
-	listing           BLOB NOT NULL, -- packed and compressed, and sealed for an encrypted folder
-	used              INTEGER NOT NULL, -- a number that grows, and no time
-	PRIMARY KEY (connection, folder, name)
-) STRICT, WITHOUT ROWID;
-CREATE TABLE copies (
-	n                 INTEGER PRIMARY KEY AUTOINCREMENT, -- the name of the file
-	connection        TEXT NOT NULL,
-	folder            TEXT NOT NULL, -- keyed for an encrypted folder
-	name              TEXT NOT NULL, -- keyed for an encrypted folder
-	listed            BLOB NOT NULL, -- private disk format, sealed where required
-	now               BLOB NOT NULL, -- the individual observation, with stamp and digest, sealed where required
-	said              INTEGER NOT NULL, -- when
-	size              INTEGER NOT NULL,
-	state             TEXT NOT NULL CHECK (state IN ('coming', 'whole', 'aside')),
-	firm              INTEGER NOT NULL DEFAULT 0,
-	used              INTEGER NOT NULL,
-	hours             INTEGER NOT NULL DEFAULT 1, -- in how many it was used
-	age               INTEGER NOT NULL -- of the connection, when it was last used or went aside
-) STRICT;
-CREATE INDEX copies_by_place ON copies (connection, folder, name);
-CREATE INDEX copies_to_go ON copies (state, hours > 1, used);
-CREATE TABLE facts (
-	connection TEXT PRIMARY KEY,
-	names BLOB NOT NULL, -- name and permission rules, sealed where required
-	generation INTEGER NOT NULL,
-	age INTEGER NOT NULL -- elapsed reachable time for this connection
-) STRICT;
-CREATE TABLE store (id TEXT NOT NULL, used INTEGER NOT NULL) STRICT;
-```
+| Table | What is in it |
+|---|---|
+| `lists` | what was said about a folder, or about one name in it: the generation, which request it was (the session of the store and the time in it), a print, the size, and when it was used |
+| `records` | the answer itself, packed and compressed. It is apart, because most lists that come are the same as before, and then only the row in `lists` changes |
+| `copies` | the place, `whole` or `aside`, the generation, which look was the last one, the version (`Listed` and `Now`), size, SHA-256, firm, in doubt, kept, and when it was used |
+| `sums` | a CRC-32C for each 64 KiB of a copy |
+| `facts` | of a connection: the last step that the store has followed, and for how long its server was reachable |
+| `pins` | the places that the store knows as kept, to see what has changed since the last engine. The truth is in `state.db` |
+| `store` | the random name once more, and how often it was opened |
 
-*Why two databases.* `state.db` holds what cannot be reconstructed. `copies.db` can be rebuilt. Recover in that order. An engine may invalidate a whole connection when its generation differs, so a durable log of name changes is optional. A missing or mismatched store id, or a generation ahead of `state.db`, requires a fresh store and a warning. A held version counts as live for `drop`, the start-up list for `Tidy` and open handles. The `sent` table is a bounded history of names. `Sent` can prune its rows and release file data in the same transaction. Install the handover before that, and release it in `state.db` after the destination is durable or the cache attempt is abandoned. A failed handover must never retry the upload.
+Slice 2 adds the state of what the queue is fetching, slice 3 the rules for names, and slice 5 the sealed records. Each gives the database a new version.
+
+*Why two databases.* `state.db` holds what cannot be reconstructed. `copies.db` can be rebuilt. Recover in that order. An engine may invalidate a whole connection when its generation differs, so a durable log of name changes is optional. The name of the store and its folder are in `state.db` too. If the folder does not have that name, its disk is missing or another one is there, and nothing is opened or made. A generation ahead of `state.db` costs only that connection, see section 4. A held version counts as live for `drop`, the start-up list for `Tidy` and open handles. The `sent` table is a bounded history of names. `Sent` can prune its rows and release file data in the same transaction. Install the handover before that, and release it in `state.db` after the destination is durable or the cache attempt is abandoned. A failed handover must never retry the upload.
 
 *Lists count for the limit* too, and go in the same order, but those of a kept folder and the way to it stay.
 
@@ -378,7 +382,7 @@ CREATE TABLE store (id TEXT NOT NULL, used INTEGER NOT NULL) STRICT;
 | Package | What is new |
 |---|---|
 | `internal/copies` (new) | the store: lists, copies, facts, the order in which they go, `Tidy` at the start. It knows places and entries, and neither servers nor programs |
-| `internal/spool` | add a held read from another spool and an independent copy into this one. `Copy` today takes two numbers in one spool. A handover across disks needs a verified copy and sync. Do not rename a file away from readers |
+| `internal/spool` | `Bring` takes in a file of another spool, which whoever calls it holds open. The store compares the content with the hash of the version and syncs it. `FullError.Disk` and `Freed` are for room that somebody else makes, and `Config.IsMade` is for a folder that is never made anew |
 | `internal/keep` (new) | pins, rounds, outstanding reservations, progress, expiration and age. Expose why a round waits |
 | `internal/volume` | `away.go` decides when a volume is away. `list.go` checks a generation before publishing `Saw`. Perform disk I/O outside the lock held by `arrives`, then recheck the generation. `read.go` and `writable.go` use verified copies. `later.go` projects and dispatches steps. `withRoom` can ask for space. `deletes` already receives discarded file numbers, too late to claim a handover |
 | `internal/changes` | keep pins, steps, generation and handover holds in the caller's transaction. `Sent` creates a hold if needed. A replay result redirects the affected object once |
@@ -387,33 +391,34 @@ CREATE TABLE store (id TEXT NOT NULL, used INTEGER NOT NULL) STRICT;
 | the fronts | verify each system's handling of version changes and incomplete lists before release. Try the two Windows attributes separately in slice 6 |
 
 ```go
-// Copies is what the core asks of the store. nil: nothing is kept, and nobody asks. No call asks a server.
-type Copies interface {
-	// Saw commits only for the generation that began this lookup. Log failures and invalidate stale answers.
-	Saw(at wire.Location, only string, l wire.Listing, began time.Time, generation int64) error
-	// List returns the last answer at the expected generation, or false.
-	List(at wire.Location, only string, generation int64) (l wire.Listing, began time.Time, ok bool)
-	// Find checks the generation. Open must still acquire a reference or fail if the copy was evicted.
-	Find(at wire.Location, generation int64) (Copy, bool)
-	Open(n int64, generation int64) (spool.File, error)
-	// Catch begins a copy beside a stream. Its bytes come in order. nil: it is too large, or nothing is kept there.
-	Catch(at wire.Location, listed, now wire.Entry, firstSeen time.Time, generation int64) Catch
-	// Take gets a version of the spool that the server has now.
-	Take(f changes.SentFile, from string, generation int64) error
-	// Told wakes reconciliation. Durable state gives the order and places.
-	Told(news changes.News)
-	// Frees makes room for what programs save, and says how much there is more.
-	Frees(missing int64) int64
-}
-type Copy struct {
-	N           int64
-	Listed, Now wire.Entry
-	SHA256      string
-	IsFirm      bool
-	Generation  int64
-	Said        time.Time
-}
+// What internal/copies has. The core gets an interface with what it needs, and nil if nothing is kept. No call asks a server.
+func Make(folder string) (id string, isNew bool, err error) // once, when somebody chooses the folder
+func Open(cfg Config) (s *Store, warnings []string, err error)
+
+// Those that programs wait for give up after two seconds if the disk stands still.
+func (s *Store) Saw(at wire.Location, only string, l wire.Listing, began time.Time, generation int64) error
+func (s *Store) List(at wire.Location, only string, generation int64) (l wire.Listing, began time.Time, ok bool)
+func (s *Store) Find(at wire.Location, generation int64) (Copy, bool)         // asks the database once, 0.01 ms
+func (s *Store) Here(folder wire.Location, generation int64) map[string]Copy  // all copies in a folder, for a list without the server
+func (s *Store) Open(n, generation int64) (*Reader, error)                    // holds the copy until Close
+func (s *Store) Catch(c Caught) *Catch                                        // Add, and then Whole or End. nil is right too
+func (s *Store) Forget(at wire.Location) error                                // refused, gone, or the connection leads elsewhere
+func (s *Store) ForgetList(at wire.Location) error                            // only this list was refused
+func (s *Store) Frees(missing int64) int64
+
+// The engine, the queue and the keeper.
+func (s *Store) Follow(connection string, generation int64, steps []Step) error
+func (s *Store) Take(ctx context.Context, from spool.File, sent Sent) error
+func (s *Store) Keep(all []wire.Location) error
+func (s *Store) Passed(connection string, reachable time.Duration) error
+func (s *Store) Aside(n int64) error // and Back, Asides, Remove
+func (s *Store) Free(at wire.Location) (int64, error)
+func (s *Store) Erase(at wire.Location) error // also what is kept and aside
+func (s *Store) Sums(at wire.Location) (Sums, error)
+func (s *Store) SetLimits(limits Limits)      // and Folder, Generation, Connections, Problem, Close
 ```
+
+`Config.IsPlain` has to say yes for each place before anything of it is stored, and before anything that is stored is given out. So a place that turns out to be in an encrypted folder is shut at once, and `Erase` takes away what was there. After that, no file of the store has its names any more (*tried*).
 
 ## 13. The API, the commands, the screens
 
@@ -448,7 +453,7 @@ When nobody has opted in, `Copies` is nil. No cache directory, database or keepe
 
 Each can go into the main branch alone, in this order. Lines are of code and of tests, estimated by what the packages beside it have.
 
-1. **What was seen and opened stays** (M2 in part, M5, M6, M27, M42, M43, M45 in part, M46 to M48, M50, M162, M163). The store, lists, copies beside a stream and out of the spool, away, room, the settings. Plain connections only. Without the server, programs can read, and save where they can today. *About 2,800 and 3,200.*
+1. **What was seen and opened stays** (M2 in part, M5, M6, M27, M42, M43, M45 in part, M46 to M48, M50, M162, M163). The store, lists, copies beside a stream and out of the spool, away, room, the settings. Plain connections only. Without the server, programs can read, and save where they can today. *About 2,800 and 3,200.* The store is there, with about 4,300 and 4,800 lines, more than that whole estimate: the order of our own steps, and everything that a disk can do in between, were the larger half of it. What is left is the core, the generation and the handover in `state.db`, the queue, the engine, the API and the screens.
    *Tests:* `core_away_test.go` with the server and the clock of the core tests: each cell of the table in section 3, and nobody waits twice. A model that saves, renames and replaces at a server with whole seconds, minutes or no times and a wrong clock, with one question after each read: is it what the server had at most five seconds ago, or was it away? A crash between any two lines of section 10, with the disk of the spool tests that forgets. `rsync --delete`, `cp`, `tar`, `git status` and Python on a folder whose server is gone, after an engine that was killed, compared with the list of before. A program that reads everything does not push out what was used in two hours. A full disk: what is saved goes before copies. Section 14. Round-trip all private listing fields. Drop, delay and duplicate `News` and verify that no earlier snapshot reappears after a restart. Interrupt a handover with a file open and after `sent` has been pruned.
 2. **Keep on this computer** (M26, M44, M52, the marks for M24). Pins, rounds, parts of the queue, aside. *About 1,900 and 2,300.*
    *Tests:* a folder in which files come, grow, change their names and go while the keeper works; a server that shows an empty folder for an hour; one that is put back to last week: pins survive, no suspect list triggers expiry and uncertain versions are fetched again. A copy of 2 GB over a line that breaks and an engine that is killed. Too little room before and after the yes. A file that is open while three newer versions come. A million names in memory of a test server: how long one round takes, and what it keeps in memory.
@@ -479,6 +484,17 @@ The first modelling pass led to these changes.
 - *Thirty days counted for a server that is away too.* After six weeks without it, everything that nobody has asked to keep would have been gone, one day after the other.
 - *What is aside went first when room was needed,* because nobody uses it. It is the only thing of all copies that nobody can fetch again.
 
+The store has shown these when it was built, most of them in a random test that compares each answer with a model in memory:
+
+- *Our own steps were to be written into the stored lists.* For a folder with 100,000 names, that is a tenth of a second for each save.
+- *What corrects a list went like every other row when room was needed,* and the list showed again what had been there before the save. It looked like a fresh answer.
+- *A copy of a file that we have replaced stayed if the new one had its size and time.* It had the old content under the version of the new one.
+- *A generation ahead of `state.db` was to cost the whole store,* with the copies aside of all connections.
+- *Two looks at what we have sent were to make it firm.* They show the version of a colleague as well.
+- *`FullError.OfDisk` was to say that copies can help.* It is false in the usual case, in which the disk has less than the spool leaves free.
+- *A file had a row `coming` before it was there.* A file without a row says the same, and costs no transaction.
+- *A kept place was a property of the copy.* After a rename, what had been kept would have been so at its new place for ever, and what came to a kept place would not.
+
 ## 17. Open
 
 **Accepted:**
@@ -505,3 +521,5 @@ The first modelling pass led to these changes.
 4. A network that costs money by the megabyte: Windows and GNOME say so, and the keeper should wait there.
 5. Parts of a large file in place of all of it, such as the beginning of a film.
 6. LibreOffice and the office programs of Microsoft were not tried without a network. If they give the old file another name when they save, as vim does, they need slice 4.
+7. Whether Time Machine takes the mark that the store puts on its folder (`backup_darwin.go`), and whether `home.Close` shuts a folder on a second disk of a Mac as it should. Nobody has run the store on a Mac or on Windows.
+8. A store with a million files. With 100,000 it opens in 0.6 seconds and needs 37 MB, most of it in the spool, which has every file in memory (*tried*). Ten times as much is too long for the start of the engine, so slice 2 has to open it behind everybody, or the spool has to know its files only when somebody asks.

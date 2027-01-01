@@ -2672,3 +2672,9 @@
 - **Result:** the spool and the one in memory pass with the race detector. For `Bring`, each call to the disk fails once, and nothing is left.
 - **Files:** `internal/spool`, `internal/testspool`
 - **Next / open issue:** nobody uses the three yet but `internal/copies`. The core asks for `FullError.Missing` as before.
+
+## 2027-01-01 23:07 — A store for lists and files that stay on this computer
+- **Done:** `internal/copies` keeps what servers have said about folders, and whole files: beside a stream that a program reads, or out of the spool. It follows our own steps in the order of `state.db`, knows when a version is firm, makes room in the order of the design, sets copies aside, and never makes its folder anew. Every part of a file has a checksum, and nothing is stored or given out of a place of which nobody has said that it is plain. Nobody calls it yet.
+- **Result:** the tests pass with the race detector: a random model that compares each answer with one in memory (4,000 worlds so far, 60 in each run), an end of the engine and of the power before each step, and everything at the same time. They have found a dozen faults on the way, among them a list that showed again what was there before a save. Of 33 changes of the code that were wrong on purpose, the tests notice 32, and the last one makes no difference. On ext4, a list of 50 is stored in 0.08 ms and a search takes 0.01 ms.
+- **Files:** `internal/copies`, `docs/design/offline.md`
+- **Next / open issue:** the core, the generation and the handover in `state.db`, and the engine. It has not run on a Mac or on Windows. With a million copies the start would take 6 seconds.
