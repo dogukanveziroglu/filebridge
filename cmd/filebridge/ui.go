@@ -156,6 +156,10 @@ func (a *app) openScreens(ctx context.Context, at *wire.Location, fromMenu bool)
 	return nil
 }
 
+// The first start of a browser can take as long as a ticket lives: Safari on a Mac that had just been started needed 13 to 15 seconds.
+// It reads the file only then, so the file gets a new ticket while nobody has used the last one.
+var browserStart, renewAfter = time.Minute, 10 * time.Second
+
 // signInByFile opens the web screens in the browser, with a ticket. The result is false if the
 // browser has not used the ticket.
 func (a *app) signInByFile(ctx context.Context, address string, enter <-chan error) (signedIn bool, err error) {
@@ -163,9 +167,21 @@ func (a *app) signInByFile(ctx context.Context, address string, enter <-chan err
 	if err != nil {
 		return false, err
 	}
-	p, err := a.openPage(ctx, address+"#ticket="+url.QueryEscape(t.Ticket), "Open filebridge")
+	target := func(t wire.Ticket) string { return address + "#ticket=" + url.QueryEscape(t.Ticket) }
+	p, err := a.openPage(ctx, target(t), "Open filebridge")
 	if err != nil {
 		return false, err
+	}
+	last := time.Now().Add(browserStart)
+	renew := func() (wire.Ticket, bool, error) {
+		if time.Now().After(last) {
+			return wire.Ticket{}, false, nil
+		}
+		t, err := a.newTicket(ctx)
+		if err != nil {
+			return t, false, err
+		}
+		return t, true, p.change(target(t))
 	}
 	// Not before the browser had time to read it, which it does long after the command that
 	// opens it has ended.
@@ -174,13 +190,26 @@ func (a *app) signInByFile(ctx context.Context, address string, enter <-chan err
 	if a.atTerminal() {
 		say(a.errOut, "If they do not appear, press Enter here.\n")
 	}
-	return a.waitForSignIn(ctx, t, enter, p.failed)
+	return a.waitForSignIn(ctx, t, renew, enter, p.failed)
 }
 
 // page is a file that leads the browser to a page.
 type page struct {
-	file   string
-	failed <-chan error // gets an error if no browser was opened
+	file, text string
+	failed     <-chan error // gets an error if no browser was opened
+}
+
+// change lets the file lead somewhere else. The browser finds the old file or the new one, and never half of one. Windows can refuse it while
+// the browser reads the old one, which is no error: then nobody needs the new one.
+func (p *page) change(target string) error {
+	file, err := writeRedirect(filepath.Dir(p.file), target, p.text)
+	if err != nil {
+		return fmt.Errorf("cannot write the file for the browser: %w", err)
+	}
+	if os.Rename(file, p.file) != nil {
+		return os.Remove(file)
+	}
+	return nil
 }
 
 // openPage opens a page in the browser whose address has a secret in it. The address is in a file and not in the
@@ -204,7 +233,7 @@ func (a *app) openPage(ctx context.Context, target, text string) (*page, error) 
 	failed := make(chan error, 1)
 	if err := opener.Start(); err != nil {
 		failed <- err
-		return &page{file, failed}, nil
+		return &page{file, text, failed}, nil
 	}
 	go func() {
 		// It can also be the browser itself, which goes on for hours.
@@ -212,7 +241,7 @@ func (a *app) openPage(ctx context.Context, target, text string) (*page, error) 
 			failed <- err
 		}
 	}()
-	return &page{file, failed}, nil
+	return &page{file, text, failed}, nil
 }
 
 // forOthers is the environment for a program of the user. internal/rcenv has set a variable for this program only.
@@ -327,7 +356,7 @@ func (a *app) signInByCode(ctx context.Context, address string, enter <-chan err
 			return err
 		}
 		say(a.errOut, "Code, valid for %d seconds: %s\n", int(time.Until(t.ExpiresAt).Round(time.Second).Seconds()), t.Ticket)
-		signedIn, err := a.waitForSignIn(ctx, t, nil, nil)
+		signedIn, err := a.waitForSignIn(ctx, t, nil, nil, nil)
 		if err != nil || signedIn {
 			return err
 		}
@@ -344,8 +373,10 @@ func (a *app) newTicket(ctx context.Context) (t wire.Ticket, err error) {
 }
 
 // waitForSignIn waits until a browser has used the ticket. It gives up when the ticket is
-// too old, and when one of the channels gets something.
-func (a *app) waitForSignIn(ctx context.Context, t wire.Ticket, enter, failed <-chan error) (signedIn bool, err error) {
+// too old, and when one of the channels gets something. With renew, there is a new ticket every
+// few seconds, until renew gives none; the one before still counts, because the browser can have read it already.
+func (a *app) waitForSignIn(ctx context.Context, t wire.Ticket, renew func() (wire.Ticket, bool, error), enter, failed <-chan error) (signedIn bool, err error) {
+	tickets, renewed := []wire.Ticket{t}, time.Now()
 	for end := false; !end; {
 		select {
 		case <-ctx.Done():
@@ -359,15 +390,27 @@ func (a *app) waitForSignIn(ctx context.Context, t wire.Ticket, enter, failed <-
 			say(a.errOut, "The browser did not open: %s\n", err)
 			end = true
 		case <-time.After(200 * time.Millisecond):
-			end = time.Now().After(t.ExpiresAt)
+			if renew != nil && time.Since(renewed) >= renewAfter {
+				next, ok, err := renew()
+				if err != nil {
+					return false, err
+				}
+				if ok {
+					tickets = append(tickets[len(tickets)-1:], next)
+				}
+				renewed = time.Now()
+			}
+			end = time.Now().After(tickets[len(tickets)-1].ExpiresAt)
 		}
 		// One more time after the end, because the ticket can have been used just before.
-		var now wire.Ticket
-		if _, err := a.call(ctx, http.MethodGet, "/v1/ui/tickets/"+url.PathEscape(t.ID), nil, &now); err != nil {
-			return false, err
-		}
-		if now.Used {
-			return true, nil
+		for _, t := range tickets {
+			var now wire.Ticket
+			if _, err := a.call(ctx, http.MethodGet, "/v1/ui/tickets/"+url.PathEscape(t.ID), nil, &now); err != nil {
+				return false, err
+			}
+			if now.Used {
+				return true, nil
+			}
 		}
 	}
 	return false, nil

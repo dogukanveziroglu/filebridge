@@ -196,6 +196,54 @@ func TestUIOpensTheBrowser(t *testing.T) {
 	f.noPages(t)
 }
 
+// A browser that is not open yet can need longer for its start than a ticket lives. When it reads the file, the ticket in it is a new one, and
+// the one before it still works for a browser that has just read that.
+func TestUIBrowserStartsSlowly(t *testing.T) {
+	was := renewAfter
+	t.Cleanup(func() { renewAfter = was })
+	for name, usesLast := range map[string]bool{"it reads the file late": true, "it has just read the one before": false} {
+		t.Run(name, func(t *testing.T) {
+			renewAfter = 300 * time.Millisecond
+			f := startFake(t)
+			browser := fakeBrowser(t, "")
+			j := f.background(t, noInput(t), "ui")
+			waitForFile(t, filepath.Join(browser, "page"))
+			args, err := os.ReadFile(filepath.Join(browser, "args"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := strings.TrimSuffix(string(args), "\n")
+			ticketIn := func() string {
+				content, err := os.ReadFile(file)
+				m := regexp.MustCompile(`#ticket=(\w+)">`).FindSubmatch(content)
+				if err != nil || m == nil {
+					t.Fatalf("the browser finds %q, %v", content, err)
+				}
+				return string(m[1])
+			}
+			before, now := ticketIn(), ""
+			for deadline := time.Now().Add(10 * time.Second); now == "" || now == before; now = ticketIn() {
+				if time.Now().After(deadline) {
+					t.Fatal("the file keeps its first ticket")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if info, err := os.Stat(file); err != nil || info.Mode() != 0o600 {
+				t.Errorf("others can read the new file: %v, %v", info, err)
+			}
+			if usesLast {
+				signIn(t, f.address(t), now)
+			} else {
+				signIn(t, f.address(t), before)
+			}
+			if code := j.wait(t); code != exitOK || j.out.String() != "The web screens are open.\n" {
+				t.Errorf("code %d, %q %q", code, j.out.String(), j.errOut.String())
+			}
+			f.noPages(t)
+		})
+	}
+}
+
 // The page begins with a folder, whose name is no secret but can have every character.
 func TestUIWithAFolder(t *testing.T) {
 	f := startFake(t)
