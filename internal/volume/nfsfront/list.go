@@ -175,6 +175,9 @@ func (h *handler) listed(ctx context.Context, folder *thing) (*listing, error) {
 
 // keeps remembers a list for a while. The caller holds the lock.
 func (h *handler) keeps(handle nfs3.Handle, l *listing) {
+	if h.ctx.Err() != nil { // the core can finish a list after Close
+		return
+	}
 	k := &h.lists
 	forget := func(handle nfs3.Handle) {
 		if old := k.by[handle]; old != nil {
@@ -346,6 +349,9 @@ func (h *handler) walks(handles ...nfs3.Handle) {
 
 // enters notes a yes to the question whether a program may open a folder. The caller holds the lock.
 func (h *handler) enters(handle nfs3.Handle) {
+	if h.ctx.Err() != nil {
+		return
+	}
 	k, now := &h.lists, time.Now()
 	if len(k.entered) >= k.tidied {
 		maps.DeleteFunc(k.entered, func(_ nfs3.Handle, is entrance) bool {

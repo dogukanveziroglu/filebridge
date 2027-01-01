@@ -60,9 +60,12 @@ func (m *macMount) isGone(all []line) bool {
 		return true
 	default:
 	}
-	places := *m.last.Load()
-	// If the table has something else there, that is what covers the folder: nobody can unmount what has something on top.
-	return !m.front.os.isCovered(m.below) || slices.ContainsFunc(all, func(l line) bool { return volume.SamePlace(l.at, places[0]) })
+	if !m.front.os.isCovered(m.below) {
+		return true
+	}
+	// Another mount there covers the folder. Its last name can belong to a different folder by now.
+	at, err := m.below.Where()
+	return err == nil && slices.ContainsFunc(all, func(l line) bool { return volume.SamePlace(l.at, at) })
 }
 
 // settled is line for whoever has to know for certain whether the mount is there. It waits while somebody else is unmounting it.

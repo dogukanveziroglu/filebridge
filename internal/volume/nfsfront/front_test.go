@@ -429,6 +429,51 @@ func TestFrontCannotMount(t *testing.T) {
 	}
 }
 
+// An error from mount_nfs or the table need not mean that the mount has gone.
+func TestFrontKeepsServingWhenTheMountCannotBeUndone(t *testing.T) {
+	for _, problem := range []string{"unmount fails", "table fails", "unmount in progress"} {
+		t.Run(problem, func(t *testing.T) {
+			b := newMacBench(t)
+			b.limit, b.every = 100*time.Millisecond, time.Millisecond
+			at := b.folder("NAS")
+			b.mac.mounting = func(from, at string) (string, error) {
+				b.mac.add("nfs", from, at)
+				switch problem {
+				case "table fails":
+					b.mac.fail(errors.New("no memory"))
+					return "", nil
+				case "unmount in progress":
+					b.mac.goes(at)
+				}
+				return "", errors.New("signal: killed")
+			}
+			b.mac.unmounts = func(string) error { return syscall.EPERM }
+			m, err := b.Mount(noView{}, volume.Mount{Volume: "v_1", Place: at, IsOurs: true})
+			if m != nil || err == nil {
+				t.Fatalf("got %v, %v", m, err)
+			}
+			if !strings.Contains(err.Error(), "may still be mounted") || strings.Contains(err.Error(), "has gone") {
+				t.Errorf("the mount is still there: %v", err)
+			}
+			b.mac.fail(nil)
+			b.mac.goes("")
+			if b.server.isClosed.Load() || b.handler.isClosed.Load() {
+				t.Error("the system still has the mount but the server has gone")
+			}
+			if err := b.mac.unmountLast(); err != nil {
+				t.Fatal(err)
+			}
+			b.mac.tell()
+			wantClosedSoon(t, "the server", b.server.Ended())
+			for until := time.Now().Add(2 * time.Second); !b.handler.isClosed.Load(); time.Sleep(time.Millisecond) {
+				if time.Now().After(until) {
+					t.Fatal("the mount has gone but the handler stays")
+				}
+			}
+		})
+	}
+}
+
 // A mount for which macOS needed too long can still come, and goes only then. The next try waits for that, or the volume would stay off.
 func TestFrontMountsAfterALateOne(t *testing.T) {
 	b := newMacBench(t)
@@ -604,6 +649,32 @@ func TestFrontWhileSomebodyUnmounts(t *testing.T) {
 	if len(m.Places()) != 0 || !b.server.isClosed.Load() {
 		t.Error("it is still there")
 	}
+}
+
+func TestFrontWhileSomebodyUnmountsAfterARename(t *testing.T) {
+	b := newMacBench(t)
+	old := b.folder("NAS")
+	m := b.mountAt(old)
+	now := old + " moved"
+	if err := os.Rename(old, now); err != nil {
+		t.Fatal(err)
+	}
+	// The table hides our mount while the system tries to unmount it. Its old place is already taken.
+	b.mac.mu.Lock()
+	b.mac.all[0].at, b.mac.going = now, now
+	b.mac.mu.Unlock()
+	b.mac.add("apfs", "/dev/disk1", old)
+	if len(m.Places()) == 0 || b.server.isClosed.Load() {
+		t.Error("a mount at the old place has ended the one at the new place")
+	}
+	b.mac.goes("") // the unmount failed
+	if got := m.Places(); !slices.Equal(got, []string{now}) {
+		t.Errorf("after the unmount failed it is at %q", got)
+	}
+	if err := m.Unmount(false); err != nil {
+		t.Fatal(err)
+	}
+	wantClosedSoon(t, "ended", m.Ended())
 }
 
 // Something else at the same place or above it would be hit in place of ours.

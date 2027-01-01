@@ -1749,3 +1749,8 @@
 - **Result:** the front's tests pass on a real Mac (run 52992187601), and so do 2,000 random scenarios with gaps on Linux.
 - **Files:** `internal/volume/nfsfront/{handler,handles,read,attr,mounted,front}.go`, `internal/volume/{mount,service,list,own_darwin,place_darwin}.go`, `docs/design/volumes.md` (section 12)
 - **Next / open issue:** the sharper test for the unmount (`TestMacWhileSomebodyUnmounts`) has not run on a Mac yet. A command with a path in such a folder does not find a name whose accents the server writes in the other form.
+
+## 2027-01-01 17:45 — Look up the right directory and keep a live Mac mount reachable
+- **Done**  Compare each spelling difference on its parent filesystem. Restore directory permissions through the verified handle. Keep serving if a failed mount cannot be rolled back. Check the current mount location, release listing timers on close and retire stale readers before reusing a read.
+- **Result**  The simulated case change at a filesystem boundary failed on the old lookup. The regression, volume checks and selected race tests passed on Linux. Go vet passed for Darwin, Linux and Windows. The new macOS directory tests still need a Mac.
+- **Files**  internal/volume, internal/volume/nfsfront, docs/design/volumes.md

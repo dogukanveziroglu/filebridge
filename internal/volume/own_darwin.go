@@ -38,21 +38,45 @@ func OpenOwn(place string) (*Own, error) {
 	if !info.IsDir() { // also a link
 		return nil, &fs.PathError{Op: "open", Path: place, Err: unix.ENOTDIR}
 	}
+	return openOwn(place, info, unix.Open, (*Own).Chmod)
+}
+
+// openOwn takes the two calls separately so a test can exchange the folders at the moment of the retry.
+func openOwn(place string, info fs.FileInfo, open func(string, int, uint32) (int, error), restore func(*Own, fs.FileMode) error) (*Own, error) {
 	const how = unix.O_SEARCH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
-	folder, err := unix.Open(place, how, 0)
-	if err == unix.EACCES {
-		if err = unix.Fchmodat(unix.AT_FDCWD, place, uint32(ToMount), unix.AT_SYMLINK_NOFOLLOW); err == nil {
-			folder, err = unix.Open(place, how, 0)
-			_ = unix.Fchmodat(unix.AT_FDCWD, place, uint32(info.Mode().Perm()), unix.AT_SYMLINK_NOFOLLOW)
+	folder, err := open(place, how, 0)
+	changed := err == unix.EACCES
+	var failed error
+	if changed {
+		if now, err := os.Lstat(place); err != nil || !os.SameFile(info, now) {
+			return nil, errors.Join(err, badPlace("Another folder has just come to %s. Try again.", place))
+		}
+		if err := unix.Fchmodat(unix.AT_FDCWD, place, uint32(ToMount), unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return nil, &fs.PathError{Op: "chmod", Path: place, Err: err}
+		}
+		folder, err = open(place, how, 0)
+		if err != nil {
+			// One last try only to restore the permissions. The name alone may belong to another folder by now.
+			failed = &fs.PathError{Op: "open", Path: place, Err: err}
+			folder, err = open(place, how, 0)
 		}
 	}
 	if err != nil {
+		if failed != nil {
+			return nil, errors.Join(failed, &fs.PathError{Op: "open to restore permissions", Path: place, Err: err})
+		}
 		return nil, &fs.PathError{Op: "open", Path: place, Err: err}
 	}
 	own := &Own{os.NewFile(uintptr(folder), place)}
 	if now, err := own.file.Stat(); err != nil || !os.SameFile(info, now) {
 		own.Close()
-		return nil, errors.Join(err, badPlace("Another folder has just come to %s. Try again.", place))
+		return nil, errors.Join(failed, err, badPlace("Another folder has just come to %s. Try again.", place))
+	}
+	if changed {
+		if err := restore(own, info.Mode().Perm()); err != nil || failed != nil {
+			own.Close()
+			return nil, errors.Join(failed, err)
+		}
 	}
 	return own, nil
 }

@@ -200,6 +200,33 @@ func TestReadingNeedsNoList(t *testing.T) {
 	})(t)
 }
 
+// The next program can read with the same handle, without asking for attributes first.
+func TestWeakFileReadAfterTheClientHasGivenUp(t *testing.T) {
+	inBubble(func(t *testing.T) {
+		v := newMemory()
+		v.put("a", "old")
+		v.change("a", func(f *thingInMemory) { f.node.IsWeak = true })
+		m := mounted(t, v)
+		file := m.must("a").Handle
+		release := v.hold("read a")
+		_, err := m.read(file, 0, 3)
+		m.want("while the server is silent", err, nfs3.ErrJukebox)
+		release()
+		synctest.Wait()
+		if m.files.owed != 3 {
+			t.Fatalf("the client is owed %d bytes", m.files.owed)
+		}
+		v.change("a", func(f *thingInMemory) { f.text = "new" })
+		time.Sleep(weakFor)
+		if got, err := m.read(file, 0, 3); err != nil || got != "new" {
+			t.Errorf("with the same handle after a pause: %q, %v", got, err)
+		}
+		if m.files.owed != 0 {
+			t.Errorf("%d bytes are still owed", m.files.owed)
+		}
+	})(t)
+}
+
 // What the client was told to ask for again is kept for it, but not for ever, and not without a limit.
 func TestPartsForNobody(t *testing.T) {
 	inBubble(func(t *testing.T) {
