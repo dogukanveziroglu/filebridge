@@ -32,6 +32,8 @@ export function stateText({ state, reason }: Pick<Volume, 'state' | 'reason'>, c
 export function waitsFor(reason: ErrorPayload, connections: readonly Connection[]): string {
   const isSilent = ['remote_unreachable', 'remote_timeout'].includes(reason.code)
   if (isSilent && reason.details?.connection === undefined) return 'the server does not answer'
+  // Nobody knows whether the folder is there. The message says more.
+  if (reason.code === 'mount_unavailable') return 'this computer has not mounted it as it should'
   const title = errorTitle(reason, connections)
   return title.charAt(0).toLowerCase() + title.slice(1)
 }

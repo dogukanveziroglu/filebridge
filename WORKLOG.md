@@ -1819,6 +1819,18 @@
 - **Files:** `internal/volume/nfsfront/mounted.go`, `front_test.go`, `internal/volume/place_darwin_test.go`, `docs/design/volumes.md` (section 12)
 - **Next / open issue:** `TestCoverOfAFolderThatIsDeleted` has to run on a Mac: nobody has read what APFS says.
 
+## 2027-01-01 21:05 — A late mount is about this computer and not about the server
+- **Done:** While nobody knew whether a late mount was there, `filebridge mounts` and the screens said "Waiting: the server does not answer". They say now what macOS has not done. After the mount has gone, the reason does not say any more that it may still be there.
+- **Result:** the new test fails on the code before, in both places.
+- **Files:** `internal/volume/{service,mount}.go`, `service_test.go`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:14 — The screens say it too when a Mac has not mounted a folder
+- **Done:** A folder of which nobody knows whether it is mounted was "Waiting: this computer cannot show servers as folders" on the screens, beside others that work. Now they say that this computer has not mounted it as it should.
+- **Result:** the new line in the test fails on the text before; typecheck, lint and all 1,984 tests of the screens pass.
+- **Files:** `ui/src/screens/connections/volumeWords.ts`, `volumeWords.test.ts`
+- **Next / open issue:** none.
+
 ## 2027-01-01 21:14 — A Mac test deletes the folder right after the unmount
 - **Done:** `TestMacSomebodyElseUnmounts` has a third case, `umount` and `rmdir` in one command, which is what the front has to notice without the folder.
 - **Result:** only vetted here, because it needs a Mac.
