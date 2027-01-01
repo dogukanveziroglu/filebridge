@@ -2411,3 +2411,9 @@
 - **Done**  Refresh menu contents separately from opening the menu. Preserve unchanged items while an accessibility client reads them.
 - **Result**  TestMenuUpdatesBeforeItOpens failed before the change and passed afterwards. Focused race tests passed on Linux. Darwin and Windows vet passed. The Mac desktop test still needs CI.
 - **Files**  cmd/filebridge/tray.go and internal/tray
+
+## 2027-01-01 19:09 — List the parent of a FUSE mount without a request to the mount
+- **Found**  The killed engine test on Linux spent 38 minutes in cleanup after SIGKILL. Listing the parent asked the engine's own FUSE server for attributes. A test with a stand-in mount reproduced this lookup through the parent and through a symlink to it.
+- **Done**  For the built-in Linux local connection, get direct mount names from the volume service and list the other children without following links. Reject an incomplete read. Bound the second wait for a killed test process and report the PID and round.
+- **Result**  The new sibling and mount tests, listing tests, policy, import and race checks passed. In a private Linux mount namespace the tests of a killed engine, a kill during mount and a kill with open files all passed. The CI timeout supplied no kernel trace, so the original blocked system call could not be confirmed.
+- **Files**  internal/engine, internal/rcl, internal/volume/place.go, internal/acceptance and docs/design/volumes.md

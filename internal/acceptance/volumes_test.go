@@ -683,12 +683,15 @@ func TestVolumeOfAKilledEngine(t *testing.T) {
 			server.Freeze()
 		}
 		time.Sleep(time.Duration(rand.IntN(300)) * time.Millisecond)
-		e.process.Process.Kill()
+		err := e.process.Process.Kill()
 		stop()
+		if err != nil {
+			t.Fatalf("round %d: cannot kill the engine: %v", round, err)
+		}
 		select {
 		case <-e.done:
 		case <-time.After(time.Minute):
-			t.Fatal("the engine does not end")
+			t.Fatalf("round %d: engine %d does not end", round, e.process.Process.Pid)
 		}
 		for _, c := range readers {
 			wantEnd(t, c, "a program that reads", time.Minute)

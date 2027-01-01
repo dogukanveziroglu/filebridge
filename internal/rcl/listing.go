@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -143,9 +144,14 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	unusable := 0
 	disk, isLocal := f.(*local.Fs)
 	var before os.FileInfo
+	var mounts map[string]bool
 	if isLocal {
-		before, _ = os.Stat(pathOnDisk(disk, dir))
+		folder := pathOnDisk(disk, dir)
+		before, _ = os.Stat(folder)
 		_ = os.SameFile(before, before) // Windows looks up the number of the folder only now, and later another one can have the path
+		if r := active.Load(); runtime.GOOS == "linux" && disk.Name() == wire.LocalID && r != nil && r.MountedIn != nil {
+			mounts = r.MountedIn(folder)
+		}
 	}
 	var count listCount
 	add := func(entries fs.DirEntries) error {
@@ -181,7 +187,11 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	if isLocal {
 		reading = &perThousand{Context: ctx}
 	}
-	if err := eachPart(reading, f, dir, add); err != nil {
+	if len(mounts) != 0 {
+		if err := besideMounts(ctx, disk, dir, mounts, &listing); err != nil {
+			return contents{}, err
+		}
+	} else if err := eachPart(reading, f, dir, add); err != nil {
 		return contents{}, err
 	}
 	if isLocal {
@@ -218,7 +228,7 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	}
 	leftOut(unusable, true, "their names cannot be used in a path")
 	leftOut(len(listing.dead), false, "they are links whose target cannot be opened, or special files")
-	if isLocal && (problem == nil || len(listing.Entries) > 0) {
+	if isLocal && len(mounts) == 0 && (problem == nil || len(listing.Entries) > 0) {
 		hidden, err := leftOutByLocal(disk, dir, listing.Entries)
 		if err != nil {
 			return contents{}, err
@@ -247,6 +257,71 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	}
 	slices.SortStableFunc(listing.Entries, func(a, b wire.Entry) int { return strings.Compare(a.Name, b.Name) })
 	return listing, nil
+}
+
+// On Linux rclone calls lstat on each child before it can filter names. A thread waiting for its own FUSE server can keep the device open
+// even after SIGKILL. Read only the names first. Include links and special files here too, so no second directory read can ask the mount.
+func besideMounts(ctx context.Context, disk *local.Fs, dir string, mounts map[string]bool, listing *contents) error {
+	root, err := os.OpenRoot(pathOnDisk(disk, dir))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	f, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, encoding := onDisk(disk)
+	var count listCount
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		names, err := f.Readdirnames(1024)
+		if err == io.EOF && len(names) == 0 {
+			return nil
+		}
+		if err != nil && err != io.EOF {
+			return err
+		}
+		progress(ctx)
+		for _, raw := range names {
+			name := encoding.ToStandardName(raw)
+			remote := path.Join(dir, name)
+			if _, ok := entryName(disk, dir, remote); !ok {
+				return wire.Errorf(wire.CodeRemoteError, "a name in %q cannot be used in a path", dir)
+			}
+			if err := count.add(1, len(name)); err != nil {
+				return err
+			}
+			e := withRawPath(wire.Entry{Name: name, Path: remote, Kind: wire.Folder})
+			if !mounts[raw] {
+				info, err := root.Lstat(raw)
+				if err != nil {
+					// A missing child says nothing about the existence of the parent.
+					return wire.Errorf(wire.CodeRemoteError, "cannot finish reading %q: %v", dir, err)
+				}
+				mode := info.Mode()
+				switch {
+				case mode.IsDir(), mode.IsRegular():
+					if mode.IsRegular() {
+						e.Kind, e.Size = wire.File, new(info.Size())
+					}
+					e.Mode = shownMode(mode)
+					if at := info.ModTime().UTC(); SaysTime(at) {
+						e.MTime = &at
+					}
+				case mode&os.ModeSymlink != 0:
+					e.Kind = wire.Link
+				default:
+					e.Kind = wire.Special
+				}
+			}
+			listing.Entries = append(listing.Entries, e)
+		}
+		more(ctx, int64(count.names))
+	}
 }
 
 // entryName returns the name of an entry in dir. It is false for an entry that is not

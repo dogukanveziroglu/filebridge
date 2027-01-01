@@ -77,6 +77,12 @@ func newOwnFiles(files servers, s store.Store, r *rcl.Runtime, places func() []s
 	_, _ = o.look() // whoever needs a place asks again, and gets the error
 	r.MayRead, r.MayName = o.mayRead, o.mayName
 	r.MayEnter = func(ctx context.Context, at wire.Location) error { return o.outside(ctx, at.Connection, at.Path) }
+	r.MountedIn = func(folder string) map[string]bool {
+		if all := o.shown.all(); all != nil {
+			return all.MountedIn(folder)
+		}
+		return nil
+	}
 	return o
 }
 

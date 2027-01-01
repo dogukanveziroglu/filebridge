@@ -68,6 +68,8 @@ type Runtime struct {
 	// MayEnter, if set before the first call, refuses a place in a connection that has files of its own if nobody may look there. A look at an
 	// encrypted folder also goes into the folders in it, and nobody else knows which.
 	MayEnter func(ctx context.Context, at wire.Location) error
+	// MountedIn returns the names of this engine's mounts immediately below an absolute path on disk.
+	MountedIn func(folder string) map[string]bool
 	// Vaults, if set before the first call, has the files of the connections that show a vault of Cryptomator.
 	Vaults Vaults
 	// Heard, if set before the first call, gets what any work with a connection says about its server: nil whenever that has just answered, or

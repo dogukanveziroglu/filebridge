@@ -269,8 +269,13 @@ func (e *engine) stop(signal os.Signal) int {
 	select {
 	case <-e.done:
 	case <-time.After(30 * time.Second):
-		e.process.Process.Kill()
-		<-e.done
+		_ = e.process.Process.Kill()
+		select {
+		case <-e.done:
+		case <-time.After(10 * time.Second):
+			e.t.Errorf("engine %d did not end even after SIGKILL", e.process.Process.Pid)
+			return -1
+		}
 		e.t.Error("the engine did not stop")
 	}
 	return e.process.ProcessState.ExitCode()

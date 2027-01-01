@@ -62,6 +62,27 @@ func spotAt(path string, spots []spot) (at spot, ok bool) {
 	return spots[i], true
 }
 
+// MountedIn returns the names a local listing must get from the mount table. Looking up a child with stat could ask this process for an answer.
+func (s *Service) MountedIn(folder string) map[string]bool {
+	all := s.spots()
+	if len(all) == 0 {
+		return nil
+	}
+	if real, err := filepath.EvalSymlinks(folder); err == nil {
+		folder = real
+	}
+	var names map[string]bool
+	for _, at := range all {
+		if SamePlace(filepath.Dir(at.path), folder) {
+			if names == nil {
+				names = map[string]bool{}
+			}
+			names[filepath.Base(at.path)] = true
+		}
+	}
+	return names
+}
+
 // spots are those of all volumes that are mounted, wherever the system has them at the moment.
 func (s *Service) spots() (all []spot) {
 	type found struct {
