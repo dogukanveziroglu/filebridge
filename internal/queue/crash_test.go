@@ -334,8 +334,10 @@ func (m *model) unmount() {
 // write makes a new version of a source file.
 func (m *model) write(connection, path string) {
 	text := fmt.Sprintf("%s version %d %s", path, m.random.IntN(1000), strings.Repeat("x", m.random.IntN(20)))
-	m.files.set(func() { m.files.servers[connection].put(path, text) })
-	m.versions[text] = path
+	m.files.set(func() { // also for versions, which damage looks at
+		m.files.servers[connection].put(path, text)
+		m.versions[text] = path
+	})
 }
 
 // addForeign makes somebody else write a file at the target.

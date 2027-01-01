@@ -245,7 +245,10 @@ func (b *editBench) opensFile(path string, isReadOnly bool) wire.Edit {
 	if err != nil {
 		b.t.Fatal(err)
 	}
-	e = b.waits(e.ID, "here", func(e wire.Edit) bool { return e.State != wire.EditFetching })
+	// After an outage it waits until somebody has asked the server again.
+	e = b.waits(e.ID, "here", func(e wire.Edit) bool {
+		return e.File != "" || e.State != wire.EditFetching && e.State != wire.EditWaiting
+	})
 	if e.File == "" {
 		b.t.Fatalf("no copy of %q: %+v, %+v", path, e, e.Reason)
 	}
@@ -286,8 +289,15 @@ func (b *editBench) answers(id string, a wire.EditAnswer) wire.Edit {
 
 func (b *editBench) writes(file, text string) {
 	b.t.Helper()
+	before, _ := os.Stat(file)
 	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 		b.t.Fatal(err)
+	}
+	// All of this happens in a moment, and the clock of Windows goes in steps. Nobody could tell two saves of the same length apart.
+	if now, err := os.Stat(file); err == nil && before != nil && now.ModTime().Equal(before.ModTime()) {
+		if err := os.Chtimes(file, time.Time{}, now.ModTime().Add(time.Millisecond)); err != nil {
+			b.t.Fatal(err)
+		}
 	}
 }
 
@@ -1029,7 +1039,7 @@ func TestEditWhoseChangeIsGone(t *testing.T) {
 					e := b.opensFile("a", test.isReadOnly)
 					test.changes(t, b, e.File)
 					b.is(e.ID, wire.EditAsks, test.question)
-					aside := filepath.Join(b.kept, "aside")
+					aside := filepath.Join(filepath.Dir(b.folder), "aside") // on the same disk
 					if err := os.Rename(e.File, aside); err != nil {
 						t.Fatal(err)
 					}

@@ -92,7 +92,11 @@ func (p *person) journal() string {
 }
 
 func (p *person) breakIt(file string) {
-	if err := os.Rename(file, file+".kept"); err != nil {
+	err := os.Rename(file, file+".kept")
+	for end := time.Now().Add(30 * time.Second); errors.Is(err, windows.ERROR_SHARING_VIOLATION) && time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		err = os.Rename(file, file+".kept") // the engine that has just ended, or whoever looks for viruses, can have it for a moment
+	}
+	if err != nil {
 		p.Fatal(err)
 	}
 	if err := os.Mkdir(file, 0o700); err != nil {
