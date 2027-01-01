@@ -44,6 +44,8 @@ type Below interface {
 type Table struct {
 	// Learn tells the redactor about a passphrase before anybody uses it.
 	Learn func(passphrase string)
+	// To returns how the steps of one vault change something at the connection below. Without it, nothing can be changed.
+	To func(vault string) Writes
 
 	store store.Store
 	below Below
@@ -282,7 +284,7 @@ func (t *Table) Unlock(ctx context.Context, id, passphrase string, remember bool
 // then the vault is open, and only what is in it waits.
 func (t *Table) unlock(ctx context.Context, c store.Connection, passphrase string) (*opened, error) {
 	base := wire.Location{Connection: c.BuildsOn[0].Connection, Path: c.BuildsOn[0].Path}
-	o := &opened{t: t, c: c, base: base, known: map[string]*child{}, homes: map[string]string{}, asks: map[string]*asking{}}
+	o := &opened{t: t, c: c, base: base, known: map[string]*child{}, homes: map[string]string{}, asks: map[string]*asking{}, trashes: map[string]string{}}
 	saved := cryptomator.KeyFiles{Config: c.Vault.Config, Key: c.Vault.Key}
 	files, _, err := cryptomator.ReadKeyFiles(ctx, o.files())
 	isAway := err != nil && ctx.Err() == nil && isOutage(err) && len(saved.Key) > 0
@@ -366,6 +368,7 @@ func (t *Table) Changed() {
 			o.mu.Lock()
 			clear(o.known)
 			clear(o.homes)
+			clear(o.trashes)
 			o.size = 0
 			o.mu.Unlock()
 		}

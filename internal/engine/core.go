@@ -143,6 +143,9 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	c.Service.LastUsed, c.Service.Alone, c.Service.Names = c.uses.at, c.alone, rcl.Names{}
 	c.Service.HasDrives, c.Service.Compared = c.runtime.HasDrives(), c.compared
 	c.Service.Vaults = c.files.vaults.table
+	c.Service.CanWriteVault = func(id string) bool {
+		return c.files.vaults.canRename(wire.Location{Connection: id})
+	}
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())

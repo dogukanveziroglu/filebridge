@@ -231,6 +231,11 @@ func (tr Tree) Plain(passphrase string) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return tr.PlainWith(v)
+}
+
+// PlainWith is Plain for somebody who has the keys.
+func (tr Tree) PlainWith(v *cryptomator.Vault) (map[string]string, error) {
 	all := map[string]string{}
 	var read func(f cryptomator.Folder, above string) error
 	read = func(f cryptomator.Folder, above string) error {

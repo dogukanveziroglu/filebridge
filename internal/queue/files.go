@@ -558,6 +558,8 @@ type Old struct {
 	Seen *wire.Entry
 	// Ask only finishes what has begun.
 	Ask bool
+	// InEntry is only set by the steps of a vault of Cryptomator: a file with a long name has a folder of its own there, and Place is in one.
+	InEntry bool
 }
 
 // Kept says what has become of a file whose name an upload got.

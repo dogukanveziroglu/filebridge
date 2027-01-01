@@ -2435,3 +2435,9 @@
 - **Done**  Explain when to close the file and try again. Check the refusal with an open row whose contents are already at the server. While the Mac still holds the file, check both copies on each refusal and keep the original server version for the answer.
 - **Result**  The queue regression, edit tests with the race detector and the FUSE acceptance test passed on Linux. Native macOS still needs the full run.
 - **Files**  internal/edits/answer.go, internal/queue/edits_test.go and internal/acceptance/editsmore_test.go
+## 2027-01-01 18:19 — Change files in existing Cryptomator vaults
+- **Done**  Brought the existing-vault work through 1dc0ba219 onto the desktop candidate. The engine advertises vault_write only for unlocked, supported storage. Direct changes to the underlying vault folder, nested vaults and object stores remain protected.
+- **Recovery**  If another operation tidies its own trash folder during a scan, repeat all checks up to three times before changing anything. Refuse an incomplete listing, an unknown entry, a changed folder identity or a remaining reference. FTP folder erasure fails safely with a reason and a way to restore it.
+- **Checks**  Six real-server and local acceptance cases passed, including ProFTPD, vsftpd, Samba and WebDAV. SFTP, capability, lock, queue and race checks passed. A deterministic concurrent tidy test covers eight cases. The recovery suite exercises 58 interruption points.
+- **Files**  internal/engine, internal/rcl/vaults, internal/connection, internal/queue, internal/acceptance and related packages
+- **Open**  New vault creation, key-file backup, full scheduled job coverage and interoperability against the external Cryptomator program still need work.

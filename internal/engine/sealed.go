@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -31,13 +30,13 @@ func sealOf(p lens.Place) func(begin []byte) (func(plain io.Reader) io.Reader, e
 	}
 }
 
-// headOf returns what the server has of a new file without content.
-func headOf(p lens.Place) ([]byte, error) {
+// sealedWith returns what the server has of a new small file with this content, which mostly has none.
+func sealedWith(p lens.Place, content []byte) ([]byte, error) {
 	seal, err := p.NewSeal(nil)
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(seal(strings.NewReader("")))
+	return io.ReadAll(seal(bytes.NewReader(content)))
 }
 
 // failure remembers why a file in an encrypted folder does not open: it is damaged, or its password is wrong. The backend of a target can make

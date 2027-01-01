@@ -108,10 +108,23 @@ func TestEditWhereNothingCanBeReplaced(t *testing.T) {
 			b.put("home/a.txt", "home/b.txt")
 			return b.connection, "home/a.txt", "this is home/a.txt"
 		},
-		"a vault of Cryptomator": func(e *engine) (string, string, string) {
-			server, _, plain := serverWithTheirVault(e.t)
+		"a vault in an object store": func(e *engine) (string, string, string) {
+			tr, err := testvault.Unzip("../cryptomator/testdata/theirs.zip")
+			if err != nil {
+				e.t.Fatal(err)
+			}
+			plain, err := tr.Plain(testvault.TheirPassphrase)
+			if err != nil {
+				e.t.Fatal(err)
+			}
+			b := inBucket(e, nil)
+			for path, content := range tr {
+				if content != nil {
+					b.inside.Put("vault/"+path, string(content))
+				}
+			}
 			e.secrets = append(e.secrets, testvault.TheirPassphrase)
-			if _, errOut, code := e.run(testvault.TheirPassphrase+"\n", "encrypt", e.addTrusted(server)+":vault", "--secret", "password", "--label", "Photos"); code != 0 {
+			if _, errOut, code := e.run(testvault.TheirPassphrase+"\n", "encrypt", b.connection+":vault", "--secret", "password", "--label", "Photos"); code != 0 {
 				e.t.Fatal(errOut)
 			}
 			var all []wire.Connection
@@ -145,6 +158,33 @@ func TestEditWhereNothingCanBeReplaced(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+func TestSaveAnEditInAnSFTPVault(t *testing.T) {
+	t.Parallel()
+	e := start(t)
+	server, folder, want := serverWithTheirVault(t)
+	e.secrets = append(e.secrets, testvault.TheirPassphrase)
+	if _, out, code := e.run(testvault.TheirPassphrase+"\n", "encrypt", e.addTrusted(server)+":vault", "--secret", "password", "--label", "Photos"); code != 0 {
+		t.Fatal(out)
+	}
+	name := "-begins like an option"
+	if !strings.HasPrefix(want[name], "file ") {
+		t.Fatal("missing test file")
+	}
+	copy := e.edit(wire.Location{Connection: e.connectionNamed("Photos").ID, Path: name}, false)
+	if copy.ReadOnly || !copy.IsEncrypted {
+		t.Fatal("the writable copy has no warning about local storage")
+	}
+	e.untilSent(copy.ID, save(t, copy.File, "edited on this computer"))
+	if _, err := e.endEdit(copy.ID); err != nil {
+		t.Fatal(err)
+	}
+	want[name] = "file edited on this computer"
+	got, err := vaultOnDisk(t, filepath.Join(folder, "vault")).Plain(testvault.TheirPassphrase)
+	if err != nil || !maps.Equal(got, want) {
+		t.Fatalf("the vault does not have exactly the edited files: %v", err)
 	}
 }
 

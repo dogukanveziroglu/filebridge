@@ -118,6 +118,18 @@ var deletingFTP = []string{"DELE ", "RMD ", "RNTO "}
 // lost there. Some follow links, go into mounted disks, delete a folder with what is in it, or replace what has
 // the new name, and a server can do any of that although the function says otherwise.
 var whereItIsSafe = map[string]string{
+	// The steps of a vault ask the connection below for each rename, and that replaces nothing. What they delete is in the trash by then.
+	"vaults/erase.go tree":                   "the place of a folder goes into the trash, once nothing else leads there",
+	"vaults/move.go exchange":                "one rename, for which the queue has a row",
+	"vaults/move.go prepare":                 "an entry with only a name, which was made for this step",
+	"vaults/move.go rename":                  "one rename, for which the queue has a row",
+	"vaults/steps.go away":                   "what a step has left goes into the trash, and comes back if it is something else",
+	"vaults/steps.go folder":                 "a new folder that nobody knows yet",
+	"vaults/steps.go longFile":               "a new file that nobody knows yet",
+	"vaults/steps.go outside of a function":  "the description of the calls",
+	"vaults/upload.go Commit":                "the folder around a copy that was proven",
+	"vaults/upload.go Discard":               "only a question",
+	"vaults/upload.go brings":                "the temporary file of an upload, which keeps its name",
 	"access_windows.go makeAgain":            "the open file that it has just made itself, and in which nothing was written yet",
 	"dav_delete.go DeleteOnDAV":              "one DELETE without a slash at the end, for a file of which the server has said right before that it has it itself",
 	"dav_once.go RoundTrip":                  "sends no request of its own; it only looks at the answer to each DELETE",

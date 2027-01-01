@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/state"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -854,7 +855,14 @@ func (th *thing) find(tx *sql.Tx, answers []answer) error {
 // disk, or of another user, is not the same.
 func (e trashRow) isInItsOperation() bool {
 	folder := above(e.at()).Path
-	return isOperation(folder) && strings.HasSuffix(folder, "_"+strings.TrimPrefix(e.transferID, "t_"))
+	_, id, _ := strings.Cut(operationIn(folder), "_") // behind the day
+	_, id, _ = strings.Cut(id, "_")
+	return isOperation(folder) && isCalled(id, strings.TrimPrefix(e.transferID, "t_"))
+}
+
+// isCalled reports whether something has the name of an operation, with or without the mark that a vault puts behind it.
+func isCalled(name, operation string) bool {
+	return name == operation || len(name) == len(operation)+names.MarkSize && strings.HasPrefix(name, operation)
 }
 
 // operationIn is the name of the operation to which a folder in the trash belongs.

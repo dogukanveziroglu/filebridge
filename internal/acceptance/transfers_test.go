@@ -157,6 +157,9 @@ func readTree(t *testing.T, root string) tree {
 // readFiles returns the content of all files in a folder, and "" for each folder.
 func readFiles(t *testing.T, root string) map[string]string {
 	t.Helper()
+	if isVault(root) {
+		return filesInVault(t, root)
+	}
 	all := map[string]string{}
 	for path := range readTree(t, root) {
 		if all[path] = ""; !strings.HasSuffix(path, "/") {

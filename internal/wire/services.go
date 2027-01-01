@@ -7,6 +7,10 @@ import "time"
 // CanLinks is the word in Connection.Can for links with which others can open a file.
 const CanLinks = "links"
 
+// CanVaultWrite lets a client offer changes through this unlocked vault.
+// The raw files on the connection below it remain protected.
+const CanVaultWrite = "vault_write"
+
 // OpensAnyone is for a link that everybody can open who has its address, without signing in.
 const OpensAnyone = "anyone"
 

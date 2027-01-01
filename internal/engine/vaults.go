@@ -26,8 +26,9 @@ import (
 // other. It finds out where something is in the connection below, and asks for that through through, so the vault can be in an encrypted folder or in
 // another vault, and the places of the engine stay out of reach. See docs/design/cryptomator.md.
 //
-// It only reads. Every call that would change something in a vault ends here, before anything is asked, and the ones that go down are those of
-// vaults.Below and Upload, whose target is somewhere else.
+// What changes something in a vault is several steps at the connection below, and vaults.Table has them. They get there through writing, the only way to
+// the folder of a vault that is open for a change. Where the server cannot give a folder another name, as an object store, nothing is changed at all: see
+// readsOnly.
 type inVaults struct {
 	files  disks // not embedded, so that a new method does not get past the vaults unseen
 	table  *vaults.Table
@@ -43,7 +44,83 @@ var _ disks = (*inVaults)(nil)
 func withVaults(files disks, s store.Store) *inVaults {
 	v := &inVaults{files: files, store: s}
 	v.table = vaults.New(s, belowVaults{v})
+	v.table.To = func(vault string) vaults.Writes { return writing{v, vault} }
 	return v
+}
+
+// insideVault is the key in a context for the id of the vault whose steps make a call.
+type insideVault struct{}
+
+// inside returns the ids of the vaults whose own steps make a call. Only these may change something in their folders.
+func inside(ctx context.Context) []string {
+	if id, is := ctx.Value(insideVault{}).(string); is {
+		return []string{id}
+	}
+	return nil
+}
+
+// writing is how the steps of one vault change something in its folder. Everything goes through through, as for everybody.
+type writing struct {
+	v     *inVaults
+	vault string
+}
+
+var _ vaults.Writes = writing{}
+
+func (w writing) to(ctx context.Context) context.Context {
+	return context.WithValue(ctx, insideVault{}, w.vault)
+}
+
+func (w writing) MakeFolder(ctx context.Context, at wire.Location) error {
+	return w.v.around.MakeFolder(w.to(ctx), at)
+}
+
+func (w writing) NewFile(ctx context.Context, at wire.Location, content []byte) (wire.Entry, error) {
+	return w.v.around.NewFile(w.to(ctx), at, content)
+}
+
+func (w writing) Move(ctx context.Context, m queue.Move) error { return w.v.around.Move(w.to(ctx), m) }
+
+func (w writing) CanMove(ctx context.Context, at wire.Location, kind wire.EntryKind) error {
+	return w.v.around.CanMove(w.to(ctx), at, kind)
+}
+
+func (w writing) TrashFolder(ctx context.Context, folder wire.Location, operation string) (string, error) {
+	return w.v.around.TrashFolder(w.to(ctx), folder, operation)
+}
+
+func (w writing) Tidy(ctx context.Context, at wire.Location) { w.v.around.Tidy(w.to(ctx), at) }
+
+func (w writing) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) error {
+	return w.v.around.Erase(w.to(ctx), e, on)
+}
+
+func (w writing) Mark(ctx context.Context, u queue.Upload) error {
+	return w.v.around.Mark(w.to(ctx), u)
+}
+
+func (w writing) TimeStep(ctx context.Context, marker queue.Upload) (time.Duration, error) {
+	return w.v.around.TimeStep(w.to(ctx), marker)
+}
+
+func (w writing) Upload(ctx context.Context, u queue.Upload, progress func(queue.Progress)) (queue.Receipt, error) {
+	return w.v.around.Upload(w.to(ctx), u, progress)
+}
+
+func (w writing) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
+	return w.v.around.Commit(w.to(ctx), u, r)
+}
+
+func (w writing) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
+	return w.v.around.Replace(w.to(ctx), u, r, old)
+}
+
+func (w writing) Discard(ctx context.Context, u queue.Upload) error {
+	return w.v.around.Discard(w.to(ctx), u)
+}
+
+func (w writing) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, to time.Time) (before, now wire.Entry, err error) {
+	return w.v.around.SetTime(w.to(ctx), at, seen, to)
 }
 
 // belowVaults is how a vault reads what the connection below has.
@@ -102,14 +179,37 @@ func (v *inVaults) base(at wire.Location) (folder wire.Location, isVault bool) {
 	return wire.Location{Connection: c.BuildsOn[0].Connection, Path: c.BuildsOn[0].Path}, true
 }
 
-// readsOnly is the answer to every call that would change something in a vault. Nothing has happened then.
+// readsOnly is the answer to every call that would change something in a vault at a server where nobody has thought through how. Nothing has happened
+// then. nil: it can be changed.
 func (v *inVaults) readsOnly(at wire.Location) error {
 	c, _ := v.vault(at.Connection)
+	if v.canRename(at) {
+		return nil
+	}
 	return &queue.Refused{Err: errVaultReads(c.Label), Lasting: true}
 }
 
+// canRename reports whether the server of a vault gives a file and a folder another name with one request. Every change in a vault is made of such
+// requests: without them, a folder would be there twice for a moment, and whoever tidies up would delete both.
+//
+// A vault in another one stays as it is too: its trash would be in the outer one, as a folder of that.
+func (v *inVaults) canRename(at wire.Location) bool {
+	passes := v.around.Depends(at)
+	for _, id := range passes[1:] {
+		if _, isVault := v.vault(id); isVault && id != at.Connection {
+			return false
+		}
+	}
+	id := passes[len(passes)-1]
+	if id == wire.LocalID || strings.HasPrefix(id, wire.LocalID+"/") {
+		return true
+	}
+	c, err := v.store.Connection(id)
+	return err == nil && slices.Contains([]string{"local", "sftp", "ftp", "smb", "webdav"}, c.Type)
+}
+
 func errVaultReads(label string) *wire.Error {
-	return wire.Errorf(wire.CodeCannotWrite, "filebridge only reads in “%s”, because it is a vault of Cryptomator. You can copy out of it. To change something in it, use the app of Cryptomator.", label)
+	return wire.Errorf(wire.CodeCannotWrite, "filebridge only reads in “%s”: it does not write into a vault of Cryptomator in an object store or in another vault yet. You can copy out of it. To change something in it, use the app of Cryptomator.", label)
 }
 
 // entryOf is Stat, Look and Detail.
@@ -186,7 +286,10 @@ func (v *inVaults) Has(ctx context.Context, at wire.Location) (bool, error) {
 // MakeFolder implements queue.Files.
 func (v *inVaults) MakeFolder(ctx context.Context, at wire.Location) error {
 	if v.isVault(at) {
-		return v.readsOnly(at)
+		if err := v.readsOnly(at); err != nil {
+			return err
+		}
+		return v.table.MakeFolder(ctx, at)
 	}
 	return v.files.MakeFolder(ctx, at)
 }
@@ -194,7 +297,10 @@ func (v *inVaults) MakeFolder(ctx context.Context, at wire.Location) error {
 // NewFile implements queue.Files.
 func (v *inVaults) NewFile(ctx context.Context, at wire.Location, content []byte) (wire.Entry, error) {
 	if v.isVault(at) {
-		return wire.Entry{}, v.readsOnly(at)
+		if err := v.readsOnly(at); err != nil {
+			return wire.Entry{}, err
+		}
+		return v.table.NewFile(ctx, at, content)
 	}
 	return v.files.NewFile(ctx, at, content)
 }
@@ -202,7 +308,10 @@ func (v *inVaults) NewFile(ctx context.Context, at wire.Location, content []byte
 // Mark implements queue.Files.
 func (v *inVaults) Mark(ctx context.Context, u queue.Upload) error {
 	if v.isVault(u.Target) {
-		return v.readsOnly(u.Target)
+		if err := v.readsOnly(u.Target); err != nil {
+			return err
+		}
+		return v.table.Mark(ctx, u)
 	}
 	return v.files.Mark(ctx, u)
 }
@@ -301,8 +410,11 @@ func (e explained) Read(p []byte) (int, error) {
 
 // Upload implements queue.Files. The source can be in a vault. The proof is about what was read out of it, as for every other source.
 func (v *inVaults) Upload(ctx context.Context, u queue.Upload, progress func(queue.Progress)) (queue.Receipt, error) {
-	if v.isVault(u.Target) {
-		return queue.Receipt{}, v.readsOnly(u.Target)
+	if v.isVault(u.Target) { // the source comes afterwards: the steps ask through for the rest
+		if err := v.readsOnly(u.Target); err != nil {
+			return queue.Receipt{}, err
+		}
+		return v.table.Upload(ctx, u, progress)
 	}
 	if !v.isVault(u.Source) {
 		return v.files.Upload(ctx, u, progress)
@@ -332,7 +444,10 @@ func (v *inVaults) Upload(ctx context.Context, u queue.Upload, progress func(que
 // Commit implements queue.Files. The source has done its part by then.
 func (v *inVaults) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) error {
 	if v.isVault(u.Target) {
-		return v.readsOnly(u.Target)
+		if err := v.readsOnly(u.Target); err != nil {
+			return err
+		}
+		return v.table.Commit(ctx, u, r)
 	}
 	return v.files.Commit(ctx, u, r)
 }
@@ -340,7 +455,10 @@ func (v *inVaults) Commit(ctx context.Context, u queue.Upload, r queue.Receipt) 
 // Replace implements queue.Files.
 func (v *inVaults) Replace(ctx context.Context, u queue.Upload, r queue.Receipt, old queue.Old) (queue.Kept, error) {
 	if v.isVault(u.Target) {
-		return queue.Kept{}, v.readsOnly(u.Target)
+		if err := v.readsOnly(u.Target); err != nil {
+			return queue.Kept{}, err
+		}
+		return v.table.Replace(ctx, u, r, old)
 	}
 	return v.files.Replace(ctx, u, r, old)
 }
@@ -348,15 +466,22 @@ func (v *inVaults) Replace(ctx context.Context, u queue.Upload, r queue.Receipt,
 // TimeStep implements queue.Files.
 func (v *inVaults) TimeStep(ctx context.Context, marker queue.Upload) (time.Duration, error) {
 	if v.isVault(marker.Target) {
-		return 0, v.readsOnly(marker.Target)
+		marked, err := v.table.Stepped(ctx, marker)
+		if err != nil {
+			return 0, err
+		}
+		return v.around.TimeStep(ctx, marked)
 	}
 	return v.files.TimeStep(ctx, marker)
 }
 
-// Discard implements queue.Files. If it has to know whether the source is there, it asks here. Nothing of ours is in a vault.
+// Discard implements queue.Files. If it has to know whether the source is there, it asks here.
 func (v *inVaults) Discard(ctx context.Context, u queue.Upload) error {
 	if v.isVault(u.Target) {
-		return nil
+		if !v.canRename(u.Target) { // nothing of ours is there
+			return nil
+		}
+		return v.table.Discard(ctx, u)
 	}
 	if v.isVault(u.Source) {
 		if turned, _, err := v.fromVault(ctx, queue.Upload{Source: u.Source, Seen: wire.Entry{Size: new(int64)}}, &failure{}); err == nil {
@@ -483,8 +608,11 @@ func (v *inVaults) Facts(ctx context.Context, at wire.Location) (queue.Facts, er
 	if err != nil {
 		return queue.Facts{}, err
 	}
-	facts, err := v.around.Facts(ctx, folder.Location)
-	facts.Writes, facts.Replaces, facts.Deletes, facts.Erases, facts.IgnoreCase, facts.Folders = false, false, false, false, false, true
+	facts, err := v.around.Facts(context.WithValue(ctx, insideVault{}, at.Connection), folder.Location)
+	facts.IgnoreCase, facts.Folders = false, true
+	if !v.canRename(at) {
+		facts.Writes, facts.Replaces, facts.Deletes, facts.Erases = false, false, false, false
+	}
 	return facts, folder.Missing(ctx, err)
 }
 
@@ -509,16 +637,20 @@ func (v *inVaults) IsLink(ctx context.Context, at wire.Location, child string) (
 
 // SetMode implements queue.Files.
 func (v *inVaults) SetMode(ctx context.Context, at wire.Location, mode changes.Mode) (fs.FileMode, error) {
-	if v.isVault(at) {
-		return 0, v.readsOnly(at)
+	if v.isVault(at) { // what somebody else can read there is encrypted, and no app shows permissions
+		return 0, errors.ErrUnsupported
 	}
 	return v.files.SetMode(ctx, at, mode)
 }
 
 // SetsTimes implements queue.Files.
 func (v *inVaults) SetsTimes(ctx context.Context, at wire.Location) error {
-	if v.isVault(at) {
-		return errors.ErrUnsupported
+	if base, is := v.base(at); is {
+		if !v.canRename(at) {
+			return errors.ErrUnsupported
+		}
+		base.Path = strings.Trim(base.Path+"/x", "/") // of any file there
+		return v.around.SetsTimes(ctx, base)
 	}
 	return v.files.SetsTimes(ctx, at)
 }
@@ -526,7 +658,10 @@ func (v *inVaults) SetsTimes(ctx context.Context, at wire.Location) error {
 // SetTime implements queue.Files.
 func (v *inVaults) SetTime(ctx context.Context, at wire.Location, seen wire.Entry, to time.Time) (before, now wire.Entry, err error) {
 	if v.isVault(at) {
-		return wire.Entry{}, wire.Entry{}, v.readsOnly(at)
+		if err := v.readsOnly(at); err != nil {
+			return wire.Entry{}, wire.Entry{}, err
+		}
+		return v.table.SetTime(ctx, at, seen, to)
 	}
 	return v.files.SetTime(ctx, at, seen, to)
 }
@@ -534,7 +669,10 @@ func (v *inVaults) SetTime(ctx context.Context, at wire.Location, seen wire.Entr
 // Move implements queue.Files.
 func (v *inVaults) Move(ctx context.Context, m queue.Move) error {
 	if at := (wire.Location{Connection: m.Connection}); v.isVault(at) {
-		return v.readsOnly(at)
+		if err := v.readsOnly(at); err != nil {
+			return err
+		}
+		return v.table.Move(ctx, m)
 	}
 	return v.files.Move(ctx, m)
 }
@@ -542,7 +680,10 @@ func (v *inVaults) Move(ctx context.Context, m queue.Move) error {
 // CanMove implements queue.Files.
 func (v *inVaults) CanMove(ctx context.Context, at wire.Location, kind wire.EntryKind) error {
 	if v.isVault(at) {
-		return v.readsOnly(at)
+		if err := v.readsOnly(at); err != nil {
+			return err
+		}
+		return v.table.CanMove(ctx, at, kind)
 	}
 	return v.files.CanMove(ctx, at, kind)
 }
@@ -550,7 +691,10 @@ func (v *inVaults) CanMove(ctx context.Context, at wire.Location, kind wire.Entr
 // TrashFolder implements queue.Files.
 func (v *inVaults) TrashFolder(ctx context.Context, folder wire.Location, operation string) (string, error) {
 	if v.isVault(folder) {
-		return "", v.readsOnly(folder)
+		if err := v.readsOnly(folder); err != nil {
+			return "", err
+		}
+		return v.table.TrashFolder(ctx, folder, operation)
 	}
 	return v.files.TrashFolder(ctx, folder, operation)
 }
@@ -559,13 +703,18 @@ func (v *inVaults) TrashFolder(ctx context.Context, folder wire.Location, operat
 func (v *inVaults) Tidy(ctx context.Context, at wire.Location) {
 	if !v.isVault(at) {
 		v.files.Tidy(ctx, at)
+	} else if v.canRename(at) {
+		v.table.Tidy(ctx, at)
 	}
 }
 
 // Erase implements queue.Files.
 func (v *inVaults) Erase(ctx context.Context, e queue.Erase, on queue.Erasing) error {
 	if v.isVault(e.Folder) {
-		return v.readsOnly(e.Folder)
+		if err := v.readsOnly(e.Folder); err != nil {
+			return err
+		}
+		return v.table.Erase(ctx, e, on)
 	}
 	return v.files.Erase(ctx, e, on)
 }
@@ -758,8 +907,11 @@ func (v *inVaults) Size(ctx context.Context, at wire.Location, kind wire.EntryKi
 
 // NewFolder implements objects.
 func (v *inVaults) NewFolder(ctx context.Context, at wire.Location) error {
-	if v.isVault(at) {
-		return v.readsOnly(at)
+	if v.isVault(at) { // it is no object store: whoever makes a folder there uses MakeFolder
+		if err := v.readsOnly(at); err != nil {
+			return err
+		}
+		return errors.ErrUnsupported
 	}
 	return v.files.NewFolder(ctx, at)
 }
@@ -767,7 +919,10 @@ func (v *inVaults) NewFolder(ctx context.Context, at wire.Location) error {
 // CanBeFolder implements objects.
 func (v *inVaults) CanBeFolder(ctx context.Context, at wire.Location) error {
 	if v.isVault(at) {
-		return v.readsOnly(at)
+		if err := v.readsOnly(at); err != nil {
+			return err
+		}
+		return errors.ErrUnsupported
 	}
 	return v.files.CanBeFolder(ctx, at)
 }
@@ -782,8 +937,11 @@ func (v *inVaults) Conditions(connection, path string) *bool {
 
 // MayWrite implements objects.
 func (v *inVaults) MayWrite(at wire.Location) error {
-	if c, is := v.vault(at.Connection); is {
-		return errVaultReads(c.Label)
+	if base, is := v.base(at); is {
+		if err := v.readsOnly(at); err != nil {
+			return err.(*queue.Refused).Err
+		}
+		return v.around.objects.MayWrite(v.around.belowOf(base))
 	}
 	return v.files.MayWrite(at)
 }

@@ -40,12 +40,12 @@ func (t *Table) List(ctx context.Context, at wire.Location) (wire.Listing, error
 	}
 	const mostTurns = 3
 	for turn := 1; ; turn++ {
-		way, err := o.walk(ctx, at.Path, false)
+		way, err := o.walk(ctx, at.Path, Fresh)
 		if err != nil {
 			return wire.Listing{}, err
 		}
 		last := way[len(way)-1]
-		place, err := last.folder.Path()
+		place, err := last.place()
 		if err != nil {
 			return wire.Listing{}, o.explained(err, at.Path)
 		}
@@ -119,7 +119,7 @@ func (o *opened) askTogether(ctx context.Context, in step, l wire.Listing) error
 	said := queue.NewsOf(ctx)
 	for i, e := range l.Entries {
 		if e.Kind == wire.Folder && !cryptomator.IsShort(e.Name) {
-			if !o.childAt(keyOf(in.folder, e.Name)).isStill(e.MTime) {
+			if !o.childAt(in.keyOf(e.Name)).isStill(e.MTime) {
 				if name, err := in.folder.Open(e.Name, nil); err == nil && name.Added == "" {
 					entries, times = append(entries, entry{in, cryptomator.Name{Stored: e.Name}}), append(times, e.MTime)
 				}
@@ -136,7 +136,7 @@ func (o *opened) askTogether(ctx context.Context, in step, l wire.Listing) error
 			if c != nil {
 				c = new(*c)
 				c.mtime = times[i]
-				o.remember(keyOf(in.folder, entries[i].name.Stored), c)
+				o.remember(in.keyOf(entries[i].name.Stored), c)
 			}
 		}
 		if entries, times = entries[:0], times[:0]; said != nil {
@@ -150,7 +150,7 @@ func (o *opened) askTogether(ctx context.Context, in step, l wire.Listing) error
 // if there is no reason to go on with the list.
 func (o *opened) look(in step, place string, f *found) (ask func(context.Context, *found) error, err error) {
 	stored := f.Name
-	key := keyOf(in.folder, stored)
+	key := in.keyOf(stored)
 	was := o.childAt(key)
 	isSame := was.isStill(f.MTime)
 	long := ""
@@ -249,7 +249,7 @@ func (o *opened) askFolder(ctx context.Context, in step, f *found, stored string
 	case err == nil:
 		c = new(*c)
 		c.mtime = mtime
-		o.remember(keyOf(in.folder, stored), c)
+		o.remember(in.keyOf(stored), c)
 		f.is(c)
 		return nil
 	case ctx.Err() != nil || isOfServer(err):
@@ -258,7 +258,7 @@ func (o *opened) askFolder(ctx context.Context, in step, f *found, stored string
 	switch other, isOther := errors.AsType[noFolder](err); {
 	case isOther && other.kind == cryptomator.Link:
 		c := &child{kind: cryptomator.Link, mtime: mtime, at: time.Now()}
-		o.remember(keyOf(in.folder, stored), c)
+		o.remember(in.keyOf(stored), c)
 		f.is(c)
 	case isOther:
 		f.Kind, f.wrong = wire.Foreign, "its folder is missing on the server"
@@ -316,11 +316,11 @@ func (o *opened) askLong(ctx context.Context, in step, place string, f *found, l
 		}
 		c = new(*c)
 		c.mtime, c.long = mtime, long
-		o.remember(keyOf(in.folder, stored), c)
+		o.remember(in.keyOf(stored), c)
 		f.is(c)
 	default:
 		c := &child{kind: kind, long: long, mtime: mtime, at: time.Now()}
-		o.remember(keyOf(in.folder, stored), c)
+		o.remember(in.keyOf(stored), c)
 		f.is(c)
 	}
 	return nil
@@ -433,7 +433,7 @@ type Thing struct {
 
 // File returns where the content of a file is with this path. It asks for the folders on the way, and not for the file.
 func (t *Table) File(ctx context.Context, at wire.Location) (Thing, error) {
-	o, in, name, err := t.find(ctx, at, false)
+	o, in, name, err := t.find(ctx, at, Fresh)
 	if err != nil {
 		return Thing{}, err
 	}
@@ -453,7 +453,7 @@ func (o *opened) thing(at wire.Location, in step, name cryptomator.Name) (Thing,
 }
 
 // find returns the folder in which something is, and its name there.
-func (t *Table) find(ctx context.Context, at wire.Location, isAnew bool) (*opened, step, cryptomator.Name, error) {
+func (t *Table) find(ctx context.Context, at wire.Location, fresh time.Duration) (*opened, step, cryptomator.Name, error) {
 	o, err := t.open(ctx, at.Connection)
 	if err != nil {
 		return nil, step{}, cryptomator.Name{}, err
@@ -465,7 +465,7 @@ func (t *Table) find(ctx context.Context, at wire.Location, isAnew bool) (*opene
 	if name == "" {
 		return nil, step{}, cryptomator.Name{}, wire.Errorf(wire.CodeBadRequest, "the path must not contain empty names or end with /").WithField("path")
 	}
-	way, err := o.walk(ctx, above, isAnew)
+	way, err := o.walk(ctx, above, fresh)
 	if err != nil {
 		return nil, step{}, cryptomator.Name{}, err
 	}
@@ -480,11 +480,11 @@ func (t *Table) Folder(ctx context.Context, at wire.Location) (Thing, error) {
 	if err != nil {
 		return Thing{}, err
 	}
-	way, err := o.walk(ctx, at.Path, false)
+	way, err := o.walk(ctx, at.Path, Fresh)
 	if err != nil {
 		return Thing{}, err
 	}
-	place, err := way[len(way)-1].folder.Path()
+	place, err := way[len(way)-1].place()
 	return Thing{Location: o.at(place), Shown: at, o: o, entry: place}, o.explained(err, at.Path)
 }
 
@@ -499,7 +499,7 @@ func (t *Table) Look(ctx context.Context, at wire.Location, look func(context.Co
 		}
 		return thing, wire.Entry{Kind: wire.Folder}, err
 	}
-	o, in, name, err := t.find(ctx, at, false)
+	o, in, name, err := t.find(ctx, at, Fresh)
 	if err != nil {
 		return Thing{}, wire.Entry{}, err
 	}
@@ -512,7 +512,7 @@ func (t *Table) Look(ctx context.Context, at wire.Location, look func(context.Co
 		return thing, e, err
 	}
 	// The folder around it can have got another name since somebody has asked for it. Only an answer of now says that nothing is there.
-	again, inAgain, nameAgain, err2 := t.find(ctx, at, true)
+	again, inAgain, nameAgain, err2 := t.find(ctx, at, 0)
 	if err2 != nil {
 		return thing, wire.Entry{}, err2
 	}
@@ -530,7 +530,7 @@ func (t *Table) Look(ctx context.Context, at wire.Location, look func(context.Co
 
 // isThere returns an error if the place of a folder is missing. Then nothing in it is found, and that says nothing about the vault.
 func (o *opened) isThere(ctx context.Context, s step) error {
-	place, err := s.folder.Path()
+	place, err := s.place()
 	if err != nil {
 		return o.explained(err, s.path)
 	}
@@ -540,7 +540,7 @@ func (o *opened) isThere(ctx context.Context, s step) error {
 	if lens.IsUnseen(err) {
 		return nil // an FTP server says no more about anything
 	}
-	way, err := o.walk(ctx, s.path, false)
+	way, err := o.walk(ctx, s.path, Fresh)
 	if err == nil {
 		err = o.missingPlace(ctx, way, err)
 	}
@@ -624,7 +624,7 @@ func (th Thing) missing(ctx context.Context, err error) error {
 	if !isMissing(err) || ctx.Err() != nil {
 		return th.Error(err)
 	}
-	way, walkErr := th.o.walk(ctx, th.Shown.Path, false)
+	way, walkErr := th.o.walk(ctx, th.Shown.Path, Fresh)
 	if walkErr != nil {
 		return walkErr
 	}

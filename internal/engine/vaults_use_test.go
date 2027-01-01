@@ -77,12 +77,6 @@ func TestJobWithAVault(t *testing.T) {
 	}
 	s, here := newTroubled(t, v, "open sesame"), t.TempDir()
 	job := wire.NewJob{Name: "Docs", A: wire.Location{Connection: s.id, Path: "docs"}, B: wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(here, "/")}, Mode: wire.ModeMirror}
-	var failed wire.ErrorBody
-	other := job
-	other.A, other.B = other.B, other.A
-	if code := s.askFor("POST", "/v1/jobs", other, nil, &failed); code != wire.CodeCannotWrite || !strings.Contains(failed.Error.Message, "only reads") {
-		t.Errorf("a job that writes in the vault: %q, %+v", code, failed.Error)
-	}
 	var made wire.Job
 	s.wants("the job", s.ask("POST", "/v1/jobs", job, &made, false), "")
 	compares := func() wire.Run {
@@ -410,6 +404,9 @@ func TestVaultAtAnObjectStore(t *testing.T) {
 	server.Requests() // from now on, they count
 	c.wants("the vault", c.ask("POST", "/v1/connections", wire.NewConnection{Label: "Photos", Type: "cryptomator", Options: map[string]string{"password": testvault.TheirPassphrase},
 		BuildsOn: []wire.Reference{{Connection: made.ID, Path: "vault"}}}, &made, false), "")
+	if slices.Contains(made.Can, wire.CanVaultWrite) {
+		t.Fatal("offered writes to a vault in an object store")
+	}
 	here := t.TempDir()
 	done := c.finished("a copy", wire.NewTransfer{Operation: wire.OperationCopy, Sources: []wire.Source{{Location: wire.Location{Connection: made.ID}, Kind: wire.Folder}}, Target: &wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(here, "/")}})
 	got, files := inTree(t, here), 0
@@ -434,6 +431,27 @@ func TestVaultAtAnObjectStore(t *testing.T) {
 		}
 	}
 	t.Logf("%v", asked)
+
+	// Nothing can be changed there, and the error says why.
+	source := []wire.Source{{Location: wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.Join(here, "empty"), "/")}, Kind: wire.File}}
+	in := []wire.Source{{Location: wire.Location{Connection: made.ID, Path: "empty"}, Kind: wire.File}}
+	for what, ask := range map[string][2]any{
+		"a folder": {"/v1/connections/" + made.ID + "/folders", wire.NewFolder{Path: "new"}},
+		"a file":   {"/v1/connections/" + made.ID + "/files", wire.NewFile{Path: "new.txt"}},
+		"a copy":   {"/v1/transfers", wire.NewTransfer{Operation: wire.OperationCopy, Sources: source, Target: &wire.Location{Connection: made.ID}}},
+		"a name":   {"/v1/transfers", wire.NewTransfer{Operation: wire.OperationMove, Sources: in, Target: &wire.Location{Connection: made.ID}, Name: "other"}},
+		"a delete": {"/v1/transfers", wire.NewTransfer{Operation: wire.OperationDelete, Sources: in}},
+	} {
+		var failed wire.ErrorBody
+		if code := c.askFor("POST", ask[0].(string), ask[1], nil, &failed); code != wire.CodeCannotWrite || !strings.Contains(failed.Error.Message, "object store") {
+			t.Errorf("%s: %q, %+v", what, code, failed.Error)
+		}
+	}
+	for what := range server.Requests() {
+		if !strings.HasPrefix(what, "Get") && !strings.HasPrefix(what, "Head") && !strings.HasPrefix(what, "List") {
+			t.Errorf("the server was asked for %s", what)
+		}
+	}
 }
 
 // newShownVault is an engine as newShownNAS makes it, with a connection to a vault in the folder "box" of its server. folders are in it beside a file.

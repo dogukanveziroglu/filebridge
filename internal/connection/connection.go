@@ -112,6 +112,8 @@ type Service struct {
 	Names Names
 	// Vaults, if set, opens vaults of Cryptomator.
 	Vaults Vaults
+	// CanWriteVault reports whether the storage behind a vault supports changes.
+	CanWriteVault func(id string) bool
 	// HasDrives says that the built-in connection begins with a list of drives, as on Windows, and not with one root folder.
 	HasDrives bool
 
@@ -593,6 +595,9 @@ func (s *Service) view(c store.Connection) wire.Connection {
 	}
 	if c.Type == policy.Vault {
 		v.Vault = &wire.Vault{Locked: s.Vaults != nil && s.Vaults.IsLocked(c), Remembered: c.Options[passwordOption] != ""}
+		if !v.Vault.Locked && s.CanWriteVault != nil && s.CanWriteVault(c.ID) {
+			v.Can = append(v.Can, wire.CanVaultWrite)
+		}
 	}
 	if s.LastUsed != nil {
 		v.UsedAt = s.LastUsed(c.ID)

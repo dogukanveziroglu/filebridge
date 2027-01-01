@@ -121,7 +121,15 @@ func (s *server) List(_ context.Context, at wire.Location) (wire.Listing, error)
 		return wire.Listing{}, wire.Errorf(wire.CodeNotAFolder, "%q is a file", path)
 	}
 	l := wire.Listing{Complete: len(s.dead) == 0, Warnings: []string{}, Dead: slices.Clone(s.dead)}
-	for _, name := range s.tree.Names(path) {
+	all := s.tree.Names(path)
+	if path == "" {
+		for name := range s.tree {
+			if !strings.Contains(name, "/") {
+				all = append(all, name)
+			}
+		}
+	}
+	for _, name := range all {
 		e, _ := s.entry(join(path, name))
 		l.Entries = append(l.Entries, e)
 	}

@@ -17,6 +17,15 @@ const (
 	VisibleTrash = "filebridge-trash"
 )
 
+// MarkSize is how many letters a folder in the trash can have behind the name of its operation. A vault of Cryptomator has one trash for all its folders,
+// and there one operation needs a folder for each of those from which it takes something.
+const MarkSize = 16
+
+var marked = regexp.MustCompile(`(trash[/-][0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{6}_[a-z0-9]{12})[a-z2-7]{16}(/|$)`)
+
+// Unmarked returns a path with the names of operations as the queue has given them, for comparing.
+func Unmarked(path string) string { return marked.ReplaceAllString(path, "$1$2") }
+
 // IsTrash reports whether a folder has the name of a trash. If nobody but its owner can write
 // into a Trash, the others have folders of their own: Trash, a hyphen and the operation.
 func IsTrash(name string) bool {

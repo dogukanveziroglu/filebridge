@@ -202,7 +202,7 @@ func TestReadingInVaults(t *testing.T) {
 			t.Errorf("%s: the names are %+v, %v", root.Connection, names, err)
 		}
 		facts, err := l.Facts(ctx, in("work"))
-		if err != nil || facts.Writes || facts.Replaces || facts.Deletes || facts.IgnoreCase || !facts.Folders {
+		if canWrite := root.Connection != "c_twice"; err != nil || facts.Writes != canWrite || facts.Replaces != canWrite || facts.Deletes != canWrite || facts.Erases != canWrite || (facts.ReadOnly == nil) != canWrite || facts.IgnoreCase || !facts.Folders {
 			t.Errorf("%s: the facts are %+v, %v", root.Connection, facts, err)
 		}
 		if _, err := l.Disks(ctx, in("work")); err != nil {
@@ -227,8 +227,8 @@ func TestReadingInVaults(t *testing.T) {
 	}
 }
 
-// TestNothingIsWrittenInAVault makes every call that changes something, through a vault and past it, and nothing happens. A method that this does not
-// know fails the test.
+// TestNothingIsWrittenInAVault makes every call that changes something, through a vault in another one and past a vault, and nothing happens. A method that
+// this does not know fails the test.
 func TestNothingIsWrittenInAVault(t *testing.T) {
 	f := newInFolders(t)
 	ctx, l := t.Context(), f.l
@@ -237,14 +237,11 @@ func TestNothingIsWrittenInAVault(t *testing.T) {
 	source := wire.Location{Connection: wire.LocalID, Path: inBuiltIn(f.folder) + "/docs/a.txt"}
 	seen := wire.Entry{Kind: wire.File, Size: new(int64(0))}
 	tried := map[string]bool{}
-	for _, root := range append(f.at, past, wire.Location{Connection: "c_alias"}) {
+	for _, root := range []wire.Location{{Connection: "c_twice"}, past} {
 		in := func(path string) wire.Location {
 			return wire.Location{Connection: root.Connection, Path: strings.Trim(root.Path+"/"+path, "/")}
 		}
 		a, b := in("work/a"), in("work/b")
-		if root.Connection == "c_alias" {
-			a, b = in("a"), in("b")
-		}
 		u := queue.Upload{Item: "i1", Source: source, Target: b, Seen: seen}
 		renames := queue.Upload{Item: "i1", Source: a, Target: b, Seen: seen, Renames: true}
 		for what, do := range map[string]func() error{

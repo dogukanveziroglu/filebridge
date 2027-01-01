@@ -176,7 +176,7 @@ func (t *through) blame(at wire.Location, err error) error {
 // and wrong_password goes away as a refused sign-in does. Only after it has said yes, nobody can enter another password any more. So a place
 // that was worked out before has to be worked out once more, or something could be written with a password that is given up.
 func (t *through) mayChange(ctx context.Context, at wire.Location, seals bool) error {
-	err := t.readOnly(at)
+	err := t.readOnly(at, inside(ctx)...)
 	if err == nil {
 		err = t.looks.MayChange(ctx, at, seals)
 	}
@@ -186,16 +186,17 @@ func (t *through) mayChange(ctx context.Context, at wire.Location, seals bool) e
 	return t.blame(at, err)
 }
 
-// readOnly returns cannot_write for a place at which filebridge only reads: see policy.IsReadOnly, and everything in a vault of Cryptomator. That is so
-// too for what is past a vault, through the connection of its server.
-func (t *through) readOnly(at wire.Location) error {
+// readOnly returns cannot_write for a place at which filebridge only reads: see policy.IsReadOnly, and a vault of Cryptomator at a server that gives
+// nothing another name. That is so too for what is past a vault, through the connection of its server. Only the steps of the vault itself may change
+// something there, and inside has the ids of these.
+func (t *through) readOnly(at wire.Location, inside ...string) error {
 	for _, id := range t.Depends(at) {
-		if c, isVault := t.vaults.vault(id); isVault {
+		if c, isVault := t.vaults.vault(id); isVault && !t.vaults.canRename(wire.Location{Connection: id}) {
 			return errVaultReads(c.Label)
 		}
 	}
 	if t.own.store.State() == store.Ready { // only files on this computer can be used before, and they do not wait for it
-		if id, err := t.PastVault(at); err != nil {
+		if id, err := t.PastVault(at, inside...); err != nil {
 			return err
 		} else if id != "" {
 			return errPastVault(t.Label(id), id)
@@ -349,6 +350,15 @@ func folderAbove(at wire.Location) wire.Location {
 	return at
 }
 
+// belowOf is Below without an error: whoever asks for something there gets that.
+func (t *through) belowOf(folder wire.Location) wire.Location {
+	p, err := t.Below(context.Background(), folder, wire.Folder)
+	if err != nil {
+		return folder
+	}
+	return p.Location
+}
+
 func lastName(path string) string { return path[strings.LastIndexByte(path, '/')+1:] }
 
 // Stat implements queue.Files.
@@ -391,7 +401,7 @@ func (t *through) Facts(ctx context.Context, at wire.Location) (queue.Facts, err
 	if isHidden, _ := p.Names(); isHidden { // see Names
 		facts.IgnoreCase = false
 	}
-	if facts.ReadOnly = t.readOnly(at); facts.ReadOnly != nil {
+	if facts.ReadOnly = t.readOnly(at, inside(ctx)...); facts.ReadOnly != nil {
 		facts.Writes, facts.Replaces, facts.Deletes, facts.Erases = false, false, false, false
 	}
 	return facts, nil
@@ -597,7 +607,7 @@ func (t *through) MakeFolder(ctx context.Context, at wire.Location) error {
 	return t.errorAt(ctx, t.own.MakeFolder(ctx, p.Location), p)
 }
 
-// NewFile implements queue.Files.
+// NewFile implements queue.Files. Only the steps of a vault have a content for it.
 func (t *through) NewFile(ctx context.Context, at wire.Location, content []byte) (wire.Entry, error) {
 	p, err := t.toChange(ctx, at, wire.File, true)
 	if err == nil && isFixed(p) {
@@ -607,7 +617,7 @@ func (t *through) NewFile(ctx context.Context, at wire.Location, content []byte)
 		err = t.isFree(ctx, p)
 	}
 	if err == nil && p.IsSealed() {
-		content, err = headOf(p)
+		content, err = sealedWith(p, content)
 	}
 	if err != nil {
 		return wire.Entry{}, err
@@ -694,8 +704,14 @@ func (t *through) ending(ctx context.Context, u queue.Upload) (turned queue.Uplo
 	return t.upload(ctx, u)
 }
 
-// turnOf returns how the bytes are changed on their way, or nil. why gets the reason if the source does not open.
-func turnOf(from, to lens.Place, why *failure) *queue.Turn {
+// turnOf returns how the bytes are changed on their way, or nil. why gets the reason if the source does not open. first is what the steps of a vault do
+// with them before they come to a target that is in an encrypted folder itself: they have turned the source already.
+func turnOf(from, to lens.Place, why *failure, first *queue.Turn) *queue.Turn {
+	if first != nil && !to.IsSealed() {
+		return first
+	} else if first != nil {
+		return sealedTwice(first, to)
+	}
 	if !from.IsSealed() && !to.IsSealed() {
 		return nil
 	}
@@ -711,6 +727,29 @@ func turnOf(from, to lens.Place, why *failure) *queue.Turn {
 		turn.Head, turn.NewSeal = to.Head(), sealOf(to)
 	}
 	return turn
+}
+
+// sealedTwice is turnOf for the content of a file in a vault that is in an encrypted folder. Nobody finds the head of the inner file without opening
+// the outer one, so such a copy never goes on with half a file.
+func sealedTwice(first *queue.Turn, to lens.Place) *queue.Turn {
+	turn, seal := *first, sealOf(to)
+	turn.Head = 0
+	turn.Size = func(stored int64) (int64, error) {
+		stored, err := first.Size(stored)
+		return to.Stored(stored), err
+	}
+	turn.NewSeal = func(begin []byte) (func(plain io.Reader) io.Reader, error) {
+		if begin != nil {
+			return nil, queue.ErrExists
+		}
+		in, err := first.NewSeal(nil)
+		if err != nil {
+			return nil, err
+		}
+		out, err := seal(nil)
+		return func(plain io.Reader) io.Reader { return out(in(plain)) }, err
+	}
+	return &turn
 }
 
 // toUpload is upload for a call that writes something new, once that is allowed.
@@ -744,7 +783,7 @@ func (t *through) Upload(ctx context.Context, u queue.Upload, progress func(queu
 		return queue.Receipt{}, asRefused(err)
 	}
 	why := &failure{}
-	u.Turn = turnOf(from, to, why)
+	u.Turn = turnOf(from, to, why, u.Turn)
 	said := progress
 	if to.IsSealed() {
 		said = func(p queue.Progress) {
