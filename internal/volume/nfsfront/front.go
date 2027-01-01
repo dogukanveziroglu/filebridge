@@ -46,7 +46,7 @@ type computer interface {
 	// table returns what is mounted, in the order in which it has come. What somebody is just unmounting is not in it, also if that fails in the end.
 	table() ([]line, error)
 	// isCovered reports whether something is mounted on a folder, also while somebody is unmounting it.
-	isCovered(folder *volume.Own) bool
+	isCovered(folder *volume.Own) (bool, error)
 	// mount ends soon after ctx. Something can have been mounted all the same then. The text is what the program has said.
 	mount(ctx context.Context, from, at, options string) (said string, err error)
 	unmount(at string, force bool) error // of the system, such as syscall.EBUSY
@@ -181,10 +181,12 @@ func (f *front) Mount(v volume.View, m volume.Mount) (volume.Mounted, error) {
 	if f.keeper != nil {
 		most += guardAnswers
 	}
+	pending := &lateMount{place: m.Place, ready: make(chan struct{}), gone: make(chan struct{}), ended: make(chan struct{})}
 	r, ok := inTime(most, func() result {
 		now, err := f.mount(v, m)
 		return result{now, err}
 	}, func(late result) {
+		defer pending.finish(late.macMount)
 		if late.error != nil {
 			return
 		}
@@ -193,12 +195,12 @@ func (f *front) Mount(v volume.View, m volume.Mount) (volume.Mounted, error) {
 		}
 	})
 	if !ok {
-		return nil, notMounted(m.Place, most)
+		return pending, wire.Errorf(wire.CodeRemoteTimeout, "macOS has not finished mounting %s within %s. It may still be mounted.", m.Place, most)
 	}
-	if r.error != nil {
+	if r.macMount == nil {
 		return nil, r.error
 	}
-	return r.macMount, nil
+	return r.macMount, r.error
 }
 
 func (f *front) mount(v volume.View, m volume.Mount) (*macMount, error) {
@@ -244,7 +246,8 @@ func (f *front) mount(v volume.View, m volume.Mount) (*macMount, error) {
 	wait, end := f.os.watch() // before anybody can unmount it
 	undo := func(code wire.Code, reason string) error {
 		// The system can have mounted it even if mount_nfs says otherwise. Keep serving until it has really gone.
-		if err := now.Unmount(true); err != nil {
+		if number, err := now.unmount(true); err != nil {
+			now.number = number
 			go now.wait(wait, end)
 			return wire.Errorf(code, "%s may still be mounted. %s", m.Place, join(reason, textOf(err)))
 		}
@@ -272,7 +275,7 @@ func (f *front) mount(v volume.View, m volume.Mount) (*macMount, error) {
 		}
 		reason := cmp.Or(strings.TrimSpace(said), err.Error())
 		if left := undo(code, reason); left != nil {
-			return nil, left
+			return now, left
 		}
 		if code == wire.CodeRemoteTimeout {
 			return nil, notMounted(m.Place, f.limit)
@@ -292,7 +295,7 @@ func (f *front) mount(v volume.View, m volume.Mount) (*macMount, error) {
 			code = wire.CodeRemoteTimeout
 		}
 		if left := undo(code, ""); left != nil {
-			return nil, left
+			return now, left
 		}
 		return nil, wire.Errorf(code, "%s has gone right after it was mounted. %s", m.Place, textOf(err))
 	}

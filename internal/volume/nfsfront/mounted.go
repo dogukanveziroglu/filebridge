@@ -36,6 +36,55 @@ type macMount struct {
 
 var _ volume.Mounted = (*macMount)(nil)
 
+// A command can outlive even the outer deadline. Reserve the place until the command and its rollback have ended.
+// If the rollback fails, the service can unmount what is left. No caller waits for the command.
+type lateMount struct {
+	place              string
+	ready, gone, ended chan struct{}
+	now                *macMount // after ready, nil if the command left nothing
+}
+
+func (m *lateMount) finish(now *macMount) {
+	m.now = now
+	close(m.ready)
+	if now != nil {
+		<-now.Gone()
+	}
+	close(m.gone)
+	if now != nil {
+		<-now.Ended()
+	}
+	close(m.ended)
+}
+
+func (m *lateMount) Places() []string {
+	select {
+	case <-m.ready:
+		if m.now == nil {
+			return nil
+		}
+		return m.now.Places()
+	default:
+		return []string{m.place}
+	}
+}
+
+func (m *lateMount) Unmount(force bool) error {
+	select {
+	case <-m.ready:
+		if m.now == nil {
+			return nil
+		}
+		return m.now.Unmount(force)
+	default:
+		return wire.Errorf(wire.CodeRemoteTimeout, "macOS has not finished mounting %s yet.", m.place)
+	}
+}
+
+func (m *lateMount) Number() uint32         { return 0 } // unknown when the service records it
+func (m *lateMount) Gone() <-chan struct{}  { return m.gone }
+func (m *lateMount) Ended() <-chan struct{} { return m.ended }
+
 // line returns what the table says of the mount, and nil if it does not have it. That does not say yet that it has gone, see isGone. all is the whole table.
 func (m *macMount) line() (l *line, all []line, err error) {
 	select {
@@ -61,7 +110,11 @@ func (m *macMount) isGone(all []line) bool {
 		return true
 	default:
 	}
-	if !m.front.os.isCovered(m.below) {
+	covered, err := m.front.os.isCovered(m.below)
+	if err != nil {
+		return false // a failed check says nothing about the mount
+	}
+	if !covered {
 		return true
 	}
 	// Another mount there covers the folder. Its last name can belong to a different folder by now.
@@ -110,7 +163,13 @@ func (m *macMount) Places() []string {
 }
 
 // Unmount implements volume.Mounted.
-func (m *macMount) Unmount(force bool) (err error) {
+func (m *macMount) Unmount(force bool) error {
+	_, err := m.unmount(force)
+	return err
+}
+
+// unmount also returns the number seen during a rollback, before the mount was recorded.
+func (m *macMount) unmount(force bool) (number uint32, err error) {
 	w, isWriting := m.handler.(writing)
 	isWriting = isWriting && (!force || w.halts())
 	if isWriting && force {
@@ -123,15 +182,16 @@ func (m *macMount) Unmount(force bool) (err error) {
 	for i := range 3 { // somebody can give a folder above it another name in between
 		l, all, unknown := m.settled()
 		if unknown != nil {
-			return unknown
+			return number, unknown
 		}
 		if l == nil {
 			m.leaves()
-			return nil
+			return 0, nil
 		}
+		number = l.number
 		at := m.at(l)
 		if on := coveredAt(all, indexOf(all, m.from), at); on != "" {
-			return errCovered(on)
+			return number, errCovered(on)
 		}
 		isGone := isWriting && force && i == 0 && m.finishes(w, at)
 		if !isGone {
@@ -142,17 +202,17 @@ func (m *macMount) Unmount(force bool) (err error) {
 		}
 		if err == nil {
 			m.leaves()
-			return nil
+			return 0, nil
 		}
 		if isWriting {
 			w.closes(false)
 		}
 		if wire.CodeOf(err) == wire.CodeInUse {
-			return err
+			return number, err
 		}
 		err = wire.Errorf(wire.CodeInternal, "%s cannot be unmounted: %w", at, err)
 	}
-	return err
+	return number, err
 }
 
 // finishes lets programs end what they are saving, before an unmount with force. That throws away what the client has not sent yet, and a program that closes its

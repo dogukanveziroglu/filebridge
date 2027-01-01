@@ -159,6 +159,8 @@ type Reader interface {
 type Front interface {
 	Problem() error // why this computer cannot show any: mount_unavailable with details.missing, or nil
 	// Mount shows a view at a place that exists and is empty. It asks no server.
+	// If the system may still have the mount after an error, Mount returns it
+	// alongside the error. The caller must keep it until Gone just as on success.
 	Mount(v View, m Mount) (Mounted, error)
 	// CleanUp takes away what a dead engine has left at a place, or wherever the table of mounts has this number, if it is not 0. in_use:
 	// another engine is still at work there, and everything dead is away.

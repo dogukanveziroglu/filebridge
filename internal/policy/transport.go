@@ -204,11 +204,13 @@ func checkSignInOfComputer(provider string, options map[string]string) error {
 		instead = "a sign-in of its own, or switch anonymous on"
 	case "azureblob", "azurefiles":
 		// Both backends use azureblob/auth.NewClient. A shared key takes precedence over use_msi, but env_auth comes first.
-		if isOn(options["use_msi"]) && !isOn(options["env_auth"]) && options["account"] != "" && options["key"] != "" {
-			return nil
-		}
-		if !isOn(options["use_msi"]) && options["msi_client_id"] == "" {
-			return nil
+		if !isOn(options["env_auth"]) {
+			if options["account"] != "" && options["key"] != "" {
+				return nil
+			}
+			if !isOn(options["use_msi"]) && options["msi_client_id"] == "" {
+				return nil
+			}
 		}
 	default:
 		return nil

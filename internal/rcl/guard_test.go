@@ -239,6 +239,38 @@ func TestGoogleKeyReadAtOpening(t *testing.T) {
 	wantCode(t, err, wire.CodeOptionInvalid)
 }
 
+// An empty token at the first read would make the Google backend try the sign-in of this computer at another server.
+func TestGoogleSignInAtOpening(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	const provider = "google cloud storage"
+	ri, err := fs.Find(provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const first = `{"access_token":"first"}`
+	const next = `{"access_token":"next"}`
+	s.add("c_1", provider, map[string]string{"endpoint": "https://example.com", "token": first})
+	var called bool
+	backend := func(_ context.Context, _, _ string, m configmap.Mapper) (fs.Fs, error) {
+		called = true
+		if err := r.Edit("c_1", nil, withOptions(map[string]string{"token": next})); err != nil {
+			return nil, err
+		}
+		if token, found := m.Get("token"); !found || token != first {
+			t.Error("the first read lost the checked sign-in")
+		}
+		if _, found := m.Get("token"); found {
+			t.Error("the old backend could read a sign-in again after a change")
+		}
+		m.Set("token", first)
+		return object.MemoryFs, nil
+	}
+	_, err = r.guard(t.Context(), provider, ri.Options, backend, "c_1", "", fs.ConfigMap(ri.Prefix, ri.Options, "c_1", nil))
+	if err != nil || !called || s.token(t, "c_1") != next {
+		t.Errorf("called %t, error %v, or the new sign-in was overwritten", called, err)
+	}
+}
+
 func TestCredentialProcessDoesNotRun(t *testing.T) {
 	r, s := testRuntime(t, nil)
 	dir := t.TempDir()

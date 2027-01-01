@@ -246,6 +246,11 @@ func (s *Service) Behind() func(path string) (v wire.Volume, at wire.Location, o
 		}
 		s.mu.Lock()
 		v = in.v.plain()
+		if l := in.v.live; l != nil && l.mountErr != nil {
+			// Reserve the place but refuse a transfer through it. Nobody has
+			// confirmed that what the user sees there comes from this server.
+			v.State = wire.VolumeOff
+		}
 		s.mu.Unlock()
 		at = wire.Location{Connection: v.Connection, Path: v.Path}
 		for _, name := range rest {

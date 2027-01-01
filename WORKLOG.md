@@ -2400,3 +2400,8 @@
 - **Done**  Write each changed row once without touching the group and trace indexes. Reuse folder paths and reasons for the duration of the decision. Count writes in a test and time the choice inside the transaction with the same eightfold bound.
 - **Result**  The write-count test failed on the old code and passed with the fix. The jobs package passed on Linux, including 39 settlement tests. Five focused race tests passed. One choice over 1,000 and 4,000 entries took 32 and 130 ms in a local run. Windows still needs CI.
 - **Files**  internal/jobs/settle_fold.go and settle_test.go
+
+## 2027-01-01 19:05 — Keep the Mac mount and sign-in fixes alongside writable folders
+- **Done**  Carry the three fixes through ac8a7f1ee into the desktop build, preserving the guard process, outstanding writes, drive notifications and interactive SFTP sign-in.
+- **Result**  The focused mount, unmount, handle renewal and sign-in tests passed with the race detector on Linux. Policy and acceptance import checks and Darwin arm64 vet passed.
+- **Files**  internal/volume, internal/volume/nfsfront, internal/policy and internal/rcl

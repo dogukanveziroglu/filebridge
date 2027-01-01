@@ -36,6 +36,7 @@ type fakeMac struct {
 	pids    map[int]bool
 
 	fails     error                                 // of the table
+	coverErr  error                                 // of the held folder
 	mounting  func(from, at string) (string, error) // in place of a mount
 	going     string                                // somebody is just unmounting this, so the table does not have it
 	unmounted []string                              // how it was asked
@@ -61,11 +62,14 @@ func (c *fakeMac) table() ([]line, error) {
 	return slices.DeleteFunc(slices.Clone(c.all), func(l line) bool { return l.at == c.going }), c.fails
 }
 
-func (c *fakeMac) isCovered(folder *volume.Own) bool {
+func (c *fakeMac) isCovered(folder *volume.Own) (bool, error) {
 	at, err := folder.Where()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return err == nil && slices.ContainsFunc(c.all, func(l line) bool { return l.at == at })
+	if err := errors.Join(err, c.coverErr); err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(c.all, func(l line) bool { return l.at == at }), nil
 }
 
 // goes lets somebody begin to unmount what is at a place, and with "" end that in vain.
@@ -450,6 +454,53 @@ func TestFrontCannotMount(t *testing.T) {
 	}
 }
 
+// When the command returns late and the rollback fails, the caller can still take the mount away.
+func TestFrontKeepsALateMountThatCouldNotBeUndone(t *testing.T) {
+	b := newMacBench(t)
+	b.limit, b.leaving = 50*time.Millisecond, time.Millisecond
+	at := b.folder("NAS")
+	goOn := make(chan struct{})
+	b.mac.mounting = func(from, at string) (string, error) {
+		<-goOn
+		b.mac.add("nfs", from, at)
+		return "", nil
+	}
+	var busy atomic.Bool
+	busy.Store(true)
+	b.mac.unmounts = func(string) error {
+		if busy.Load() {
+			return syscall.EPERM
+		}
+		return nil
+	}
+	m, err := b.Mount(noView{}, volume.Mount{Volume: "v_1", Place: at, IsOurs: true})
+	if m == nil || wire.CodeOf(err) != wire.CodeRemoteTimeout {
+		close(goOn)
+		t.Fatalf("the command is still running: %v, %v", m, err)
+	}
+	if got := m.Places(); !slices.Equal(got, []string{at}) || m.Number() != 0 {
+		t.Errorf("before the command ends: %q, %d", got, m.Number())
+	}
+	if err := m.Unmount(true); wire.CodeOf(err) != wire.CodeRemoteTimeout {
+		t.Errorf("before the command ends: %v", err)
+	}
+	close(goOn)
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		err = m.Unmount(true)
+		if wire.CodeOf(err) == wire.CodeInternal {
+			break
+		}
+		if wire.CodeOf(err) != wire.CodeRemoteTimeout || time.Now().After(until) {
+			t.Fatalf("after the command ends: %v", err)
+		}
+	}
+	busy.Store(false)
+	if err := m.Unmount(true); err != nil {
+		t.Fatal(err)
+	}
+	wantClosedSoon(t, "ended", m.Ended())
+}
+
 // An error from mount_nfs or the table need not mean that the mount has gone.
 func TestFrontKeepsServingWhenTheMountCannotBeUndone(t *testing.T) {
 	for _, problem := range []string{"unmount fails", "table fails", "unmount in progress"} {
@@ -470,7 +521,7 @@ func TestFrontKeepsServingWhenTheMountCannotBeUndone(t *testing.T) {
 			}
 			b.mac.unmounts = func(string) error { return syscall.EPERM }
 			m, err := b.Mount(noView{}, volume.Mount{Volume: "v_1", Place: at, IsOurs: true})
-			if m != nil || err == nil {
+			if m == nil || err == nil {
 				t.Fatalf("got %v, %v", m, err)
 			}
 			if !strings.Contains(err.Error(), "may still be mounted") || strings.Contains(err.Error(), "has gone") {
@@ -481,7 +532,15 @@ func TestFrontKeepsServingWhenTheMountCannotBeUndone(t *testing.T) {
 			if b.server.isClosed.Load() || b.handler.isClosed.Load() {
 				t.Error("the system still has the mount but the server has gone")
 			}
-			if err := b.mac.unmountLast(); err != nil {
+			if problem == "unmount fails" {
+				if m.Number() == 0 {
+					t.Error("the mount that has stayed has no number")
+				}
+				b.mac.unmounts = nil
+				if err := m.Unmount(true); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := b.mac.unmountLast(); err != nil {
 				t.Fatal(err)
 			}
 			b.mac.tell()
@@ -701,6 +760,25 @@ func TestFrontWhileSomebodyUnmounts(t *testing.T) {
 	if len(m.Places()) != 0 || !b.server.isClosed.Load() {
 		t.Error("it is still there")
 	}
+}
+
+func TestFrontWhileTheMountStatusIsUnknown(t *testing.T) {
+	b := newMacBench(t)
+	at := b.folder("NAS")
+	m := b.mountAt(at)
+	b.mac.mu.Lock()
+	b.mac.going, b.mac.coverErr = at, syscall.EIO
+	b.mac.mu.Unlock()
+	if len(m.Places()) == 0 {
+		t.Error("a missing table entry and a failed query do not prove that the mount has gone")
+	}
+	b.mac.mu.Lock()
+	b.mac.going, b.mac.coverErr = "", nil
+	b.mac.mu.Unlock()
+	if err := m.Unmount(true); err != nil {
+		t.Fatal(err)
+	}
+	wantClosedSoon(t, "ended", m.Ended())
 }
 
 func TestFrontWhileSomebodyUnmountsAfterARename(t *testing.T) {

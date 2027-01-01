@@ -92,6 +92,11 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	if c, isSaved := r.saved(remote); err == nil && provider == "sftp" && isSaved && r.asksPerson(c) {
 		err = r.openInside(ctx, o, c, managed)
 	}
+	if provider == "google cloud storage" && managed["token"] != "" {
+		// The first read belongs to the check. Later reads must still see renewals and respect a change of sign-in.
+		access.firstToken = managed["token"]
+		delete(managed, "token")
+	}
 	if err == nil {
 		err = access.fits()
 	}
@@ -422,7 +427,7 @@ func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.
 			}
 			anonymous, _ := strconv.ParseBool(values["anonymous"])
 			fromEnv, _ := strconv.ParseBool(values["env_auth"])
-			if len(key) == 0 && !anonymous && (fromEnv || values["access_token"] == "") {
+			if len(key) == 0 && !anonymous && (fromEnv || values["access_token"] == "" && !isToken(values["token"])) {
 				return nil, wire.Errorf(wire.CodeOptionInvalid, "the file in service_account_file is empty").WithField("service_account_file")
 			}
 			values["service_account_credentials"] = string(key)
@@ -536,24 +541,32 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 	// servers of Google.
 	isGoogle := provider == "google cloud storage"
 	isElsewhere := isGoogle && !policy.StaysAtService(provider, values)
-	if isElsewhere && values["service_account_file"] != "" {
-		// A second read could find the file empty. Keep the checked choice for this opening only and never fall back to env_auth.
-		return configmap.Simple{
+	var google configmap.Simple
+	signIn := values
+	if isElsewhere {
+		// Another read can find the file empty or the sign-in gone. In either case rclone could use the account of this computer.
+		google = configmap.Simple{
 			"service_account_file":        "",
 			"service_account_credentials": values["service_account_credentials"],
 			"env_auth":                    "false",
 			"anonymous":                   cmp.Or(values["anonymous"], "false"),
 			"access_token":                values["access_token"],
-		}, nil
+		}
+		signIn = google
 	}
 	// Some backends would ask for "rclone config" then, or say something else that helps nobody.
-	if in, _ := policy.SignInOf(provider); in.Browser && !policy.SignsInOtherwise(values) {
+	if in, _ := policy.SignInOf(provider); in.Browser && !policy.SignsInOtherwise(signIn) {
 		switch token := values[in.Option]; {
 		case token == "" && (!isGoogle || isElsewhere):
 			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "nobody has signed in to this connection yet; sign in")
 		case token != "" && (!json.Valid([]byte(token)) || isElsewhere && !isToken(token)):
 			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "the saved sign-in of this connection is damaged; sign in again")
+		case isElsewhere:
+			google["token"] = token
 		}
+	}
+	if isElsewhere {
+		return google, nil
 	}
 
 	switch provider {
