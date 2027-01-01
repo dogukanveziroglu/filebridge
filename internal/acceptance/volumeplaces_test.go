@@ -68,10 +68,14 @@ func TestVolumesOverOnePlace(t *testing.T) {
 			views = append(views, &view{connection: builds("combine", wire.Reference{Connection: alias, Name: "part"}, wire.Reference{Connection: wire.LocalID, Path: strings.TrimPrefix(t.TempDir(), "/"), Name: "other"}),
 				shows: func(at string) string { return "part/" + strings.TrimPrefix(at, "docs/") }})
 			for i, v := range views {
-				v.place = e.mounted(v.connection, "--name", fmt.Sprintf("view %d", i), "--write")
+				how := []string{"--name", fmt.Sprintf("view %d", i)}
+				if !isMac { // where programs only read so far
+					how = append(how, "--write")
+				}
+				v.place = e.mounted(v.connection, how...)
 			}
 			reads := func(v *view) []string {
-				return strings.Split(sh(t, v.place, `cd "$M"; for f; do sha256sum <"$f" 2>&1; done`, v.shows("docs/a"), v.shows("docs/b")), "\n")[:2]
+				return strings.Split(sh(t, v.place, `cd "$M"; for f; do cksum <"$f" 2>&1; done`, v.shows("docs/a"), v.shows("docs/b")), "\n")[:2]
 			}
 			was := map[*view][]string{}
 			for _, v := range views {
@@ -79,12 +83,16 @@ func TestVolumesOverOnePlace(t *testing.T) {
 					t.Fatalf("%s shows %q", v.connection, was[v])
 				}
 			}
+			patience := 10 * time.Second
+			if isMac { // for so long after a read, nobody there looks whether the file is still the same
+				patience *= 2
+			}
 			// shows waits until each of them has what isRight says about the two files.
 			shows := func(how string, isRight func(v *view, now []string) bool) {
 				t.Helper()
 				time.Sleep(1100 * time.Millisecond) // so long, the system shows what was there
 				for i, v := range views {
-					for end := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) { // the news goes to the volumes on its own
+					for end := time.Now().Add(patience); ; time.Sleep(100 * time.Millisecond) { // the news goes to the volumes on its own
 						now := reads(v)
 						if isRight(v, now) {
 							was[v] = now
@@ -104,7 +112,7 @@ func TestVolumesOverOnePlace(t *testing.T) {
 					e.complete(e.begin(wire.NewTransfer{Operation: wire.OperationMove, Sources: wire.Sources(from), Target: &folder, Name: path.Base(step[1]), Unencrypted: v.isSealed}))
 				}
 				shows(fmt.Sprintf("people swap them in view %d", i), swapped)
-				if v.isSealed { // where programs only read
+				if v.isSealed || isMac { // where programs only read
 					continue
 				}
 				if out := sh(t, v.place, `cd "$M"; mv "$1" "$3" && mv "$2" "$1" && mv "$3" "$2"`, a, b, other); out != "" {
@@ -117,6 +125,9 @@ func TestVolumesOverOnePlace(t *testing.T) {
 					t.Fatalf("not sent: %+v", left)
 				}
 				shows(fmt.Sprintf("a program saves in view %d", i), func(v *view, now []string) bool { return now[0] != was[v][0] && now[1] == was[v][1] })
+			}
+			if isMac {
+				return
 			}
 			// A shell has a file open in one of them, while a program in another one lets two files swap their names. What the shell adds then goes
 			// into its own file, or that gets another name. The other one is never replaced.
@@ -154,7 +165,7 @@ func TestVolumesWhereFilesChangePlaces(t *testing.T) {
 	for seed := first; seed < first+runs; seed++ {
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 			t.Parallel()
-			e, _ := startAtHome(t)
+			e, _ := startToSave(t)
 			p := &changingPlaces{engine: e, random: rand.New(rand.NewPCG(uint64(seed), 12)), folders: []string{t.TempDir(), t.TempDir()},
 				names: []string{"d1/a", "d1/b", "d2/a", "d2/b"}}
 			p.connects(seed)

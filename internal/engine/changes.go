@@ -228,7 +228,7 @@ func write(ctx context.Context, name string, content spool.File) (size int64, at
 		}
 		_, err := io.CopyN(f, from, part)
 		rcl.Progress(ctx)
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF {
 			return size, at, nil
 		}
 		if err != nil {

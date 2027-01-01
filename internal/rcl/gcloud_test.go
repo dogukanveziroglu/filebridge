@@ -2,12 +2,16 @@ package rcl
 
 import (
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -86,6 +90,79 @@ func TestNewSignInOfGcloud(t *testing.T) {
 		login("second")
 		if err := list(); err != nil {
 			t.Errorf("%s with %v: the new sign-in: %v", one.typ, one.options, err)
+		}
+		r.Invalidate(id)
+	}
+}
+
+// The sign-in that somebody has given to the programs of Google is for Google. A connection that is saved already is asked at each opening too.
+func TestAccountAtGoogleStaysThere(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	var heard []string
+	var mu sync.Mutex
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/token" {
+			_, _ = fmt.Fprintf(w, `{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, "for "+r.FormValue("grant_type"))
+			return
+		}
+		heard = append(heard, r.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, `{"items":[{"name":"a.txt","size":"1"}]}`)
+	}))
+	t.Cleanup(server.Close)
+	empty := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	program := func(more map[string]string) map[string]string {
+		options := map[string]string{"client_credentials": "true", "client_id": "i", "client_secret": "s", "token_url": server.URL + "/token"}
+		maps.Copy(options, more)
+		return options
+	}
+	for name, test := range map[string]struct {
+		options map[string]string
+		code    wire.Code // "" if it is right
+		want    string    // what the server hears then
+	}{
+		"the account of this computer":   {map[string]string{"env_auth": "true"}, wire.CodeOptionInvalid, ""},
+		"with a sign-in beside it":       {map[string]string{"env_auth": "true", "token": `{"access_token":"mine"}`}, wire.CodeOptionInvalid, ""},
+		"with an empty key beside it":    {map[string]string{"env_auth": "true", "service_account_file": empty}, wire.CodeOptionInvalid, ""},
+		"an empty key":                   {map[string]string{"service_account_file": empty}, wire.CodeOptionInvalid, ""},
+		"an empty key for anonymous":     {map[string]string{"service_account_file": empty, "anonymous": "true", "env_auth": "true"}, "", ""},
+		"an empty key with access token": {map[string]string{"service_account_file": empty, "access_token": "mine"}, "", "Bearer mine"},
+		"an empty key with a sign-in":    {map[string]string{"service_account_file": empty, "token": `{"access_token":"mine"}`}, "", "Bearer mine"},
+		"an empty key and a bad sign-in": {map[string]string{"service_account_file": empty, "token": `{"access_token":5}`}, wire.CodeOptionInvalid, ""},
+		"env_auth before a sign-in":      {map[string]string{"service_account_file": empty, "env_auth": "true", "token": `{"access_token":"mine"}`}, wire.CodeOptionInvalid, ""},
+		"env_auth before access token":   {map[string]string{"service_account_file": empty, "env_auth": "true", "access_token": "mine"}, wire.CodeOptionInvalid, ""},
+		"no sign-in":                     {map[string]string{}, wire.CodeRemoteAuthFailed, ""},
+		"one with nothing in it":         {map[string]string{"token": "{}"}, wire.CodeRemoteAuthFailed, ""},
+		"one that rclone cannot read":    {map[string]string{"token": `{"access_token":5}`}, wire.CodeRemoteAuthFailed, ""},
+		"a sign-in for this connection":  {map[string]string{"token": `{"access_token":"mine"}`}, "", "Bearer mine"},
+		"the old format of a sign-in":    {map[string]string{"token": `{"AccessToken":"mine","RefreshToken":"again"}`}, "", "Bearer mine"},
+		"an old damaged sign-in":         {map[string]string{"token": `{"AccessToken":"mine","RefreshToken":5}`}, wire.CodeRemoteAuthFailed, ""},
+		"an old sign-in without access":  {map[string]string{"token": `{"RefreshToken":"again"}`}, wire.CodeRemoteAuthFailed, ""},
+		"a token for this connection":    {map[string]string{"access_token": "mine"}, "", "Bearer mine"},
+		"somebody who does not sign in ": {map[string]string{"anonymous": "true"}, "", ""},
+		"a program that signs in itself": {program(nil), "", "Bearer for client_credentials"},
+		"with an empty key beside that":  {program(map[string]string{"service_account_file": empty}), "", "Bearer for client_credentials"},
+		"with a damaged sign-in too":     {program(map[string]string{"token": `{"access_token":5}`}), "", "Bearer for client_credentials"},
+		"with env_auth before all that":  {program(map[string]string{"service_account_file": empty, "env_auth": "true"}), wire.CodeOptionInvalid, ""},
+	} {
+		test.options["endpoint"], test.options["project_number"] = server.URL, "1"
+		id := s.add("c_1", "google cloud storage", test.options)
+		heard = nil
+		_, err := r.List(t.Context(), id, "bucket")
+		if test.code != "" {
+			if wantCode(t, err, test.code); len(heard) > 0 {
+				t.Errorf("%s: the server has heard %q", name, heard)
+			}
+		} else if err != nil || len(heard) == 0 || heard[0] != test.want {
+			t.Errorf("%s: %v; the server has heard %q", name, err, heard)
+		}
+		if err := s.Delete(id); err != nil {
+			t.Fatal(err)
 		}
 		r.Invalidate(id)
 	}

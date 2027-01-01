@@ -166,7 +166,7 @@ os.mkdir(p); f = os.open(p, r); os.rmdir(p); os.umask(0o077); os.mkdir(p)
 says(lambda: os.fchmod(f, 0o755)); print(oct(os.stat(there).st_mode)); os.rmdir(p)`,
 			"None\n0o40700\n", "", 0},
 	}
-	e, _ := startAtHome(t)
+	e, _ := startToSave(t)
 	dir := t.TempDir()
 	for _, test := range tests {
 		if path := filepath.Join(dir, test.name); test.text != "" {

@@ -1,0 +1,242 @@
+# The tests behind the coverage list
+
+One line for each row of the [coverage list](coverage.md) that is `yes` or `partial`: the row, and the tests that prove it, by package or file. What `partial` still lacks stands in the list. A test in `internal/policy` compares both files with each other and with the tests.
+
+The tests about files in `internal/acceptance` run in the CI a second time through an alias (P93), and a third and a fourth time through an encrypted folder with hidden and with readable names (P90): see `FILEBRIDGE_LENS` in `internal/acceptance/places_test.go`.
+
+## 1. Providers
+
+- P1: internal/acceptance: `TestCopyInAllDirections`, `TestCommandsMoveRenameDeleteAndPutBack`, `TestDeleteForGood`, `TestKilledDuringACopy`, `TestKilledDuringAMove`, `TestUnmountedDisk`
+- P2: internal/acceptance: `TestServerBehindABastion`, `TestMoveRenameDeleteAndPutBack`, `TestDeleteForGood`, `TestCutConnectionDuringACopy`, `TestKilledServerOnTheWay`, `TestAnswerToADeletionIsLost`
+- P3: internal/acceptance: `TestRoundTripOnGuardedServers`, `TestUploadsBreakOffOnGuardedServers`, `TestGuardsOfRealServers`, `TestServersWithFewConnections`
+- P4: internal/acceptance: `TestRoundTripOnGuardedServers`, `TestUploadsBreakOffOnGuardedServers`, `TestGuardsOfRealServers`, `TestMoveToRealServers`, `TestMoveFromRealServers`
+- P5: internal/acceptance: `TestRoundTripOnGuardedServers`, `TestUploadsBreakOffOnGuardedServers`, `TestGuardsOfRealServers`, `TestAnswerToARenameIsLostOverWebDAV`
+- P6: internal/rcl/transfer: `TestEraseOnWebDAV`, `TestVersionsOfNextcloud`, `TestSetTimeOnNextcloud`; internal/rcl: `TestDAVServer`
+- P9: internal/acceptance: `TestObjectStore`, `TestObjectStoreWithCommands`, `TestObjectStoreAndAnotherConnection`, `TestObjectStoreRefuses`, `TestLockedFilesInABucket`, `TestKilledInAnObjectStore`, `TestTroubleInAnObjectStore`; internal/rcl/transfer: `TestInterruptedDirectUpload`
+- P10: internal/acceptance: `TestObjectStoreOnRealServers`, `TestRealObjectStoresAndAnotherConnection`, `TestKilledOnRealServers`, `TestObjectStoreOfRclone`, `TestObjectStoreWithoutMarkers`, `TestOthersWriteIntoAnObjectStore`, `TestSilentObjectStore`; internal/rcl/transfer: `TestInterruptedDirectUpload`; by hand on 2026-12-27: the first of these tests with SeaweedFS 4.59, RustFS 1.1.0 and Garage 2.6.0 on Linux
+- P11: internal/rcl: `TestEveryProviderSignsIn`
+- P16: internal/acceptance: `TestSignIn`; cmd/filebridge: `TestServiceFromStartToEnd`
+- P17: cmd/filebridge: `TestServiceFromStartToEnd`; internal/rcl: `TestSignInToSharePoint`
+- P20: cmd/filebridge: `TestGoogleDriveFromStartToEnd`, `TestAdviceForScripts`
+- P21: cmd/filebridge: `TestServiceIsGivenUp`
+- P22: internal/rcl: `TestEveryProviderSignsIn`
+- P163: cmd/filebridge: `TestServiceFromStartToEnd`; internal/rcl: `TestSearchForASite`
+- P29: see P2
+- P30: see P3
+- P31: see P5
+- P32: see P4
+- P33: internal/rcl: `TestHTTPFolders`; internal/rcl/transfer: `TestSources`
+- P35: see P10
+- P36: see P11
+- P46: see P20
+- P47: see P16
+- P48: see P21
+- P49: see P22
+- P50: internal/rcl: `TestEveryProviderSignsIn`
+- P51: internal/rcl: `TestEveryProviderSignsIn`
+- P52: cmd/filebridge: `TestRenewals`; internal/rcl: `TestSeafilePassword`
+- P54: cmd/filebridge: `TestRenewals`; internal/rcl: `TestAnswerAgainAfterAWrongOne`
+- P57: internal/rcl: `TestEveryProviderSignsIn`
+- P58: internal/rcl: `TestEveryProviderSignsIn`
+- P59: internal/rcl: `TestEveryProviderSignsIn`
+- P61: internal/rcl: `TestEveryProviderSignsIn`
+- P63: cmd/filebridge: `TestRenewals`; internal/rcl: `TestAnswerAgainAfterAWrongOne`
+- P65: cmd/filebridge: `TestRenewals`; internal/rcl: `TestSignInAgainWithNewValues`
+- P67: internal/rcl: `TestEveryProviderSignsIn`
+- P68: cmd/filebridge: `TestRenewals`
+- P69: internal/rcl: `TestEveryProviderSignsIn`
+- P70: internal/rcl: `TestEveryProviderSignsIn`
+- P80: internal/rcl: `TestEveryProviderSignsIn`
+- P83: internal/rcl: `TestEveryProviderSignsIn`
+- P88: see P1
+- P90: internal/acceptance: `TestEncryptedFolder`, `TestEncryptedFolderOnRealServers`, `TestEncryptedFolderInAnObjectStore`, `TestKilledInAnEncryptedFolder`, `TestEncryptedInBrowser`
+- P91: internal/acceptance: `TestSettingsOfRcloneWithEverythingInThem`
+- P92: internal/acceptance: `TestMoveBetweenFoldersSideBySide`, `TestSettingsOfRcloneWithEverythingInThem`, `TestBrowseInBrowser`; internal/engine: `TestThrough`; internal/queue: `TestMoveModelThroughLenses`
+- P93: internal/acceptance: `TestSettingsOfRcloneWithEverythingInThem`, `TestMoveRenameDeleteAndPutBack`, `TestDeleteForGood`, `TestKilledDuringACopy`, `TestKilledDuringAMove`, `TestBrowseInBrowser`
+- P94: internal/acceptance: `TestSettingsOfRcloneWithEverythingInThem`
+- P95: internal/acceptance: `TestSettingsOfRcloneWithEverythingInThem`
+- P96: internal/acceptance: `TestSettingsOfRcloneWithEverythingInThem`
+- P99: internal/acceptance: `TestObjectStoreOnRealServers`
+- P101: by hand on 2026-12-27: `TestObjectStoreOnRealServers` in internal/acceptance with Garage 2.6.0 on Linux
+- P106: ui/src/screens/connections/texts.test.ts: `providers are found by what people call them`; ui/src/screens/connections/connections.test.tsx: `S3 shows the fields of the chosen service, and a value of one’s own is possible`
+- P108: internal/acceptance: `TestCriterion9UnknownServer`, `TestCriterion10ServerKeys`, `TestWebScreensInBrowser`, `TestTakeOverFromRcloneAndSSH`
+- P109: internal/acceptance: `TestCommandLine`, `TestPasswordChangesDuringACopy`, `TestWebScreensInBrowser`
+- P110: internal/acceptance: `TestTakeOverFromRcloneAndSSH`, `TestServerBehindABastion`; internal/connection: `TestPassphraseEndsTheUseOfTheAgent`
+- P112: internal/rcl: `TestCertificateAtOpenSSH`; internal/imports: `TestCertificates`
+- P113: internal/engine: `TestTransferWaitsForTheAgent`; internal/imports: `TestImportedConnectionsWork`
+- P119: internal/acceptance: `TestTakeOverFromRcloneAndSSH`, `TestImportOfTheUsualFileByItsName`; internal/imports/sshconfig: `TestConnections`, `TestSameAsSSH`
+- P120: internal/acceptance: `TestServerBehindABastion`, `TestServerBehindTwoOthers`, `TestImportOfAServerBehindABastion`, `TestKilledServerOnTheWay`, `TestServerOnTheWayMoves`; internal/imports/sshconfig: `TestWays`
+- P168: internal/imports/sshconfig: `TestConnections`; internal/imports: `TestChoiceOfAKey`
+- P169: internal/rcl: `TestCodeAfterTheKeyOnTheWay`
+- P123: internal/acceptance: `TestRoundTripOnGuardedServers`, `TestUploadsBreakOffOnGuardedServers`
+- P170: internal/acceptance: `TestGuardsOfRealServers`, `TestRoundTripOnGuardedServers`
+- P128: internal/rcl/transfer: `TestHiddenFolder`, `TestEraseOnFTPWithoutMLSD`
+- P179: internal/acceptance: `TestCriterion8RefusedConnections`; ui/src/screens/connections/connections.test.tsx: `an unencrypted FTP connection is refused at its switch`
+- P129: internal/acceptance: `TestRoundTripOnGuardedServers`, `TestGuardsOfRealServers`
+- P171: internal/acceptance: `TestCriterion16SecretsStayInside`
+- P137: internal/acceptance: `TestRoundTripOnGuardedServers`, `TestGuardsOfRealServers`
+- P139: internal/acceptance: `TestRoundTripOnGuardedServers`
+- P140: internal/acceptance: `TestObjectStoreOfRclone`; internal/rcl: `TestWrongS3Key`
+- P141: internal/acceptance: `TestObjectStore`, `TestAddressOfABucket`
+- P142: internal/acceptance: `TestObjectStore`, `TestObjectStoreOnRealServers`
+- P153: internal/rcl: `TestEveryProviderSignsIn`
+- P156: internal/acceptance: `TestSignIn`; cmd/filebridge: `TestServiceFromStartToEnd`; internal/rcl: `TestEveryProviderSignsIn`; ui/src/screens/connections/signin.test.tsx: `a service with a sign-in: the page in the browser, and then it is saved and checked`
+- P157: cmd/filebridge: `TestGoogleDriveFromStartToEnd`; internal/imports: `TestAnotherAccount`
+- P158: cmd/filebridge: `TestGoogleDriveFromStartToEnd`, `TestAdviceForScripts`, `TestRenewalOfAClientID`; internal/acceptance: `TestClientIDThatIsRefused`
+- P160: cmd/filebridge: `TestGoogleDriveFromStartToEnd`
+- P177: internal/acceptance: `TestSignIn`; cmd/filebridge: `TestServiceFromStartToEnd`; ui/src/screens/connections/signin.test.tsx: `a sign-in that has ended is made again, and the connection stays the same`
+
+## 2. Mountain Duck features
+
+- M1: internal/acceptance: `TestVolume`, `TestVolumeFollowsTheServer`, `TestVolumeWithProgramsThatSave`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`
+- M8: internal/acceptance: `TestVolumeAtStart`, `TestVolumesOverOnePlace`
+- M9: internal/acceptance: `TestVolumeWithAMistakeInItsPath`, `TestVolumeOnAnotherDisk`
+- M10: internal/volume: `TestServiceNames`; ui/src/screens/connections/volumeWords.test.ts: `a new volume gets the name of its folder or its connection, with nothing that a name cannot have`
+- M12: internal/acceptance: `TestVolume`; internal/volume/nfsfront: `TestMacReads`
+- M13: internal/acceptance: `TestVolumeAtStart`, `TestVolumeOfAKilledEngine`
+- M14: internal/acceptance: `TestVolumeOfAServerInTrouble`, `TestVolumeWithANewPassword`; ui/src/screens/connections/volumes.test.tsx: `a folder whose server is away waits by itself, and nobody is asked for anything`
+- M162: internal/acceptance: `TestVolumeAtStart`
+- M15: internal/acceptance: `TestVolume`, `TestVolumeInBrowser`; internal/volume/fusefront: `TestSomebodyElseUnmounts`; internal/volume/nfsfront: `TestMacSomebodyElseUnmounts`
+- M17: internal/rcl/transfer: `TestSpace`; internal/volume: `TestCoreSpace`; internal/volume/nfsfront: `TestSpace`
+- M21: internal/acceptance: `TestVolumeKeepsRights`, `TestVolumeWithoutRights`
+- M31: internal/acceptance: `TestCopyInBrowser`, `TestNoSpaceOnTheServer`, `TestVolumeWithAKilledProgram`; cmd/filebridge: `TestTransfers`
+- M32: ui/src/screens/files/files.test.tsx: `when a second reading fails, the old list stays and is called old`; ui/src/screens/files/actions.test.tsx: `after a rename that has failed, nobody waits for the new name`; internal/acceptance: `TestWebScreensInBrowser`
+- M33: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`; ui/src/screens/files/share.test.tsx: `a link is made only after the sentence that says who can open the file and until when`
+- M34: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`; ui/e2e/fake.share.spec.ts: `with the keys alone: a link from the menu to the clipboard, and into the list`
+- M35: internal/acceptance: `TestVersionsWithCommands`, `TestReplaceInBrowser`, `TestKilledWhileOldVersionsComeBack`; ui/src/screens/files/versions.test.tsx: `every version of a file in S3 can be saved, but not a deletion, and nothing is replaced`
+- M37: internal/acceptance: `TestBrowseInBrowser`; ui/e2e/browse.spec.ts: `new files, second copies, the clipboard, and dragging`
+- M47: internal/acceptance: `TestDropsOnAFullDisk`; internal/volume/fusefront: `TestRoomToSave`; internal/spool: `TestRoom`
+- M50: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`; cmd/filebridge: `TestUnsentFilesAreInTheWay`
+- M51: internal/acceptance: `TestVolumeFollowsTheServer`
+- M53: internal/volume/fusefront: `TestNamesThatStayHere`; internal/volume: `TestWriteNames`, `TestWriteRemoveBeforeItWasSent`
+- M54: internal/acceptance: `TestCriterion11Names`, `TestCopyInAllDirections`, `TestKilledDuringACopy`, `TestVolume`, `TestVolumeWithASlashInAName`
+- M164: internal/acceptance: `TestCriterion11Names`, `TestCopyInAllDirections`, `TestReplaceANameInOtherLetters`, `TestVolume`; internal/volume/nfsfront: `TestMacNamesInTwoForms`
+- M56: internal/acceptance: `TestVolumeWithProgramsThatSave`, `TestVolumeOnAnFTPServer`, `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`
+- M57: internal/acceptance: `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestKilledDuringACopy`; cmd/filebridge: `TestTransfersAfterARestart`
+- M58: internal/acceptance: `TestCopyInBrowser`; cmd/filebridge: `TestTransfersAfterARestart`, `TestInterruptedCopyToAFrozenServer`
+- M59: internal/acceptance: `TestCutConnectionDuringACopy`, `TestPasswordChangesDuringACopy`, `TestServerKeyChangesDuringACopy`, `TestVolumeWithSomebodyElseAndAnOutage`
+- M165: internal/engine: `TestSleepOfTheEngine`, `TestSleepWhileProgramsWait`, `TestLogind`, `TestNaps`
+- M60: internal/acceptance: `TestCancelledCopy`, `TestCopyInBrowser`; cmd/filebridge: `TestGiveUpAtTheTerminal`; internal/volume: `TestUnsentGiveUp`
+- M61: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithAProgramThatGoesOn`
+- M166: internal/acceptance: `TestVolumeFollowsTheServer`
+- M62: internal/acceptance: `TestReplaceInBrowser`, `TestUpdateCopiesWhatWasChanged`, `TestReplaceAFolder`, `TestFileIsSavedDuringTheUpload`, `TestKilledWhileFilesAreReplaced`
+- M64: internal/queue: `TestVolumeDeletesOnlyWhatItsProgramHasSeen`
+- M66: ui/src/screens/transfers/words.test.ts: `a key that has changed is not taken for a new server`; internal/acceptance: `TestPasswordChangesDuringACopy`, `TestNoSpaceOnTheServer`, `TestVolumeOfAServerInTrouble`
+- M69: ui/src/screens/transfers/words.test.ts: `the progress is full only when no file is left`; cmd/filebridge: `TestProgress`, `TestListOfUnsentFiles`; internal/acceptance: `TestCopyInBrowser`
+- M70: ui/src/app/App.test.tsx: `the bar at the bottom sums up the transfers`; ui/src/screens/transfers/transfers.test.tsx: `pause, resume and cancel, which asks first`; internal/acceptance: `TestCopyInBrowser`, `TestVolumeInBrowser`
+- M71: cmd/filebridge: `TestListOfAllOperations`, `TestTransferOfAVolume`; ui/src/screens/transfers/transfers.test.tsx: `an opened transfer shows its files, reads more as needed, and filters them`; internal/acceptance: `TestClearTheListOfTransfers`
+- M72: internal/acceptance: `TestClearTheListOfTransfers`; ui/src/screens/transfers/transfers.test.tsx: `all that ended well is removed at once, and what somebody has to look at stays`
+- M77: internal/acceptance: `TestWebScreensInBrowser`, `TestChangeInBrowser`, `TestCommandLine`, `TestDetailsOfAConnection`, `TestDuplicate`, `TestAnotherServerForAConnection`, `TestKilledWhileAServerMoves`, `TestKilledDuringSaves`, `TestCriterion6FailedSave`
+- M78: internal/connection: `TestCreateLabelAndRoot`, `TestCreateGivesEveryConnectionItsOwnID`; internal/acceptance: `TestCriterion4ConnectionsSurviveARestart`
+- M79: internal/acceptance: `TestDetailsOfAConnection`, `TestWebScreensInBrowser`; ui/src/screens/connections/details.test.tsx: `the search, a group and the orders`
+- M80: ui/src/screens/connections/details.test.tsx: `the search, a group and the orders`; ui/src/screens/connections/order.test.ts: `the search looks at everything that a person knows about a connection`; ui/e2e/fake.details.spec.ts: `with the keys alone: find a connection, change its note and groups, and make a second one`
+- M81: internal/acceptance: `TestDetailsOfAConnection`; cmd/filebridge: `TestListInAnOrder`; ui/src/screens/connections/details.test.tsx: `the search, a group and the orders`
+- M82: ui/src/screens/connections/details.test.tsx: `the search, a group and the orders`
+- M83: cmd/filebridge: `TestAddConnection`; internal/acceptance: `TestDetailsOfAConnection`, `TestVolumeInBrowser`, `TestCriterion4ConnectionsSurviveARestart`
+- M84: internal/acceptance: `TestFirstStartOnADesktop`, `TestCopyWaitsForTheVault`, `TestCriterion4ConnectionsSurviveARestart`; internal/vault: `TestKeychain`, `TestVaultOfWindows`
+- M85: internal/acceptance: `TestVolume`, `TestVolumeInBrowser`
+- M86: internal/acceptance: `TestCommandLine`, `TestCriterion16PartsOfSecretsStayInside`
+- M96: internal/acceptance: `TestVersionsWithCommands`, `TestVersionsOnRealServers`, `TestSavingAVersionIsBrokenOff`, `TestObjectStore`, `TestOlderVersionsInABucket`, `TestVersionsAreSwitchedMeanwhile`, `TestKilledInAnObjectStore`
+- M103: internal/rcl/transfer: `TestVersionsOfNextcloud`
+- M105: internal/acceptance: `TestReplaceAFolder`, `TestReplaceInBrowser`, `TestLinksAreNotReplacedOnRealServers`, `TestEncryptedFolderOnRealServers`, `TestVersionsWithCommands`, `TestKilledWhileFilesAreReplaced`, `TestKilledWhileOldVersionsComeBack`; internal/rcl/transfer: `TestReplace`
+- M107: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`, `TestLinkThatIsRefused`, `TestLinkAndTheEndOfTheEngine`
+- M139: cmd/filebridge: `TestServerFromStartToEnd`; internal/acceptance: `TestCriterion16SecretsStayInside`
+- M146: see L19
+- M152: internal/rcl: `TestLongPathsOfWindows`
+- M157: internal/acceptance: `TestVolume`, `TestVolumeWithProgramsThatSave`
+- M158: internal/acceptance: `TestUpdateWhereTimesAreNotExact`, `TestUpdateComesBack`, `TestKilledWhileFilesAreReplaced`, `TestVolumeWithTimes`
+
+## 3. Transfer client features (Cyberduck)
+
+- T1: internal/acceptance: `TestMovesInBrowser`, `TestCopyInBrowser`; ui/e2e/moves.spec.ts: `rename, move, delete and put back, here and at a server`; ui/e2e/copy.spec.ts: `copy in both directions, whatever happens meanwhile`
+- T2: ui/src/screens/files/files.test.tsx: `20,000 entries arrive in pages and only a few rows exist`; ui/e2e/engine.spec.ts: `sign in, add a server, approve its key, copy its files, give it a note and a second one, and enter its address`
+- T129: ui/src/screens/files/files.test.tsx: `the keyboard opens a folder, goes up to it again, and back`, `a typed path opens, and one outside of the connection says so`
+- T3: internal/acceptance: `TestManyTabsInBrowser`; ui/e2e/tabs.spec.ts: `seven tabs work side by side during a copy`
+- T4: ui/src/screens/files/files.test.tsx: `both panes are the same after a reload`; ui/src/screens/files/rows.test.ts: `the same size is sorted by name, and the list that came in stays as it was`, `an unknown size or time is last in both directions, and not a zero`
+- T5: ui/src/screens/files/files.test.tsx: `a row that the filter hides is not copied, even if it was selected before`; ui/src/screens/files/rows.test.ts: `the filter takes letters for the same that people type for each other`
+- T6: internal/acceptance: `TestFindAndSize`, `TestFindAndSizeOnRealServers`, `TestFindThroughAnOutage`, `TestBrowseInBrowser`; ui/src/screens/files/search.test.tsx: `the filter can also search all folders below, and shows where each hit is`
+- T8: internal/acceptance: `TestCommandLine`, `TestMovesInBrowser`; ui/src/screens/files/files.test.tsx: `without an address, it shows the home folder of this computer and the first server`
+- T9: internal/acceptance: `TestNewFolder`, `TestTouch`, `TestTouchWithoutAnAnswer`, `TestMovesInBrowser`, `TestBrowseInBrowser`, `TestObjectStoreWithCommands`; cmd/filebridge: `TestFoldersAndPlacesOfTheEngine`
+- T10: internal/acceptance: `TestMovesInBrowser`, `TestBetweenInBrowser`, `TestBrowseInBrowser`, `TestCopyIntoItsOwnFolder`, `TestPasteLate`, `TestMoveRenameDeleteAndPutBack`, `TestMoveBetweenConnections`, `TestKilledDuringAMove`, `TestAnswerToARenameIsLost`, `TestObjectStore`, `TestKilledInAnObjectStore`
+- T11: internal/acceptance: `TestBrowseInBrowser`; ui/src/screens/files/browse.test.tsx: `with Shift, a drop moves, but only after a question`
+- T13: internal/acceptance: `TestMoveRenameDeleteAndPutBack`, `TestAnswerToARenameIsLost`
+- T15: ui/src/screens/files/files.test.tsx: `hidden files are counted until they are shown`; internal/acceptance: `TestCopyInAllDirections`
+- T16: internal/acceptance: `TestVersionsWithCommands`; ui/src/screens/files/versions.test.tsx: `every version of a file in S3 can be saved, but not a deletion, and nothing is replaced`
+- T18: internal/acceptance: `TestFindAndSize`, `TestFindAndSizeOnRealServers`; ui/src/screens/files/search.test.tsx: `the size of a folder stands in its row until the list is read again`
+- T20: see M34
+- T24: internal/acceptance: `TestBrowseInBrowser`; ui/src/screens/files/browse.test.tsx: `the list goes into the clipboard as the pane shows it, or only what is selected`
+- T25: internal/acceptance: `TestUploadInBrowser`, `TestDropFiles`, `TestKilledDuringADrop`
+- T26: internal/acceptance: `TestBrowseInBrowser`; ui/src/screens/files/browse.test.tsx: `a folder opens below something that is held over it, and closes again if that is dropped elsewhere`
+- T29: internal/acceptance: `TestVolumeAtStart`, `TestVolumeOfAKilledEngine`
+- T30: internal/acceptance: `TestWebScreensBeginWithAFolder`, `TestBrowseInBrowser`
+- T32: ui/src/screens/files/browse.test.tsx: `a server that says nothing can be left again`
+- T33: cmd/filebridge: `TestTransfersAfterARestart`; internal/acceptance: `TestKilledDuringACopy`, `TestCopyInBrowser`
+- T34: internal/acceptance: `TestCopyInBrowser`, `TestCancelledCopy`; cmd/filebridge: `TestTransfersAfterARestart`, `TestInterruptedCopyToAFrozenServer`
+- T37: internal/acceptance: `TestUploadInBrowser`; ui/src/screens/files/upload.test.tsx: `names that are in use are asked for before anything is handed over`
+- T38: internal/acceptance: `TestReplaceAFolder`, `TestUpdateCopiesWhatWasChanged`, `TestKilledWhileFilesAreReplaced`, `TestReplaceInBrowser`; cmd/filebridge: `TestCopyFromStartToEnd`
+- T39: cmd/filebridge: `TestCopyFromStartToEnd`; internal/acceptance: `TestNameThatAppearsDuringTheCopy`, `TestCutConnectionDuringACopy`
+- T40: internal/acceptance: `TestReplaceAFolder`, `TestKilledWhileFilesAreReplaced`, `TestCancelledUploadReplacesNothing`
+- T44: internal/rcl/transfer: `TestRoom`, `TestReadOverTheOnlyConnection`
+- T45: internal/rcl/transfer: `TestReadOverTheOnlyConnection`
+- T50: internal/acceptance: `TestCopyInBrowser`, `TestCancelledCopy`, `TestUploadsBreakOffOnGuardedServers`; internal/rcl/transfer: `TestInterruptedUpload`, `TestInterruptedDirectUpload`
+- T53: internal/acceptance: `TestCopyInAllDirections`, `TestKilledDuringACopy`; internal/rcl/transfer: `TestCopy`
+- T55: internal/acceptance: `TestCopyInAllDirections`, `TestCorruptedUploads`; internal/rcl/transfer: `TestCorruptedOnTheServer`
+- T56: internal/queue: `TestSpeed`; cmd/filebridge: `TestProgress`; ui/src/screens/transfers/words.test.ts: `the progress is full only when no file is left`; internal/acceptance: `TestCopyInBrowser`
+- T57: internal/acceptance: `TestCutConnectionDuringACopy`; internal/queue: `TestAttempts`
+- T137: cmd/filebridge: `TestCopyFromStartToEnd`; internal/acceptance: `TestKilledDuringACopy`, `TestCopyInBrowser`
+- T139: ui/src/screens/files/upload.test.tsx: `the browser asks before the page goes as soon as something was dropped, also behind another screen`; cmd/filebridge: `TestCommandsSayWhatIsOnlyHere`
+- T63: internal/acceptance: `TestUpdateCopiesWhatWasChanged`, `TestUpdateComesBack`, `TestKilledDuringACopy`
+- T64: internal/acceptance: `TestUpdateCopiesWhatWasChanged`, `TestReplaceInBrowser`, `TestKilledWhileFilesAreReplaced`; internal/queue: `TestNightlyCopies`
+- T67: internal/acceptance: `TestCopyInAllDirections`, `TestKilledDuringACopy`, `TestUploadsBreakOffOnGuardedServers`
+- T69: internal/acceptance: `TestVolumeWithProgramsThatSave`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeOfAnEngineKilledWhileProgramsSave`
+- T72: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`, `TestVolumeWithAProgramThatGoesOn`
+- T73: internal/acceptance: `TestVolumeOfAnEngineKilledWhileProgramsSave`, `TestVolumeWithAKilledProgram`
+- T74: internal/acceptance: `TestVolumeKeepsRights`
+- T80: internal/rcl/transfer: `TestNothingPlainReachesAServer`
+- T82: internal/rcl/transfer: `TestNewFileHasTheClassOfTheConnection`
+- T90: internal/rcl/share: `TestRequesterPays`; internal/rcl: `TestLastLookAsksForAListOfTheName`
+- T98: internal/acceptance: `TestTakeOverFromRcloneAndSSH`, `TestImportOfAServerBehindABastion`; internal/imports/sshconfig: `TestSameAsSSH`, `TestWaySameAsSSH`
+- T99: internal/acceptance: `TestTakeOverFromRcloneAndSSH`, `TestSettingsOfRcloneWithEverythingInThem`; internal/imports/rcloneconf: `TestEncrypted`; cmd/filebridge: `TestImportOfAProtectedFileAtTheTerminal`; ui/src/screens/connections/import.test.tsx: `a file with a password is opened, and what works comes over without a check`; internal/engine: `TestImportFromTheFilesOfRcloneAndSSH`
+- T103: internal/acceptance: `TestAddressesOfGuardedServers`; ui/src/screens/connections/addresses.test.tsx: `the address of a connection can be copied, and one that has none does not offer it`
+- T105: internal/acceptance: `TestDetailsOfAConnection`, `TestWebScreensInBrowser`; cmd/filebridge: `TestCopyIntoTheFolderForDownloads`
+- T106: internal/acceptance: `TestAddresses`, `TestAddTheKindsOfAddresses`, `TestWebScreensInBrowser`; ui/src/screens/connections/addresses.test.tsx: `an unknown server fills in the form, without the password, and keeps the folder`; ui/e2e/fake.addresses.spec.ts: `a link that is dropped on the page opens there`
+- T107: internal/acceptance: `TestDetailsOfAConnection`; ui/src/screens/connections/details.test.tsx: `the last used ones come first, also after the user has just used one`
+- T110: ui/src/screens/connections/connections.test.tsx: `a check tells works, incomplete and broken apart`; ui/src/screens/connections/volumes.test.tsx: `a folder whose server is away waits by itself, and nobody is asked for anything`; internal/acceptance: `TestVolumeOfAServerInTrouble`
+- T114: internal/acceptance: `TestCriterion12UnreachableServers`
+- T115: cmd/filebridge: `TestList`; internal/acceptance: `TestCommandLine`, `TestServerBehindABastion`
+- T116: cmd/filebridge: `TestCopyFromStartToEnd`; internal/acceptance: `TestServerBehindABastion`, `TestCutConnectionDuringACopy`, `TestKilledDuringACopy`
+- T117: cmd/filebridge: `TestCopyThatReplaces`; internal/acceptance: `TestUpdateCopiesWhatWasChanged`, `TestKilledWhileFilesAreReplaced`
+- T118: cmd/filebridge: `TestCopyFromStartToEnd`, `TestOriginalsThatAreDeletedOnTheServer`; internal/acceptance: `TestCommandsMoveRenameDeleteAndPutBack`, `TestMoveBetweenConnections`, `TestCutConnectionsDuringAMoveBetweenServers`, `TestObjectStoreWithCommands`; internal/queue: `TestMoveAwayCrashAtEveryPoint`
+- T119: internal/acceptance: `TestCommandsMoveRenameDeleteAndPutBack`, `TestServerBehindABastion`, `TestTouch`, `TestKilledDuringAMove`, `TestAnswerToARenameIsLost`, `TestObjectStoreWithCommands`; cmd/filebridge: `TestFoldersAndPlacesOfTheEngine`
+- T122: cmd/filebridge: `TestCopyFromStartToEnd`, `TestCopyThatReplaces`; internal/queue: `TestAttempts`; internal/acceptance: `TestKilledWhileFilesAreReplaced`
+- T123: internal/acceptance: `TestCommandLine`, `TestServerBehindABastion`; cmd/filebridge: `TestSecretFromTerminal`
+- T135: cmd/filebridge: `TestEngineProcess`
+- T136: internal/acceptance: `TestAddresses`, `TestAddTheKindsOfAddresses`, `TestAddressesOfGuardedServers`; internal/address: `TestRead`; internal/connection: `TestAddress`
+- T124: cmd/filebridge: `TestJSONIsUnchanged`, `TestServerFromStartToEnd`; internal/acceptance: `TestCommandLine`
+- T125: internal/acceptance: `TestVolume`, `TestVolumeAtStart`, `TestVolumeOfAServerInTrouble`; cmd/filebridge: `TestListOfMounts`
+- T126: see L16
+
+## 4. Features neither product has
+
+- N1: internal/acceptance: `TestFirstStartOnADesktop`, `TestCopyInBrowser`, `TestVolumeInBrowser`; cmd/filebridge: `TestUIOpensTheBrowser`
+- N10: internal/acceptance: `TestCopyInAllDirections`, `TestCorruptedUploads`, `TestMoveToRealServers`; internal/queue: `TestUnverifiedCopy`; internal/rcl/transfer: `TestCopy`
+- N11: internal/acceptance: `TestMoveRenameDeleteAndPutBack`, `TestRoundTripOnGuardedServers`, `TestReplaceAFolder`, `TestMoveBetweenConnections`, `TestKilledDuringAMove`, `TestTrashInBrowser`, `TestVolumeWithSomebodyElseAndAnOutage`, `TestObjectStore`, `TestKilledInAnObjectStore`
+- N13: internal/acceptance: `TestAnswerToADeletionIsLost`, `TestSomethingElseIsAtThePlace`, `TestStrangersInTheTrashStay`, `TestWhatArrivesLateStays`, `TestLateDeletionHitsNothing`, `TestVolumeStopsAtLinks`
+- N14: internal/acceptance: `TestCriterion8RefusedConnections`, `TestFolderThatOthersNeedStays`, `TestEncryptedFolderOnRealServers`; internal/engine: `TestThrough`, `TestOwnFilesThroughAVault`; internal/rcl: `TestUnknownServerGetsNoLogin`, `TestOverrideIsRefused`
+- N15: internal/acceptance: `TestCriterion1Environment`; internal/rcenv: `TestInit`
+- N16: internal/acceptance: `TestCriterion15Strangers`; internal/api: `TestStrangersAtEveryRoute`
+- N18: internal/acceptance: `TestMoveBetweenFoldersSideBySide`, `TestSettingsOfRcloneWithEverythingInThem`
+- N19: see P90
+- N20: internal/acceptance: `TestSettingsOfRcloneWithEverythingInThem`
+
+## 5. Platforms
+
+- L1: internal/acceptance: `TestCommandLine`
+- L3: internal/acceptance: `TestVolume`, `TestVolumeInAMirror`, `TestVolumeOfAServerInTrouble`, `TestVolumeNeedsItsOwnFolder`; internal/volume/nfsfront: `TestMacReads`, `TestMacDeadEngine`
+- L6: internal/vault: `TestKeychain`
+- L10: internal/acceptance: `TestCommandLine`
+- L11: internal/acceptance: `TestWebScreensInBrowser`, `TestCopyInBrowser`, `TestMovesInBrowser`, `TestBetweenInBrowser`, `TestKilledDuringACopy`, `TestKilledDuringAMove`
+- L12: internal/acceptance: `TestVolume`, `TestVolumeOfAServerInTrouble`, `TestVolumeOfAKilledEngine`, `TestVolumeWithProgramsThatSave`, `TestVolumeIsLikeADisk`, `TestVolumeOfAnEngineKilledWhileProgramsSave`; internal/volume/fusefront: `TestFilesAndFolders`, `TestWritingIsAsOnADisk`
+- L16: internal/acceptance: `TestFirstStartOnADesktop`, `TestCopyWaitsForTheVault`, `TestKeyFileRules`, `TestCriterion5WrongKeyAndDamage`; internal/vault: `TestGnomeKeyring`
+- L19: internal/engine: `TestDrivesAreListed`, `TestOwnFilesOnWindows`; internal/rcl/transfer: `TestErase`; internal/queue: `TestRealBackend`; by hand on 2026-12-31: first start and restart, SSH with a key, and emptying the trash of this computer, on Windows Server 2025
+- L24: internal/vault: `TestVaultOfWindows`, `TestDamagedDataProtection`, `TestProtected`; internal/store: `TestWhereTheKeyIsOnWindows`; by hand on 2026-12-31: a restart, and a password of the account that was changed, reset and set back, with the whole program on Windows Server 2025

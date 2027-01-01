@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -159,7 +158,7 @@ func (a *app) listConnections(ctx context.Context, group, order string) error {
 	}
 	sortConnections(all, order)
 	if a.json {
-		return json.NewEncoder(a.out).Encode(all)
+		return a.encode(all)
 	}
 	if len(all) == 0 {
 		say(a.errOut, "No connection is in the group “%s”.\n", group)

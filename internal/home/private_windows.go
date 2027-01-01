@@ -51,6 +51,11 @@ func checkOwner(path string) error {
 
 func isClosed(dir string) bool { return checkOwner(dir) == nil }
 
+// isOpen and keepsNoModes have nothing to say: checkOwner and shut return an error about everybody who can read something.
+func isOpen(string) bool { return false }
+
+func keepsNoModes(string, error) bool { return false }
+
 func errOthers(path string, others []string, isForeign bool, err error) error {
 	switch {
 	case err != nil:

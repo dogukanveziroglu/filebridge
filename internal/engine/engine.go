@@ -26,7 +26,6 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
 	"github.com/dogukanveziroglu/filebridge/internal/volume"
-	"github.com/dogukanveziroglu/filebridge/internal/volume/fusefront"
 	"github.com/dogukanveziroglu/filebridge/internal/webui"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -87,7 +86,7 @@ func run(ctx context.Context, opts Options, start func(cfg rcl.Config, stateDir,
 		return fmt.Errorf("cannot prepare the engine's folders: %w", err)
 	}
 	mounts := filepath.Join(opts.Dirs.Runtime, "mounts.json")
-	unlock, err := lockSoon(ctx, opts.Dirs, func() bool { return volume.FreeDead(mounts, fusefront.New(logger)) })
+	unlock, err := lockSoon(ctx, opts.Dirs, func() bool { return volume.FreeDead(mounts, newFront(logger)) })
 	if err != nil {
 		return err
 	}

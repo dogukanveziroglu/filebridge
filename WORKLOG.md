@@ -1687,3 +1687,176 @@
 - **Result:** All of `internal/rcl` and the tests for replacing, uploads and versions pass on Windows; each new test fails there without its correction. The note about plan9, js and wasip1 was wrong: rclone itself does not build there.
 - **Files:** `internal/rcl/access_windows.go`, `internal/rcl/newfile.go`, `internal/rcl/door.go`, `internal/queue/{away,volume_core}_test.go` | **PR:** #40
 - **Next / open issue:** When programs can save on a drive of Windows, somebody has to decide what a file that a program wants to be private gets there.
+
+## 2026-12-31 20:58 — The engine starts only where the disk keeps its folders closed
+- **Done:** after the engine has closed its folders for others, it looks whether they are closed. If the disk keeps no permissions, such as a share that is mounted with one mode for everything, FAT, or an external disk of a Mac that ignores who owns what, it does not start, and says which folder it is and what helps. A client believes no `engine.json` that others can read. A recovery sheet on such a disk is written, with a notice.
+- **Result:** tried with the built program on a disk that says yes to every mode and keeps none: the engine does not start and changes nothing, and after the folder was moved, its connections are there. The standard folders on a usual disk were never concerned.
+- **Files:** `internal/home`, `cmd/filebridge/encrypt.go`, `docs/design/engine.md`, `README.md`
+- **Next / open issue:** the test for a Mac (`TestDiskThatIgnoresOwnership`) runs only in the CI. A stick that only one user can reach is refused too.
+
+## 2026-12-31 21:52 — What the design promises about security, one promise at a time
+- **Done:** No option of a connection names a file of the engine. The sign-in that this computer has at Google or Azure goes only to their servers. An import knows both marks of Windows in front of a path. `--json` writes control characters as codes. The engine starts only where the disk keeps its folders closed.
+- **Result:** The new tests for the corrections fail without them. All of `internal/rcl` (415), policy, imports and connection pass. The parts for a Mac and for Windows wait for the CI.
+- **Files:** `internal/rcl/guard.go`, `internal/engine/own.go`, `internal/policy/transport.go`, `internal/imports/files.go`, `internal/names/windows.go`, `cmd/filebridge/text.go`, `docs/design/engine.md`
+- **Next / open issue:** a saved connection to Google with `env_auth` and an address of its own is refused now, and the message says what helps.
+
+## 2027-01-01 02:25 — Two corrections for what is there already
+- **Found:** a wrong password went to an SMB server three times with each command, and Windows and many a NAS lock an account after ten. And if the disk of a server was away for a moment, just while a try looked whether its rename had happened, a copy that was complete was made a second time or said to have failed.
+- **Done:** each new connection over SMB is tried once by the library, and again by whoever has asked for the work, but not after a refusal. A complete copy is given up only after its disk was asked twice.
+- **Result:** counted in the log of Samba, one refusal for each list and not three. With idle connections that were broken, and with one or two new ones lost, all commands do the same as before.
+- **Files:** `internal/rcl/guard.go`, `internal/queue/copy.go`, `internal/acceptance/guardedservers_linux_test.go`, `docs/design/engine.md`
+
+## 2027-01-01 16:05 — A line that breaks over SFTP is not the end of a file
+- **Found:** The library for SFTP says "connection lost: EOF", and that error has `io.EOF` in it. So a download whose line broke said that its source had changed, and used up one of its attempts. A mounted folder said that the file was too short.
+- **Done:** Whoever reads content compares with `io.EOF` itself. A test reads the code of all packages that talk to servers, and allows the other way only where somebody asks whether a connection has ended.
+- **Result:** Both say that the server is away, and wait for it. The new tests fail without the correction.
+- **Files:** `internal/rcl/transfer/{source,open,versions,writable}.go`, `internal/rcl/newfile.go`, `internal/rcl/lens/content.go`, `internal/volume/read.go`, `internal/policy/ends_test.go`
+
+## 2026-12-31 00:13 — Servers as folders on a Mac: the first state
+- **Done:** a server for NFS 3 of our own (`internal/nfs3`), a front that answers the client of macOS out of a volume (`internal/volume/nfsfront`), and the mount with `mount_nfs`, without a driver and without root. Programs can only read. A random test (`TestWholeModel`) runs all of it without a Mac: a client that behaves as the source of Apple's says, over the core and an SFTP server that is slow, silent or cut.
+- **Found by it:** some SFTP servers look for the name again when they are asked about an open file. A program could get the old content of a file that had just been replaced, on Linux too.
+- **Found on a real Mac,** in the CI: the kernel asks for the mount as root, and `retrans=1` counts as none. `find` and `rsync` of macOS do not look at an error at the end of a list, so `rsync --delete` emptied its mirror when the server lost its disk (settled at 03:10).
+- **Files:** `internal/nfs3/`, `internal/volume/nfsfront/`, `internal/volume/{place,own,dead}_darwin.go`, `internal/engine/{front_darwin,naps}.go`, `docs/design/volumes.md` (section 12)
+
+## 2026-12-31 00:40 — Servers as folders on a Mac: the first hostile reader
+- **Found and corrected,** each with a test that fails without it: a weak file that somebody opened later was a mix of two versions; a second `ls -l` of 200,000 files asked for the whole list for each file, and every list stayed in memory for a minute; a list with a gap could end as if it were whole; a stranger who takes no answers had all the memory for reads.
+- **Found, and settled at 03:10:** macOS tells every user the handle of a mount, so with a port everybody on the Mac could read the volume. While one call waits for a slow server, the client takes all that it remembers for true, however old it is.
+- **Files:** `internal/volume/nfsfront/`, `internal/nfs3/server.go`
+
+## 2026-12-31 03:10 — Servers as folders on a Mac: the empty mirror, the socket, slow servers
+- **Decided:** the engine listens at a socket in a closed folder and not at a port, because another user could read the volume with the handle that macOS tells everybody. The error of a folder comes when a program opens it, and whoever has it open gets the last whole list with all its names: `find` and `rsync` do not look at the error of a list, and `getattrlistbulk` leaves out every name whose lookup fails. A call hears "ask again" only once, because macOS trusts its memory while a server is slow. A dead mount goes at once (`deadtimeout=1`).
+- **Result:** the tests on a real Mac pass (run 52866585409).
+- **Files:** `internal/volume/nfsfront/{front,socket,list,handler}.go`, `docs/design/volumes.md` (section 12)
+
+## 2026-12-31 04:18 — Servers as folders on a Mac: the second hostile reader
+- **Found and corrected:** names of a large folder were left out silently after 30 seconds of an outage: of 400,000 names, with the server gone after 5 seconds, 242,675 were missing without a word, and now none. A folder with more than 50,000 names drove out the list of one in which a program was. The sweep of dead sockets could delete the socket of a live engine through a link of another user.
+- **Found, and settled below:** in an empty folder of the user, `rsync --delete` emptied a mirror and ended with 0, nine seconds after the engine was killed (runs 52869139910 and 52872415838).
+- **Files:** `internal/volume/nfsfront/{list,socket}.go`
+
+## 2026-12-31 05:12 — Servers as folders on a Mac, on top of everything else
+- **Decided:** on a Mac filebridge makes the folder of a volume itself. One that is there already is refused, also an empty one, when a volume is made, gets another place or is mounted, and nothing of it is changed. A folder counts as one of the engine if its row, its path and its mode say so, so one that somebody has replaced or opened with `chmod` is his. Linux stays as it is, because there the dead mount stays and says an error.
+- **Found and corrected,** each on a real Mac: an access list opens a closed folder, and a new one can get it from the folder above; on exFAT and FAT no folder can be closed; at each mount the closed folder could be read for a moment, and was empty then. The front also knows two newer errors: a wrong password of an encrypted folder, and a name that is too long for one.
+- **Joined:** the branch stands on the encrypted folders, renames, times and Windows. People swap files of one server that is mounted in up to five ways (encrypted folders, an alias, a `combine`), and every folder on the Mac shows it.
+- **Result:** the tests on a real Mac pass (run 52881783037): 996 of the core, 326 of the front and its server for NFS, and 47 with the whole program. The mirror that runs while an engine is killed keeps everything; macOS took the mount away after 9 seconds. On Linux the packages volume (392 tests) and fusefront (111) pass, and all 1,980 tests of the screens.
+- **Whole CI** (run 52884565032): the job with mounted folders on macOS passes. Two rules of the repository had failed and are corrected since, without another run there: which packages start programs (`exec_packages.txt`), and that only `internal/rcl` imports rclone.
+- **Later (07:03):** the whole CI once more on the newest state (run 52894354723). In one part, two tests of the front had taken a Mac that stood still for some seconds for a fault: the look for the programs that use a folder needed longer than the five seconds that it has, and an unmount that is tried again for a second got only two tries. Both know that now. The second rename over a file, which was busy in the run before, is explained and corrected above.
+- **Open:** for programs of root a closed folder is an empty one, as on Linux. Saving, and what Finder does with many files that have no size.
+- **Files:** `internal/volume/{place,own_darwin,mount,service}.go`, `internal/volume/nfsfront/{front,errors}.go`, `internal/acceptance/volumeown_darwin_test.go`, `cmd/filebridge/mount.go`, `ui/src/screens/connections/VolumeDialog.tsx`, `README.md`, `docs/design/volumes.md`, `docs/coverage.md`
+
+## 2026-12-31 18:49 — Servers as folders on a Mac: every line read once more
+- **Found:** if a list came with a gap while a program was in the folder, names such as `._x` and `.hidden` were left out without an error, and `rsync --delete` deleted its copies (seen on a real Mac, run 52984576059). The table of mounts is without a mount while somebody only tries to unmount it, and the front closed its server then. Parts of a weak file that were kept for a program that had given up could be mixed with a newer version. A folder that was forgotten because of 100,000 others could get an old handle or an old time.
+- **Done:** all of that is corrected, each with a test. Three texts are true on a Mac now: who has unmounted a folder, where the error of an incomplete list comes, and why a place is not free yet. A place typed in other letters no longer counts as moved.
+- **Result:** the front's tests pass on a real Mac (run 52992187601), and so do 2,000 random scenarios with gaps on Linux.
+- **Files:** `internal/volume/nfsfront/{handler,handles,read,attr,mounted,front}.go`, `internal/volume/{mount,service,list,own_darwin,place_darwin}.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** the sharper test for the unmount (`TestMacWhileSomebodyUnmounts`) has not run on a Mac yet. A command with a path in such a folder does not find a name whose accents the server writes in the other form.
+
+## 2027-01-01 17:45 — Look up the right directory and keep a live Mac mount reachable
+- **Done**  Compare each spelling difference on its parent filesystem. Restore directory permissions through the verified handle. Keep serving if a failed mount cannot be rolled back. Check the current mount location, release listing timers on close and retire stale readers before reusing a read.
+- **Result**  The simulated case change at a filesystem boundary failed on the old lookup. The regression, volume checks and selected race tests passed on Linux. Go vet passed for Darwin, Linux and Windows. The new macOS directory tests still need a Mac.
+- **Files**  internal/volume, internal/volume/nfsfront, docs/design/volumes.md
+
+## 2027-01-01 17:45 — Handle cancellation under NFS load
+- **Done**  Keep the reader available when no handler slot is free. Cancel the test client's write and pending call together. Check reply status, exclusive creation, hard-link renames and directory ancestry in the test helpers.
+- **Result**  The NFS packages passed on Linux with regression and race checks. The final combined local check excluded TestWholeModel.
+- **Files**  internal/nfs3 and its test client
+
+## 2027-01-01 17:45 — Resolve connection files as the operating system opens them
+- **Done**  Preserve parent components after links on Unix. Close sleep notifications when their watcher exits. Use the checked Google credentials for the current opening, handle legacy tokens and follow the explicit Azure account key when it takes precedence. Clarify the difference between default data locations and a custom home.
+- **Result**  The Unix path and watcher tests reproduced the previous faults. Focused tests with the race detector, policy and the three cross-package acceptance checks passed. No real cloud accounts were used.
+- **Files**  internal/engine, internal/policy, internal/rcl, README.md
+
+## 2027-01-01 18:00 — Expire old folder handles on renewal
+- **Found**  After a series of disconnections and successful reopens, the folder remembered handles long after their access and walks expired. A delayed renewal could also put an evicted folder back into the lookup table.
+- **Done**  Remove inactive aliases when a folder gets a new handle. Retain its original id, full listing and active walks. A late lookup uses the current handle or the recoverable original id. A delayed access check cannot authorize a retired handle.
+- **Result**  Both new regressions failed before the change. The expiry, eviction and active walk cases passed with the race detector in the read-only and writable builds. Go vet passed for the NFS front on Linux, Darwin and Windows.
+- **Files**  internal/volume/nfsfront/handles.go, list.go and handles_renew_test.go
+
+## 2027-01-01 18:16 — Exercise concurrent reads on two established NFS connections
+- **Found**  Four of eight local runs reproduced the Windows CI failure. Before a new connection had a successful call, 100 reads could fill its 32 slots and receive the expected retry reply.
+- **Done**  Ask for the file's attributes on the second connection before sending all 200 reads. The test still checks every response, and the separate saturation test still requires the retry reply.
+- **Result**  All 40 local repeats passed. Both NFS packages passed the race detector. The policy checks and targeted acceptance checks passed. Windows execution is for CI.
+- **Files**  internal/nfs3/server_test.go
+
+## 2027-01-01 19:02 — Keep the checked sign-in through the opening of a cloud connection
+- **Found**  An edit between checking a Google Cloud Storage sign-in and opening the backend could leave the first token read empty. The backend can then try the account of the computer. A shared Azure key with a workload identity field and an empty Google key file beside a valid sign-in were refused.
+- **Done**  Give a custom Google endpoint the checked credentials for the initial read only. Later reads still respect changes and renewals. Match the order in which Azure chooses its account, shared key and managed identity.
+- **Result**  Three new Azure cases, the empty file with a sign-in and the concurrent change test reproduced the problems before the fixes. The focused token and policy tests passed with the race detector. The policy package and acceptance import checks passed.
+- **Files**  internal/policy/transport.go and policy_test.go, internal/rcl/guard.go, storage.go, guard_test.go and gcloud_test.go
+
+## 2027-01-01 19:02 — Count only the folder handles involved in a walk
+- **Found**  Repeated requests about one cached file renewed all former handles of its folder after each outage.
+- **Done**  Track which older folder handles the client has actually checked. Keep explicit lookups and directory reads active, including a walk that began before the outage.
+- **Result**  Twelve renewals reproduced the retention on the previous version. The new test and the recovery tests passed with the race detector. The full NFS front package passed on Linux.
+- **Files**  internal/volume/nfsfront/handler.go, list.go and handles_renew_test.go
+
+## 2027-01-01 19:02 — Keep track of a mount whose rollback failed
+- **Found**  A late mount or a failed rollback could leave a live server at a place the service reported as free. A failed check of the covered folder could also end a server while macOS was still unmounting it.
+- **Done**  Keep the mount and its root protected until it is gone. Show the reason for waiting, keep transfers out and preserve the ability to unmount. Report shutdown errors and leave the recovery record for the next start. A stalled command cannot hold up the service.
+- **Result**  The tests for a late result, failed rollback, an uncertain mount table, a busy folder and shutdown reproduced the failures and passed after the changes. Focused race checks, full volume, NFS front and NFS server tests passed on Linux. Darwin vet passed. A late mount with an unknown number uses the recorded path at the next start.
+- **Files**  internal/volume and internal/volume/nfsfront
+
+## 2027-01-01 19:37 — Prove both ways of rejecting a changed SFTP upload
+- **Found**  A Mac runner saw the open file differ from the name. The reader was closed before the asynchronous read request that the test waited for.
+- **Done**  Check the rejection at FSTAT explicitly. Use a second attempt to require a READ and a byte mismatch. Check both files, the existing destination and the private permissions.
+- **Result**  The focused OpenSSH tests passed normally and with the race detector. The updated test passed four more times under the race detector. Policy and import checks passed.
+- **Files**  internal/rcl/transfer/newfiles_test.go
+
+## 2027-01-01 19:45 — Drain pending S3 requests before advancing the test clock
+- **Found**  The S3 test could move its clock forward by two minutes while a second delete had reached the HTTP server but was still waiting to enter the handler. A controlled delay reproduced the missing object during restoration.
+- **Done**  Wait for the old erase reservation and accepted connections before proceeding. Cover two concurrent deletes after a batch refusal.
+- **Result**  All 64 erase scenarios and the additional regression passed on Linux, including with the race detector. The delayed 503 case passed separately. The service returned ErrAtWork as expected. Policy and acceptance imports and Darwin arm64 vet passed.
+- **Files**  internal/rcl/transfer/meanwhile_store_test.go and store_front_test.go
+
+## 2027-01-01 21:05 — An old handle of a folder works for as long as somebody can have it
+- **Done:** A folder on a Mac that loses its list gets another handle, and the old one went after two minutes without a question. So a shell that stood there was told "Stale NFS file handle" after the next outage, and a program that had copied a large file could miss the next name without an error. Now none goes because it is old: a folder keeps the first one and the last 32 others.
+- **Result:** two new tests fail on the code before, and the one for the limit too, which had 70 handles; the whole package passes with the race detector on Linux.
+- **Files:** `internal/volume/nfsfront/{handles,list}.go`, `handles_renew_test.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** none.
+
+## 2027-01-01 21:05 — A mount is over when the folder below it is gone too
+- **Done:** After `umount NAS && rmdir NAS`, or when the disk with the folder is away, nobody can ask the folder any more whether something is mounted on it. That counted as "still mounted" for ever: the volume could neither be mounted nor unmounted until the engine was started again. Now these two errors say that nothing is there.
+- **Result:** the new test fails on the code before, for both errors. That a deleted folder and a dead disk answer like this was read in the sources of HFS+ and of the kernel.
+- **Files:** `internal/volume/nfsfront/mounted.go`, `front_test.go`, `internal/volume/place_darwin_test.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** `TestCoverOfAFolderThatIsDeleted` has to run on a Mac: nobody has read what APFS says.
+
+## 2027-01-01 21:05 — A program signs in to a Google endpoint of its own again
+- **Done:** A connection with `client_credentials` and another `endpoint` was refused with "nobody has signed in", because the values that the guard fixes for the backend did not have that option. It never falls back to the account of this computer, so it may open, also beside an empty key file.
+- **Result:** three new cases fail on the code before; `env_auth` beside it is still refused.
+- **Files:** `internal/rcl/guard.go`, `gcloud_test.go`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:05 — A late mount is about this computer and not about the server
+- **Done:** While nobody knew whether a late mount was there, `filebridge mounts` and the screens said "Waiting: the server does not answer". They say now what macOS has not done. After the mount has gone, the reason does not say any more that it may still be there.
+- **Result:** the new test fails on the code before, in both places.
+- **Files:** `internal/volume/{service,mount}.go`, `service_test.go`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:14 — The screens say it too when a Mac has not mounted a folder
+- **Done:** A folder of which nobody knows whether it is mounted was "Waiting: this computer cannot show servers as folders" on the screens, beside others that work. Now they say that this computer has not mounted it as it should.
+- **Result:** the new line in the test fails on the text before; typecheck, lint and all 1,984 tests of the screens pass.
+- **Files:** `ui/src/screens/connections/volumeWords.ts`, `volumeWords.test.ts`
+- **Next / open issue:** none.
+
+## 2027-01-01 21:14 — A Mac test deletes the folder right after the unmount
+- **Done:** `TestMacSomebodyElseUnmounts` has a third case, `umount` and `rmdir` in one command, which is what the front has to notice without the folder.
+- **Result:** only vetted here, because it needs a Mac.
+- **Files:** `internal/volume/nfsfront/front_darwin_test.go`
+- **Next / open issue:** it runs with the mounts of the Mac job in the CI.
+
+## 2027-01-01 21:18 — Nobody hears that a mount is there when its folder was just let go
+- **Done:** The raw access of Go to a closed file fails with an error that cannot be compared with `os.ErrClosed`. The folder below a mount now says `fs.ErrClosed` after its end, as on Linux, and the front takes that for a mount that has gone. Before, whoever looked in that moment heard that it is still there, and a mount was taken for done.
+- **Result:** the new test fails on the code before. The two calls of macOS were only vetted here.
+- **Files:** `internal/volume/own_darwin.go`, `place_darwin_test.go`, `internal/volume/nfsfront/mounted.go`, `front_test.go`
+- **Next / open issue:** `TestOpenOwnOnAMac` has to run on a Mac.
+
+## 2027-01-01 21:47 — Two tests that failed by chance
+- **Found**  On Windows, a file could not be replaced because the web server of the test had not closed it yet, although the client had its last byte. On Linux, two requests at once changed the counters of a test of sealed uploads, and the race detector stopped the tests beside it too.
+- **Done**  The test waits for its web server before it replaces the file, and a lock guards the counters.
+- **Result**  Both passed several times with the race detector. Windows vet passed, and the native run there is pending.
+- **Files**  internal/rcl/transfer/open_test.go and internal/rcl/transfer/turned_test.go
+
+## 2027-01-01 22:07 — A program at work keeps its handle of a folder, also in a busy one
+- **Found**  While somebody reads a file in a folder, all its old handles count as in use, because the client does not say with which one it asks. After 33 times without a list, the oldest went although a program was going from name to name with it. That program would have left the next names out.
+- **Done**  The front notes when the client has last come with each handle. If all count as in use, the one goes that was used the longest time ago. There are still 32 at most, and the first one always stays.
+- **Result**  The new test fails without the change. The tests of handles, lists and folders passed with the race detector.
+- **Files**  internal/volume/nfsfront/handles.go, internal/volume/nfsfront/list.go and docs/design/volumes.md

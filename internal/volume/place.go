@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -18,8 +19,12 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
-// placeLimit is how long the disk with the place of a volume may take.
-const placeLimit = 3 * time.Second
+// placeLimit is how long the disk with the place of a volume may take. onMac is how many times as long that is there for whoever wants to have a volume or to mount
+// it: whoever looks at a place waits while macOS takes a dead folder away from it, and a Mac with much to do has said nothing about any folder for six seconds (tried).
+const (
+	placeLimit = 3 * time.Second
+	onMac      = 7
+)
 
 const (
 	// Closed is the mode of a folder that the engine has made, whenever nothing is mounted there. Every look into it is an error then. A
@@ -45,10 +50,10 @@ type spot struct {
 
 // spotAt returns the spot with a path, which must be without links. It asks other disks only if this can be a closed folder from there.
 func spotAt(path string, spots []spot) (at spot, ok bool) {
-	i := slices.IndexFunc(spots, func(s spot) bool { return s.path == path && (!s.isOff || isClosed(path)) })
+	i := slices.IndexFunc(spots, func(s spot) bool { return SamePlace(s.path, path) && (!s.isOff || isClosed(path)) })
 	if i < 0 {
 		i = slices.IndexFunc(spots, func(s spot) bool {
-			return s.isOff && filepath.Base(s.path) == filepath.Base(path) && isClosed(path) && s.real() == path
+			return s.isOff && sameName(filepath.Base(s.path), filepath.Base(path)) && isClosed(path) && SamePlace(s.real(), path)
 		})
 	}
 	if i < 0 {
@@ -219,11 +224,6 @@ func below(names []string) (rest, left []string, leaves bool) {
 	return rest, nil, false
 }
 
-// isWithin reports whether a path is a folder or something in it. Both must be without links.
-func isWithin(path, folder string) bool {
-	return strings.HasPrefix(path+"/", strings.TrimSuffix(folder, "/")+"/")
-}
-
 // Behind returns a function for questions of one moment, or nil if there is no volume to ask about. It returns the place at a server for
 // an absolute path of this computer, if that is the place of a volume, or below one. The volume can also be off: then its folder is closed,
 // and what was said about it holds, but nobody can read there. It follows links itself, and asks the system about nothing at or below a
@@ -242,6 +242,11 @@ func (s *Service) Behind() func(path string) (v wire.Volume, at wire.Location, o
 		}
 		s.mu.Lock()
 		v = in.v.plain()
+		if l := in.v.live; l != nil && l.mountErr != nil {
+			// Reserve the place but refuse a transfer through it. Nobody has
+			// confirmed that what the user sees there comes from this server.
+			v.State = wire.VolumeOff
+		}
 		s.mu.Unlock()
 		at = wire.Location{Connection: v.Connection, Path: v.Path}
 		for _, name := range rest {
@@ -275,7 +280,20 @@ func (s *Service) Holds(folder string) (v wire.Volume, ok bool) {
 // onDisk runs work that asks a disk of this computer. A disk that does not answer keeps nobody waiting for longer than placeLimit. Then f
 // can go on, so nobody may look at what it writes, and it may not change anything any more, see tooLate.
 func (s *Service) onDisk(place string, f func(ctx context.Context) error) error {
-	ctx, cancel := context.WithTimeout(s.running, s.cfg.placeLimit)
+	return s.onDiskFor(s.cfg.placeLimit, place, f)
+}
+
+// onDiskOf is onDisk for the place of a volume that somebody wants to have or to mount.
+func (s *Service) onDiskOf(place string, f func(ctx context.Context) error) error {
+	limit := s.cfg.placeLimit
+	if s.makesFolders() {
+		limit *= onMac
+	}
+	return s.onDiskFor(limit, place, f)
+}
+
+func (s *Service) onDiskFor(limit time.Duration, place string, f func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(s.running, limit)
 	done := make(chan error, 1)
 	go func() {
 		defer cancel()
@@ -308,6 +326,10 @@ func tooLate(ctx context.Context, place string) error {
 
 func badPlace(format string, args ...any) error {
 	return wire.Errorf(wire.CodeBadRequest, format, args...).WithField("place")
+}
+
+func isMountedAt(place string) error {
+	return badPlace("Something else is mounted at %s. Unmount that first, or choose another place.", place)
 }
 
 // checkPlace returns a place without links, and whether there is nothing yet. It asks the disk. except is the volume that gets the place,
@@ -354,19 +376,22 @@ func (s *Service) checkPlace(ctx context.Context, place string, at wire.Location
 		return "", false, badPlace("cannot use %s: %w", place, err)
 	}
 
-	err = nil
 	s.mu.Lock()
+	var others []row
 	for _, other := range s.volumes {
-		switch {
-		case other == except:
-		case other.place == real:
-			err = isTaken(other.name)
-		case isWithin(real, other.place) || isWithin(other.place, real):
-			err = inOther(other.name)
+		if other != except {
+			others = append(others, other.row)
 		}
 	}
 	s.mu.Unlock()
-	if err != nil {
+	for _, other := range others { // without the lock, because on a Mac this can ask a disk
+		if SamePlace(other.place, real) {
+			return "", false, isTaken(other.name)
+		} else if isWithin(real, other.place) || isWithin(other.place, real) {
+			return "", false, inOther(other.name)
+		}
+	}
+	if err := notAllowed(real, isMissing); err != nil {
 		return "", false, err
 	}
 	if s.cfg.MayUse != nil {
@@ -391,7 +416,37 @@ func (s *Service) checkPlace(ctx context.Context, place string, at wire.Location
 	if isMissing {
 		return real, true, nil
 	}
-	return real, false, checkEmpty(ctx, real, s.isOwn(real, except))
+	isOurs := s.isOwn(real, except)
+	if !isOurs && s.makesFolders() {
+		return "", false, isThereAt(real)
+	}
+	if err := checkEmpty(ctx, real, isOurs); err != nil {
+		return "", false, err
+	}
+	if s.makesFolders() && !isShut(real) { // somebody has given programs a right to it
+		return "", false, staysOpen(real)
+	}
+	return real, false, nil
+}
+
+// makesFolders reports whether only a folder that the engine has made can be the place of a volume, see Limited.
+func (s *Service) makesFolders() bool {
+	f, ok := s.cfg.Front.(Limited)
+	return ok && f.MakesFolders()
+}
+
+// isThereAt is the error for a place where something is that the engine has not made. Nobody looks into it, and nothing of it is changed.
+func isThereAt(place string) error {
+	info, err := os.Lstat(place)
+	switch {
+	case err != nil:
+		return badPlace("cannot use %s: %w", place, err)
+	case !info.IsDir():
+		return badPlace("%s is not a folder. Choose a place where nothing is yet.", place)
+	case isOtherDisk(place, info):
+		return isMountedAt(place)
+	}
+	return badPlace("%s is there already, and on a Mac filebridge has to make this folder itself. If the engine was killed, programs would see your own folder there again, and one that mirrors it would delete all its copies. Choose another place, or delete the folder if nothing is in it.", place)
 }
 
 // closedOthers are the closed spots for checkPlace. It has asked the disks of the other volumes already: one of them can be silent, and the
@@ -426,7 +481,7 @@ func (s *Service) isOwn(place string, v *volume) bool {
 		s.mu.Lock()
 		r := v.row
 		s.mu.Unlock()
-		if r.isOurs && r.place == place {
+		if r.isOurs && r.place == place && (!s.makesFolders() || hasOwnMode(place)) {
 			return true
 		}
 		// The disk with the last place can be one that does not answer. It is asked only if this can be the folder from there.
@@ -444,7 +499,8 @@ func (s *Service) isOwn(place string, v *volume) bool {
 }
 
 // folder returns where the folder is that the engine has made for a volume. A link can have come on the way to it since. What is there then
-// can also be a folder of the user, and ok is only true if it has a mode that the engine gives. A link in the place itself is never followed,
+// can also be a folder of the user, and ok is only true if it has a mode that the engine gives. Where the engine makes all folders, that counts
+// without a link too: somebody can have put his own there, or has opened this one, and then it is his. A link in the place itself is never followed,
 // and neither is one into a volume that is mounted: the engine never asks its own mounts.
 func (s *Service) folder(r *row) (place string, ok bool) {
 	if !r.isOurs || isBehind(filepath.Dir(r.place), s.spots()) {
@@ -455,7 +511,7 @@ func (s *Service) folder(r *row) (place string, ok bool) {
 		return "", false
 	}
 	place = filepath.Join(above, filepath.Base(r.place))
-	return place, place == r.place || hasOwnMode(place)
+	return place, place == r.place && !s.makesFolders() || hasOwnMode(place)
 }
 
 // hasOwnMode reports whether there is a folder with a mode that the engine gives.
@@ -494,52 +550,69 @@ func hasFiles(place string) (bool, error) {
 		return false, err
 	}
 	defer folder.Close()
-	if _, err = folder.Readdirnames(1); errors.Is(err, io.EOF) {
-		return false, nil
+	return hasMore(folder)
+}
+
+// hasMore reports whether an open folder has anything that nobody has read yet, besides what the system puts there by itself.
+func hasMore(folder *os.File) (bool, error) {
+	for {
+		names, err := folder.Readdirnames(1)
+		if err == io.EOF {
+			return false, nil
+		}
+		if err != nil || !slices.Contains(ofTheSystem, names[0]) {
+			return err == nil, err
+		}
 	}
-	return err == nil, err
 }
 
 // closeOwn closes a folder that the engine has made. It is an error if something is in it. If the user has opened it for that, it stays as it
 // is: he can be at work there.
 func closeOwn(ctx context.Context, place string) error {
-	own, done, err := OpenOwn(place)
+	own, err := OpenOwn(place)
 	if err != nil {
 		return cannotUse(place, err)
 	}
-	defer done()
-	info, err := os.Stat(own)
+	defer own.Close()
+	info, err := own.Stat()
 	if err != nil {
 		return cannotUse(place, err)
 	}
 	isOpen := info.Mode().Perm()&0o700 == 0o700
 	inOpen := badPlace("There are files in %s, which are on this computer and not at the server. Move them to another folder.", place)
 	if isOpen {
-		if isUsed, _ := hasFiles(own); isUsed {
-			return inOpen
+		if folder, err := own.Open(); err == nil {
+			isUsed, _ := hasMore(folder)
+			folder.Close()
+			if isUsed {
+				return inOpen
+			}
 		}
 	}
 	if err := tooLate(ctx, place); err != nil {
 		return err
 	}
-	var folder *os.File
-	if err = os.Chmod(own, toLook); err == nil {
-		folder, err = os.Open(own)
+	if !isOpen && own.closesEmpty() {
+		return nil
 	}
-	err = cmp.Or(err, os.Chmod(own, Closed)) // before the look, because whoever opens it now finds an empty folder
+	var folder *os.File
+	if err = own.Chmod(toLook); err == nil {
+		folder, err = own.Open()
+	}
+	err = cmp.Or(err, own.Chmod(Closed)) // before the look, because whoever opens it now finds an empty folder
 	if folder != nil {
 		defer folder.Close()
 	}
 	if err != nil {
 		return cannotUse(place, err)
 	}
-	switch _, err := folder.Readdirnames(1); {
-	case errors.Is(err, io.EOF):
-		return nil
+	switch isUsed, err := hasMore(folder); {
 	case err != nil:
 		return cannotUse(place, err)
+	case !isUsed:
+		return nil
 	case isOpen: // something has come in between
-		_ = os.Chmod(own, info.Mode())
+		_ = own.Chmod(info.Mode())
 		return inOpen
 	}
 	return badPlace("There are files in %s, which are on this computer and not at the server. This folder is closed while nothing is mounted there. Open it with chmod 700, and move them to another folder.", place)
@@ -554,14 +627,36 @@ func cannotUse(place string, err error) error {
 }
 
 // makePlace makes the folder of a volume.
-func makePlace(ctx context.Context, place string) error {
+func (s *Service) makePlace(ctx context.Context, place string) error {
 	if err := tooLate(ctx, place); err != nil {
 		return err
 	}
 	if err := os.Mkdir(place, Closed); err != nil {
 		return badPlace("cannot make the folder %s: %w", place, err)
 	}
+	if s.makesFolders() && !isShut(place) {
+		_ = syscall.Rmdir(place)
+		return staysOpen(place)
+	}
 	return nil
+}
+
+// isShut reports whether programs can neither look into a folder that is closed, nor find out that a name is not there. The mode does not say that on a Mac:
+// on some disks, such as exFAT, every folder is open for everybody, and an access list counts before the mode. A new folder can get one from the folder above.
+func isShut(place string) bool {
+	if os.Geteuid() == 0 { // who can look into everything
+		return isClosed(place)
+	}
+	folder, err := os.Open(place)
+	if err == nil {
+		folder.Close()
+	}
+	_, inside := os.Lstat(filepath.Join(place, "a"))
+	return isClosed(place) && errors.Is(err, fs.ErrPermission) && errors.Is(inside, fs.ErrPermission)
+}
+
+func staysOpen(place string) error {
+	return badPlace("Programs could look into %s while nothing is mounted there, and would take it for an empty folder: its disk cannot close a folder, or an access list gives them the right to look. Choose another place, such as in your home folder.", place)
 }
 
 // protect puts the folder that the engine has made for a volume back into the state in which it has to be while nothing is mounted there.
@@ -572,7 +667,7 @@ func (s *Service) protect(ctx context.Context, r row) {
 	}
 	switch info, err := os.Lstat(r.place); {
 	case errors.Is(err, fs.ErrNotExist):
-		_ = makePlace(ctx, r.place) // fails if the folder above it is gone, and the next mount says so
+		_ = s.makePlace(ctx, r.place) // fails if the folder above it is gone, and the next mount says so
 	case err == nil && info.IsDir() && info.Mode().Perm() != Closed:
 		if place, ok := s.folder(&r); ok {
 			_ = closeOwn(ctx, place) // the next mount says what is in the way

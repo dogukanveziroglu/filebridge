@@ -454,7 +454,7 @@ func save(ctx context.Context, old *oldFile, name string, waits func(isWaiting b
 		if _, err := file.Write(part[:n]); err != nil {
 			return notSaved(err)
 		}
-		if size += int64(n); errors.Is(err, io.EOF) {
+		if size += int64(n); err == io.EOF {
 			break
 		} else if errors.Is(err, io.ErrUnexpectedEOF) {
 			return wire.Errorf(wire.CodeRemoteUnreachable, "the connection has ended before the whole version was here, so nothing was saved; try again: %w", err)

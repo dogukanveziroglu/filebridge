@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -118,6 +117,7 @@ type question struct {
 // live is a volume that is in the file system.
 type live struct {
 	mounted  Mounted
+	mountErr error // the mount failed and the system may still have it
 	keep     func()
 	isWanted bool          // that it goes
 	going    int           // the unmounts that have not failed
@@ -207,28 +207,34 @@ func (s *Service) Close(ctx context.Context) error {
 		all = append(all, v)
 	}
 	s.mu.Unlock()
-	ended := make(chan struct{})
+	ended := make(chan error, 1)
 	go func() {
-		defer close(ended)
 		s.common.ending(ctx) // while programs can still reach their files
 		var together sync.WaitGroup
-		for _, v := range all {
+		left := make([]error, len(all))
+		for i, v := range all {
 			together.Go(func() {
 				v.turn <- struct{}{} // a mount that is on its way sees that it is too late, and ends soon
 				defer v.free()
 				if err := s.unmount(ctx, v, true); err != nil {
+					left[i] = err
 					s.cfg.Logger.Error("cannot unmount a volume", "volume", v.id, "error", err)
 				}
 			})
 		}
 		together.Wait()
 		s.common.Close() // what a program still has open gets an error, and nobody waits any more
+		err := errors.Join(left...)
+		if err != nil {
+			s.stop() // a failed unmount can leave follow waiting for ever
+		}
 		s.working.Wait()
+		ended <- err
 	}()
 	defer s.stop()
 	select {
-	case <-ended:
-		return nil
+	case err := <-ended:
+		return err
 	case <-ctx.Done():
 		return errors.New("some volumes did not go in time")
 	}
@@ -338,7 +344,12 @@ func (s *Service) view(v *volume) wire.Volume {
 	if !one.ReadOnly && s.hasNoRoom() {
 		one.Warnings = append(one.Warnings, noRoomText)
 	}
-	if shut := s.cfg.Gates.Shut(v.at()); shut != nil {
+	if live.mountErr != nil {
+		// It is this computer that has not done it. remote_timeout would say that the server does not answer, and an error that no other try can end would
+		// make the screens offer a check of the connection.
+		one.State, one.Reason = wire.VolumeWaiting, reasonOf(live.mountErr)
+		one.Reason.Code, one.Reason.Retryable = wire.CodeMountUnavailable, true
+	} else if shut := s.cfg.Gates.Shut(v.at()); shut != nil {
 		one.State, one.Reason = wire.VolumeWaiting, shut
 	} else if isAnswered, locked := asked.result(); locked != nil {
 		one.State, one.Reason = wire.VolumeWaiting, reasonOf(locked)
@@ -346,7 +357,7 @@ func (s *Service) view(v *volume) wire.Volume {
 		one.State = wire.VolumeWaiting
 	}
 	// Whoever gives a folder above it another name takes the mount along.
-	if places := live.mounted.Places(); len(places) > 0 && !slices.Contains(places, one.Place) {
+	if places := live.mounted.Places(); len(places) > 0 && !slices.ContainsFunc(places, func(at string) bool { return SamePlace(at, one.Place) }) {
 		one.Warnings = append(one.Warnings, fmt.Sprintf("The folder is at %s for now, because a folder above it was moved or has another name.", places[0]))
 	}
 	return one
@@ -439,8 +450,19 @@ func (s *Service) place(ctx context.Context) (free func(), err error) {
 	return func() { <-s.placing }, nil
 }
 
+// frontWrites returns why programs can save in no volume of this computer, or nil.
+func (s *Service) frontWrites() error {
+	if f, ok := s.cfg.Front.(Limited); ok {
+		return wire.AboutField(f.MayWrite(), "read_only")
+	}
+	return nil
+}
+
 // mayWrite returns why no program can save anything at a place, or nil.
 func (s *Service) mayWrite(at wire.Location) error {
+	if err := s.frontWrites(); err != nil {
+		return err
+	}
 	if s.cfg.Writing == nil {
 		return wire.Errorf(wire.CodeCannotWrite, "programs can only read there").WithField("read_only")
 	}
@@ -539,7 +561,7 @@ func (s *Service) newPlace(place string, at wire.Location, v *volume) (real stri
 	var found string
 	var ours bool
 	closed := s.closedOthers(v)
-	err = s.onDisk(place, func(ctx context.Context) (err error) {
+	err = s.onDiskOf(place, func(ctx context.Context) (err error) {
 		found, ours, err = s.checkPlace(ctx, place, at, v, closed)
 		ours = ours || err == nil && s.isOwn(found, v)
 		return err
@@ -555,11 +577,11 @@ func (s *Service) makeOwn(r row) error {
 	if !r.isOurs {
 		return nil
 	}
-	return s.onDisk(r.place, func(ctx context.Context) error {
+	return s.onDiskOf(r.place, func(ctx context.Context) error {
 		if isClosed(r.place) {
 			return nil // see isOwn
 		}
-		return makePlace(ctx, r.place)
+		return s.makePlace(ctx, r.place)
 	})
 }
 
@@ -569,21 +591,21 @@ func (s *Service) removeOwn(r row) {
 	if !r.isOurs {
 		return
 	}
-	err := s.onDisk(r.place, func(context.Context) error {
+	err := s.onDiskOf(r.place, func(context.Context) error {
 		place, ok := s.folder(&r)
 		if !ok || syscall.Rmdir(place) == nil { // not os.Remove, which would also take a file
 			return nil
 		}
-		own, done, err := OpenOwn(place)
+		own, err := OpenOwn(place)
 		if err != nil { // what is there does not belong to the engine
 			if !errors.Is(err, fs.ErrNotExist) {
 				s.cfg.Logger.Warn("the place of a volume stays as it is", "volume", r.id, "error", err)
 			}
 			return nil
 		}
-		defer done()
-		if info, err := os.Stat(own); err == nil && info.Mode().Perm()&0o700 != 0o700 {
-			_ = os.Chmod(own, 0o700) // somebody has put something there, and has to get at it
+		defer own.Close()
+		if info, err := own.Stat(); err == nil && info.Mode().Perm()&0o700 != 0o700 {
+			_ = own.Chmod(0o700) // somebody has put something there, and has to get at it
 		}
 		return nil
 	})
@@ -622,6 +644,11 @@ func (s *Service) Change(ctx context.Context, id string, c wire.VolumeChange) (w
 	isMoved := c.Place != nil && *c.Place != old.place
 	if c.ReadOnly != nil {
 		r.isReadOnly = *c.ReadOnly
+	}
+	if old.isReadOnly && !r.isReadOnly {
+		if err := s.frontWrites(); err != nil { // before anybody unmounts it for nothing
+			return wire.Volume{}, err
+		}
 	}
 	switch isOn := state != wire.VolumeOff; {
 	case isOn && (r.name != old.name || isMoved):

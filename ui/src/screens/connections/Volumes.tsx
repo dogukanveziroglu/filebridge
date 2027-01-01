@@ -11,7 +11,7 @@ import { useOwnClick } from '../../components/ownClick'
 import { Loading } from '../../components/States'
 import { toast, toastError } from '../../components/Toast'
 import { type EngineError, toEngineError } from '../../engine/errors'
-import { useChanges, useConnections, useEngine, useVolumes } from '../../engine/hooks'
+import { useChanges, useConnections, useEngine, useEngineState, useVolumes } from '../../engine/hooks'
 import { hasSealed } from '../../engine/lens'
 import type { Change, Connection, Volume } from '../../engine/types'
 import { Icon, type IconName } from '../../icons/Icon'
@@ -53,7 +53,12 @@ const Line = memo(function Line({ volume, connections, isEncrypted }: { volume: 
   const { id, path, state, reason, warnings, read_only: readOnly, at_start: atStart } = volume
   const isOff = state === 'off'
   const isMoving = state === 'starting' || state === 'stopping'
-  const writeHint = [isEncrypted && 'What they save waits on this computer without encryption until it is sent.', !isOff && 'Unmount it to change this.'].filter(Boolean).join(' ')
+  const onlyRead = useEngineState(({ engine: { data } }) => data?.volumes.only_read ?? '')
+  // One that comes from another computer can still be switched off.
+  const cannotWrite = readOnly && onlyRead !== ''
+  const writeHint = cannotWrite
+    ? sentence(onlyRead)
+    : [isEncrypted && 'What they save waits on this computer without encryption until it is sent.', !isOff && 'Unmount it to change this.'].filter(Boolean).join(' ')
   const { tone, icon } = looks[state] ?? (isOff && reason !== null ? { tone: 'warn' as const, icon: 'warning' as const } : {})
 
   // The folder can go while the question is open, and the question must not come back with the next mount.
@@ -111,7 +116,7 @@ const Line = memo(function Line({ volume, connections, isEncrypted }: { volume: 
           {...common}
           label={writeLabel}
           hint={writeHint || undefined}
-          disabled={!isOff}
+          disabled={!isOff || cannotWrite}
           checked={!readOnly}
           onChange={(wanted) => {
             if (!busy.write) void run('write', () => engine.changeVolume(id, { read_only: !wanted }))
@@ -249,6 +254,7 @@ function InUse({
   onClose: () => void
 }) {
   const engine = useEngine()
+  const closesFiles = useEngineState((state) => state.engine.data?.volumes.closes_files ?? false)
   const [busy, setBusy] = useState<'again' | 'force' | null>(null)
   const [tries, setTries] = useState(0)
   const [error, setError] = useState<EngineError | null>(null)
@@ -300,7 +306,10 @@ function InUse({
       }
     >
       <p>{inUseText(reason)}</p>
-      <p>A terminal counts too, as long as it is in this folder. If programs use it and you unmount it all the same, that happens at once, and they keep the files that they have open.</p>
+      <p>
+        A terminal counts too, as long as it is in this folder. If programs use it and you unmount it all the same, that happens at once,{' '}
+        {closesFiles ? 'and they get errors for the files that they have open' : 'and they keep the files that they have open'}.
+      </p>
       {/* Another element each time, or nobody would hear the same answer twice. */}
       {tries > 0 && !error && busy === null && (
         <p key={tries} role="alert">

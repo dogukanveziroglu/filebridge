@@ -496,6 +496,36 @@ func TestUploadsBreakOffOnGuardedServers(t *testing.T) {
 	})
 }
 
+// Windows and many a NAS lock an account after ten wrong passwords, and rclone tries each connection over SMB three times.
+func TestWrongPasswordGoesToSambaOnce(t *testing.T) {
+	t.Parallel()
+	e := startTrusting(t)
+	p, r := guardedSamba("log level = 0 auth_audit:3\n").startBehind(e, nil)
+	const logsIn = "--log-basename="
+	logs := strings.TrimPrefix(r.args[slices.IndexFunc(r.args, func(arg string) bool { return strings.HasPrefix(arg, logsIn) })], logsIn)
+	id := e.add("smb", "data", map[string]string{"host": "127.0.0.1", "port": r.port, "user": currentUser().Username, "pass": "hunter2"})
+	const lists = 3
+	for range lists {
+		if _, err := p.list(id, ""); wire.CodeOf(err) != wire.CodeRemoteAuthFailed {
+			t.Fatalf("a list with a wrong password: %v", err)
+		}
+	}
+	refused := func() (n int) {
+		all, _ := filepath.Glob(filepath.Join(logs, "log*"))
+		for _, name := range all {
+			n += strings.Count(readFile(t, name), "[NT_STATUS_WRONG_PASSWORD]")
+		}
+		return n
+	}
+	for end := time.Now().Add(10 * time.Second); refused() < lists && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond) // it writes them down a moment later
+	}
+	time.Sleep(300 * time.Millisecond)
+	if n := refused(); n != lists {
+		t.Errorf("after %d lists, the server has refused %d passwords", lists, n)
+	}
+}
+
 // The other tests here are only worth something if the servers refuse a wrong password, and the FTP servers a list that has a TLS
 // session of its own. And an engine sends no password to a server whose certificate it does not trust.
 func TestGuardsOfRealServers(t *testing.T) {

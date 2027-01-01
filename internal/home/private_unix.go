@@ -3,7 +3,9 @@
 package home
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,12 +15,31 @@ import (
 // closeAround is only for Windows. Elsewhere, checkPlace refuses a folder that every user can change.
 func closeAround(string) error { return nil }
 
+// chmod is os.Chmod. Tests have disks that keep no modes.
+var chmod = os.Chmod
+
 // shut closes a folder for all others.
-func shut(dir string) error { return os.Chmod(dir, 0o700) }
+func shut(dir string) error { return chmod(dir, 0o700) }
 
 func isClosed(dir string) bool {
 	info, err := os.Stat(dir)
-	return err == nil && info.Mode().Perm()&0o077 == 0
+	return err == nil && info.Mode().Perm()&0o077 == 0 && !ignoresOwners(dir)
+}
+
+// isOpen reports whether others can do anything with a file or a folder that is there.
+func isOpen(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil && !isClosed(path)
+}
+
+// keepsNoModes reports whether a folder is still open after shut has returned err. Some disks refuse a mode that they cannot keep, and others say
+// yes. A refusal can also mean that the folder belongs to somebody else.
+func keepsNoModes(dir string, err error) bool {
+	if errors.Is(err, fs.ErrPermission) {
+		info, statErr := os.Stat(dir)
+		return statErr == nil && info.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid()) && isOpen(dir)
+	}
+	return err == nil && isOpen(dir)
 }
 
 // checkOwner returns an error if anybody but the user of this process, and root, can change

@@ -339,8 +339,9 @@ type access struct {
 	signIns  int               // edits.signIns then
 	options  map[string]string // what it was opened with, but for the token
 
-	mu    sync.Mutex
-	token string // the last one that the backend has read or written
+	mu         sync.Mutex
+	token      string // the last one that the backend has read or written
+	firstToken string // the checked first read for Google Cloud Storage at a custom endpoint
 }
 
 // newAccess returns the access of a backend that is about to be opened with some options. rclone adds a suffix in braces to the name of a
@@ -396,6 +397,17 @@ func (a *access) isOver(key string) bool {
 // together, and with only the new password it would send that to the old server. It does not get a new token at all. It could renew
 // it, and with many services that ends the one in the store.
 func (a *access) get(key string, from configmap.Getter) (string, bool) {
+	if a.provider == "google cloud storage" && key == config.ConfigToken {
+		a.mu.Lock()
+		first := a.firstToken
+		if first != "" {
+			a.token, a.firstToken = first, ""
+		}
+		a.mu.Unlock()
+		if first != "" {
+			return first, true
+		}
+	}
 	a.edits.writing.RLock() // or the change could come between the two steps
 	defer a.edits.writing.RUnlock()
 	if a.isOver(key) {

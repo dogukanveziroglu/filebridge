@@ -69,7 +69,7 @@ func TestVolumeWithTimes(t *testing.T) {
 			from := t.TempDir()
 			put(t, from, map[string]string{"letter": "Dear Ada\n", "tree/one": "1\n", "tree/two/three": strings.Repeat("3\n", 5000)})
 			sh(t, wire.Volume{Place: from}, `touch -d '2004-05-06 07:08:09.123456789' "$M/letter" "$M/tree/one"`)
-			e, _ := startAtHome(t)
+			e, _ := startToSave(t)
 			connection, root := start(t, e)
 			disk := t.TempDir()
 			for _, folder := range []string{root, disk} {
@@ -105,7 +105,7 @@ func TestVolumeWithTimes(t *testing.T) {
 // Another WebDAV server cannot do it. A program hears that at once, and nothing else is wrong.
 func TestVolumeWithTimesThatNoServerSets(t *testing.T) {
 	t.Parallel()
-	e, _ := startAtHome(t)
+	e, _ := startToSave(t)
 	root := t.TempDir()
 	put(t, root, map[string]string{"a": "a\n"})
 	v := e.mounted(e.add("webdav", "", map[string]string{"url": startDavServer(t, root).URL, "user": "me", "pass": "dav-pass-1"}), "--name", "NAS", "--write")

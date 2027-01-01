@@ -3,7 +3,9 @@ package volume
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -334,5 +336,44 @@ func TestWriteServiceWithoutRoom(t *testing.T) {
 	f.Close()
 	if warns(c.get(t, saves.ID)) {
 		t.Error("it says that nothing can be saved")
+	}
+}
+
+// limitedFront is one with which programs can only read, as on a Mac.
+type limitedFront struct{ *serviceFront }
+
+func (limitedFront) MayWrite() error    { return wire.Errorf(wire.CodeCannotWrite, "only to read here") }
+func (limitedFront) ClosesFiles() bool  { return true }
+func (limitedFront) MakesFolders() bool { return true }
+
+// Where the front cannot write, nobody gets a volume for that, and nobody has to unmount one to hear it.
+func TestServiceWithAFrontThatOnlyReads(t *testing.T) {
+	c := newServiceComputer(t)
+	c.cfg.Front = limitedFront{c.front}
+	c.open(t)
+	wantRefusal := func(what string, err error) {
+		t.Helper()
+		e, ok := errors.AsType[*wire.Error](err)
+		if !ok || e.Code != wire.CodeCannotWrite || e.Message != "only to read here" || e.Details == nil || e.Details.Field != "read_only" {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	_, err := c.s.Create(t.Context(), wire.NewVolume{Connection: "c_NAS", Name: "saves"})
+	wantRefusal("a new one", err)
+	v := c.create(t, wire.NewVolume{Name: "NAS"})
+	no := false
+	for range 2 {
+		_, err = c.s.Change(t.Context(), v.ID, wire.VolumeChange{ReadOnly: &no})
+		wantRefusal("a change", err)
+		c.mount(t, v.ID) // and once more while it is on
+	}
+	if all, _ := c.s.List(t.Context()); len(all) != 1 || !all[0].ReadOnly {
+		t.Errorf("there are %+v", all)
+	}
+	if err := c.front.mounts[len(c.front.mounts)-1].Unmount(true); err != nil {
+		t.Fatal(err)
+	}
+	if now := c.until(t, v.ID, wire.VolumeOff); now.Reason == nil || !strings.Contains(now.Reason.Message, "or macOS has") {
+		t.Errorf("somebody else, or the system, has unmounted it: %+v", now.Reason)
 	}
 }

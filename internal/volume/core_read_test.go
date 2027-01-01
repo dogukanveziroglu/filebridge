@@ -837,6 +837,7 @@ func TestCoreStreamThatLies(t *testing.T) {
 	for what, stream := range map[string]coreLie{
 		"ends too early":      {text: "ab", err: io.EOF},
 		"is lost each time":   {err: errCoreDown},
+		"is lost over SFTP":   {text: "ab", err: errCoreLost},
 		"rests at once":       {err: ErrRests},
 		"breaks":              {err: wire.Errorf(wire.CodeRemoteError, "broken")},
 		"says nothing at all": {silent: true},
@@ -850,6 +851,9 @@ func TestCoreStreamThatLies(t *testing.T) {
 			got, err := b.part(r, 0, 6)
 			if err == nil || err == io.EOF || got != "" {
 				t.Errorf("a stream that %s: got %q, %v", what, got, err)
+			}
+			if stream.err == errCoreLost && !isCode(err, wire.CodeRemoteUnreachable) {
+				t.Errorf("a stream that %s: %v", what, err)
 			}
 			if took := time.Since(before); took > 30*time.Second {
 				t.Errorf("a stream that %s: it took %v", what, took)

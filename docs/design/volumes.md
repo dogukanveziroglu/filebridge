@@ -1,6 +1,6 @@
 # A connection as a folder of this computer
 
-This belongs to `engine.md`: sections 7 (lists), 8 (gates, trash, replacing), 9 (what a volume is) and 11 (risks). Both parts are built, for Linux. *Tried* means that a trial on Linux has shown it, with kernel 7.0, go-fuse 2.11.0 and `fusermount3` 3.18, and *read* that it is in the source or the documentation. What nobody has checked is called open.
+This belongs to `engine.md`: sections 7 (lists), 8 (gates, trash, replacing), 9 (what a volume is) and 11 (risks). Both parts are built for Linux, and the first one for macOS (section 12). *Tried* means that a trial on Linux has shown it, with kernel 7.0, go-fuse 2.11.0 and `fusermount3` 3.18, and *read* that it is in the source or the documentation. What nobody has checked is called open.
 
 Every program can then open, search and copy the files of a server, as if they were on this computer. The kernel asks, and the engine answers. A program that waits for the kernel can often not even be ended, so the first rule is about time.
 
@@ -11,7 +11,7 @@ Every program can then open, search and copy the files of a server, as if they w
 4. One table of names, one gate for each server. A volume asks through the same functions as the queue, so every rule about names, passwords, links and places of the engine holds without being written again.
 5. What a program has saved is not lost: it is at the server, or in a list of the engine that says why not. (Part 2.)
 
-**Built:** reading and saving, on Linux. **Not yet:** macOS and Windows (section 12), a cache on the disk, files without a server.
+**Built:** reading and saving on Linux, and reading on macOS. **Not yet:** saving on macOS, Windows, a cache on the disk, files without a server.
 
 *Rejected:* the cache of rclone (`vfs`). After a crash it sent a mix of two files, it replaced a file that somebody else had changed, and a program that waited could not be ended (*tried*). It also needs an `fs.Fs`, and an encrypted folder of filebridge will have none.
 
@@ -42,8 +42,9 @@ A **volume** is a connection, a folder in it (`path`), a name, a place on this c
 - It belongs to nobody else: not a place of the engine, not in one, not in or above the place of another volume.
 - If it does not exist, the folder above it must, and the engine makes it when the volume is made. `~/filebridge` is made too, with the mode 0700, and stays. If a file has this name, the error says so: whoever has put the program into the home folder has one.
 - If it exists, it is an empty folder of this user. Otherwise the files in it would be hidden: `bad_request`, "There are files in … already, which are on this computer and not at the server. Choose an empty folder."
+- *On a Mac* it must not exist yet, unless the engine has made it: "… is there already, and on a Mac filebridge has to make this folder itself." macOS takes the mount of a dead engine away, and then the folder below it is there again, see section 12.
 
-**The folder below the mount.** One that the engine has made stays as long as the volume exists, empty and with the mode 0 whenever nothing is mounted there. A program that knows the path, such as a backup, a player or a `cp`, then gets "Permission denied" while the volume is off (*tried*). If it could write there, it would believe that the files are at the server, and they would be in the way of the next mount. If it could only look, it would find an empty folder, and `rsync -a --delete` would delete its copies without an error (*tried* with 0500). The folder has 0300 only from right before a mount, because `fusermount3` goes into it and asks for the right to write (*read*), until right after it: the engine has a handle for it before, which needs no right to read, and sets the mode through that (*tried*, also as a normal user). So nobody can list it in between. But a name in it is "No such file or directory" for these few milliseconds, and a mirror that knows the names from the mount before would delete its copies of them (*tried*, with a mount right after each unmount). So the folder stays closed for half a second after an unmount: whoever goes through it meets that error first, and one is enough for `rsync` to delete nothing. To see whether it is empty, the engine opens it for a moment with 0400. What a crash has left open is closed by the next start. When the volume is removed or gets another place, the folder goes with `rmdir`, which never takes a file along. If its disk does not answer, it stays there, and nobody has to keep the volume because of that. A folder that existed before is not changed and stays, so it is an empty folder while the volume is off. For root the closed one is that too, because the mode says nothing to root: a mirror has to look first whether something is mounted there.
+**The folder below the mount.** One that the engine has made stays as long as the volume exists, empty and with the mode 0 whenever nothing is mounted there. A program that knows the path, such as a backup, a player or a `cp`, then gets "Permission denied" while the volume is off (*tried*). If it could write there, it would believe that the files are at the server, and they would be in the way of the next mount. If it could only look, it would find an empty folder, and `rsync -a --delete` would delete its copies without an error (*tried* with 0500). The folder has 0300 only from right before a mount, because `fusermount3` goes into it and asks for the right to write (*read*), until right after it: the engine has a handle for it before, which needs no right to read, and sets the mode through that (*tried*, also as a normal user). So nobody can list it in between. But a name in it is "No such file or directory" for these few milliseconds, and a mirror that knows the names from the mount before would delete its copies of them (*tried*, with a mount right after each unmount). So the folder stays closed for half a second after an unmount: whoever goes through it meets that error first, and one is enough for `rsync` to delete nothing. To see whether it is empty, the engine opens it for a moment with 0400, but not on a Mac, see section 12. What a crash has left open is closed by the next start. When the volume is removed or gets another place, the folder goes with `rmdir`, which never takes a file along. If its disk does not answer, it stays there, and nobody has to keep the volume because of that. A folder that existed before is not changed and stays, so it is an empty folder while the volume is off. For root the closed one is that too, because the mode says nothing to root: a mirror has to look first whether something is mounted there.
 
 **What the engine has not made, it leaves alone,** at a start, a mount, an unmount and a removal (`OpenOwn`, *tried*):
 - *Something else is mounted there,* such as a disk, or a folder of a server of the user. A change of the rights would hit that one and not the folder below it, and a folder of a server would be closed there for everybody. So the engine opens the folder first, compares its mount with that of the folder above, and changes the rights only through this handle. The volume can be mounted when the other thing is away, or at another place.
@@ -250,10 +251,10 @@ Four questions are left. The front asks for its first file, and answers that by 
 | `DELETE /v1/volumes/{id}` | 204; 409 `in_use` while it is not `off` |
 | `POST /v1/volumes/{id}/mount` | 200 when it is mounted, also if it was; 503 `mount_unavailable`, 400 or 409 as for `POST` |
 | `POST /v1/volumes/{id}/unmount` `{force}` | 200, also if it was off; 409 `in_use` with `details.programs` |
-| `GET /v1/engine` | new: `volumes`, with `problem` and `folder` |
+| `GET /v1/engine` | new: `volumes`, with `problem` and `folder`; `only_read` is the sentence that says why programs can save in no folder of this computer, or empty, `closes_files` that an unmount with force ends what they have open there, and `makes_folders` that a place has to be one where nothing is yet |
 | events | `volume`, `volume_removed`; at most four per second for one volume |
 
-New in `details`: `missing` (`fuse3`, `/dev/fuse`), `programs` (`[{pid, name}]`), `volumes` (ids).
+New in `details`: `missing` (`fuse3`, `/dev/fuse`, `/sbin/mount_nfs`), `programs` (`[{pid, name}]`), `volumes` (ids).
 
 **Commands**
 
@@ -447,6 +448,16 @@ type Front interface {
 	// made sure of that.
 	Abort(numbers []uint32)
 }
+// Limited is a Front that cannot do all that the one for Linux does.
+type Limited interface {
+	// MayWrite returns why programs can save in none of its volumes, whatever the server allows, with cannot_write and in words for the user.
+	MayWrite() error
+	// ClosesFiles says that an unmount with force ends what programs have open there. Otherwise they keep it until they close it.
+	ClosesFiles() bool
+	// MakesFolders says that the engine has to make the folder of a volume itself, because the system takes the mount of a dead engine away. Then programs
+	// see the folder below it again, and one that mirrors it takes a folder of the user for an empty one.
+	MakesFolders() bool
+}
 type Mount struct {
 	Volume, Name, Place string // Volume is the id
 	IsOurs              bool   // the engine has made the folder, so it has the mode Closed while nothing is mounted there
@@ -459,7 +470,7 @@ type Mounted interface {
 	// system shows them.
 	Unmount(force bool) error
 	Gone() <-chan struct{}    // closed when the table does not have it any more, whoever has done that
-	Number() uint32           // of its FUSE connection, for Abort
+	Number() uint32           // the one that the system has for it, for CleanUp and Abort
 	Ended() <-chan struct{}   // closed when also the last program has closed its files, and the number means nothing any more
 }
 
@@ -488,13 +499,13 @@ func FreeDead(mounts string, front Front) bool
 // Leftover is what a crash has left of a volume, and what nobody could take away yet.
 type Leftover struct {
 	Warning string
-	Number  uint32 // of its FUSE connection, or 0. If a folder above it has another name by now, only this finds it.
+	Number  uint32 // of the mount, or 0. If a folder above it has another name by now, only this finds it.
 }
 // CleanUp takes away what a crash has left, before the queue begins, and returns what stays, by the id of the volume.
 func CleanUp(ctx context.Context, db *state.DB, mounts string, front Front) (stays map[string]Leftover, err error)
-// OpenOwn opens a folder that the engine has made. The path leads to that folder until done is called, whatever is mounted there meanwhile. A
-// link is an error, and so is something that is mounted there already.
-func OpenOwn(place string) (path string, done func(), err error)
+// OpenOwn opens a folder that the engine has made. What the result does is done to that folder, whatever is mounted there meanwhile. A link is an
+// error, and so is something that is mounted there already. Own has Stat, Chmod, Open, Where (its path at the moment) and Close.
+func OpenOwn(place string) (*Own, error)
 // Open mounts in the background what was mounted at the crash, and what shall be there at each start.
 func Open(ctx context.Context, cfg Config) (*Service, error)
 func (s *Service) Close(ctx context.Context) error // takes everything away, and ends all reading
@@ -569,8 +580,11 @@ type Program struct {
 	Name string `json:"name"`
 }
 type VolumeSupport struct {
-	Problem *ErrorPayload `json:"problem"`
-	Folder  string        `json:"folder"`
+	Problem      *ErrorPayload `json:"problem"`
+	Folder       string        `json:"folder"`
+	OnlyRead     string        `json:"only_read"`
+	ClosesFiles  bool          `json:"closes_files"`
+	MakesFolders bool          `json:"makes_folders"`
 }
 const (
 	EventVolume, EventVolumeRemoved = "volume", "volume_removed"
@@ -618,6 +632,7 @@ CREATE INDEX volumes_by_connection ON volumes (connection);
 | the core | `internal/volume/{common,core,list,read}.go` | `core_*_test.go`: a server in memory with a clock of its own, for every row of the tables in sections 3 and 4, and a model that changes files, breaks off and freezes at random, with one question: is each answer right, or an error? |
 | the gates | `internal/queue/{visit,gate}.go` | `visit_test.go`: a wrong password for 50 programs is sent once, also beside a film, a list and a copy from before; dead folders and frozen servers beside transfers, and a model with both |
 | the front, the commands | `internal/volume/fusefront`, `cmd/filebridge/mount.go` | the real kernel with a view in memory: errors, signals, numbers and versions of files, mounts that are killed, cut, moved, covered or unmounted by somebody else |
+| the front for macOS | `internal/volume/nfsfront`, `internal/nfs3`, `internal/engine/{front,naps,sleep}*.go` | see "The tests" in section 12 |
 | the service, the engine, the API | `internal/volume/{service,mount,place,rows,dead,events}.go`, `internal/engine/{volumes,sleep,own}.go`, `internal/api/volumes.go` | a front in memory: every state, a crash between any two steps, each check of a place, `Behind`; sleep with a logind of the test |
 | the screens | `ui/src/screens/connections`, `ui/src/fake/volumes.ts` | `volumes.test.tsx`, `ui/e2e/fake.volumes.spec.ts` |
 | all together | | `internal/acceptance/volumes_test.go` with the built program and the usual programs of the system, and `ui/e2e/volumes.spec.ts` in a browser. `engine.md`, section 13, has the list |
@@ -1392,14 +1407,145 @@ A folder can be another one, unless the user has said no (`IsForced`), if it is 
 - *The last moment:* no server compares and renames in one step. If somebody saves in between, their version is in the trash. Over FTP, and on the SFTP servers that replace files or look first and then rename, what they save while the name is free is overwritten, as with every replacement ([engine.md](engine.md), "Accepted risks"). If its size is another one, the transfer has a warning with its place; if only the time is, nobody can tell, because some servers change that with a rename.
 - *An erase in the trash of this hour* gets its folders for itself: the next step belongs to a new transfer.
 
-## 12. What macOS and Windows need from the core
+## 12. The front for macOS, and what Windows needs from the core
 
-- **macOS** gets a second front: an NFS server on `127.0.0.1` with `mount_nfs`. *NFS has no open and no close.* So a front may open a reader for each request, and streams that belong to the volume and not to an open file are made for that. In part 2 a version is whole after 10 seconds without a write, and `COMMIT` is what `fsync` is here. NFS does not say which program asks; the version that was shown with the handle is the base there.
-- *Handles* are 32 random bytes for a path and a `Node.File`, because NFS has no login, and the path to mount works once (*tried* with a client in Go). `changed` is `NFS3ERR_STALE`, for which the client looks again.
-- *Answers that take long:* Finder is said to give a server up. The front calls with a time limit of 10 seconds and then answers "try again" (`JUKEBOX`); the core goes on with the work, as for a program that was ended. That is why no call of `View` may depend on its `ctx` to be useful.
-- *Files of the system,* such as `.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` and `.apdisk`, are `kept` there. So the list of such names belongs to the front.
-- *Names:* Finder can ask in another Unicode form than the server has. `shown` gives one form there, and the front turns each question into the same one. On Linux both forms are two names.
-- **Windows:** `Node` has no permissions and no numbers, and paths have `/`. `shown` has to change names that Windows refuses, and the core gets a second function that compares names without case; of two names that differ only in case, one is shown with another name. Whether Cloud Files or a drive letter comes first is for phase 6; both can be built on `View`.
+macOS has no door for file systems without a driver that people have to allow, but it has a client for NFS. So the engine is a server for NFS 3 on this computer, and `mount_nfs` shows a volume as a folder, without root (*tried*, 0.1 seconds). Programs can only read there so far.
+
+*Tried* means in this section: on macOS 26.7.3, with `rclone serve nfs` or with ours. *Read:* in the source of the client that Apple publishes (`apple-oss-distributions/NFS`, 343.100.5) or in its manual. *Tested:* on Linux, with a client in the tests that remembers, forgets and asks as that source does. In the CI, our volumes were mounted on a real Mac, listed, read, unmounted, and taken away after a dead engine.
+
+### The mount
+
+`internal/volume/nfsfront`: `front.go`, `socket.go`, `mounted.go` and `table.go` for every system, and what only macOS has in `mount_darwin.go` and `table_darwin.go`. For each volume the engine listens at a socket of its own and calls `/sbin/mount_nfs`. The command and its retries share a 25-second deadline. If it expires, the engine tries to unmount any volume the command has already mounted. If that fails, the server keeps answering until the volume is gone.
+
+**The socket** is a file, `/private/tmp/filebridge-<process>-<random>/nfs`, in a folder that only this user can enter. A port of `127.0.0.1` would be open for everybody on the Mac, see "Another user of the same Mac". The manual of `mount_nfs` does not name this way, but the program and the kernel have it (*tried*): `mount_nfs -o proto=ticotsord,port=SOCKET,mountport=SOCKET "<SOCKET>:/WORD" FOLDER`. If a connection ends, the client comes to the same socket again (*tried*). The path of a socket can have only 103 bytes, so it is not in the folder of the user, which can have a long name. macOS deletes old things in `/private/tmp` each night, but only files and empty folders, and no sockets (*read*, `/usr/libexec/tmp_cleaner`). The folder goes with the mount. If the engine was killed, the next one deletes it, and nothing else that is there. It leaves a folder of another user alone, whatever its name is: he can put a link in its place at any moment, and the sweep deleted the socket of a live engine like that (*tested*).
+
+| Option | Why |
+|---|---|
+| `rdonly`, `nosuid`, `nodev`, `noexec` | the kernel refuses every change with "Read-only file system" without asking us, and nothing starts from there |
+| `vers=3`, `proto=ticotsord`, `port`, `mountport` | both programs are at our socket. Otherwise macOS asks the portmapper, which does not run |
+| `retrycnt=0` | one try with 8 seconds, in place of two with 30 (*read*) |
+| `soft`, `intr`, `deadtimeout=1` | without `soft`, a program waits for ever for a dead engine (*tried*). `KILL` ends a program that waits, `INT` does not (*tried*). As soon as the client takes a server for dead, it goes by what it remembers: it opens folders that it knows, and then there is no list for them, which most programs take for an empty folder. So the mount has to go at once. It was gone 9 seconds after the engine was killed, and 28 to 46 seconds after it began to stand still. An engine that went on after 25 seconds had kept its mount, one that went on after 29 had lost it, and with 27 it was once this and once that. Until then `find` waited, and then it heard an error, also if a new one came every 100 ms (*tried*) |
+| `dumbtimer`, `timeo=240`, `retrans=2` | how long a call may have no answer, in tenths of a second. Without `dumbtimer`, the client goes by how fast the last answers were: after many fast ones, a call is an error after 0.6 seconds, and a slow server looks like a dead engine (*read*, `NFS_RTO`, `nfs_request_timer`). A few calls that have no answer by then shorten the time for all others, so it has to be more than the 20 seconds after which the front always says something, see "A slow server". The kernel takes `retrans=1` for no number at all, and then it is 10 (*tried*) |
+| `mutejukebox` | "ask again" is the answer while a server far away is slow. Without this option it counts as "does not answer": macOS would show a window about it, and take the mount away after `deadtimeout` (*read*, `nfs_down`). It does not keep the client from trusting what it remembers meanwhile, see "A slow server" |
+| `nocallumnt` | an unmount would tell the server of it, and wait up to 6 seconds if that says nothing (*read*). The table says the same. It has no effect: the kernel sets `callumnt` after its own call for the mount (*read*, `nfs_connect`), and `nfsstat` shows that (*tried*) |
+| `locallocks`, `noquota` | locks and quotas have servers of their own, which are not there. Locks work between the programs of this Mac |
+| `actimeo=1`, `nonegnamecache` | names and attributes count for a second, and missing names not at all, as on Linux. By itself it is up to a minute |
+| `rsize=131072`, `readahead=8`, `dsize=65536` | 128 KiB at once, and 1 MiB in advance, as much as a stream has in store. With 1 MiB at once, a line with 25 KB/s could not bring one part before the client gives up. Lists in parts of 64 KiB and not of 8 |
+| no `nobrowse` | people look for the disk in Finder |
+| no `nfc` | the handler has to see what a program has asked for, because a server can have both forms of a name |
+
+An option that `mount_nfs` does not know is only a warning (*tried*).
+
+**The table of mounts** (`getfsstat` with `MNT_NOWAIT`) asks no file system. The source of a mount is `</private/tmp/filebridge-<process>-<random>/nfs>:/<word>`. That tells the mounts of filebridge from those of other servers on this Mac, and says which engine serves them. Mounts of other users are left alone. The number of a volume is the first half of its `fsid`.
+
+**A dead engine** is recognized by its process and its socket, and its mount is never asked for anything: that could stand still for most of a minute. If the process is gone, or nobody listens at the socket, the mount is taken away with `MNT_FORCE`, and programs that wait there get an error. The next engine leaves the mount of one that only stands still, because the system goes on taking connections for it. macOS itself takes it away after 28 to 46 seconds (*tried*). A forced unmount of a dead mount took 5 seconds with `hard` (*tried*), and the start of an engine waits for 3. If it takes longer, the volume has a warning for a moment and comes back with the next try. Without a new engine, macOS takes the mount away by itself, and the folder below it is there again, see the next point. While it does that, nothing is at the path any more, but the table still has it, and an unmount is "Invalid argument" (*tried*). So the next engine tries it again for 5 seconds. Whoever looks at the place waits until the system is done. So before a mount, the service looks there once, and if that takes longer than 3 seconds, the reason is that the system still takes something away, and not that a disk is silent. A volume that comes back with the engine tries it again by itself.
+
+**The engine makes every folder itself** (`Limited.MakesFolders`). In an empty folder of the user, `rsync --delete` emptied a mirror and ended with 0, 8.5 seconds after an engine was killed (*tried*). On Linux the dead mount stays there and says an error. So a folder that is there already is refused, also an empty one, whenever a volume is made, gets another place or is mounted, and nobody looks into it or changes it. *Which folder is one of the engine:* the row of the volume says so, the path is the same, and it has a mode that only the engine gives (0, 0300 or 0400). What somebody has put in its place, or has opened with `chmod`, is his from then on: it is never closed, and it stays when the volume is removed. A new one in `~/filebridge` can also have the mode 0 without a row, because that is what a lost list leaves behind. The row is written before the folder is made, so a crash between the two leaves nothing that nobody knows. A volume from the list of another computer gets a folder of its own at the first mount, if nothing is at its place. *The front looks once more* at the folder that it has opened for the mount. *Another disk* is fine if it can close a folder. On exFAT and FAT every folder is open for everybody, and an access list, which a new folder can get from the one above it, counts before the mode. So the engine tries to look into the folder before each mount, and if it can, it refuses the place, and takes a new folder away again. For root a closed folder is an empty one, as on Linux.
+
+*Nobody finds the folder empty for a moment either.* macOS opens no folder without a right to it, and for that it had the mode 0400 for an instant, twice in each mount. Whoever looked just then found an empty folder: a quarter of the looks of a program that did nothing else (*tried*). Now it has 0300, as during the mount, and is opened with `O_SEARCH`, so nobody can read it. Whether something is in it, the disk says without a look: on APFS and HFS+, a folder has two links and one more for each thing in it (*tried*). Only if it has more, the engine looks, because Finder can have written `.DS_Store`.
+
+**An engine that cannot end** is hardly possible, because `KILL` also ends a thread that waits for a mount. `mounts.json` is written all the same, with `kern.bootsessionuuid` and the begin of the process, and `Abort` unmounts by force.
+
+**Unmount** is `unmount(2)`. "Resource busy" becomes `in_use` with the programs that use the mount: they stand in it, have a file of it open or in their memory. The kernel says that of each program (`proc_info`, without cgo), and several are asked side by side. `lsof` does the same one after the other, and as long as another server on the Mac does not answer, neither that nor `fuser` ends (*tried*). Here that holds up only the look at the program that has something open there, and after 5 seconds the answer has the others. If nobody can say what it is, it is tried again for a second, because the system looks into each new disk. With `force`, a program gets an error for what it has open, and does not keep it as on Linux. One that stands in the folder hears "No such file or directory" about every name then, also after "Eject", and "Device not configured" if the engine was killed (*tried*). Something that was mounted later at the same path or above it is on top, and then the answer is `in_use`, also with `force`. *Somebody else unmounts it* (`umount`, "Eject"): the kernel tells whoever asks for it of each change of the table (`EVFILT_FS`), and without that the front looks every 5 seconds. The server is closed only after the mount has gone: as long as the system has it, everybody who touches it would wait.
+
+**The table alone does not say that a mount has gone.** It is without one from the moment on in which somebody begins to unmount it, and has it again if a program is in the way (*read*, `dounmount` and `getfsstat` in xnu). So the front also asks its open folder below the mount whether something is mounted on it (`ATTR_DIR_MOUNTSTATUS`). Before, a look at the wrong moment closed the server although the system still had the mount. Then everybody waits who looks at the place. Once, a volume counted as unmounted at once, and the next mount said after six seconds that the disk does not answer (run 52982758859). If nobody can say it, the mount is still there. But if the folder below it is gone too, as after `umount NAS && rmdir NAS`, nothing can be mounted on it (*tested*, but not yet on a Mac).
+
+**A folder above gets another name.** The table is expected to go on saying the old path. So the folder below the mount stays open (`Own`), and `F_GETPATH` says where it is, without asking the volume.
+
+**Places.** `~/filebridge` as on Linux. In `/Volumes` only macOS itself makes folders ("Operation not permitted", *tried*). A place in iCloud Drive or in another folder that is kept the same as one on the internet is refused, because everything at the server could be copied there. Two paths count as one if they differ only in the form of a letter with an accent, by `/System/Volumes/Data`, or in case, if the disk ignores that. `.DS_Store` and `.localized` do not make a folder full.
+
+**Sleep.** Nothing has to be prevented before it. Afterwards the engine finds out with two clocks how long the Mac has slept. After more than 30 seconds, all calls that wait end with `remote_unreachable`, and each backend is opened anew. *When the user logs out,* the engine gets `TERM` or `HUP` and takes its mounts away by force. If it is killed, the system does it.
+
+**Saving.** The front says that programs can only read (`Limited`). The service refuses a volume with writing before it makes, changes or mounts anything, and `VolumeSupport.only_read` gives the screens the sentence for it.
+
+### The server (`internal/nfs3`)
+
+It has version 3 of NFS and the program MOUNT at one address. The package knows the protocol and nothing of volumes; a `Handler` answers. macOS says goodbye with version 1 of MOUNT (*tried*), so that is there too. There is no NFS 4, no Kerberos and no lock manager.
+
+- **What comes from the wire is not believed.** Every program of this user can connect. A size counts only after it was checked, and memory is taken for what has come, not for what is said to come. A name with `/` or a zero byte, an empty one, and a place in a file that does not fit into 63 bits never reach the handler.
+- **Nobody holds up the others.** Each call is answered by itself, in any order. At most 1024 run at once, with 128 MiB for what they read and write; one more hears "ask again" (`JUKEBOX`) at once, and the server never waits for room. As soon as the answer is known, only its size counts: otherwise four connections of a stranger who asks for much and takes no answers had all of it (*tested*). A connection over which nothing has gone well yet belongs to a stranger: it has 32 calls of its own, and if there are more than 32 connections, the oldest stranger goes. A client that does not take its answers is cut after a minute.
+- **The end of a file.** If a read says "that is the end" before the size that the client knows, or gives nothing, macOS fills the rest with zeros and calls it a success (*read*, `nfs_buf_read_rpc_finish`). No program would notice. So an answer with the end needs the attributes, with a size that is reached. If a handler says anything else, the program gets an error, and the log a line.
+- **A change that comes twice** gets the first answer again, also over a new connection, and also if the first one is still at work. The last 4096 answers are kept for 5 minutes. "Ask again" is not kept, because nothing has happened then. *The answer to a mount is not kept:* the table of mounts shows the path to all users, and macOS counts its calls up by one for the whole computer, so where another user can connect, he could repeat the call and get the handle. The handler is asked each time, and says who may have it.
+- **Lists** are cut where the client has no room, with `.` and `..` in front. An answer without room for one entry is `TOOSMALL`. An entry that cannot be right makes the whole call an error, because macOS leaves out names with `/` without a word.
+
+### What the client gets (`internal/volume/nfsfront/{handler,handles,list,read,attr,errors}.go`)
+
+NFS has no open and no close, and the client decides by itself what it keeps. So the question for each answer is what the client does with it, and some of its habits are dangerous:
+- After "end of the file" before the size that it knows, it fills the rest with zeros. So a read behind the end is an error too.
+- For a cookie that the server calls bad, it ends the folder without an error (*read*, `nfs_vnop_readdir`), and a program that mirrors it would delete the rest of its copy. So the server never says that.
+- It never asks for the content of a file with the size 0. So whoever opens a file that seems to be empty makes the front open it first.
+- It gives the error of a list to the program, and most programs of macOS do not look at it. See "Folders without a list".
+- While it waits for a server that it takes for slow or dead, everything that it remembers counts, however old it is. See "A slow server".
+
+**Handles.** 32 bytes, worked out from the folder, the path and `Node.File` with a key that only this mount has. Nobody can guess one, and a file has the same one as long as the mount lives. The table has 100,000 files and as many folders, about 600 bytes each, and the ones that nobody has used for the longest time go first. If the client comes back with a forgotten one, the list of its folder says which file it is, and no program notices. One list is enough for all of them, up to two minutes old, because a handle means one version. (With a list for each, a second `ls -l` of 200,000 files needed 0.15 seconds for each file and kept 20 MB for a minute each time, *tested*.) Only if the folder is forgotten too, it is `STALE`, until somebody has been in there again.
+
+**A file that has changed** is another file, as on Linux, and its old handle is `STALE`. If no program has it open, the client looks for the name again by itself, and the program that is just opening it notices nothing (*read*, `nfs_refresh_fh`). A program that has it open gets the error, and never bytes of the new version (*tested*). Three differences to Linux: the client asks only once a second; for 10 seconds after a read, the front takes a file for one that is being read and does not look whether it has changed; and if the list of the core was still the old one at the open, the first read is "Stale NFS file handle". The next try works. `ACCESS` never says that a file has changed, because there the client would give the error to the program.
+
+**Files without a size,** such as documents of Google. A list shows 0. A look at the name, and the question whether somebody may read, fetch the content first (up to 64 MiB) and say its size. *The price:* a program that only looks at such a file by its name waits for its content, and Finder perhaps fetches all of them in a folder that it shows. A file that is empty in the list is asked for once more before it is opened.
+
+**What the client keeps.** Only the time of a change makes it forget the content of a file or the names in a folder (*read*). So the front uses the part of a second in it:
+- A weak file gets another one when nobody has read it for 5 seconds, and at the latest after a minute. When it is not weak any more, it gets its real time, so nothing from before stays. Its reader is closed at the same moment, because the core keeps up to 1 MiB for it: whoever opened the file half a minute later got the beginning of the new version and the rest of the old one (*tested*). The parts that are kept for somebody who was told to ask again go with the reader, if he has not come for 5 seconds (*tested*). As long as somebody goes on reading, the reader and the changing time stay.
+- A folder gets another one when its list is another one than the client was told, or when nobody can say it. Many servers never change the time of a folder, and the client keeps parts of lists that nobody has read to their end. Finder asks for the time of each folder in its windows every 5 seconds (*read*), so a window shows what is new. The price is a list as often as the core forgets it, and one each minute if nobody has listed the folder for ten. If the front has forgotten a folder, it does not know any more what the client has of it, so that gets a new time too, and never a handle that the client has had before (*tested*).
+
+**Lists.** The place where a list goes on comes out of the name, and not out of its position. So a list can change or be forgotten in the middle: every name that was there all the time comes once (*tested*). The order is by chance, as on APFS. Whoever goes on with a list gets the last one that was whole, also if the server has gone since. Lists that somebody goes on with stay in memory up to a million names, and so do those of folders that a program can just have opened: otherwise a program that lists a folder with more than 50,000 names drives out the list of a folder in which another one is, and that has nothing left if the server goes at that moment (*tested*).
+
+**Folders without a list.** `find`, `cp -R`, `rsync` of macOS and everything else that uses `fts(3)` does not look at an error of a list: the folder is empty for it, or ends there (*read*, `fts_build`; *tried*). When a server had lost its disk, `rsync --delete` emptied a mirror like that. The client remembers nothing wrong: it forgets what it has of the folder and gives the error to each program (*read*, `nfs_vnop_readdir`). All programs look at the error of the *open*, and `rsync` deletes nothing then ("IO error encountered -- skipping file deletion", *tried* with both kinds of it). So that is where the error comes, for a list that cannot be had, and for one of which something is certainly missing:
+- *`ACCESS`* comes before the first open of a folder, and a yes to it counts for a minute (*read*, `nfs_vnop_access`). The answer needs the list. If that is an error, so is the answer. If the list has a gap, or nobody may read it, the answer is that the folder may be entered but not read: programs that know a name get the file, and whoever wants the list hears "Permission denied". On Linux they get the entries and then the error. The answer is the same for a folder that has lost its list while a program can be going through it, see the next point but one.
+- *`GETATTR`* comes before every open, but attributes count until the next full second. As long as a program could open the folder without `ACCESS`, its attributes need the list too. A list of the folder above leaves them out then, so that the client asks for them.
+- *The client also asks for attributes when a program that has opened the folder begins with the list,* and before each name in it (*read*, `nfs_vnop_readdir`, `nfs_vnop_lookup`). Nobody can tell that from an open, and an error is too late there: `readdirattr` leaves out all names from then on, and `find` ends with 0. No moment is good for the first error either. If programs come all the time, one of them always is between its open and its last name. So the two questions have two tasks (*tested*, `TestFolderLosesItsListWhileProgramsAreInIt`):
+  - `GETATTR` and `READDIR` are no error as long as the client goes by a yes, and for a minute after the last question about something in the folder. Until then the last list that was whole counts, with each of its names.
+  - Only `ACCESS` keeps others out: without the right to read, every open is an error that all programs look at. It is no error itself while somebody can be in the folder, because the client asks with it for each name too. When nobody is there, it says the reason.
+  - A folder with more names than a program gets at once is an exception: for each further part, the system asks whether the program may read it (*read*, `getattrlistbulk`). So as long as somebody goes through it, everybody may.
+
+  Before, whoever came within 1.25 seconds after the last attributes got some again, for 30 seconds at most. A program that was in the folder when these were over found it empty and heard nothing (*tried*, run 52936131322: `find` did, once in 8,847 looks of five programs; in a test with the clock of `synctest` it is so every time).
+- *Each name counts too.* `find` and `rsync` read a folder with `getattrlistbulk`, and that looks for every name and leaves out those for which the look is an error, without a word (*read*, `readdirattr` in xnu; *tried*: `ls` showed nothing at all). So as long as a program can have the folder open, a look that fails is answered from the last list, and the program hears the error when it opens the file. The attributes have another time each time, so that the client does not go on with what it has of the content. The client asks for the attributes of a name that it knows already without a look for it, so the same holds for `GETATTR`, for files and for folders that nobody has opened (`isOnlyListed`).
+- *A folder that has no list any more gets another handle* when a program looks for its name. An error for the name would leave it out of the folder above. The client knows nothing of the new handle, so it asks with `ACCESS`, and the program hears the reason at the open. Whoever has the old one goes on with it, also a shell that has stood there for hours (*tested*). The front keeps the first handle of a folder and the last 32 others, and lets go of those first with which nobody can be at work. If all of them count as in use, because somebody reads a file there all the time, the one goes with which the client has not come for the longest time: if a program at work lost its handle, it would leave the next names out (*tested*).
+- *A file whose size cannot be found out* has the size 1 when a program looks for its name, and each read of it is an error. With an error for the name it would be left out, and with the size 0 it would look empty.
+- *While the server says nothing,* the last list counts for 40 seconds, and nobody waits for the attributes. It can be nearly two minutes old then, so names can be missing in it that came since. No program here has seen those through the volume, because each look at one asks for the list too (*tested*). `lsof` asks for those of everything that is mounted. When it had to wait, nobody could say which program used the folder of another volume (*tried*).
+
+The model in the tests counts each folder that was opened and then had no list, or not all of its names: none in 12,000 scenarios of 20 minutes. *The price:* for a minute or two after a folder has lost its list, programs can still see the last one, and then "Permission denied" for as long as somebody is in it. And a list can still have a name of which another program has already heard that it is gone, and a file can still be the version of that list. So a mirror that runs in that time is one of the last list. *What stays:* an engine that is killed while a program is between the open and the end of a list; a program that has a folder open and asks nothing about it for more than a minute, before it goes on; and lists with more than a million names in ten seconds, of which the oldest are forgotten.
+
+**Reading.** One reader for all who read a file. It is closed when nobody has asked for 10 minutes, for a weak version for 5 seconds, or if there are more than 1,000. The parts that the client asks for at once come in any order. Those that follow each other wait for each other, so a film is one request at the server and not one for each part (*tested*). Up to four places in a file are read at the same time. While somebody reads, nobody asks for the list of the folder, and a film does not end because that list fails.
+
+**A slow server.** After 20 seconds the client is told to ask again (`JUKEBOX`), and does so 4 seconds later (*tried*). It is told so only once. Then it gets an answer within 20 seconds more, or "Host is down". A second time would make it wait for 8 seconds, and a server that lets it wait for longer than 5 (`nfs.client.initialdowndelay`, *tried*) is one that does not answer: until that call ends, all attributes and all rights that it remembers count for all programs, however old they are (*read*, `nfs_request_finish`, `nfs_down`, `nfs_use_cache`). With several times, a program got a content that was over for hours, and could open folders without a list (*tested*). Nobody can tell a call that comes again from that of another program that asks the same at that moment, so that one can hear the error too. The work goes on, and what comes of it is kept for the next question: parts of files for 20 seconds and up to 64 MiB, and errors, or no program would ever hear the reason. So a program waits for up to 44 seconds, and the core gives up after 30. With 12 seconds for each answer of the server, no program got an error (*tested*).
+
+**Errors.** As in section 4, with these differences: NFS has no number for "Host is down" and "Too many levels of symbolic links", but the client gives the numbers of the system to the program as they are (*read*, `nfs_maperr`). An unreachable server and one that does not answer are both "Host is down". As on Linux, a wrong password of an encrypted folder is "Permission denied", and a name that is too long for one is "File name too long". "Operation timed out" is never sent, because the client takes that for its own limit.
+
+**Rights and names.** Files 0600 of this user, folders 0750 of nobody, for the reasons in section 5: the right to write is there although every change is "Read-only file system", because a copy gets the same rights. Names are in one form (NFC) for the core, and each question of a program gets the same form (`Shown`). Nobody asks the server for `.DS_Store`, `._*`, `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems`, `.apdisk`, `.hidden`, `.metadata_never_index*` and a few more: they are there if the last list of the folder had them, or the last one that was whole. (With the last one alone, a program that was in the folder when a list came with a gap did not see them: `rsync --delete` deleted its copies and ended with 0, *tried*.) So a program that goes to a file without listing its folder does not see the attributes that macOS keeps in `._name`.
+
+### Another user of the same Mac
+
+NFS has no login. The user in a call is only what the client says, and what counts is the handle. That is no secret: macOS tells every user the handle of each folder that is mounted. `nfsstat -m -v` prints it, and the sysctl behind it, `NFS_MOUNTINFO`, asks for no right (*read*, `nfs_vfs_sysctl`). With a port of `127.0.0.1`, which is in the table of mounts, another user read the files with it (*tried*). So nobody else may come to the server, and it listens at a socket in a folder with the mode 0700. The kernel asks for the mount as root, whoever has called `mount_nfs`, and for everything else as the user whose program asks (*tried*). So the call for the mount may come from this user or from root, and all others only from this user.
+
+| What he can do | What comes of it |
+|---|---|
+| connect to the socket | "Permission denied" from macOS (*tried*). Programs of this user can connect, and they can read the files anyway |
+| read the handle, the path and the word | nothing comes of it without the socket |
+| wait until the engine was killed, and listen in its place | he cannot make anything in the folder of the socket. With a port, he could have given the programs of this user any content |
+| go into the folder | the system names him honestly, and he may do nothing. The same holds for root |
+
+*Accepted:* a program that has mapped a file and closed it can get pages of a new version, because the client then counts the file as not open (*read*). A new file with the same size and the same time as the old one is the same one for the client, for as long as it keeps the content; on Linux that is an hour. A file that is weak because its server says no time can be a mix of two versions of the same size, as on Linux.
+
+### The tests
+
+- `internal/nfs3`: the client in `nfs3test` has a coding of its own, and was tried against another server in Go. libnfs, a client in C that somebody else has written, reads and writes through the server. A fuzz test sends whatever it likes.
+- `TestModel`: programs read through the client that behaves as the source of macOS says, over the real core and a server in memory. The time is that of `synctest`.
+- `TestWholeModel`: the same client over a real connection, with the front, its server, the gates of the queue, rclone and an SFTP server; only macOS and its table of mounts are of the test. Others change files, the server is slow, silent or cut, connections break, and people unmount and mount again. Each program has to get one version from its start to its end, or an error; each list has to be whole; and every call has to end. It has found the fault with files that are replaced while they are opened, see "Versions" in section 3.
+- `TestServiceMakesEveryFolder` has every way to a place that somebody else has made, on every system. On a real Mac, `TestVolumeNeedsItsOwnFolder` lets `rsync --delete` run all the time while an engine is killed and macOS takes its mount away, `TestVolumeOnAnotherDisk` has disks with four file systems, and `TestVolumesOverOnePlace` shows one server through encrypted folders, an alias and a `combine` while people swap files there.
+- On a Mac, `scripts/test.sh mounts`: `TestMac...` in `nfsfront` mounts a view in memory, `TestClientOfMacOS` writes down what macOS sends, and those of `TestVolume...` in which programs only read use the whole program. In the CI, the log also says how long things take.
+
+### What is open on macOS
+
+1. **`ls -la` in the folder of a volume** says "..: Permission denied" and ends with an error (*tried*): for `..`, macOS asks the folder below the mount, and that has the mode 0. With the right to go through it, "No such file or directory" would be the answer for every file while the volume is off, and also after a crash. Programs would take that for certain. So it stays as it is.
+2. **A file that has changed** is "Stale NFS file handle" for the first program that reads it, if the core still has the old list at the open. The front hears of it only with the first read, and then the program has the attributes of the old version.
+3. **Finder:** does it ask for the rights of every file in a window? Then it fetches all documents without a size. `TestMacProgramsHearOfIt` writes down the calls.
+4. **An engine that has stood still for half a minute** has lost its mounts when it goes on. For it, that looks as if somebody had unmounted them, so the volumes stay off until somebody turns them on again, and their reason names both. After a crash they come back.
+5. **More than 1024 calls at once,** or reads of more than 128 MiB: then the server itself says "ask again", and does not know whether a call hears that for the second time, see "A slow server". Nobody has seen macOS ask for so much.
+6. **Saving.** A version is whole after 10 seconds without a write, and `COMMIT` is what `fsync` is here. NFS does not say which program asks, so what a program has opened (`Noter`) is not known; the version that was shown with the handle is the base there. And a file that a program renames keeps its number (section 11), so the same handle has to get the new name and folder (`thing`): today they never change, because nobody can rename anything there but people, and what they rename gets another number.
+
+### Windows
+
+`Node` has no permissions and no numbers, and paths have `/`. `Shown` has to change names that Windows refuses, and the core gets a second function that compares names without case; of two names that differ only in case, one is shown with another name. Whether Cloud Files or a drive letter comes first is for phase 6; both can be built on `View`.
 
 # At the end
 
@@ -1418,7 +1564,7 @@ A folder can be another one, unless the user has said no (`IsForced`), if it is 
 
 Everything of part 1 also has tests, see section 10.
 
-*Not tried:* what root sees outside of a namespace; a real sleep of the computer, and the real logind; a real desktop with Nautilus, Dolphin or a search program; kernels before 7.0, on which a read may name its reason; the check for harmless signals with programs in a container; every service on the internet; macOS and Windows. Of part 2: a real failure of the power (only a disk in memory that forgets), a disk that shares blocks, servers of other kinds than SFTP and FTP with the whole program, and how fast it is with a hard disk.
+*Not tried:* what root sees outside of a namespace; a real sleep of the computer, and the real logind; a real desktop with Nautilus, Dolphin or a search program; kernels before 7.0, on which a read may name its reason; the check for harmless signals with programs in a container; every service on the internet; our front on a real Mac, see section 12, and Windows. Of part 2: a real failure of the power (only a disk in memory that forgets), a disk that shares blocks, servers of other kinds than SFTP and FTP with the whole program, and how fast it is with a hard disk.
 
 ## What is open
 

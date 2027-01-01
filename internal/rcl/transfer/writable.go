@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"io"
 	"time"
 
@@ -147,7 +146,7 @@ type counted struct {
 func (c *counted) Read(p []byte) (int, error) {
 	n, err := c.Reader.Read(p)
 	c.size += int64(n)
-	if errors.Is(err, io.EOF) {
+	if err == io.EOF {
 		c.hasEnded = true
 	} else if err != nil {
 		c.failed = err

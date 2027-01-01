@@ -154,6 +154,8 @@ type Reader interface {
 type Front interface {
 	Problem() error // why this computer cannot show any: mount_unavailable with details.missing, or nil
 	// Mount shows a view at a place that exists and is empty. It asks no server.
+	// If the system may still have the mount after an error, Mount returns it
+	// alongside the error. The caller must keep it until Gone just as on success.
 	Mount(v View, m Mount) (Mounted, error)
 	// CleanUp takes away what a dead engine has left at a place, or wherever the table of mounts has this number, if it is not 0. in_use:
 	// another engine is still at work there, and everything dead is away.
@@ -161,6 +163,17 @@ type Front interface {
 	// Abort ends the mounts of an engine that was killed and cannot end, by their numbers, as far as somebody waits for them. The caller has
 	// made sure of that.
 	Abort(numbers []uint32)
+}
+
+// Limited is a Front that cannot do all that the one for Linux does.
+type Limited interface {
+	// MayWrite returns why programs can save in none of its volumes, whatever the server allows, with cannot_write and in words for the user.
+	MayWrite() error
+	// ClosesFiles says that an unmount with force ends what programs have open there. Otherwise they keep it until they close it.
+	ClosesFiles() bool
+	// MakesFolders says that the engine has to make the folder of a volume itself, because the system takes the mount of a dead engine away. Then programs
+	// see the folder below it again, and one that mirrors it takes a folder of the user for an empty one.
+	MakesFolders() bool
 }
 
 // Mount says what a front shows and where.
@@ -178,6 +191,6 @@ type Mounted interface {
 	// system shows them.
 	Unmount(force bool) error
 	Gone() <-chan struct{}  // closed when the table does not have it any more, whoever has done that
-	Number() uint32         // of its FUSE connection, for Abort
+	Number() uint32         // the one that the system has for it, for CleanUp and Abort
 	Ended() <-chan struct{} // closed when also the last program has closed its files, and the number means nothing any more
 }

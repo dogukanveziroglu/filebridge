@@ -184,7 +184,7 @@ func withEach(t *testing.T, test func(t *testing.T, connect func(e *engine, dir 
 
 // programsSave runs all of them. connect returns the connection for a folder of the disk.
 func programsSave(t *testing.T, connect func(e *engine, dir string) string) {
-	e, home := startAtHome(t)
+	e, home := startToSave(t)
 	dir, disk, source := t.TempDir(), t.TempDir(), t.TempDir()
 	made := time.Date(2021, 2, 3, 4, 5, 6, 0, time.UTC)
 	for path, text := range map[string]string{"letter": "Dear Ada\n", "tree/one": "1\n", "tree/two/three": "3\n", "large": strings.Repeat("0123456789", 30_000)} {
@@ -325,7 +325,7 @@ func TestVolumeOfAnEngineKilledWhileProgramsSave(t *testing.T) {
 }
 
 func killedWhileProgramsSave(t *testing.T, connect func(e *engine, dir string) string) {
-	e, home := startAtHome(t)
+	e, home := startToSave(t)
 	dir := t.TempDir()
 	v := e.mounted(connect(e, dir), "--name", "NAS", "--write", "--at-start") // or it only comes back after a crash
 	saved, perhaps := map[string]string{}, map[string]string{}                // perhaps has the last step of a program, which has ended with an error
@@ -567,7 +567,7 @@ func TestVolumeIsLikeADisk(t *testing.T) {
 }
 
 func isLikeADisk(t *testing.T, connect func(e *engine, dir string) string) {
-	e, _ := startAtHome(t)
+	e, _ := startToSave(t)
 	dir, disk := t.TempDir(), t.TempDir()
 	v := e.mounted(connect(e, dir), "--name", "NAS", "--write")
 	first, programs := 1, 6
@@ -600,7 +600,7 @@ func isLikeADisk(t *testing.T, connect func(e *engine, dir string) string) {
 // it can be sent.
 func TestVolumeWithAKilledProgram(t *testing.T) {
 	t.Parallel()
-	e, _ := startAtHome(t)
+	e, _ := startToSave(t)
 	dir := t.TempDir()
 	v := e.mounted(e.addTrustedWith(testssh.Start(t, testssh.Config{Dir: dir}).Options()), "--name", "NAS", "--write")
 	before := time.Now().Add(-time.Second)
@@ -635,7 +635,7 @@ os.kill(os.getpid(), signal.SIGKILL)' "$M/text"; :`)
 // conflict.
 func TestVolumeWithDamagedFiles(t *testing.T) {
 	withEach(t, func(t *testing.T, connect func(e *engine, dir string) string) {
-		e, _ := startAtHome(t)
+		e, _ := startToSave(t)
 		dir := t.TempDir()
 		v := e.mounted(connect(e, dir), "--name", "NAS", "--write")
 		sh(t, v, `cd "$M" && for name in a b c d; do seq 100 >$name; done`)
@@ -691,7 +691,7 @@ func TestVolumeWithDamagedFiles(t *testing.T) {
 // at the server in the end, or in its trash.
 func TestVolumeWithSomebodyElseAndAnOutage(t *testing.T) {
 	t.Parallel()
-	e, _ := startAtHome(t)
+	e, _ := startToSave(t)
 	dir := t.TempDir()
 	server := testssh.Start(t, testssh.Config{Dir: dir})
 	c := newCable(t, server)
@@ -843,7 +843,7 @@ func TestVolumeWhereFilesChangePlaces(t *testing.T) {
 	for seed := first; seed < first+runs; seed++ {
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
 			t.Parallel()
-			e, _ := startAtHome(t)
+			e, _ := startToSave(t)
 			p := &changingPlaces{engine: e, random: rand.New(rand.NewPCG(uint64(seed), 11)), folders: []string{t.TempDir(), t.TempDir()},
 				names: []string{"d1/a", "d1/b", "d1/c", "d2/a", "d2/b", "d2/c"}}
 			p.connects(seed)
@@ -1096,7 +1096,7 @@ f.seek(0); f.truncate(); f.write("all of it"); f.close(); print(open("c").read()
 					t.Skip(program, "is not there")
 				}
 			}
-			e, _ := startAtHome(t)
+			e, _ := startToSave(t)
 			root, disk := t.TempDir(), t.TempDir()
 			for _, folder := range []string{root, disk} {
 				put(t, folder, map[string]string{"a": "a of the server\n", "c": "c of the server\n"})
@@ -1145,7 +1145,7 @@ func TestVolumeWithASlashInAName(t *testing.T) {
 	for name, start := range servers {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e, _ := startAtHome(t)
+			e, _ := startToSave(t)
 			connection, root := start(t, e)
 			disk := t.TempDir()
 			for _, folder := range []string{root, disk} {

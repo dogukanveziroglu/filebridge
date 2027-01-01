@@ -47,7 +47,7 @@ func TestVolumeWithAProgramThatGoesOn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e, _ := startAtHome(t)
+			e, _ := startToSave(t)
 			dir := t.TempDir()
 			put := func(name, text string, age time.Duration) {
 				at := time.Now().Add(-age)

@@ -137,7 +137,7 @@ func (a *app) dirs() (home.Dirs, error) {
 }
 
 // call sends a request to the engine and decodes the answer, if one is wanted. It
-// returns the answer as it came.
+// returns the answer as it came, or with --json in a form that a terminal can show.
 func (a *app) call(ctx context.Context, method, path string, body, answer any) ([]byte, error) {
 	if a.client == nil {
 		dirs, err := a.dirs()
@@ -149,6 +149,9 @@ func (a *app) call(ctx context.Context, method, path string, body, answer any) (
 		}
 	}
 	data, err := a.client.Raw(ctx, method, path, body)
+	if a.json { // most commands print it as it is
+		data = plainJSON(data)
+	}
 	if err != nil || answer == nil {
 		return data, err
 	}
@@ -217,7 +220,7 @@ func (a *app) report(ctx context.Context, err error) int {
 		return exitError
 	}
 	if a.json {
-		json.NewEncoder(a.out).Encode(wire.ErrorBody{Error: wire.ErrorPayload{
+		_ = a.encode(wire.ErrorBody{Error: wire.ErrorPayload{
 			Code: e.Code, Message: e.Message, Retryable: e.Code.Retryable(), Details: e.Details,
 		}})
 	}

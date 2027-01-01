@@ -21,7 +21,7 @@ import (
 
 // This file is about what an engine leaves behind if it does not end in order. See docs/design/volumes.md, section 6.
 
-// record is the content of mounts.json: an engine, and the FUSE connections of its fronts.
+// record is the content of mounts.json: an engine, and the numbers of its mounts.
 type record struct {
 	engine
 	Mounts []recorded `json:"mounts"`
@@ -51,6 +51,9 @@ func processesAt() string {
 	return "/proc"
 }
 
+// asksSystem reports whether there is no such folder, but calls for the same, as on macOS.
+func asksSystem() bool { return processes.Load() == nil && bootOfSystem() != "" }
+
 // thisEngine is empty on a system that does not say it. There is nothing that could be left behind there either.
 func thisEngine() engine {
 	boot, started := thisBoot(), startOf(os.Getpid())
@@ -61,11 +64,17 @@ func thisEngine() engine {
 }
 
 func thisBoot() string {
+	if asksSystem() {
+		return bootOfSystem()
+	}
 	id, _ := os.ReadFile(processesAt() + "/sys/kernel/random/boot_id")
 	return strings.TrimSpace(string(id))
 }
 
 func startOf(pid int) string {
+	if asksSystem() {
+		return startInSystem(pid)
+	}
 	stat, _ := os.ReadFile(fmt.Sprintf("%s/%d/stat", processesAt(), pid))
 	// The second field is the name of the program in brackets, and can have anything in it.
 	fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
@@ -81,6 +90,9 @@ func startOf(pid int) string {
 func (e engine) isEnding() bool {
 	if e.PID == 0 || startOf(e.PID) != e.Started {
 		return false
+	}
+	if asksSystem() {
+		return isEndingInSystem(e.PID)
 	}
 	threads, _ := filepath.Glob(fmt.Sprintf("%s/%d/task/*/status", processesAt(), e.PID))
 	return slices.ContainsFunc(threads, func(path string) bool {
@@ -148,7 +160,7 @@ func FreeDead(mounts string, front Front) bool {
 // Leftover is what a crash has left of a volume, and what nobody could take away yet.
 type Leftover struct {
 	Warning string
-	Number  uint32 // of its FUSE connection, or 0. If a folder above it has another name by now, only this finds it.
+	Number  uint32 // of the mount, or 0. If a folder above it has another name by now, only this finds it.
 }
 
 // CleanUp takes away what a crash has left, before the queue begins, and returns what stays, by the id of the volume. It looks

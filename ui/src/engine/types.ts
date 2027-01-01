@@ -731,7 +731,7 @@ export interface Details {
   entry?: string
   /** The number of the line that nobody can read. */
   line?: number
-  /** What this computer needs to show volumes, for `mount_unavailable`: `fuse3` or `/dev/fuse`. */
+  /** What this computer needs to show volumes, for `mount_unavailable`: `fuse3` or `/dev/fuse`, and on a Mac `/sbin/mount_nfs`. */
   missing?: string[]
   /** The programs that use a folder, for `in_use`. */
   programs?: Program[]
@@ -770,6 +770,12 @@ export interface VolumeSupport {
   problem: ErrorPayload | null
   /** In which a volume is if nobody names another place. */
   folder: string
+  /** Why programs can save in no folder of this computer, such as on a Mac so far, or empty. */
+  only_read: string
+  /** An unmount with force ends what programs have open there. Otherwise they keep it until they close it. */
+  closes_files: boolean
+  /** The place of a volume has to be one where nothing is yet, because the engine makes every folder itself. */
+  makes_folders: boolean
 }
 
 /** Looks for something in all folders below `at`, or adds up what is there. Either `find` or `count` is set. */

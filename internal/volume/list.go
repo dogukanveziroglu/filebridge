@@ -686,7 +686,7 @@ func (v *view) read(of *folder, dir Node, listing wire.Listing, before *lines, b
 	where := cmp.Or(dir.Path, "/")
 	switch n := len(listing.Dead); {
 	case l.lost != "":
-		v.warn("The list of “" + where + "” is not complete, so programs get an error at its end: " + l.lost)
+		v.warn("The list of “" + where + "” is not complete, so programs get an error when they read it: " + l.lost)
 	case n > 0:
 		v.warn(fmt.Sprintf("Links and special files that nobody can open are not shown. In “%s” there are %d, such as “%s”.", where, n, listing.Dead[0]))
 	}

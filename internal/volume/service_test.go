@@ -111,6 +111,7 @@ type serviceFront struct {
 
 	problem error
 	fail    error                                   // of the next mounts
+	after   error                                   // after the system has mounted it and cannot undo that
 	before  func(Mount)                             // while it is being mounted
 	early   func(View)                              // a program that uses the folder before Mount has returned
 	cleanUp func(place string, number uint32) error // nil: nothing was there
@@ -168,7 +169,7 @@ func (f *serviceFront) Mount(v View, m Mount) (Mounted, error) {
 	f.table[f.last] = []string{m.Place}
 	one := &serviceMount{Mount: m, front: f, view: v, number: f.last, gone: make(chan struct{}), ended: make(chan struct{})}
 	f.mounts = append(f.mounts, one)
-	return one, nil
+	return one, f.after
 }
 func (f *serviceFront) CleanUp(place string, number uint32) error {
 	if f.cleanUp == nil {
@@ -666,6 +667,125 @@ func TestServiceMountFails(t *testing.T) {
 	c.mount(t, v.ID)
 }
 
+// A failed mount can leave a server in use. It needs the same protection and the same way to unmount it as any other one.
+func TestServiceKeepsAMountThatCouldNotBeUndone(t *testing.T) {
+	for _, how := range []string{"unmount", "stop the engine"} {
+		t.Run(how, func(t *testing.T) {
+			c := newServiceComputer(t)
+			c.cfg.Files = &goneFiles{gone: map[string]bool{"disk": true}}
+			c.front.after = wire.Errorf(wire.CodeMountUnavailable, "the system may still have the mount")
+			c.open(t)
+			v := c.create(t, wire.NewVolume{Name: "disk", Path: "disk"})
+			if _, err := c.s.Mount(t.Context(), v.ID); err != c.front.after {
+				t.Fatalf("the error of the mount was lost: %v", err)
+			}
+			c.front.cleanUp = func(string, uint32) error { return wire.Errorf(wire.CodeInUse, "already served") }
+			now := c.get(t, v.ID)
+			if now.State != wire.VolumeWaiting || now.Reason == nil || now.Reason.Code != wire.CodeMountUnavailable ||
+				!c.isMounted(t, v.ID) || c.gates.keeps(v.Connection) != 1 {
+				t.Errorf("the folder is still in use: %+v", now)
+			}
+			if source, _, ok := c.behind(v.Place); !ok || source.State != wire.VolumeOff {
+				t.Error("a transfer must not choose a remote source from an uncertain mount")
+			}
+			m := c.front.mounted()[v.Name]
+			if _, err := m.view.List(t.Context(), m.view.Root()); wire.CodeOf(err) != wire.CodeRemoteError {
+				t.Errorf("the disk is missing at the server: %v", err)
+			}
+			if _, err := c.s.Mount(t.Context(), v.ID); err != c.front.after {
+				t.Errorf("another mount: %v", err)
+			}
+			if how == "unmount" {
+				c.front.change(func(f *serviceFront) { f.users = []wire.Program{{Name: "busy"}} })
+				if _, err := c.s.Unmount(t.Context(), v.ID, false); wire.CodeOf(err) != wire.CodeInUse {
+					t.Errorf("a busy folder: %v", err)
+				}
+				c.front.change(func(f *serviceFront) { f.users = nil })
+				if _, err := c.s.Unmount(t.Context(), v.ID, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.s.Close(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if len(m.Places()) > 0 || !m.isForced || c.isMounted(t, v.ID) || c.gates.keeps(v.Connection) != 0 {
+				t.Error("the system still has the mount")
+			}
+		})
+	}
+}
+
+func TestServiceCloseWithAnUnfinishedMount(t *testing.T) {
+	c := newServiceComputer(t)
+	c.front.after = wire.Errorf(wire.CodeRemoteTimeout, "the mount is not done")
+	c.front.unmount = func() error { return c.front.after }
+	c.open(t)
+	v := c.create(t, wire.NewVolume{})
+	if _, err := c.s.Mount(t.Context(), v.ID); err != c.front.after {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := c.s.Close(ctx); wire.CodeOf(err) != wire.CodeRemoteTimeout || ctx.Err() != nil {
+		t.Errorf("the engine waited for the command or lost its error: %v", err)
+	}
+	if !c.isMounted(t, v.ID) {
+		t.Error("the next engine needs to know about the unfinished mount")
+	}
+	if c.gates.keeps(v.Connection) != 0 {
+		t.Error("the queue is still asked to retry the connection after shutdown")
+	}
+}
+
+// A Mac needs too long for a mount, and then takes it away again. That says nothing about the server, and nobody has to look for a mount that has gone.
+func TestServiceSaysWhoseFaultALateMountIs(t *testing.T) {
+	c := newServiceComputer(t)
+	c.front.after = wire.Errorf(wire.CodeRemoteTimeout, "macOS has not finished. It may still be mounted.")
+	c.open(t)
+	v := c.create(t, wire.NewVolume{})
+	if _, err := c.s.Mount(t.Context(), v.ID); err != c.front.after {
+		t.Fatal(err)
+	}
+	now := c.get(t, v.ID)
+	if now.State != wire.VolumeWaiting || now.Reason == nil || now.Reason.Code != wire.CodeMountUnavailable || !now.Reason.Retryable ||
+		now.Reason.Message != "macOS has not finished. It may still be mounted." {
+		t.Errorf("while nobody knows whether it is mounted: %+v with %+v", now, now.Reason)
+	}
+	if err := c.front.mounted()[v.Name].Unmount(true); err != nil {
+		t.Fatal(err)
+	}
+	if now = c.until(t, v.ID, wire.VolumeOff); now.Reason == nil || strings.Contains(now.Reason.Message, "may still be mounted") {
+		t.Errorf("after it has gone: %+v", now.Reason)
+	}
+}
+
+// A late command at startup is undone before the next try.
+func TestServiceRetriesAfterALateMount(t *testing.T) {
+	c := newServiceComputer(t)
+	c.open(t)
+	v := c.create(t, wire.NewVolume{AtStart: true})
+	c.crash(t)
+	c.start(t)
+	c.front.after = wire.Errorf(wire.CodeRemoteTimeout, "the command has not ended")
+	c.cfg.pauses = []time.Duration{time.Millisecond}
+	c.open(t)
+	c.until(t, v.ID, wire.VolumeWaiting)
+	first := c.front.mounted()[v.Name]
+	time.Sleep(20 * time.Millisecond) // the retry would have come by now
+	c.front.change(func(f *serviceFront) { f.after = nil })
+	if err := first.Unmount(true); err != nil {
+		t.Fatal(err)
+	}
+	for until := time.Now().Add(2 * time.Second); c.get(t, v.ID).State != wire.VolumeOn; time.Sleep(time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("the volume did not come back: %+v", c.get(t, v.ID))
+		}
+	}
+	if err := c.s.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The folder of a volume that is off is closed, or a mirror of it would lose all its files. Whatever a crash has left, the engine can look
 // into it all the same, and nobody else.
 func TestServiceClosedFolder(t *testing.T) {
@@ -995,6 +1115,43 @@ func TestServiceComesBackOnASlowDisk(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The system can need longer than a disk may take until it has taken away what a crash has left. That is no fault of the disk, and the volume comes back by itself.
+func TestServiceComesBackAfterASlowCleanUp(t *testing.T) {
+	c := newServiceComputer(t)
+	c.open(t)
+	id := c.create(t, wire.NewVolume{AtStart: true}).ID
+	c.mount(t, id)
+	c.crash(t)
+	c.start(t)
+	release := make(chan struct{})
+	c.front.cleanUp = func(string, uint32) error { <-release; return nil }
+	c.cfg.placeLimit, c.cfg.pauses = 50*time.Millisecond, slices.Repeat([]time.Duration{100 * time.Millisecond}, 1000)
+	c.open(t)
+	v := c.until(t, id, wire.VolumeOff)
+	if v.Reason == nil || v.Reason.Code != wire.CodeRemoteTimeout || !strings.Contains(v.Reason.Message, "After a crash, it can need some seconds") {
+		t.Errorf("got %+v", v.Reason)
+	}
+	close(release)
+	c.until(t, id, wire.VolumeOn)
+}
+
+// A Mac can need some seconds until it says something about a folder. That is no error for whoever mounts something just then.
+func TestServiceMountsOnAMacThatStandsStill(t *testing.T) {
+	c := newServiceComputer(t)
+	c.cfg.Front = limitedFront{c.front}
+	c.cfg.placeLimit = 200 * time.Millisecond
+	isSlow := false
+	c.cfg.MayUse = func(context.Context, string) error {
+		if isSlow {
+			time.Sleep(2 * c.cfg.placeLimit)
+		}
+		return nil
+	}
+	c.open(t)
+	isSlow = true
+	c.mount(t, c.create(t, wire.NewVolume{}).ID)
 }
 
 func TestServiceInUse(t *testing.T) {

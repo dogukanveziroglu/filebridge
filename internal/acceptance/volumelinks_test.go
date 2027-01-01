@@ -17,7 +17,7 @@ import (
 // linked is a server whose folder project is shown, with writing. In it, data is a link to srv/photos, outside of the volume.
 func linked(t *testing.T) (e *engine, dir string, run func(script string) (string, bool)) {
 	t.Helper()
-	e, home := startAtHome(t)
+	e, home := startToSave(t)
 	dir = t.TempDir()
 	made := `cd "$1"; mkdir -p project srv/photos/deep srv/empty; echo a >project/a.txt; for i in 1 2 3; do echo "photo $i" >srv/photos/$i.jpg; done; echo 4 >srv/photos/deep/4.jpg
 		echo old >srv/config; ln -s "$1/srv/photos" project/data; ln -s ../srv/config project/config; ln -s ../srv/empty project/nothing; ln -s gone project/dead`
