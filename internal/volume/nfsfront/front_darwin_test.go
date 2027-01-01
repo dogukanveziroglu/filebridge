@@ -330,8 +330,10 @@ func TestMacWhileSomebodyUnmounts(t *testing.T) {
 					return
 				default:
 				}
-				if l, _, err := m.line(); err == nil && l == nil && f.os.isCovered(m.below) {
-					without.Add(1)
+				if l, _, err := m.line(); err == nil && l == nil {
+					if covered, err := f.os.isCovered(m.below); err == nil && covered {
+						without.Add(1)
+					}
 				}
 			}
 		}()

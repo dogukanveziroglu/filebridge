@@ -33,7 +33,7 @@ func (other) isAlive(int) bool { return false }
 
 func (other) isMine(fs.FileInfo) bool { return false }
 
-func (other) isCovered(*volume.Own) bool { return false }
+func (other) isCovered(*volume.Own) (bool, error) { return false, nil }
 
 func (other) users(string) []wire.Program { return nil }
 

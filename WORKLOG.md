@@ -1788,3 +1788,9 @@
 - **Done**  Track which older folder handles the client has actually checked. Keep explicit lookups and directory reads active, including a walk that began before the outage.
 - **Result**  Twelve renewals reproduced the retention on the previous version. The new test and the recovery tests passed with the race detector. The full NFS front package passed on Linux.
 - **Files**  internal/volume/nfsfront/handler.go, list.go and handles_renew_test.go
+
+## 2027-01-01 19:02 — Keep track of a mount whose rollback failed
+- **Found**  A late mount or a failed rollback could leave a live server at a place the service reported as free. A failed check of the covered folder could also end a server while macOS was still unmounting it.
+- **Done**  Keep the mount and its root protected until it is gone. Show the reason for waiting, keep transfers out and preserve the ability to unmount. Report shutdown errors and leave the recovery record for the next start. A stalled command cannot hold up the service.
+- **Result**  The tests for a late result, failed rollback, an uncertain mount table, a busy folder and shutdown reproduced the failures and passed after the changes. Focused race checks, full volume, NFS front and NFS server tests passed on Linux. Darwin vet passed. A late mount with an unknown number uses the recorded path at the next start.
+- **Files**  internal/volume and internal/volume/nfsfront
