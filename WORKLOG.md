@@ -2611,3 +2611,7 @@
 - **Result**  Both passed on Linux. The native run is pending.
 - **Next**  An upload should never make the folder again in which its file is meant to go.
 - **Files**  internal/acceptance/codes_test.go and internal/queue/server_test.go
+
+## 2027-01-01 22:17 — A test waits through the moment in which the server replaces a file
+- **Found**  A program of a test looked whether a file is at the server and then read it. In between, the server had taken the old one away, and the new one had not its name yet. **Done**  It asks again then.
+- **Files**  internal/acceptance/volumeopen_test.go
