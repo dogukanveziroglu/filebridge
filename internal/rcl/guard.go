@@ -427,7 +427,8 @@ func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.
 			}
 			anonymous, _ := strconv.ParseBool(values["anonymous"])
 			fromEnv, _ := strconv.ParseBool(values["env_auth"])
-			if len(key) == 0 && !anonymous && (fromEnv || values["access_token"] == "" && !isToken(values["token"])) {
+			asProgram, _ := strconv.ParseBool(values["client_credentials"]) // then it never asks for the account of this computer
+			if len(key) == 0 && !anonymous && (fromEnv || values["access_token"] == "" && !asProgram && !isToken(values["token"])) {
 				return nil, wire.Errorf(wire.CodeOptionInvalid, "the file in service_account_file is empty").WithField("service_account_file")
 			}
 			values["service_account_credentials"] = string(key)
@@ -551,6 +552,7 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 			"env_auth":                    "false",
 			"anonymous":                   cmp.Or(values["anonymous"], "false"),
 			"access_token":                values["access_token"],
+			"client_credentials":          cmp.Or(values["client_credentials"], "false"),
 		}
 		signIn = google
 	}
