@@ -171,6 +171,93 @@ test('a vault is locked and unlocked', async () => {
   await waitFor(() => expect(within(row).queryByText('Locked')).toBeNull())
 })
 
+async function interruptedVault() {
+  const { id } = await added(false)
+  const pending = fake.connections.find((each) => each.id === id)
+  if (!pending?.vault) throw new Error('the vault is missing')
+  pending.vault.pending = true
+  await store.lock(id)
+  return pending
+}
+
+test('removing an interrupted vault needs a second confirmation and cannot interrupt a write', async () => {
+  const { id } = await interruptedVault()
+  const teamServer = teamID()
+  const parent = fake.connections.find((each) => each.id === teamServer)?.tree
+  const raw = parent?.children.get('Private vault')
+  if (raw?.kind !== 'folder') throw new Error('the folder is missing')
+  const before = new Map(raw.children)
+  act(() => navigate('connections'))
+  render(
+    <EngineProvider store={store}>
+      <App />
+    </EngineProvider>,
+  )
+  await user.click(await screen.findByRole('button', { name: 'More for Private vault' }))
+  await user.click(screen.getByRole('menuitem', { name: 'Remove…' }))
+  const question = await screen.findByRole('dialog', { name: 'Remove “Private vault”?' })
+  expect(question.textContent).toContain('The unfinished vault files stay where they are, unchanged.')
+  expect(question.textContent).toContain('filebridge can no longer finish creating this vault')
+  expect(question.textContent).not.toContain('Cryptomator opens it as before')
+  const confirm = (name: string) => within(question).findByRole('button', { name })
+  const route = `DELETE /v1/connections/${id}`
+  await user.click(await confirm('Yes, remove it'))
+  await confirm('Remove anyway')
+  expect(requests(route)).toHaveLength(1)
+  expect(requests(`${route}?force=true`)).toHaveLength(0)
+  expect(fake.connections.some((each) => each.id === id)).toBe(true)
+
+  // Another window has started writing since the first question.
+  fake.makingVaults.add(id)
+  await user.click(await confirm('Remove anyway'))
+  await within(question).findByText(/Wait until filebridge has finished creating this vault/)
+  expect(within(question).queryByRole('button', { name: 'Remove anyway' })).toBeNull()
+  expect(fake.connections.some((each) => each.id === id)).toBe(true)
+  fake.makingVaults.delete(id)
+  await user.click(await confirm('Yes, remove it'))
+  await user.click(await confirm('Remove anyway'))
+  await waitFor(() => expect(screen.queryByRole('listitem', { name: 'Private vault' })).toBeNull())
+  expect(requests(route)).toHaveLength(2)
+  expect(requests(`${route}?force=true`)).toHaveLength(2)
+  expect(parent?.children.get('Private vault')).toBe(raw)
+  expect(raw.children).toEqual(before)
+})
+
+test('finishing an interrupted vault needs its original passphrase and explicit permission to write', async () => {
+  const pending = await interruptedVault()
+  const { id } = pending
+  await expect(store.client.unlock(id, { password: passphrase, remember: false })).rejects.toMatchObject({ code: 'locked' })
+  sent = []
+  act(() => navigate('connections'))
+  render(
+    <EngineProvider store={store}>
+      <App />
+    </EngineProvider>,
+  )
+  const row = await screen.findByRole('listitem', { name: 'Private vault' })
+  within(row).getByText('Creation interrupted')
+  await user.click(within(row).getByRole('button', { name: 'Finish creating…' }))
+  const dialog = within(await screen.findByRole('dialog', { name: 'Finish creating “Private vault”' }))
+  const field = dialog.getByLabelText('Passphrase')
+  const finish = dialog.getByRole('button', { name: 'Finish' })
+  await user.type(field, 'wrong{Enter}')
+  expect(finish).toHaveProperty('disabled', true)
+  expect(requests(`POST /v1/connections/${id}/unlock`)).toEqual([])
+  await user.click(dialog.getByRole('checkbox', { name: 'Finish creating this vault' }))
+  await user.click(finish)
+  await dialog.findByText('This is not its passphrase')
+  await user.clear(field)
+  await user.click(dialog.getByRole('checkbox', { name: 'Remember the passphrase' }))
+  await user.type(field, passphrase)
+  await user.click(finish)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(requests(`POST /v1/connections/${id}/unlock`)).toEqual([
+    { password: 'wrong', remember: false, finish_new: true },
+    { password: passphrase, remember: true, finish_new: true },
+  ])
+  expect(pending.vault).toEqual({ locked: false, remembered: true })
+})
+
 test('what a search has found in a vault goes with its lock', async () => {
   const { id } = await added()
   const both = await store.createConnection({ label: 'Both', type: 'combine', root: '', options: {}, builds_on: [{ name: 'box', connection: id, path: '' }] })

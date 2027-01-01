@@ -153,6 +153,8 @@ export class FakeEngine {
     volumes: { problem: null, folder: '/home/user/filebridge', only_read: '', closes_files: false, makes_folders: false, drives: null },
   }
   readonly connections: FakeConnection[] = connections()
+  /** A vault being created in another window cannot be removed, even with force. */
+  readonly makingVaults = new Set<string>()
   readonly lenses = new FakeLenses({ connections: this.connections, reach: (connection) => this.reach(connection) })
   private readonly disk = {
     open: (place: Location) => this.open(place),
@@ -383,13 +385,13 @@ export class FakeEngine {
       case 'GET /connections':
         return { status: 200, body: this.connections.map((each) => this.shown(each)) }
       case 'POST /connections':
-        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options', 'builds_on', 'make_password', 'remember') as Partial<NewConnection>) }
+        return { status: 201, body: this.add(fields(body, 'label', 'type', 'root', 'start', 'options', 'builds_on', 'make_password', 'remember', 'new_vault') as Partial<NewConnection>) }
       case 'GET /connections/*':
         return { status: 200, body: this.shown(this.connection(id)) }
       case 'POST /connections/*/recovery':
         throw new Failure('bad_request', 'a web page gets no password; the command line on this computer shows it')
       case 'POST /connections/*/unlock': {
-        this.lenses.unlock(this.connection(id), fields(body, 'password', 'remember') as unknown as Unlock)
+        this.lenses.unlock(this.connection(id), fields(body, 'password', 'remember', 'finish_new') as unknown as Unlock)
         this.volumes.tell()
         return { status: 200, body: this.shown(this.connection(id)) }
       }
@@ -667,6 +669,7 @@ export class FakeEngine {
   }
 
   private add(request: Partial<NewConnection>): Created {
+    if (request.new_vault && request.type !== 'cryptomator') throw new Failure('bad_request', 'Only Cryptomator can create a new vault.')
     this.checkNew(request)
     if (request.builds_on || form(request.type ?? '').builds_on) return this.build(request)
     if (askingTypes.includes(request.type ?? '')) {
@@ -884,6 +887,10 @@ export class FakeEngine {
 
   private remove(id: string, force: boolean): void {
     if (this.connection(id).built_in) throw new Failure('bad_request', 'the built-in connection cannot be deleted')
+    if (this.makingVaults.has(id)) throw new Failure('in_use', 'wait until filebridge has finished creating this vault')
+    if (!force && this.connection(id).vault?.pending) {
+      throw new Failure('in_use', 'creation of this vault is unfinished. Removing the connection leaves the files in place and loses the ability to finish creating it', { connection: id })
+    }
     const dependents = dependentsOf(id, this.connections)
     if (dependents.length > 0) {
       const names = dependents.map(({ label }) => `“${label}”`).join(', ')

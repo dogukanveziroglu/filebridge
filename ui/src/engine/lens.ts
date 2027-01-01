@@ -41,6 +41,13 @@ export function vaultAt(at: Location, all: readonly Connection[]): Connection | 
 const vaultsOnTheWay = (at: Location, all: readonly Connection[]) =>
   stepsBelow(at, all).flatMap(({ connection }) => all.find((each) => each.id === connection && isVault(each)) ?? [])
 
+/** As in inVaults.canRename, through any aliases or parts of a combine. The engine checks the folder itself. */
+export function canCreateVault(at: Location, all: readonly Connection[]): boolean {
+  const server = stepsBelow(at, all).at(-1)
+  const type = all.find(({ id }) => id === server?.connection)?.type
+  return !!type && ['local', 'sftp', 'ftp', 'smb', 'webdav'].includes(type) && !vaultAt(at, all)
+}
+
 /** Only the engine knows whether the server can rename an entry in one step. Earlier engines never give this right. */
 export const canWriteVault = (connection: Connection) => isVault(connection) && connection.can.includes('vault_write')
 

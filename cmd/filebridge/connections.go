@@ -45,6 +45,11 @@ unfinished copy there, and while something is in the trash of the connection. Wi
 the unfinished copy and the trash stay on the server, and filebridge can neither put anything back
 nor delete it for good.
 
+If creating a Cryptomator vault was interrupted, resume it with "filebridge unlock ID --finish-new".
+Removing its connection with --force leaves any files already written in place. After that, filebridge
+cannot resume the creation. The command asks for confirmation. Without a terminal or with --json, add --yes.
+While filebridge is still creating a vault, its connection cannot be removed even with --force.
+
 It is always refused while other connections lead through this one or are built on it, and
 while a folder of this computer shows it. Such folders that are unmounted are taken off the list too, and the
 lock files of office programs in them, which are only on this computer, are deleted. So are links to files taken
@@ -58,7 +63,11 @@ have it. Without a terminal or with --json, add --yes.`,
 			if err != nil {
 				return err
 			}
-			if err := a.askAboutPassword(cmd.Context(), id, yes); err != nil {
+			var c wire.Connection
+			if _, err := a.call(cmd.Context(), http.MethodGet, connectionPath(id, ""), nil, &c); err != nil && !yes {
+				return err
+			}
+			if err := a.askBeforeRemoval(cmd.Context(), c, force, yes); err != nil {
 				return err
 			}
 			a.removing = true
@@ -87,8 +96,18 @@ have it. Without a terminal or with --json, add --yes.`,
 					a.done(stillShared(links))
 				}
 			}
-			// A transfer that uses the connection has to end first.
-			if e := (*wire.Error)(nil); errors.As(err, &e) && e.Code == wire.CodeInUse && e.Details == nil {
+			// An active creation or transfer has to end first, even with --force.
+			if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeInUse && !force {
+				if c.Vault != nil && c.Vault.Pending {
+					if e.Details != nil && e.Details.Connection == id {
+						say(a.errOut, "To finish creating the vault, use: %s\nTo give up and remove the connection, use: %s\n",
+							a.command(howToUnlock(c)...), a.command("connections", "rm", "--force", id))
+					}
+					return err
+				}
+				if e.Details != nil {
+					return err
+				}
 				hinted := *e
 				hinted.Message = strings.TrimSuffix(e.Message, ".") + ". To remove the connection anyway and leave everything there as it is, use: " + a.command("connections", "rm", "--force", id)
 				return &hinted
@@ -96,7 +115,7 @@ have it. Without a terminal or with --json, add --yes.`,
 			return err
 		},
 	}
-	rm.Flags().BoolVar(&force, "force", false, "also if an unfinished copy or something in the trash stays on the server")
+	rm.Flags().BoolVar(&force, "force", false, "also if an unfinished vault, an unfinished copy or something in the trash stays on the server")
 	yesFlag(rm, &yes)
 	c.AddCommand(
 		a.connectionsListCommand(),
@@ -122,11 +141,15 @@ have it. Without a terminal or with --json, add --yes.`,
 	return c
 }
 
-// askAboutPassword asks whether somebody has the password of an encrypted folder that is removed. For all others there is nothing to ask.
-func (a *app) askAboutPassword(ctx context.Context, id string, yes bool) error {
-	var c wire.Connection
-	if _, err := a.call(ctx, http.MethodGet, connectionPath(id, ""), nil, &c); err != nil && !yes { // so nobody knows whether it has one
-		return err
+// askBeforeRemoval asks about a password or an interrupted creation that would be lost with the connection.
+func (a *app) askBeforeRemoval(ctx context.Context, c wire.Connection, force, yes bool) error {
+	if c.Vault != nil && c.Vault.Pending && force {
+		say(a.errOut, "The files already written for “%s” stay in place. If you remove this connection, filebridge cannot resume creating the vault.\n", c.Label)
+		if err := a.canAsk("connections rm --force", "gives up an unfinished vault", yes); err != nil || yes {
+			return err
+		}
+		say(a.errOut, "Remove this connection anyway? [y/N] ")
+		return a.agrees(ctx, "nothing was removed")
 	}
 	if c.Type != encrypted {
 		return nil
@@ -138,7 +161,7 @@ func (a *app) askAboutPassword(ctx context.Context, id string, yes bool) error {
 	if onlyNames, _ := strconv.ParseBool(c.Options["no_data_encryption"].Value); onlyNames {
 		needed = "What is in them is not encrypted, but their names can need the password."
 	}
-	say(a.errOut, "The files in \"%s\" stay on the server. %s To see it, use: %s\nDo you have the password? [y/N] ", c.Label, needed, a.command("connections", "recovery", id))
+	say(a.errOut, "The files in \"%s\" stay on the server. %s To see it, use: %s\nDo you have the password? [y/N] ", c.Label, needed, a.command("connections", "recovery", c.ID))
 	return a.agrees(ctx, "nothing was removed")
 }
 

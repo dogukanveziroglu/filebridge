@@ -125,7 +125,8 @@ type fakeEngine struct {
 	lookedWith  []wire.NewLook
 	noLook      error          // the answer of Look, if set
 	recovery    *wire.Recovery // of every connection, if it is an encrypted folder
-	noCreate    error          // the answer of Create, if set
+	unlocking   *wire.Unlock
+	noCreate    error // the answer of Create, if set
 }
 
 func (f *fakeEngine) Engine() wire.Engine {
@@ -234,6 +235,7 @@ func (f *fakeEngine) Look(_ context.Context, n wire.NewLook) (wire.Look, error) 
 }
 
 func (f *fakeEngine) Unlock(_ context.Context, id string, with wire.Unlock) (wire.Connection, error) {
+	f.unlocking = &with
 	if with.Password != "open sesame" {
 		return wire.Connection{}, wire.Errorf(wire.CodeWrongPassword, "This is not the passphrase of the vault.").WithField("password")
 	}

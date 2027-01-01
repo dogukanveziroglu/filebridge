@@ -47,6 +47,28 @@ async function make(page: Page, side: 'Left' | 'Right' = 'Right', name = 'Vault'
   return password
 }
 
+test('a new Cryptomator vault and its backup fit in a narrow window', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 700 })
+  await page.goto(files('local:srv', `${backup}:`))
+  await row(page, 'photos', 'Left').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'New encrypted folder…' }).click()
+  const form = page.getByRole('dialog', { name: 'New encrypted folder' })
+  await form.getByLabel('Name (required)').fill('Letters')
+  await form.getByRole('radio', { name: /Cryptomator/ }).check()
+  expect(await tooWide(page)).toEqual([])
+  await form.getByRole('checkbox', { name: 'Generate a passphrase' }).check()
+  expect(await tooWide(page)).toEqual([])
+  await form.getByRole('checkbox', { name: 'I have saved the passphrase' }).check()
+  await form.getByRole('button', { name: 'Create' }).click()
+  const backupDialog = page.getByRole('dialog', { name: 'Back up the vault keys' })
+  await expect(backupDialog).toBeVisible()
+  expect(await tooWide(page)).toEqual([])
+  const [download] = await Promise.all([page.waitForEvent('download'), backupDialog.getByRole('button', { name: 'Download key backup' }).click()])
+  expect(download.suggestedFilename()).toBe('Vault keys of Letters.zip')
+  await backupDialog.getByRole('button', { name: 'Done' }).click()
+  await expect(pane(page, 'Left').getByText('This folder is empty')).toBeVisible()
+})
+
 test('an open vault of Cryptomator accepts files and puts one back, and its raw folder stays untouched', async ({ page }) => {
   await page.goto(files('c_7yq4d2xj5mce:Private vault'))
   const right = pane(page, 'Right')

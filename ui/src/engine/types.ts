@@ -200,6 +200,8 @@ export interface NewConnection {
   make_password?: boolean
   /** False if the passphrase of a vault of Cryptomator shall not be saved. */
   remember?: boolean
+  /** Create a Cryptomator vault in an empty folder. Without this, only open one that exists. */
+  new_vault?: boolean
 }
 
 /** How a connection is that shows a vault of Cryptomator. */
@@ -208,6 +210,8 @@ export interface Vault {
   locked: boolean
   /** The passphrase is saved. */
   remembered: boolean
+  /** Creating this vault was interrupted. */
+  pending?: boolean
 }
 
 /** Locks a vault. `in_use` if a transfer or a program is at work there, and it is not `anyway`. */
@@ -219,6 +223,8 @@ export interface Unlock {
   password: string
   /** Save the passphrase, or take the saved one away. */
   remember: boolean
+  /** The user agreed to finish creating this vault. */
+  finish_new?: boolean
 }
 
 /** Only here does a page ever get a password from the engine: once, to show it. */
@@ -232,6 +238,8 @@ export interface Recovery {
   password2?: string
   /** A text file. */
   sheet: string
+  /** Base64 ZIP of the protected key file and configuration. The password and sheet above are empty for a vault. */
+  vault_backup?: string
 }
 
 /** What is missing stays as it is. If two windows change the same field, the last one wins, but see `where`. */

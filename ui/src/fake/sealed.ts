@@ -258,10 +258,3 @@ function settingsOf(entries: readonly [string, FakeNode][], files: readonly [str
   if (!end.startsWith('.') || !own.every((name) => name.endsWith(end))) return { options: { ...readable, suffix: 'none' }, unsure: [] }
   return { options: { ...readable, suffix: end }, unsure: ['suffix'] }
 }
-
-/** A password as the engine makes them: 125 bits, in five groups. */
-export function newPassword(): string {
-  const [all, group] = ['23456789ABCDEFGHJKLMNPQRSTUVWXYZ', 5]
-  const random = [...crypto.getRandomValues(new Uint8Array(25))].map((byte) => all[byte & 31] ?? '')
-  return Array.from({ length: group }, (_, n) => random.slice(n * group, (n + 1) * group).join('')).join('-')
-}

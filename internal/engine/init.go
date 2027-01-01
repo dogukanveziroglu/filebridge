@@ -28,15 +28,15 @@ func Init(ctx context.Context, dirs home.Dirs, keyFiles vault.Source, path strin
 	if err := dirs.Check(); err != nil {
 		return fmt.Errorf("cannot use the engine's folders: %w", err)
 	}
-	if err := checkOutside(dirs, path); err != nil {
+	if err := CheckOutside(dirs, path); err != nil {
 		return err
 	}
 	return store.Create(ctx, dirs.Config, keyFiles, path)
 }
 
-// checkOutside refuses a key file in a folder of the engine: whoever gets a copy of the
+// CheckOutside refuses a key file in a folder of the engine: whoever gets a copy of the
 // folder would have the key as well.
-func checkOutside(dirs home.Dirs, path string) error {
+func CheckOutside(dirs home.Dirs, path string) error {
 	real, err := names.RealPath(path)
 	if errors.Is(err, fs.ErrNotExist) { // the file is still to be made
 		real, err = names.RealPath(filepath.Dir(path))

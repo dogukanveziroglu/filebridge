@@ -2464,3 +2464,9 @@
 - **Backup**  Only a local client can ask again for a ZIP of the last verified key files. A new vault also offers the ZIP in its creation response. Neither the passphrase nor the connection details belong to it.
 - **Result**  Eighteen interruption points, lost replies, a changed parent, a concurrent check, wrong passphrases and no-save mode passed. Linux tests covered local, WebDAV, SFTP, an encrypted parent and refusal in S3 and another vault. Both formats opened from backed-up key files. Focused race tests and the store and connection suites passed. The cross-connection move test also restored both originals, and editor tests covered writable SFTP and read-only object storage.
 - **Files**  internal/api, internal/connection, internal/cryptomator, internal/engine, internal/rcl/vaults, internal/store and internal/wire
+
+## 2027-01-01 19:48 — Offer vault creation, resumption and a key backup in the clients
+- **Done**  Add encrypt --new-vault, unlock --finish-new and connections recovery --backup. Create private files outside protected folders without replacing existing files. Keep ZIP bytes out of terminal output. Require an explicit decision before removing an unfinished connection.
+- **Screens**  Keep the rclone default, offer Cryptomator on supported storage and require a matching passphrase or confirmation that a generated one has been saved. Keep the ZIP only in the creation dialog. Show incomplete connections separately.
+- **Result**  All 2,216 UI tests passed in four groups. Type checking, lint, build and Chromium with the real engine passed for both vaults and encrypted folders. The command package and CLI acceptance tests passed. Cross-compilation checks covered Windows amd64 and Darwin arm64.
+- **Files**  cmd/filebridge, internal/engine/init.go, internal/acceptance/vault_create_cli_test.go, ui/src and ui/e2e

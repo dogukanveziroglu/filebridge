@@ -116,6 +116,7 @@ export function ConnectionRow({
   const isSealed = encrypts(connection)
   const ofCryptomator = isOfCryptomator(connection)
   const isLocked = connection.vault?.locked === true
+  const unlock = connection.vault?.pending ? 'Finish creating…' : 'Unlock…'
   const vaultText = isLocked || canWriteVault(connection) ? 'vault of Cryptomator' : 'vault of Cryptomator, only to read'
   const again = canSignInAgain(connection)
   const password = !isOnOthers && (!again || hasPassword(connection))
@@ -152,7 +153,7 @@ export function ConnectionRow({
           <Name>{label}</Name>
           {fresh && <Badge tone="accent">New</Badge>}
           {onlyAWay && <Badge>Only a way</Badge>}
-          {ofCryptomator && isLocked && <Badge tone="warn">Locked</Badge>}
+          {ofCryptomator && isLocked && <Badge tone="warn">{connection.vault?.pending ? 'Creation interrupted' : 'Locked'}</Badge>}
         </h2>
         <div className={styles['where']}>
           {!builtIn && <span>{ofCryptomator ? vaultText : isSealed ? (leavesFiles(connection) ? 'only the names are encrypted' : 'encrypted') : isVault ? 'not encrypted' : provider}</span>}
@@ -197,7 +198,7 @@ export function ConnectionRow({
             items={[
               { label: 'Change…', icon: 'edit', onSelect: onDetails },
               ...(ofCryptomator
-                ? [isLocked ? { label: 'Unlock…', icon: 'unlock' as const, onSelect: onPassword } : { label: 'Lock', icon: 'lock' as const, onSelect: onLock }]
+                ? [isLocked ? { label: unlock, icon: 'unlock' as const, onSelect: onPassword } : { label: 'Lock', icon: 'lock' as const, onSelect: onLock }]
                 : []),
               ...(isVault ? [{ label: 'Enter another password…', icon: 'key' as const, onSelect: onPassword }] : []),
               { label: 'Duplicate…', icon: 'copy', onSelect: onDuplicate },
@@ -242,7 +243,7 @@ export function ConnectionRow({
             )}
             {(isWrong || isLocked) && (
               <Button icon="key" onClick={onPassword}>
-                {ofCryptomator ? 'Unlock…' : 'Enter another password'}
+                {ofCryptomator ? unlock : 'Enter another password'}
               </Button>
             )}
             {refused && password && (

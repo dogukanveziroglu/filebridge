@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, test } from 'vitest'
 import type { EngineClient } from '../engine/client'
+import { newPassword } from '../engine/passphrase'
 import type { EngineStore } from '../engine/store'
 import type { Entry, NewConnection, NewTransfer } from '../engine/types'
 import { signedIn } from '../test/engine'
 import type { FakeEngine } from './engine'
-import { lookAt, newPassword, type Secret, sealed, sealedSize, unsealed, written } from './sealed'
+import { lookAt, type Secret, sealed, sealedSize, unsealed, written } from './sealed'
 import { type FakeFolder, file, find, folder } from './tree'
 
 const backup = 'c_k3v7m2q9ab4x'

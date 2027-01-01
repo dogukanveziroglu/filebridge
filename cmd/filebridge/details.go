@@ -201,6 +201,8 @@ func (a *app) listConnections(ctx context.Context, group, order string) error {
 			switch {
 			case c.Vault == nil:
 				return "-"
+			case c.Vault.Pending:
+				return "pending"
 			case c.Vault.Locked:
 				return "locked"
 			}

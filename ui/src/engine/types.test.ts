@@ -59,6 +59,7 @@ function typeOf(goType: string, optional: boolean): string {
   }
   const patch = /^Patch\[(.+)\]$/.exec(goType) // what a change of a job has, also as null
   if (patch?.[1]) return typeOf(patch[1], false)
+  if (goType === '[]byte') return 'string' // encoding/json sends bytes as base64
   if (goType.startsWith('[]')) return `${typeOf(goType.slice(2), false)}[]`
   const map = /^map\[string\](.+)$/.exec(goType)
   if (map?.[1]) return `Record<string, ${typeOf(map[1], false)}>`

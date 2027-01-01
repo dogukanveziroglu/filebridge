@@ -7,6 +7,7 @@ import {
   baseText,
   canBeRenamed,
   canChange,
+  canCreateVault,
   encryptedAround,
   encryptedIn,
   hasSealed,
@@ -75,6 +76,9 @@ test('writing needs an open vault with the right from the engine, including thro
   const both = make('joined', 'combine', [on('nas', 'private', 'raw'), on('papers', 'folder', 'open')], ['nas'])
   const bucket = make('bucket', 's3')
   const nested = make('nested', 'cryptomator', [on('alias', 'more')], ['nas'], rights)
+  const create = (place: string) => canCreateVault(at(place), [...all, papers, alias, both, bucket, nested])
+  expect(['papers:', 'alias:', 'joined:open', 'joined:raw', 'nas:private/d', 'bucket:private', 'union:'].some(create)).toBe(false)
+  expect(['nas:', 'photos:2024', 'both:web', 'both:home'].every(create)).toBe(true)
   const check = (place: string, more: Partial<Connection> = {}) =>
     vaultBarrier(at(place), [...all, { ...papers, ...more }, alias, both, bucket, nested])?.why
   for (const path of ['papers:', 'papers:folder/file', 'alias:', 'joined:open/file']) {

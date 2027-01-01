@@ -5,18 +5,21 @@ import { ErrorPanel } from '../../components/ErrorPanel'
 import { Checkbox, PasswordField, RadioGroup, TextField } from '../../components/Field'
 import { EngineError, isUnsure, toEngineError } from '../../engine/errors'
 import { useConnections, useEngine } from '../../engine/hooks'
-import { baseText, isInObjectStore } from '../../engine/lens'
+import { baseText, canCreateVault, isInObjectStore } from '../../engine/lens'
+import { newPassword } from '../../engine/passphrase'
 import type { EngineStore } from '../../engine/store'
-import type { Connection, Created, Location } from '../../engine/types'
+import type { Connection, Location, Recovery } from '../../engine/types'
 import { sentence, visibleText } from '../../lib/text'
 import { useSame } from '../files/moved'
 import { nameOf, pathIn } from '../files/place'
 import { nameProblem } from '../files/requests'
 import styles from './Encrypted.module.css'
-import { ask, KeepPassword } from './KeepPassword'
-import { leastLetters, passwordProblem } from './words'
+import { ask, KeepPassword, PasswordToKeep } from './KeepPassword'
+import { KeepVaultBackup } from './KeepVaultBackup'
+import { leastLetters, passwordProblem, rememberHint } from './words'
 
 type Problem = 'name' | 'password' | 'again'
+type Made = { connection: Connection } & ({ sheet: Recovery } | { backup?: string })
 
 /**
  * Makes an encrypted folder and shows its password. The new folder is in the one at `at`, or with `isItself` that one, because it is empty.
@@ -40,6 +43,10 @@ export function NewEncrypted({
   const engine = useEngine()
   const { data } = useConnections()
   const [name, setName] = useState(isItself ? nameOf(at.path) : '')
+  const [vault, setVault] = useState(false)
+  const [remember, setRemember] = useState(true)
+  const [generated, setGenerated] = useState(false)
+  const [kept, setKept] = useState(false)
   const [isReadable, setIsReadable] = useState(false)
   const [isOwn, setIsOwn] = useState(false)
   const [password, setPassword] = useState('')
@@ -48,13 +55,34 @@ export function NewEncrypted({
   const [busy, setBusy] = useState(false)
   const [problems, setProblems] = useState<Partial<Record<Problem, string>>>({})
   const [error, setError] = useState<EngineError | null>(null)
-  const [made, setMade] = useState<Created | null>(null)
+  const [made, setMade] = useState<Made | null>(null)
   const form = useRef<HTMLDivElement>(null)
+  const programs = useId()
   const question = useId()
   const mustBeSame = useSame(at.connection)
   const canBeLong = !isReadable && !isInObjectStore(at, data ?? [])
+  const canBeVault = canCreateVault(at, data ?? [])
+  const typed = vault ? !generated : isOwn
+  const blocked = vault && (!canBeVault || (generated && !kept))
 
-  if (made?.recovery) return <KeepPassword key="password" connection={made} recovery={made.recovery} onDone={() => onMade(made)} />
+  if (made) {
+    const done = () => {
+      setMade(null)
+      onMade(made.connection)
+    }
+    return 'sheet' in made
+      ? <KeepPassword connection={made.connection} recovery={made.sheet} onDone={done} />
+      : <KeepVaultBackup connection={made.connection} backup={made.backup} onDone={done} />
+  }
+
+  const resetPassword = (generate: boolean) => {
+    setPassword(generate ? newPassword() : '')
+    setAgain('')
+    setKept(false)
+    setGenerated(generate)
+    setProblems({})
+    setError(null)
+  }
 
   const refuse = (found: Partial<Record<Problem, string>>) => {
     setProblems(found)
@@ -66,48 +94,77 @@ export function NewEncrypted({
   }
   const forget = (field: Problem) => setProblems((now) => Object.fromEntries(Object.entries(now).filter(([each]) => each !== field)))
   const make = async () => {
-    if (busy) return
+    if (busy || blocked) return
     setError(null)
     const label = name.trim()
     const wrong = {
       name: labelProblem(label) ?? (isItself ? null : nameProblem(label, new Set())),
-      ...(isOwn && { password: passwordProblem(password), again: password === again ? null : 'The two are not the same.' }),
+      ...(typed && { password: passwordProblem(password), again: password === again ? null : 'The two are not the same.' }),
     }
     const found = Object.fromEntries(Object.entries(wrong).flatMap(([field, text]) => (text === null ? [] : [[field, text]])))
     refuse(found)
     if (Object.keys(found).length > 0) return
     setBusy(true)
     // Whoever goes now never sees the password. Once it is there, KeepPassword ends this. It is no effect, because another screen can hide this one.
-    window.addEventListener('beforeunload', ask)
+    if (!vault) window.addEventListener('beforeunload', ask)
     try {
       const path = isItself ? at.path : pathIn(at, label)
       mustBeSame()
       if (!isItself) await makeFolder(engine, { ...at, path }, onFolder)
       mustBeSame()
-      const created = await engine.createConnection({
+      const { recovery, ...connection } = await engine.createConnection({
         label,
-        type: 'crypt',
         root: '',
-        options: { ...(isReadable ? { filename_encryption: 'off' } : canBeLong && isLong && { filename_encoding: 'base32768' }), ...(isOwn && { password }) },
         builds_on: [{ connection: at.connection, path }],
-        ...(!isOwn && { make_password: true }),
+        ...(vault ? { type: 'cryptomator', new_vault: true, remember, options: { password } } : {
+          type: 'crypt',
+          options: { ...(isReadable ? { filename_encryption: 'off' } : canBeLong && isLong && { filename_encoding: 'base32768' }), ...(isOwn && { password }) },
+          ...(!isOwn && { make_password: true }),
+        }),
       })
-      setPassword('')
-      setAgain('')
-      if (created.recovery) setMade(created)
+      resetPassword(false)
+      if (vault) setMade({ connection, backup: recovery?.vault_backup })
+      else if (recovery) setMade({ connection, sheet: recovery })
       else throw new EngineError({ code: 'bad_answer', message: 'the engine has not sent the password', retryable: false })
     } catch (err) {
-      window.removeEventListener('beforeunload', ask)
+      if (!vault) window.removeEventListener('beforeunload', ask)
       const failure = toEngineError(err)
       const { field = '' } = failure.details ?? {}
       const own = ({ label: 'name', path: 'name', password: 'password' } as const)[field]
-      if (own && (own !== 'password' || isOwn)) refuse({ [own]: sentence(failure.message) })
+      if (own && (own !== 'password' || typed)) refuse({ [own]: sentence(failure.message) })
       else setError(failure)
-      if (isUnsure(failure)) engine.refresh()
+      if (isUnsure(failure) || (vault && failure.details?.connection)) engine.refresh()
     }
     setBusy(false)
   }
 
+  const pair = (
+    <>
+      <PasswordField
+        data-field="password"
+        label={vault ? 'Passphrase' : 'Password'}
+        hint={`At least ${leastLetters} characters.`}
+        value={password}
+        error={problems.password}
+        readOnly={busy}
+        onChange={(next) => {
+          setPassword(next)
+          forget('password')
+        }}
+      />
+      <PasswordField
+        data-field="again"
+        label={vault ? 'Repeat the passphrase' : 'The same password again'}
+        value={again}
+        error={problems.again}
+        readOnly={busy}
+        onChange={(next) => {
+          setAgain(next)
+          forget('again')
+        }}
+      />
+    </>
+  )
   return (
     <Dialog
       key="form"
@@ -119,7 +176,7 @@ export function NewEncrypted({
           <Button onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button variant="primary" submit busy={busy}>
+          <Button variant="primary" submit busy={busy} disabled={blocked}>
             Create
           </Button>
         </>
@@ -143,68 +200,88 @@ export function NewEncrypted({
           Where: {visibleText(baseText(at, data))}
           {isItself && ', which is empty'}
         </p>
-        <h3 id={question}>Names</h3>
-        <RadioGroup
-          labelledBy={question}
-          options={[
-            { value: 'hidden', label: 'Hide the names too (recommended)' },
-            { value: 'readable', label: 'Keep the names readable', hint: 'The server sees them, and long names fit.' },
-          ]}
-          value={isReadable ? 'readable' : 'hidden'}
-          onChange={(next) => setIsReadable(next === 'readable')}
-        />
-        <details>
-          <summary>More</summary>
-          <div className={styles['part']}>
-            <Checkbox
-              label="I choose the password myself"
-              hint="Whoever has the files can try passwords as long as they like. A short or common one will be found."
-              checked={isOwn}
-              onChange={setIsOwn}
+        {(canBeVault || vault) && (
+          <>
+            <h3 id={programs}>Which programs should open it?</h3>
+            <RadioGroup
+              labelledBy={programs}
+              options={[
+                { value: 'crypt', label: 'filebridge and rclone' },
+                { value: 'cryptomator', label: 'Cryptomator, also on a phone', hint: 'Opening folders may take longer.' },
+              ]}
+              value={vault ? 'cryptomator' : 'crypt'}
+              onChange={(next) => {
+                if (busy) return
+                resetPassword(false)
+                setVault(next === 'cryptomator')
+              }}
             />
-            {isOwn && (
+          </>
+        )}
+        {!canBeVault && <p className={styles['muted']}>This location does not support new Cryptomator vaults.</p>}
+        {vault ? (
+          <>
+            <p><strong>If you lose the passphrase, you lose access to your files.</strong> Save it in a password manager.</p>
+            <Checkbox
+              label="Generate a passphrase"
+              checked={generated}
+              disabled={busy}
+              onChange={resetPassword}
+            />
+            {generated ? (
               <>
-                <PasswordField
-                  data-field="password"
-                  label="Password"
-                  hint={`At least ${leastLetters} characters.`}
-                  value={password}
-                  error={problems.password}
-                  onChange={(next) => {
-                    setPassword(next)
-                    forget('password')
-                  }}
-                />
-                <PasswordField
-                  data-field="again"
-                  label="The same password again"
-                  value={again}
-                  error={problems.again}
-                  onChange={(next) => {
-                    setAgain(next)
-                    forget('again')
-                  }}
-                />
+                <PasswordToKeep name="Passphrase" password={password} />
+                <Checkbox label="I have saved the passphrase" checked={kept} onChange={setKept} disabled={busy} />
               </>
-            )}
-            {canBeLong && (
-              <Checkbox
-                label="Long names"
-                hint="For OneDrive, Dropbox and Box, which count characters. On other servers, less fits with it."
-                checked={isLong}
-                onChange={setIsLong}
-              />
-            )}
-          </div>
-        </details>
-        <p className={styles['muted']}>The server still sees how many files there are, how large they are, and when they change.</p>
+            ) : pair}
+            <Checkbox label="Remember the passphrase" hint={rememberHint} checked={remember} disabled={busy} onChange={setRemember} />
+          </>
+        ) : (
+          <>
+            <h3 id={question}>Names</h3>
+            <RadioGroup
+              labelledBy={question}
+              options={[
+                { value: 'hidden', label: 'Hide the names too (recommended)' },
+                { value: 'readable', label: 'Keep the names readable', hint: 'The server sees them, and long names fit.' },
+              ]}
+              value={isReadable ? 'readable' : 'hidden'}
+              onChange={(next) => setIsReadable(next === 'readable')}
+            />
+            <details>
+              <summary>More</summary>
+              <div className={styles['part']}>
+                <Checkbox
+                  label="I choose the password myself"
+                  hint="Whoever has the files can try passwords as long as they like. A short or common one will be found."
+                  checked={isOwn}
+                  onChange={setIsOwn}
+                />
+                {isOwn && pair}
+                {canBeLong && (
+                  <Checkbox
+                    label="Long names"
+                    hint="For OneDrive, Dropbox and Box, which count characters. On other servers, less fits with it."
+                    checked={isLong}
+                    onChange={setIsLong}
+                  />
+                )}
+              </div>
+            </details>
+          </>
+        )}
+        <p className={styles['muted']}>{vault
+          ? 'The server can still see file counts, sizes and change times.'
+          : 'The server still sees how many files there are, how large they are, and when they change.'}</p>
         {error && <ErrorPanel error={error} {...(error.code === 'exists' && { title: 'This folder cannot be a new encrypted one' })} />}
-        {error && isUnsure(error) && (
+        {error && isUnsure(error) && (vault ? (
+          <p role="alert">Check Connections before trying again. If creation was interrupted, use the same passphrase to finish it there.</p>
+        ) : (
           <p role="alert">
             The encrypted folder may be there all the same, so look at your connections before you try again. If it is, this page cannot show its
             password any more. The command line on this computer can: filebridge connections recovery ID
           </p>
-        )}
+        ))}
       </div>
     </Dialog>
   )
