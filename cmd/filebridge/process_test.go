@@ -258,7 +258,7 @@ func TestCommandForTheStore(t *testing.T) {
 	folder, keyFile := filepath.Join(above, "with space"), filepath.Join(above, "key")
 	t.Chdir(above)
 	engine, c := startEngine(t, folder, "--home", "with space")
-	command := "filebridge --home '" + folder + "' init --key-file PATH"
+	command := "filebridge --home " + quote(folder) + " init --key-file PATH"
 	status := runWith(t, os.Stdin, "--home", folder, "status")
 	contains(t, "status", status.out, "Store:   uninitialised", "run: "+command+"\n")
 	refused := runWith(t, os.Stdin, "--home", folder, "connections")

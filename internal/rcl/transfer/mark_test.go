@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	system "runtime"
 	"testing"
 	"time"
 
@@ -108,6 +109,9 @@ func TestMarkAgain(t *testing.T) {
 	}
 }
 
+// stepOfDisk is the smallest step between two times of a file on this computer.
+var stepOfDisk = map[bool]time.Duration{false: time.Nanosecond, true: 100 * time.Nanosecond}[system.GOOS == "windows"]
+
 // Such a file cannot even be read.
 func TestMarkOverAnUnfinishedOne(t *testing.T) {
 	t.Parallel()
@@ -120,7 +124,7 @@ func TestMarkOverAnUnfinishedOne(t *testing.T) {
 		if err := files.Mark(t.Context(), u); err != nil {
 			t.Errorf("%q: %v", content, err)
 		}
-		if step, err := files.TimeStep(t.Context(), u); err != nil || step != time.Nanosecond {
+		if step, err := files.TimeStep(t.Context(), u); err != nil || step != stepOfDisk {
 			t.Errorf("%q: the step is %v, %v", content, step, err)
 		}
 	}
@@ -175,7 +179,7 @@ func TestTimeStep(t *testing.T) {
 		make func(t *testing.T) *target
 		want time.Duration
 	}{
-		"local":              {func(t *testing.T) *target { return localDisk(t) }, time.Nanosecond},
+		"local":              {func(t *testing.T) *target { return localDisk(t) }, stepOfDisk},
 		"sftp":               {func(*testing.T) *target { return keeps }, time.Second},
 		"sftp without times": {func(*testing.T) *target { return ignores }, 0},
 		"openssh":            {func(t *testing.T) *target { return openSSH(t, nil) }, time.Second},

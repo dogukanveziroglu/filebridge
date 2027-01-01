@@ -8,11 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	system "runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -121,7 +123,7 @@ func TestSheetForNamesWithSigns(t *testing.T) {
 		{"filename_encryption", "obfuscate", "vault", false}, {"filename_encoding", "base32768", "‛␀/vault", true},
 	} {
 		got, err := r.Recovery(vaultOn("c_disk", test.folder, map[string]string{"password": obscure.MustObscure(sheetPassword), test.option: test.value}))
-		if err != nil || strings.Contains(got.Sheet, "\nencoding = ") != test.isOurs {
+		if err != nil || strings.Contains(got.Sheet, "\nencoding = ") != (test.isOurs && system.GOOS != "windows") { // where the engine writes names as rclone does
 			t.Errorf("%+v: %v\n%s", test, err, got.Sheet)
 		}
 	}
@@ -217,8 +219,13 @@ func TestSheetOverSeveralFolders(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	full, err := filepath.Abs("/home/x") // on Windows, it is on the current drive
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := inBuiltIn(full)
 	s.lensOn("c_docs", "alias", on("c_nas", "docs"))
-	s.lensOn("c_union", "union", on("c_docs", "a"), on("c_box", ""), on(wire.LocalID, "home/x"))
+	s.lensOn("c_union", "union", on("c_docs", "a"), on("c_box", ""), on(wire.LocalID, home))
 	s.lensOn("c_chunks", "chunker", on("c_union", "parts"))
 	s.lensOn("c_sides", "combine", wire.Reference{Connection: "c_nas", Path: "a", Name: "one"}, wire.Reference{Connection: "c_box", Path: "b", Name: "two"})
 	s.lensOn("c_part", "union", on("c_sides", "two/x"), on("c_nas", ""))
@@ -229,9 +236,9 @@ func TestSheetOverSeveralFolders(t *testing.T) {
 	s.lensOn("c_sealed", "chunker", on("c_deep", "parts"))
 	s.lensOn("c_both", "compress", on("c_sealed", ""))
 	s.lensOn("c_twice", "union", on("c_outer", "a"), on("c_box", ""), on("c_outer", "b"))
-	const (
+	var (
 		nas, box = "of “c_nas” (sftp, nas.example)", "of “c_box” (sftp, box.example)"
-		union    = "“c_union” (union, built on “/srv/docs/a” " + nas + " and “/srv” " + box + " and “/home/x” of the disk of the computer on which this sheet was made)"
+		union    = "“c_union” (union, built on “/srv/docs/a” " + nas + " and “/srv” " + box + " and “" + ourNames.OnThisComputer(home) + "” of the disk of the computer on which this sheet was made)"
 		outer    = "“c_outer” (crypt, built on “/srv/outer” " + nas + ")"
 		sealed   = "“c_sealed” (chunker, built on “parts” of “c_deep” (crypt, built on “deep” of " + outer + "))"
 	)
@@ -270,7 +277,7 @@ func TestRecoveryWithoutFilebridge(t *testing.T) {
 		t.Skip("it builds rclone")
 	}
 	source, scratch := sourceOfRclone(t), t.TempDir()
-	program := filepath.Join(scratch, "rclone")
+	program := filepath.Join(scratch, "rclone") + map[bool]string{true: ".exe"}[system.GOOS == "windows"]
 	build := exec.Command("go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", program, ".")
 	build.Dir, build.Env = source, append(os.Environ(), "GOFLAGS=")
 	if out, err := build.CombinedOutput(); err != nil {
@@ -278,7 +285,7 @@ func TestRecoveryWithoutFilebridge(t *testing.T) {
 	}
 	r, s := testRuntime(t, nil)
 	folder := filepath.Join(scratch, "a ‛folder／x", "vault") // rclone alone would write this name in another way
-	outer := vaultOn(wire.LocalID, strings.TrimPrefix(PathFromDisk(filepath.ToSlash(folder)), "/"), map[string]string{"password": obscure.MustObscure(sheetPassword), "password2": obscure.MustObscure("ğ")})
+	outer := vaultOn(wire.LocalID, PathFromDisk(inBuiltIn(folder)), map[string]string{"password": obscure.MustObscure(sheetPassword), "password2": obscure.MustObscure("ğ")})
 	inner := vaultOn(outer.ID, "in/side", map[string]string{"password": obscure.MustObscure("another one")})
 	inner.ID, inner.Label = "c_inner", "Inner"
 	if err := errors.Join(s.Add(outer), s.Add(inner)); err != nil {
@@ -294,7 +301,7 @@ func TestRecoveryWithoutFilebridge(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		file := PathToDisk("/" + p.Path)
+		file := PathToDisk(ourNames.OnThisComputer(p.Path))
 		if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o700), writeAll(file, seal(strings.NewReader(content)))); err != nil {
 			t.Fatal(err)
 		}

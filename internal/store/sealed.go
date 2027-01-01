@@ -512,9 +512,15 @@ func (s *Sealed) unlock(ctx context.Context, slot slot) ([]byte, *wire.Error) {
 	if source == nil || source.Kind() != slot.Source {
 		return nil, wire.Errorf(wire.CodeStoreLocked, "the key of the store is in %s, which this computer does not have", place)
 	}
+	protected, isProtected := source.(protectedFiles)
+	if isProtected {
+		place = "the file " + protected.Path(slot.Name)
+	}
 	key, err := source.Get(ctx, slot.Name)
 	switch {
 	case err == nil:
+	case isProtected:
+		return nil, s.unopened(err, place)
 	case errors.Is(err, vault.ErrNotFound) && inFile:
 		return nil, wire.Errorf(wire.CodeStoreLocked, "the key file %s does not exist. Put it back and try again. %s", slot.Name, s.lostKeyHint())
 	case errors.Is(err, vault.ErrNotFound):
@@ -537,6 +543,27 @@ func (s *Sealed) unlock(ctx context.Context, slot slot) ([]byte, *wire.Error) {
 	}
 }
 
+// protectedFiles is the vault of Windows, which has the key in a file that only Windows can open.
+type protectedFiles interface{ Path(name string) string }
+
+// thisSignIn says why Windows has no keys for somebody whose name it knows.
+const thisSignIn = "That is so for a program that was started without your Windows password, for example over SSH with a key, or by a task that runs without your password. Start the engine where you have signed in with your password, and try again"
+
+// unopened explains why the vault of Windows does not give out a key. place is the file that has it.
+func (s *Sealed) unopened(err error, place string) *wire.Error {
+	switch {
+	case errors.Is(err, vault.ErrNotFound):
+		return wire.Errorf(wire.CodeStoreLocked, "the key of the store is missing: %s does not exist. Put it back and try again. %s", place, s.lostKeyHint())
+	case errors.Is(err, vault.ErrLocked):
+		return wire.Errorf(wire.CodeStoreLocked, "Windows does not open the key of the store in %s now. %s", place, thisSignIn)
+	case errors.Is(err, vault.ErrLost):
+		return wire.Errorf(wire.CodeStoreLocked, "Windows does not open the key of the store in %s for you any more. That is so after an administrator has reset your Windows password, "+
+			"and for a file from another computer or of another user. The store was not changed. If your password was reset, give it back its old value, sign in with that and start the engine there; after that you can change it yourself. %s", place, s.lostKeyHint())
+	default:
+		return wire.Errorf(wire.CodeStoreLocked, "cannot get the key of the store: %w. If you have a copy of that file, put it back and try again. %s", err, s.lostKeyHint())
+	}
+}
+
 // lostKeyHint is for a key that is gone, which happens when a keyring was reset.
 func (s *Sealed) lostKeyHint() string {
 	files := s.path
@@ -553,6 +580,8 @@ func vaultName(kind string) string {
 		return "the keyring of the desktop (Secret Service)"
 	case "keychain":
 		return "the macOS keychain"
+	case "windows":
+		return "a file that only Windows can open"
 	default:
 		return fmt.Sprintf("the vault %q", kind)
 	}
@@ -594,7 +623,10 @@ func (s *Sealed) createInVault(ctx context.Context) *wire.Error {
 	}
 	const none = "there is no store for connections yet"
 	hint := "To keep the key in a file instead, stop the engine and run: " + s.cfg.InitCommand
+	_, isProtected := s.cfg.Vault.(protectedFiles)
 	switch {
+	case errors.Is(err, vault.ErrLocked) && isProtected:
+		return wire.Errorf(wire.CodeStoreLocked, none+", because Windows does not encrypt its key now. %s. %s", thisSignIn, hint)
 	case errors.Is(err, vault.ErrLocked):
 		return wire.Errorf(wire.CodeStoreLocked, none+", because %s, which will keep its key, is locked or has refused access. Unlock it and try again. %s", vaultName(s.cfg.Vault.Kind()), hint)
 	case errors.Is(err, vault.ErrUnavailable):

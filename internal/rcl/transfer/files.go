@@ -321,6 +321,7 @@ func (t *Files) Names(ctx context.Context, at wire.Location) (queue.Names, error
 			HidesLinks:     hidesLinks(b[0]),
 			ListsLinks:     b[0].ListsLinks(),
 			Slash:          b[0].Slash(),
+			ShortNames:     hasShortNames(b[0]),
 		}
 		return nil
 	})
@@ -363,7 +364,10 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 			// Some backends, such as webdav, would take it for the folder.
 			return wire.Errorf(wire.CodeNotAFolder, "%q is a file", at.Path)
 		case errors.Is(err, fs.ErrorIsDir):
-			return nil
+			return b.CheckShort(at.Path)
+		}
+		if err := mayBeNew(b, at.Path); err != nil {
+			return err
 		}
 		// rclone makes all missing folders above it, so one of them has to be there.
 		for dir := folderOf(at.Path); ; dir = folderOf(dir) {
@@ -372,6 +376,9 @@ func (t *Files) MakeFolder(ctx context.Context, at wire.Location) error {
 				break
 			}
 			if code := wire.CodeOf(err); dir == "" || code == wire.CodeNotAFolder || code.Retryable() {
+				return err
+			}
+			if err := mayBeNew(b, dir); err != nil {
 				return err
 			}
 		}

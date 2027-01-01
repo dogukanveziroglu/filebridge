@@ -5,11 +5,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	system "runtime"
 	"testing"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/rcl"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"github.com/rclone/rclone/backend/local"
 )
 
 // These tests are about Replace for a file that a program gives the name of another one, see queue.Upload.Renames.
@@ -82,7 +86,10 @@ func TestReplaceWithAFileOfItsOwn(t *testing.T) {
 	everyServer(t, func(t *testing.T, to *target) {
 		for _, from := range []string{"new.txt", "in/b.txt"} {
 			s := newOverScene(t, to, from)
-			hasModes := withBackend(t, to.id, hasRights)
+			hasModes := withBackend(t, to.id, func(b *rcl.Backend) bool {
+				_, isLocal := b.Fs.(*local.Fs)
+				return hasRights(b) && !(isLocal && system.GOOS == "windows") // which has no modes
+			})
 			if hasModes {
 				for name, mode := range map[string]os.FileMode{from: 0o640, "a.txt": 0o600} {
 					if err := os.Chmod(s.onDisk(name), mode); err != nil {

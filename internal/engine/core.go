@@ -88,9 +88,10 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	}
 	files := transfer.New(c.runtime)
 	c.versions = files
-	ours := newOwnFiles(files, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
+	onDisks := withDrives(files, c.runtime)
+	ours := newOwnFiles(onDisks, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
 	ours.shown, ours.incoming = shown, incomingFolder(home)
-	c.files = newThrough(ours, files, c.runtime)
+	c.files = newThrough(ours, onDisks, c.runtime)
 	// Before the first step of the queue: whoever looks at the folder of a dead mount gets an error, or waits for another engine.
 	if c.left, err = volume.CleanUp(context.Background(), c.db, mounts, c.front); err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -108,6 +109,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	}
 	c.Service = connection.New(cfg.Store, runtimeOf{c.runtime}, catalog.Catalog{}, news{c.queue, c})
 	c.Service.MayOpen, c.Service.LastUsed, c.Service.Alone, c.Service.Names = shown.mayOpen, c.uses.at, c.alone, rcl.Names{}
+	c.Service.HasDrives = c.runtime.HasDrives()
 	c.volumes, err = shown.open(func() (*volume.Service, error) { return c.openVolumes(cfg.Logger, mounts, unsent) })
 	if err != nil {
 		return nil, errors.Join(err, c.Close())
@@ -363,9 +365,15 @@ func (c *realCore) mayCreate(ctx context.Context, n *wire.NewTransfer) error {
 		if err := know("sources", source.Connection); err != nil {
 			return err
 		}
+		if err := c.checkDrive(asking, "sources", source.Location, true); err != nil {
+			return err
+		}
 	}
 	if n.Target != nil {
 		if err := know("target", n.Target.Connection); err != nil {
+			return err
+		}
+		if err := c.checkDrive(asking, "target", *n.Target, false); err != nil {
 			return err
 		}
 	}
@@ -512,6 +520,9 @@ func (c *realCore) Close() error {
 	}
 	if c.db != nil {
 		errs = append(errs, c.db.Close())
+	}
+	if c.files != nil {
+		c.files.own.close()
 	}
 	return errors.Join(errs...)
 }

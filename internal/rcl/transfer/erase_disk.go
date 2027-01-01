@@ -60,6 +60,11 @@ func (d *erasingOnDisk) erase(ctx context.Context, t queue.Erased) error {
 	case certainlyGone(err):
 		d.gone = append(d.gone, t)
 		return nil
+	case wire.CodeOf(err) == wire.CodeInUse: // only on Windows, for a file that goes as soon as a program closes it
+		if !d.Ask {
+			d.ended(t.Name, false, err)
+		}
+		return nil
 	case err != nil, d.Ask:
 		return err
 	}

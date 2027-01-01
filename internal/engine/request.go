@@ -33,6 +33,29 @@ func checkFolder(field, path string) error {
 	return nil
 }
 
+// onDrive is rcl.Runtime.OnDrive for a place that can also be seen through connections which are built on others. If nobody can say where that
+// is, it is on no drive, and whoever uses it gets the error.
+func (c *realCore) onDrive(ctx context.Context, at wire.Location) (rcl.Place, error) {
+	p, err := c.files.Below(ctx, at, wire.Folder)
+	if err != nil || p.Parts != nil {
+		return rcl.Place{}, nil
+	}
+	place, err := c.runtime.OnDrive(p.Location)
+	return place, p.Error(err)
+}
+
+// checkDrive refuses a place of this computer that is on no drive, if it has drives. The list of them can be read and be a source.
+func (c *realCore) checkDrive(ctx context.Context, field string, at wire.Location, isSource bool) error {
+	place, err := c.onDrive(ctx, at)
+	if err == nil && place.IsList() && !isSource {
+		err = errBesideDrives()
+	}
+	if e, ok := errors.AsType[*wire.Error](err); ok {
+		return e.WithField(field)
+	}
+	return err
+}
+
 // checkFiles refuses a connection that only leads to others.
 func checkFiles(field string, c wire.Connection) error {
 	if err, ok := errors.AsType[*wire.Error](connection.HasFiles(c.Label, c.Type)); ok {
@@ -100,6 +123,8 @@ func (c *realCore) mayMove(ctx context.Context, n wire.NewTransfer) error {
 		switch {
 		case source.Path == "":
 			return refuse("sources", "a whole connection cannot be moved or deleted; choose what is in it")
+		case c.isDrive(ctx, source.Location):
+			return refuse("sources", "%q is a drive, which cannot be moved or deleted", source.Path)
 		case c.isShare(ctx, source.Location):
 			return refuse("sources", "%q is a share, which cannot be moved or deleted", source.Path)
 		case n.Operation == wire.OperationDelete && isInTrash(source.Path):
@@ -151,6 +176,12 @@ func isInTrash(path string) bool {
 		}
 	}
 	return false
+}
+
+// isDrive reports whether a place is a whole drive of this computer.
+func (c *realCore) isDrive(ctx context.Context, at wire.Location) bool {
+	place, err := c.onDrive(ctx, at)
+	return err == nil && place.IsDrive()
 }
 
 // isShare reports whether a place is a whole share of an SMB server. The root of a connection can

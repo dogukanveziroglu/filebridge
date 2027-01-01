@@ -44,12 +44,6 @@ func openRegular(_ context.Context, name string, mode int, _ bool) (*os.File, os
 	return f, info, nil
 }
 
-// makeOnDisk makes an empty file and leaves it open. first is the mode that every new file gets there.
-func makeOnDisk(name string, _ bool) (out *os.File, first fs.FileMode, err error) {
-	out, err = file.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666) // others may rename it meanwhile
-	return out, 0, err
-}
-
 func setTimeOnDisk(file *os.File, t time.Time) error { return os.Chtimes(file.Name(), t, t) }
 
 func setTimeOfName(name string, t time.Time) error { return os.Chtimes(name, t, t) }

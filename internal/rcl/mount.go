@@ -1,10 +1,10 @@
 package rcl
 
 import (
-	"errors"
-	"os"
 	"path/filepath"
 	"strings"
+
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 
 	"github.com/rclone/rclone/backend/local"
 )
@@ -30,7 +30,7 @@ func (b *Backend) Mount(path string) (string, error) {
 	}
 	for {
 		// A link leads to the disk of its target.
-		mount, err := filepath.EvalSymlinks(name)
+		mount, err := ourNames.RealPath(name)
 		if err == nil {
 			mount, err = mountPoint(mount) // where it can have gone since, perhaps with its disk
 		}
@@ -38,7 +38,7 @@ func (b *Backend) Mount(path string) (string, error) {
 			return mount, nil
 		}
 		above := filepath.Dir(name)
-		if !errors.Is(err, os.ErrNotExist) || above == name {
+		if !isMissing(err) || above == name {
 			return "", mapError(err)
 		}
 		name = above
@@ -62,7 +62,7 @@ func (b *Backend) MountIn(path string) (string, error) {
 		return "", mapError(err)
 	}
 	// The folder is moved and not what a link leads to, so only the way to it is followed.
-	above, err := filepath.EvalSymlinks(filepath.Dir(name))
+	above, err := ourNames.RealPath(filepath.Dir(name))
 	if err != nil {
 		return "", mapError(err)
 	}

@@ -238,7 +238,7 @@ func TestProgramDeletesATree(t *testing.T) {
 		}
 		begin := time.Now()
 		removeAll()
-		if took := time.Since(begin); took > 0 {
+		if took := time.Since(begin); took > 100*time.Millisecond { // SQLite can wait for one, if somebody else is just writing
 			t.Errorf("the second time has taken %v", took)
 		}
 		p.settled()

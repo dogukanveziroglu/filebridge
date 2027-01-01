@@ -62,7 +62,7 @@ func (s *Service) checkWay(c store.Connection, together ...store.Connection) err
 
 // onTheWay returns a connection through which another one leads.
 func (s *Service) onTheWay(id string, together []store.Connection) (store.Connection, error) {
-	if s.isLocal(id) {
+	if isLocal(id) {
 		return store.Connection{ID: wire.LocalID, Label: lens.LocalLabel, Type: "local"}, nil
 	}
 	if i := slices.IndexFunc(together, func(c store.Connection) bool { return c.ID == id }); i >= 0 {
@@ -102,7 +102,7 @@ func idsOf(all []store.Connection) []string {
 
 // Before returns the ids of all connections through which this one leads, that of the nearest server first.
 func (s *Service) Before(id string) (ids []string, err error) {
-	if s.isLocal(id) {
+	if isLocal(id) {
 		return nil, nil // it is there also while nobody can open the store, and so is what is behind
 	}
 	all, err := s.store.Connections()
@@ -119,7 +119,7 @@ func (s *Service) Before(id string) (ids []string, err error) {
 }
 
 func (s *Service) behind(id string) ([]store.Connection, error) {
-	if s.isLocal(id) {
+	if isLocal(id) {
 		return nil, nil // as in Before
 	}
 	all, err := s.store.Connections()

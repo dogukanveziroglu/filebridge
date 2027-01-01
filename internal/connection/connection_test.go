@@ -23,6 +23,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -280,7 +281,7 @@ func (q fakeQueue) ForgetTrash(_ context.Context, id string) error {
 }
 
 // newService returns a service on a fake whose Prepare obscures the password. The
-// built-in connection exists on every system, so that the tests are the same.
+// built-in connection has one root folder on every system, so that the tests are the same.
 func newService() (*Service, *fake) {
 	f := &fake{Store: store.NewMemory()}
 	f.prepare = func(draft store.Connection) (map[string]string, error) {
@@ -291,7 +292,7 @@ func newService() (*Service, *fake) {
 		return options, nil
 	}
 	s := New(f, fakeRuntime{f}, f, fakeQueue{f})
-	s.hasLocal = true
+	s.HasDrives = false
 	return s, f
 }
 
@@ -542,7 +543,7 @@ func TestBuiltInConnection(t *testing.T) {
 
 func TestHomeFolder(t *testing.T) {
 	if runtime.GOOS == "windows" {
-		t.Skip("there is no built-in connection yet")
+		t.Skip("no folder has such a path here")
 	}
 	s, _ := newService()
 	for home, want := range map[string]string{
@@ -559,25 +560,50 @@ func TestHomeFolder(t *testing.T) {
 	}
 }
 
-func TestNoBuiltInConnection(t *testing.T) {
-	s, f := newService()
-	s.hasLocal = false // as on Windows
-	if list, err := s.List(); err != nil || len(list) != 0 {
-		t.Errorf("List() = %v, %v; want nothing", list, err)
+func TestFolderInTheBuiltInConnection(t *testing.T) {
+	const none = "-"
+	for folder, want := range map[string][2]string{ // with a root folder, and with drives
+		"/home/me":             {"home/me", none},
+		`C:\Users\me`:          {none, "C:/Users/me"},
+		`c:\Users\me`:          {none, "C:/Users/me"},
+		`C:/Users/me/`:         {none, "C:/Users/me"},
+		`\\?\C:\Users\me`:      {none, "C:/Users/me"},
+		`//?/D:/a`:             {"/?/D:/a", "D:/a"},
+		`D:\`:                  {none, "D:"},
+		"D:":                   {none, "D:"},
+		"/C:/Users/me":         {"C:/Users/me", "C:/Users/me"},
+		`\\server\homes\me`:    {none, none}, // which no drive has
+		`//server/homes/me`:    {"/server/homes/me", none},
+		`\\?\UNC\server\homes`: {none, none},
+		"Users/me":             {none, none},
+		"C:Users":              {none, none},
+		"":                     {none, none},
+	} {
+		for i, hasDrives := range []bool{false, true} {
+			got, ok := names.InBuiltIn(folder, hasDrives)
+			if !ok {
+				got = none
+			}
+			if got != want[i] {
+				t.Errorf("%q, with drives %v: got %q, want %q", folder, hasDrives, got, want[i])
+			}
+		}
 	}
-	_, err := s.Get(wire.LocalID)
-	wantCode(t, err, wire.CodeNotFound)
-	_, err = s.Files(t.Context(), wire.LocalID, "")
-	wantCode(t, err, wire.CodeNotFound)
-	err = s.Delete(wire.LocalID, true)
-	wantCode(t, err, wire.CodeNotFound)
-	wantCalls(t, f)
 }
 
-func TestNewLeavesLocalOutOnWindows(t *testing.T) {
-	if got, want := New(nil, nil, nil, nil).hasLocal, runtime.GOOS != "windows"; got != want {
-		t.Errorf("hasLocal = %v, want %v", got, want)
+func TestBuiltInConnectionWithDrives(t *testing.T) {
+	s, f := newService()
+	s.HasDrives = true
+	if got, err := s.Get(wire.LocalID); err != nil || got.Root != "" || !got.BuiltIn {
+		t.Errorf("got %+v, %v", got, err)
 	}
+	if list, err := s.List(); err != nil || len(list) != 1 || list[0].ID != wire.LocalID {
+		t.Errorf("List() = %v, %v", list, err)
+	}
+	if _, err := s.Files(t.Context(), wire.LocalID, "C:/Users"); err != nil {
+		t.Error(err)
+	}
+	wantCalls(t, f, "list local:C:/Users")
 }
 
 // A password that was changed at the server can be entered without a new connection. Only what

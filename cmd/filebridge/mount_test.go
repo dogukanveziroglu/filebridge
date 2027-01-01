@@ -167,6 +167,10 @@ func TestMount(t *testing.T) {
 	}
 	f.volumes.took()
 
+	asJSON := func(path string) string {
+		text, _ := json.Marshal(path)
+		return string(text)
+	}
 	// Another folder of the server, another name or another place is another volume.
 	link := filepath.Join(t.TempDir(), "link")
 	real, err := filepath.EvalSymlinks(t.TempDir())
@@ -182,8 +186,8 @@ func TestMount(t *testing.T) {
 	}{
 		{"c_1:docs/a/", `"path":"docs/a","name":"","place":""`},
 		{"c_1: --name work", `"path":"","name":"work","place":""`},
-		{"c_1: " + link + "/new", `"path":"","name":"","place":"` + real + `/new"`},
-		{"c_1:docs " + link + " --at-start", `"path":"docs","name":"","place":"` + real + `","read_only":true,"at_start":true`},
+		{"c_1: " + link + "/new", `"path":"","name":"","place":` + asJSON(filepath.Join(real, "new"))},
+		{"c_1:docs " + link + " --at-start", `"path":"docs","name":"","place":` + asJSON(real) + `,"read_only":true,"at_start":true`},
 		{"c_1:letters --write", `"path":"letters","name":"","place":"","read_only":false`},
 	} {
 		r := f.run(t, "", append([]string{"mount"}, strings.Fields(test.args)...)...)
@@ -424,9 +428,10 @@ func TestUnmount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Chdir(dir) // on Windows, the paths below are on its drive
 	f.volumes.all = []wire.Volume{
 		{ID: "v_1", Connection: "c_1", Name: "nas", Place: filepath.Join(dir, "work"), State: wire.VolumeOn},
-		{ID: "v_2", Connection: "c_1", Name: "NAS 2", Place: "/home/ada/filebridge/NAS 2", State: wire.VolumeOn},
+		{ID: "v_2", Connection: "c_1", Name: "NAS 2", Place: filepath.FromSlash(onScreen("/home/ada/filebridge/NAS 2")), State: wire.VolumeOn},
 		{ID: "v_3", Connection: "c_1", Name: "work", Place: "/home/ada/filebridge/work", State: wire.VolumeOn},
 	}
 	for arg, want := range map[string]string{
@@ -442,7 +447,7 @@ func TestUnmount(t *testing.T) {
 	// The folder can be the one in which the user stands, and then the command itself would be in the way.
 	for _, args := range [][]string{{"unmount", "nas"}, {"unmount", "nas", "--force"}} {
 		t.Chdir(dir)
-		if f.run(t, "", args...); f.volumes.from != "/" {
+		if f.run(t, "", args...); f.volumes.from != filepath.VolumeName(dir)+string(filepath.Separator) {
 			t.Errorf("%v: the command stood in %s", args, f.volumes.from)
 		}
 		f.volumes.took()
@@ -497,7 +502,7 @@ func TestRemoveFromTheListOfMounts(t *testing.T) {
 	}
 	f.volumes.noRemove = wire.Errorf(wire.CodeInUse, "“my NAS” is mounted")
 	r := f.run(t, "", "mounts", "rm", "my NAS")
-	contains(t, "while it is mounted", r.errOut, "in_use: “my NAS” is mounted. Use: ", " unmount 'my NAS'\n")
+	contains(t, "while it is mounted", r.errOut, "in_use: “my NAS” is mounted. Use: ", " unmount "+quote("my NAS")+"\n")
 
 	// The connection that it shows stays too, and says what is in the way.
 	f.noDelete = &wire.Error{Code: wire.CodeInUse, Message: "this connection is shown as a folder", Details: &wire.Details{Volumes: []string{"v_1", "v_gone"}}}
@@ -505,7 +510,7 @@ func TestRemoveFromTheListOfMounts(t *testing.T) {
 	if r.code != exitError {
 		t.Errorf("got %+v", r)
 	}
-	contains(t, "a connection that is shown", r.errOut, "Unmount that first:\n", " unmount 'my NAS'\n", " unmount v_gone\n")
+	contains(t, "a connection that is shown", r.errOut, "Unmount that first:\n", " unmount "+quote("my NAS")+"\n", " unmount v_gone\n")
 }
 
 // The engine puts a hyphen in the place of a dot, so the folder .config of a server is called -config. A command with this name has to work
@@ -514,7 +519,7 @@ func TestNameThatLooksLikeAnOption(t *testing.T) {
 	f := startFake(t)
 	t.Chdir(t.TempDir()) // the command leaves its folder, and the other tests need theirs
 	f.volumes.all = []wire.Volume{
-		{ID: "v_1", Connection: "c_1", Path: ".config", Name: "-config", Place: "/x/-config", State: wire.VolumeOff},
+		{ID: "v_1", Connection: "c_1", Path: ".config", Name: "-config", Place: filepath.FromSlash(onScreen("/x/-config")), State: wire.VolumeOff},
 		{ID: "v_2", Connection: "c_1", Path: ".a&b", Name: "-a&b", Place: "/x/-a&b", State: wire.VolumeOff},
 	}
 	f.volumes.noRemove = wire.Errorf(wire.CodeInUse, "it is mounted")
@@ -530,7 +535,7 @@ func TestNameThatLooksLikeAnOption(t *testing.T) {
 	}
 	for i, want := range []string{"unmount v_1", "unmount v_1", "unmount v_2", "unmount v_1", "remove v_1"} {
 		line, _, _ := strings.Cut(parts[i], "\n")
-		args := strings.Fields(strings.ReplaceAll(line, "'", "")) // the shell takes the quotes away
+		args := strings.Fields(strings.NewReplacer("'", "", `"`, "").Replace(line)) // the shell takes the quotes away
 		if r := f.run(t, "", args...); r.code != exitOK || f.volumes.took() != want {
 			t.Errorf("%s: got %+v", line, r)
 		}

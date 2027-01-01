@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -94,8 +95,29 @@ func (a *app) command(args ...string) string {
 
 // quote protects a word from the shell.
 func quote(s string) string {
+	if runtime.GOOS == "windows" {
+		return quoteOnWindows(s)
+	}
 	if !strings.ContainsAny(s, " \t\n'\"\\$&|;<>()*?[]#~`!") {
 		return s
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// quoteOnWindows is quote for cmd and for PowerShell, because nobody can know which of them reads the line. Both take a \ as it is, and a word
+// in double quotes. But cmd knows no other quotes, and PowerShell puts something in the place of a $ and a ` in these. A word with one of them,
+// or with a double quote, is written for PowerShell alone, where a quote in it is doubled. For PowerShell, the curly ones are quotes too.
+func quoteOnWindows(s string) string {
+	const special = "$`\"\u201c\u201d\u201e"
+	isPlain := func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsDigit(r) || strings.ContainsRune(`\/:._-+=~`, r)
+	}
+	switch {
+	case s != "" && !strings.ContainsFunc(s, func(r rune) bool { return !isPlain(r) }) && !strings.HasPrefix(s, "-") && !strings.HasPrefix(s, "~"):
+		return s
+	case !strings.ContainsAny(s, special):
+		// Before a quote, the program itself would read \" as a quote and \\ as one \. PowerShell 7 does that by itself, and then has one too many.
+		return `"` + s + strings.Repeat(`\`, len(s)-len(strings.TrimRight(s, `\`))) + `"`
+	}
+	return "'" + strings.NewReplacer("'", "''", "\u2018", "\u2018\u2018", "\u2019", "\u2019\u2019", "\u201a", "\u201a\u201a", "\u201b", "\u201b\u201b").Replace(s) + "'"
 }

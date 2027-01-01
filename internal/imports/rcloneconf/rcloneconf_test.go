@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -76,6 +77,9 @@ func TestSample(t *testing.T) {
 	}
 	for i, c := range all[:min(len(all), len(want))] {
 		w := want[i]
+		if w.key == "both" && runtime.GOOS == "windows" { // where /local is on the current drive, whichever that is
+			w.on, w.notes = nil, []string{"!built_on upstreams"}
+		}
 		if c.Key != w.key || c.Name != w.key || c.Type != w.kind || !maps.Equal(c.Options, w.options) || !slices.Equal(c.LeadsTo, w.leads) || !slices.Equal(c.BuiltOn, w.on) {
 			t.Errorf("%+v\nwant %+v", c, w)
 		}
@@ -92,6 +96,7 @@ func TestSample(t *testing.T) {
 
 // What rclone may write in the folder of a union stands behind it. Only the last one does, and only behind the colon of a server.
 func TestFoldersOfAUnion(t *testing.T) {
+	here := map[bool]string{true: "C:"}[runtime.GOOS == "windows"] // in front of a whole path of this computer
 	for text, want := range map[string]found.Folder{
 		"nas:a:ro":        {Key: "nas", Path: "a"},
 		"nas:a:nc":        {Key: "nas", Path: "a"},
@@ -99,8 +104,8 @@ func TestFoldersOfAUnion(t *testing.T) {
 		"nas:a:ro:ro":     {Key: "nas", Path: "a:ro"},
 		"nas:ro":          {Key: "nas", Path: "ro"},
 		"nas::ro":         {Key: "nas"},
-		"/a:ro":           {Path: "/a"},
-		"/a:b":            {Path: "/a:b"},
+		here + "/a:ro":    {Path: here + "/a"},
+		here + "/a:b":     {Path: here + "/a:b"},
 	} {
 		all, _, err := Read([]byte("[nas]\ntype = memory\n[u]\ntype = union\nupstreams = "+text+"\n"), "")
 		if err != nil || len(all) != 2 || !slices.Equal(all[1].BuiltOn, []found.Folder{want}) {

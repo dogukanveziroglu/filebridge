@@ -36,16 +36,16 @@ func TestReplaceInThePlacesOfTheEngine(t *testing.T) {
 		connection, target, place string
 		isRefused                 bool
 	}{
-		{wire.LocalID, filepath.Join(d.folder, "docs", "a.txt")[1:], filepath.Join(d.folder, "docs", place)[1:], false},
-		{wire.LocalID, filepath.Join(d.folder, "docs", "gone")[1:], filepath.Join(d.folder, "docs", place)[1:], false},
-		{wire.LocalID, d.keyFile[1:], filepath.Join(d.folder, "keys", place)[1:], true},
-		{wire.LocalID, filepath.Join(d.home, "link to other", "keys", "key")[1:], filepath.Join(d.folder, "keys", place)[1:], true},
-		{wire.LocalID, filepath.Join(d.folder, "link to config", "connections.sealed")[1:], filepath.Join(d.folder, "docs", place)[1:], true},
-		{wire.LocalID, filepath.Join(d.home, ".config", "filebridge")[1:], filepath.Join(d.home, ".config", place)[1:], true}, // a link on the way to a place
-		{wire.LocalID, filepath.Join(d.folder, "docs", "a.txt")[1:], filepath.Join(d.places[1], "x")[1:], true},
+		{wire.LocalID, inBuiltIn(filepath.Join(d.folder, "docs", "a.txt")), inBuiltIn(filepath.Join(d.folder, "docs", place)), false},
+		{wire.LocalID, inBuiltIn(filepath.Join(d.folder, "docs", "gone")), inBuiltIn(filepath.Join(d.folder, "docs", place)), false},
+		{wire.LocalID, inBuiltIn(d.keyFile), inBuiltIn(filepath.Join(d.folder, "keys", place)), true},
+		{wire.LocalID, inBuiltIn(filepath.Join(d.home, "link to other", "keys", "key")), inBuiltIn(filepath.Join(d.folder, "keys", place)), true},
+		{wire.LocalID, inBuiltIn(filepath.Join(d.folder, "link to config", "connections.sealed")), inBuiltIn(filepath.Join(d.folder, "docs", place)), true},
+		{wire.LocalID, inBuiltIn(filepath.Join(d.home, ".config", "filebridge")), inBuiltIn(filepath.Join(d.home, ".config", place)), true}, // a link on the way to a place
+		{wire.LocalID, inBuiltIn(filepath.Join(d.folder, "docs", "a.txt")), inBuiltIn(filepath.Join(d.places[1], "x")), true},
 		{"c_home", ".config/filebridge/connections.sealed", ".config/" + place, true},
 		{"c_home", "docs/x", "docs/" + place, false},
-		{"c_server", d.keyFile[1:], place, false},
+		{"c_server", inBuiltIn(d.keyFile), place, false},
 	} {
 		d.calls()
 		u := queue.Upload{Target: wire.Location{Connection: test.connection, Path: test.target}}
@@ -65,7 +65,7 @@ func TestReplaceInThePlacesOfTheEngine(t *testing.T) {
 	for source, want := range map[string]string{filepath.Join(d.folder, "docs", "b.txt"): "replace", d.keyFile: "ask"} {
 		d.calls()
 		u := queue.Upload{Source: at(source), Target: at(filepath.Join(d.folder, "docs", "a.txt")), Renames: true}
-		_, err := d.files.Replace(t.Context(), u, queue.Receipt{}, queue.Old{Place: filepath.Join(d.folder, "docs", place)[1:]})
+		_, err := d.files.Replace(t.Context(), u, queue.Receipt{}, queue.Old{Place: inBuiltIn(filepath.Join(d.folder, "docs", place))})
 		if calls := d.calls(); !slices.Equal(calls, []string{want}) || (err != nil) != (want == "ask") {
 			t.Errorf("a rename of %s over another file: the calls were %q, %v", source, calls, err)
 		}
@@ -81,7 +81,7 @@ func TestReplaceInThePlacesOfTheEngine(t *testing.T) {
 func TestRefusedReplaceAfterALostAnswer(t *testing.T) {
 	d := newDisk(t)
 	u := queue.Upload{Target: at(d.keyFile)}
-	old := queue.Old{Place: filepath.Join(filepath.Dir(d.keyFile), ".filebridge-trash/op/key")[1:]}
+	old := queue.Old{Place: inBuiltIn(filepath.Join(filepath.Dir(d.keyFile), ".filebridge-trash/op/key"))}
 	for _, test := range []struct {
 		last         error
 		ask, refused bool

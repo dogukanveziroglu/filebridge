@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/dogukanveziroglu/filebridge/internal/api"
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcenv"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -249,7 +250,7 @@ func TestImportInScripts(t *testing.T) {
 		{name: "nobody has said that there is a line", input: password + "\n", args: []string{"--only", "ftp-old"}, code: exitError,
 			shown: []string{"ftp-old needs the password. Give it as a line of standard input, and say so with: --secret ftp-old:pass. Nothing was imported"}},
 		{name: "a line for nobody", input: password + "\n", args: []string{"--only", "nas", "--secret", "ftp old:pass"}, code: exitError,
-			shown: []string{`there is no "ftp old" in the file, which is in --secret 'ftp old:pass'. Nothing was imported`}},
+			shown: []string{`there is no "ftp old" in the file, which is in --secret ` + quote("ftp old:pass") + `. Nothing was imported`}},
 		{name: "a password that is no text", input: "hunter\xff2\n", args: []string{"--only", "ftp-old", "--secret", "ftp-old:pass"}, code: exitError,
 			shown: []string{"ftp-old:pass", "this is no text in UTF-8", "!hunter", "!\\xff"}},
 		{name: "there already", args: []string{"--only", "home"}, code: exitOK, shown: []string{"already there as", "because it is there already: home\n", "Nothing was imported.\n"}},
@@ -704,7 +705,7 @@ func TestImportLeadsTo(t *testing.T) {
 		{"an encrypted folder", wire.ImportEntry{Type: "crypt", LeadsTo: []string{"nas"}, BuildsOn: []wire.ImportFolder{{Entry: "nas", Path: "backup/vault"}}}, plain("suffix"),
 			[]string{"nas: backup/vault"}},
 		{"folders side by side", wire.ImportEntry{Type: "combine", LeadsTo: []string{"nas"}, BuildsOn: []wire.ImportFolder{{Entry: "nas", Name: "all"}, {Path: "srv/photos", Name: "here"}}}, nil,
-			[]string{"all = nas:", "here = /srv/photos on this computer"}},
+			[]string{"all = nas:", "here = " + ourNames.OnThisComputer("srv/photos") + " on this computer"}},
 	} {
 		if got := leadsTo(test.entry, wire.Provider{Fields: test.form}); !slices.Equal(got, test.want) {
 			t.Errorf("%s: got %q, want %q", test.name, got, test.want)

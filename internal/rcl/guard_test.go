@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,6 +61,9 @@ func TestUnknownServerGetsNoLogin(t *testing.T) {
 		s.add("c_inline", "alias", map[string]string{"remote": inlineSFTP(server, "")}),
 	}
 	for typ, options := range wrappers("c_direct:") {
+		if typ == "cache" && runtime.GOOS == "windows" {
+			continue // it leaves a file open, which Windows does not delete at the end
+		}
 		ids = append(ids, s.add("c_"+typ, typ, options))
 	}
 	for _, id := range ids {

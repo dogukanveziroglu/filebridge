@@ -31,9 +31,6 @@ const (
 
 // everyEraser runs a test for each kind of connection that can delete for good.
 func everyEraser(t *testing.T, test func(t *testing.T, to *target)) {
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
 	for name, make := range map[string]func(t *testing.T) *target{
 		"local":          func(t *testing.T) *target { return localDisk(t) },
 		"openssh":        func(t *testing.T) *target { return openSSH(t, nil) },
@@ -45,6 +42,9 @@ func everyEraser(t *testing.T, test func(t *testing.T, to *target)) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			if name != "local" {
+				needsLinks(t)
+			}
 			test(t, make(t))
 		})
 	}
@@ -298,6 +298,7 @@ func TestEraseTellsOfLinks(t *testing.T) {
 // The way to a link goes through folders whose names the connection writes in another way than the server.
 func TestEraseTellsOfLinksBehindStrangeNames(t *testing.T) {
 	t.Parallel()
+	needsDiskOfUnix(t)
 	const trash = ".filebridge-trash/2026-12-24_100000_a"
 	everyEraser(t, func(t *testing.T, to *target) {
 		in := filepath.Join(to.root, inTrash, "home")
@@ -328,6 +329,7 @@ func TestEraseTellsOfLinksBehindStrangeNames(t *testing.T) {
 // Where nobody can see whether there is a link on the way, the thing stays.
 func TestEraseWithoutKnowingTheLinks(t *testing.T) {
 	t.Parallel()
+	needsDiskOfUnix(t)
 	everyEraser(t, func(t *testing.T, to *target) {
 		if os.Geteuid() == 0 {
 			t.Skip("no folder is closed")
@@ -462,6 +464,7 @@ func TestNothingBeginsAfterTheEndOfTheCall(t *testing.T) {
 
 func TestEraseNames(t *testing.T) {
 	t.Parallel()
+	needsDiskOfUnix(t) // see TestEraseNamesThatWindowsChanges in internal/rcl
 	if system.GOOS == "darwin" {
 		t.Skip("its disks do not take all of these names")
 	}
@@ -566,9 +569,6 @@ func TestEraseOnlyWhatWasPutThere(t *testing.T) {
 // With this option, lists of the local disk show what a link leads to, as those of the servers do.
 func TestEraseALinkThatIsListedAsItsTarget(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
 	root := t.TempDir()
 	to := onDisk(t, connect(t, "local", root, map[string]string{"copy_links": "true"}), root)
 	check := precious(t, to, inTrash)
@@ -587,9 +587,7 @@ func TestEraseALinkThatIsListedAsItsTarget(t *testing.T) {
 // The reasons go to the database of the queue, so no secret may be in them.
 func TestEraseTellsNoSecrets(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
+	needsLinks(t)
 	to, _ := sftpOn(t, testssh.Config{Links: testssh.Honest, OnCommand: func(string, string, string, func() error) error {
 		return errors.New("you are " + testssh.Password)
 	}})
@@ -743,6 +741,7 @@ func open(root string) {
 // Who may not change the folder of the operation deletes nothing, and hears why.
 func TestEraseWithoutTheRight(t *testing.T) {
 	t.Parallel()
+	needsDiskOfUnix(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root may write everywhere")
 	}
@@ -894,9 +893,7 @@ func TestEraseGoesOn(t *testing.T) {
 // first one says to be gone is.
 func TestEraseLosesTheConnection(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
+	needsLinks(t)
 	for _, test := range []struct {
 		isDone bool
 		again  bool // there is a rest already of a call that has not come far
@@ -986,9 +983,7 @@ func onAFullDisk(method string, room *atomic.Int32, do func() error) func() erro
 // of the same name, size and time.
 func TestEraseAfterTheTrashBecameALink(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
+	needsLinks(t)
 	for _, test := range []struct {
 		name    string
 		isLater bool // when the folder in which it is emptied is made, and not at the first look
@@ -1087,9 +1082,7 @@ func TestEraseWhileSomebodyExchangesFolders(t *testing.T) {
 // Such servers show links as folders, in lists or everywhere, or follow them where they should not.
 func TestEraseOnServersThatFollowLinks(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
+	needsLinks(t)
 	for name, habit := range map[string]testssh.Links{
 		"honest": testssh.Honest, "like ProFTPD": testssh.LikeProFTPD, "lists targets": testssh.ListsTargets,
 		"no LSTAT": testssh.NoLstat,
@@ -1141,9 +1134,7 @@ func keepsLinks(method, path, _ string, do func() error) error {
 // The library makes ".." of the name "x/..". A path with it would lead out of the trash.
 func TestEraseWithNamesThatLeadAway(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
+	needsLinks(t)
 	to, _ := sftpOn(t, testssh.Config{Links: testssh.Honest, AlsoLists: []string{"x/..", "", "/", "a/../..", "."}})
 	to.write(inTrash+"/thing/sub/x", "X")
 	to.write(inTrash+"/other", "O")
@@ -1163,9 +1154,7 @@ func TestEraseWithNamesThatLeadAway(t *testing.T) {
 // A program still has a file open that is deleted, and the disk of the server gives it another name.
 func TestEraseWhatIsStillOpen(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
+	needsLinks(t)
 	var names atomic.Int32
 	to, _ := sftpOn(t, testssh.Config{Links: testssh.Honest, OnCommand: func(method, path, _ string, do func() error) error {
 		if method == "Remove" && strings.Contains(path, "open") {
@@ -1222,9 +1211,7 @@ func TestEraseTheRestAndNotTheNewOne(t *testing.T) {
 // A list that takes too long is read in parts, and the names that have come are deleted meanwhile.
 func TestEraseWithASlowList(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
+	needsLinks(t)
 	var lists atomic.Int32 // of the folder with the files, in work
 	to, _ := sftpOn(t, testssh.Config{Links: testssh.Honest, OnCommand: keepsLinks, OnNames: func(path string, offset int64) {
 		if !strings.Contains(path, "fb-") || strings.HasSuffix(path, ".partial") {
@@ -1324,9 +1311,6 @@ func TestEraseTellsWhatIsGoneWhileTheServerIsBusy(t *testing.T) {
 // the deletion and the moment in which the disk has it.
 func TestEraseSettles(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
 	const question = "something new, for a question"
 	for name, change := range map[string]func(to *target) error{
 		"something new": func(to *target) error { to.write(inTrash+"/a", "new"); return nil },
@@ -1349,7 +1333,7 @@ func TestEraseSettles(t *testing.T) {
 	} {
 		to := localDisk(t)
 		folder(t, to.root, inTrash)
-		n := &news{}
+		n, isHeld := &news{}, false
 		err := runtime.UseSoon(t.Context(), to.id, func(ctx context.Context, b *rcl.Backend) error {
 			w := &erasing{Erase: to.things(t, "a", "b"), files: &Files{runtime: runtime}, b: b, folder: inTrash, on: n.erasing(t), begun: map[string]bool{}}
 			w.Ask = name == question
@@ -1358,11 +1342,20 @@ func TestEraseSettles(t *testing.T) {
 				return err
 			}
 			defer trash.Close()
-			if err := change(to); err != nil {
+			if err := change(to); system.GOOS == "windows" && err != nil {
+				isHeld = true // as long as it is open, nobody can take the folder away there
+				return nil
+			} else if err != nil {
 				return err
 			}
 			return (&erasingOnDisk{erasing: w, trash: trash, gone: w.Things}).settle(ctx)
 		})
+		if isHeld {
+			if _, statErr := os.Stat(filepath.Join(to.root, inTrash)); err != nil || statErr != nil || strings.HasPrefix(name, "something new") {
+				t.Errorf("%s: %v, %v", name, err, statErr)
+			}
+			continue
+		}
 		if name == question { // which names only what is gone
 			n.wantGone(t, err, "b")
 			continue
@@ -1385,9 +1378,7 @@ func TestEraseSettles(t *testing.T) {
 // it, and before that a thing is not gone.
 func TestEraseInAFolderThatCannotBeRead(t *testing.T) {
 	t.Parallel()
-	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
-	}
+	needsDiskOfUnix(t)
 	to := localDisk(t)
 	to.write(inTrash+"/a", "A")
 	to.write(inTrash+"/thing/b", "B")

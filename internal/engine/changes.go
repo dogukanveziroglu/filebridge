@@ -120,8 +120,13 @@ func (o *ownFiles) save(ctx context.Context, content spool.File, folder, to wire
 	} else if err != nil {
 		return made, err
 	}
+	drive, err := o.runtime.OnDrive(folder)
+	if err != nil {
+		return made, err
+	}
+	folder = drive.Location
 	saved := make(chan wire.Entry, 1) // after an error of Use, the function can still be running
-	err = o.runtime.Use(ctx, []string{to.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
+	err = o.runtime.Use(ctx, []string{folder.Connection}, func(ctx context.Context, b []*rcl.Backend) error {
 		where, err := b[0].OnDisk(folder.Path)
 		if err != nil {
 			return err
@@ -173,7 +178,7 @@ func (o *ownFiles) save(ctx context.Context, content spool.File, folder, to wire
 	if err != nil {
 		return made, err
 	}
-	return <-saved, nil
+	return drive.Entry(<-saved), nil
 }
 
 // inFolder says for people why nothing could be saved in a folder.

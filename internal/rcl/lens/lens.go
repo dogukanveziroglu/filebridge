@@ -43,6 +43,11 @@ type Table struct {
 	// at the same time.
 	WithoutLinks func(at wire.Location) wire.Location
 
+	// OnDisk returns the full path of one in the built-in connection, on a computer that has a list of drives and no root folder, see
+	// rcl.Runtime.OnDrive. It is for what rclone opens by itself. Everywhere else it is nil. The error is bad_request if the path is on no
+	// drive, or is the list of them.
+	OnDisk func(path string) (full string, err error)
+
 	mu   sync.Mutex
 	keys map[string]*Key // of encrypted folders, by the id of the connection
 }
@@ -58,7 +63,7 @@ func IsLens(c store.Connection) bool { return policy.IsLens(c.Type) && len(c.Bui
 
 // connection returns one from the store. The built-in ones are in no store, and their files are where they say.
 func (t *Table) connection(id string) (store.Connection, error) {
-	if id == wire.LocalID || id == wire.SpoolID {
+	if id == wire.LocalID || id == wire.SpoolID || strings.HasPrefix(id, wire.LocalID+"/") { // the last one is a drive, see rcl.Runtime.OnDrive
 		return store.Connection{ID: id, Label: LocalLabel, Type: "local"}, nil
 	}
 	return t.store.Connection(id)
@@ -552,7 +557,7 @@ func isIn(at, folder wire.Location) bool {
 // Past returns the encrypted folder in which a place is without leading through it, or "". What goes there is not encrypted with its
 // password. Another connection to exactly the same folder with a key of its own counts as the same one: both belong to whoever has made
 // them. If the store cannot be read, nobody knows, and that is the error. Of the encrypted folders, only those count that were made after
-// since, and all if that is the zero time.
+// since, or in the same moment, because a clock can stand still for some milliseconds. All count if that is the zero time.
 //
 // A link on this computer can lead into an encrypted folder too. Whoever comes to it through that folder has gone through it all the same.
 func (t *Table) Past(at wire.Location, kind wire.EntryKind, since time.Time) (connection string, err error) {
@@ -582,7 +587,7 @@ func (t *Table) Past(at wire.Location, kind wire.EntryKind, since time.Time) (co
 		}
 	}
 	for i, c := range all {
-		if !since.IsZero() && !c.CreatedAt.After(since) {
+		if !since.IsZero() && c.CreatedAt.Before(since) {
 			continue
 		}
 		for _, folder := range folders[i] {
@@ -604,7 +609,7 @@ func (t *Table) Holds(folder wire.Location, since time.Time) (connections []stri
 		return nil, err
 	}
 	all = slices.DeleteFunc(all, func(c store.Connection) bool {
-		return c.Type != "crypt" || !since.IsZero() && !c.CreatedAt.After(since)
+		return c.Type != "crypt" || !since.IsZero() && c.CreatedAt.Before(since)
 	})
 	if len(all) == 0 { // and no disk is asked for its links
 		return nil, nil
@@ -661,6 +666,10 @@ func (t *Table) Written(c store.Connection) (option, value string, err error) {
 		remote := root + t.readPath(r)
 		if r.Connection != wire.LocalID {
 			remote = r.Connection + ":" + remote
+		} else if t.OnDisk != nil {
+			if remote, err = t.OnDisk(t.readPath(r)); err != nil {
+				return "", "", err
+			}
 		}
 		switch c.Type {
 		case "union":

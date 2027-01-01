@@ -1612,3 +1612,78 @@
 - **Found** in the CI: `TestProgramRenamesOverAFileThatIsBeingSent` tried again at once, and a volume waits a moment before that, because the queue tells of a new version a moment later. `TestDiscardLeavesWhatSomebodyHasJustSaved` changed the source while it was still being read, so sometimes nothing got to the store. Two tests in a browser took the moving part of a bar without an end for something that is wider than the window.
 - **Result:** the first failed within some hundred runs beside load, and passes 3,000 now. The second passes 20 of 20.
 - **Files:** `internal/queue/over_test.go`, `internal/rcl/transfer/failure_test.go`, `internal/queue/volume_model_test.go`, `ui/e2e/fake.details.spec.ts`
+
+## 2026-12-31 17:40 — A mount that nobody can ask
+- **Found** by a review: after its connection was cut, a mount that did not answer within 3 seconds counted as one that somebody has unmounted. A dead one answers at once, but the folder in which it is can be on a server that is away. Then a file that a program was just writing counted as whole, and was sent.
+- **Done:** if nobody answers, the mount counts as one that is still there, and the file stays on this computer until somebody decides (`isAway`).
+- **Result:** `TestNobodyCanAskAMount` fails without it.
+- **Files:** `internal/volume/fusefront/{front,mount}_linux.go`, `docs/design/volumes.md`
+
+## 2026-12-30 22:45 — This computer and key files on Windows
+- **Done:**
+  - The built-in connection is there on Windows too. Its root is the list of the drives, and below it are usual paths such as `C:/Users/me`. For rclone each drive is a connection of its own inside of the engine, and the engine translates the places. A drive cannot be moved or deleted, nothing can be beside the drives, and the path of a shared folder is refused with a sentence that says what to do.
+  - Key files count on Windows if nobody but the user, the administrators and the system has a right to them in the access list.
+  - Names of devices (`CON`, `nul.txt`) are refused for everything new. Junctions count as links, also for the check that keeps the engine's own folders out of transfers, and a home folder that is one no longer stops the engine. A replaced file keeps its access list. A rename that Windows refuses has its reason.
+  - The commands and the screens take and show paths with a drive.
+- **Result:** the rules run on every system, and the engine was tried on Linux with two folders in place of drives. Nothing of it had run on Windows at this point.
+- **Open:** deleting for good on Windows, and its vault. `TestReadAfterARestart/smb` fails now and then with EOF, also without these changes.
+- **Files:** `internal/rcl/{drives,access,links,mount,door}*.go`, `internal/engine/{drives,own,request}.go`, `internal/names/{windows,real_windows}.go`, `internal/vault/{access,file_windows}.go`, `internal/rcl/transfer/{devices,verdict}.go`, `internal/connection/connection.go`, `cmd/filebridge/{cp,mv,details}.go`, `ui/src/screens/files/place.ts`, `docs/design/engine.md` (sections 5 and 7)
+
+## 2026-12-31 01:00 — The tests pass on Windows, and the CI runs them there
+- **Done:** a file from a server can no longer replace another one, or go into another folder, through a short name such as `LONGNA~1.TXT`. Lost connections are recognised on Windows. A file that may only be read can be replaced, a file that was just written has its time, and a replaced file may have a narrower access list than before. The commands print lines for cmd and PowerShell.
+- **Result:** 2,563 passed, 0 failed, 162 skipped on Windows.
+- **Open:** mounted folders, deleting for good and the vault on Windows.
+- **Files:** `internal/names/short.go`, `internal/rcl/{short_windows,access,errors,door,newfile}.go`, `internal/queue/plan.go`, `internal/drops/write.go`, `cmd/filebridge/text.go`, `scripts/test.sh`, `.github/workflows/ci.yml`
+
+## 2026-12-31 02:20 — Windows on top of the encrypted folders
+- **Done:** the work for Windows stands on the links, old versions, addresses and encrypted folders now. A place on this computer goes through three layers there: what is built on another connection, the check of the engine's own folders, and the drive. Lists and errors come back the same way.
+- **Found and corrected,** each with a test. On Linux two folders stand for drives, and in the CI the same tests run on real ones:
+  - Nothing that is built on a folder of a drive worked: an alias, a `combine`, a `union` and an encrypted folder ended with an internal error, and so did old versions and recovery sheets.
+  - Errors had the path without its drive, and of two drives with the same folders the wrong one. Windows writes `\\?\C:\Users\me` in its errors, and people see `C:/Users/me` now.
+  - On the way to an encrypted folder there can be a short name, such as `C:/Users/ANNAMA~1`. The engine did not see that this is the same folder, so nobody was told that a plain file goes into an encrypted one.
+  - With readable names, a file was not found if its name is the short one of a folder beside it. A name that is too long for an encrypted folder has its reason on Windows too.
+  - What cannot be done with a whole drive is refused at once through an alias of all drives too. An encrypted folder over the list of the drives is refused with a sentence that says what to choose.
+  - An import of rclone connections did not understand folders of Windows, nor a backslash in the path at a server. `C:\Users` typed as an address was taken for a connection with the name C.
+  - A new engine did not wait for the locks of one that was killed, because Windows says in another way that a process has ended.
+- **CI:** the macOS computers have more ports for the tests. A fast one had used up all 16,000.
+- **Result:** the parts of the CI with the engine, the connections, the import, the commands and the backends pass on Windows. Of the newer tests, three that delete for good, four that replace or delete what a server on the same computer has open, and one with names that Windows cannot have are skipped there. `TestLateReplace` could cancel a copy before it had begun, on a slow disk (seen once in three runs there), and waits for its beginning now. `TestSealedUploadThatArrivesLate` had a data race of its own, seen on macOS.
+- **Open:** mounted folders, deleting for good and the vault on Windows. `TestManyFilesInAnObjectStore` can take longer than its six minutes on a slow computer of the CI: the same 20,000 copies took 2 to 7 minutes in one run.
+- **Files:** `internal/engine/{drives,through,own,request,versions,process_windows}.go`, `internal/rcl/{drives,recovery,search,open,do}.go`, `internal/rcl/lens/{lens,place}.go`, `internal/names/{windows,short}.go`, `internal/connection/{find,encrypted}.go`, `internal/imports/`, `docs/design/{lenses,engine}.md`
+
+## 2026-12-31 03:11 — Windows, read by a hostile reader
+- **Done:** short names of Windows are recognised with letters such as Ö too, and on a drive that stands for a shared folder. An old version is not saved under the name of a device. A sentence about a short name has the names that people see in an encrypted folder. The CI fails on Windows if its tests for drives are skipped.
+- **Tried:** plain files into an encrypted folder, and the engine's own folder, the home folder and whole drives, by every way to write a path that came to mind: refused, or not found. 16 of 38 parts that no test noticed have one now.
+- **Result:** all tests of the engine pass on Linux.
+- **Files:** `internal/engine/{own,drives_answers_test}.go`, `internal/names/short.go`, `internal/rcl/lens/place.go`, `internal/rcl/transfer/versions.go`, `scripts/test.sh`
+
+## 2026-12-31 04:49 — Windows: the vault, and deleting for good
+- **Done:** without a key file, the key of the store is in a file beside it that Windows encrypts for the user (DPAPI). The trash of this computer can be emptied on Windows. A rename to a short name says which file has it.
+- **Decided:** not the Credential Manager: after an administrator had reset the password, its entry was gone, also with the old password back, and our file opened again. If a program has something in a folder open, or the user may not delete it, all of the folder stays. The mark "read-only" keeps nothing in the trash, because every repository of git is full of it; a second name of such a file outside of the trash keeps its content and its mark.
+- **Tried with the program** on GitHub's Windows: first start and restart, SSH with a key, a password that an administrator has reset, that is set back and that the user changes, a key file that is missing or damaged, and a trash with a repository of git and an open file. The tests of deleting passed once on FAT32, exFAT and ReFS too.
+- **On top of the renames and new times:** short names and names of devices hold there without a change, now with tests. Three tests failed on Windows for reasons of their own and are corrected, and so is `TestProgramDeletesAChangeInTurn`, which failed in about a third of its runs on Linux too. The SSH server of the tests did not close files, so now and then Windows could not delete the folder of a test (`TestSetTimeThatTheDiskDoesNotHave`, in the CI).
+- **Result on Windows,** the parts of the CI on this base: queue 5,473 and state 32 passed, transfers 2,842, rcl 837, others 1,936. Two of the three tests above failed in that run. One passed in the next one; the other is `TestSourceChanges`, which fails when the clock of Windows stands still after a write, and has waited for that only since then.
+- **Open:** a domain, a service account, a power cut and files that are only in OneDrive were not tried. A store cannot move from this key to a key file.
+- **Files:** `internal/vault/protected*.go`, `internal/rcl/erase{,_windows}.go`, `internal/store/sealed.go`, `internal/queue/move.go`, `docs/design/{engine,erase}.md`, `README.md`
+
+## 2026-12-31 15:50 — Windows, read once more line by line
+- **Found:** with `--home` outside of the home folder, every user of a Windows computer could read and change `engine.json`, and so had all rights at the engine. A home folder that is a link without a drive (`\Data\me`) could not be used, and its real place was not protected. A computer with a shared folder that does not answer counted as "the file does not exist". `D:docs` meant the drive also if a connection is called D. A folder with an open file in it only said "Access is denied". A junction with a slash at its end was not taken for a link. A file that was to get its own short name kept the long one, and the rename counted as done.
+- **Done:** on Windows the engine closes its folders for all but the user, the administrators and the system, and does not start where a disk cannot keep that, such as FAT. The other faults are corrected where they were.
+- **Result:** each correction has a test that passes on Windows Server and fails without it. There, a second account cannot read the runtime file any more. The parts `others`, `rcl-rest` and `rcl-files` of the CI passed on Windows; those of the queue were not run again. Not tried: `--home` on a drive of a NAS.
+- **Files:** `internal/home/private_windows.go`, `internal/vault/file_windows.go`, `internal/engine/own.go`, `internal/rcl/errors.go`, `internal/rcl/transfer/{move,verdict}.go`, `internal/names/link.go`, `cmd/filebridge/place.go`, `docs/design/{engine,connections}.md`
+
+## 2026-12-31 20:47 — Windows: nobody else can exchange the folders of the engine
+- **Done:** The engine closes the folder of `--home` too, and looks at every folder and link on the way to its own, once more under the locks; a client does the same before it believes `engine.json`. The new version of a file is closed from its first moment and gets the old access list through its own handle. A file without an access list can be replaced.
+- **Result:** Tried with a second account on Windows Server: before, it could exchange the folder of an engine directly on `C:`, and read a private file while that was replaced; now neither. Replacing files also works on FAT32 and over a share of the same computer.
+- **Files:** `internal/home/private_windows.go`, `internal/vault/access.go`, `internal/rcl/access_windows.go`, `docs/design/engine.md` | **PR:** #40
+- **Next / open issue:** `--home` below a folder that everybody can rename is refused now, with a sentence that says what helps. Not tried with a Samba share.
+
+## 2026-12-31 20:47 — Smaller corrections from the review of #40
+- **Done:** `D:link/.` and `C:.` follow a link; `~` is an error if there is no home folder on a disk here; a saved old version is synced before it is closed; the root of a drive is shown as `C:/`; a download folder that was put back is no change; `C:\` in the path field is changed only for this computer.
+- **Result:** The tests for `~`, the sync and the screens fail without the corrections; the one for links passes on Windows. The note about `devices.go` was wrong: an upload makes no folder.
+- **Files:** `cmd/filebridge/cp.go`, `internal/connection/find.go`, `internal/rcl/transfer/versions.go`, `ui/src/lib/paths.ts` | **PR:** #40
+
+## 2026-12-31 21:22 — Windows: second review of the access lists and the flush
+- **Done:** If the access list of a replaced file cannot be set, no empty file stays behind. A disk that has no call to flush counts as one without it, for uploads and for saved old versions (`rcl.Sync`). A new file that replaces none has the list of its folder. Two tests of the queue wait for what a folder and a busy database need a moment for.
+- **Result:** All of `internal/rcl` and the tests for replacing, uploads and versions pass on Windows; each new test fails there without its correction. The note about plan9, js and wasip1 was wrong: rclone itself does not build there.
+- **Files:** `internal/rcl/access_windows.go`, `internal/rcl/newfile.go`, `internal/rcl/door.go`, `internal/queue/{away,volume_core}_test.go` | **PR:** #40
+- **Next / open issue:** When programs can save on a drive of Windows, somebody has to decide what a file that a program wants to be private gets there.

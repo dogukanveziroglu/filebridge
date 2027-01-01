@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { ImportEntry, ImportNote } from '../../engine/types'
-import { fileName, hintOf, notesOf, noteText, plain, sameText, someOf } from './importWords'
+import { fileName, foldersOf, hintOf, notesOf, noteText, plain, sameText, someOf } from './importWords'
 
 const entry: ImportEntry = {
   key: 'nas',
@@ -113,4 +113,10 @@ test('the name of a file is the end of its path', () => {
   expect(fileName('/home/me/.ssh/id_ed25519')).toBe('id_ed25519')
   expect(fileName('C:\\Users\\me\\.ssh\\id_rsa')).toBe('id_rsa')
   expect(fileName('')).toBe('')
+})
+
+test('a folder of this computer is written as people do it, also on Windows', () => {
+  const on = (path: string) => foldersOf({ ...entry, type: 'crypt', builds_on: [{ entry: '', path, name: '' }] })
+  expect(on('srv/vault')).toBe('in /srv/vault on this computer')
+  expect(on('C:/Users/me/vault')).toBe('in C:/Users/me/vault on this computer')
 })

@@ -22,12 +22,13 @@ import (
 // withSpool gives the files of a connection a spool in a folder of this computer.
 type withSpool struct {
 	*transfer.Files
-	folder string
+	runtime *rcl.Runtime
+	folder  string
 }
 
 func (w withSpool) own(u queue.Upload) queue.Upload {
 	if u.Source.Connection == wire.SpoolID {
-		u.Source = wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(filepath.Join(w.folder, u.Source.Path)), "/")}
+		u.Source = ofBackends(w.runtime, filepath.Join(w.folder, u.Source.Path))
 	}
 	return u
 }
@@ -42,7 +43,7 @@ func (w withSpool) Discard(ctx context.Context, u queue.Upload) error {
 
 // saveOnServer does with a real server what programs do in a volume.
 func saveOnServer(t *testing.T, runtime *rcl.Runtime, connection, disk string) {
-	files := withSpool{transfer.New(runtime), t.TempDir()}
+	files := withSpool{transfer.New(runtime), runtime, t.TempDir()}
 	q := openQueueWith(t, files)
 	steps := q.Steps()
 	steps.Tell(func(n changes.News) { // no program has anything open

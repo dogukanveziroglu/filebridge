@@ -29,7 +29,7 @@ import (
 func TestSizeWithoutObjects(t *testing.T) {
 	d := newDisk(t)
 	c, _, _ := d.core()
-	d.files.files = transfer.New(d.runtime)
+	d.files.files = withDrives(transfer.New(d.runtime), d.runtime)
 	if err := d.connections.Add(store.Connection{ID: "c_memory", Type: "memory"}); err != nil {
 		t.Fatal(err)
 	}
@@ -38,9 +38,9 @@ func TestSizeWithoutObjects(t *testing.T) {
 		way              wire.Way
 		refused          wire.Code
 	}{
-		"a file":                       {wire.LocalID, filepath.Join(d.folder, "docs", "a.txt")[1:], wire.WayFolder, ""},
+		"a file":                       {wire.LocalID, inBuiltIn(filepath.Join(d.folder, "docs", "a.txt")), wire.WayFolder, ""},
 		"a store that can do nothing":  {"c_memory", "bucket/a", wire.WayNone, wire.CodeCannotMove},
-		"the home folder of somebody":  {wire.LocalID, d.home[1:], "", wire.CodeBadRequest},
+		"the home folder of somebody":  {wire.LocalID, inBuiltIn(d.home), "", wire.CodeBadRequest},
 		"a connection that nobody has": {"c_none", "a", "", wire.CodeNotFound},
 		"no path":                      {"c_home", "../a", "", wire.CodeBadRequest},
 	} {
@@ -380,7 +380,7 @@ func TestCheckWithoutObjects(t *testing.T) {
 	d := newDisk(t)
 	c, _, _ := d.core()
 	c.Service = connection.New(d.connections, &listed{Runtime: runtimeOf{d.runtime}}, catalog.Catalog{}, quiet{})
-	d.files.files = transfer.New(d.runtime)
+	d.files.files = withDrives(transfer.New(d.runtime), d.runtime)
 	c.queue = d.idleQueue(t)
 	if err := d.connections.Add(store.Connection{ID: "c_memory", Type: "memory"}); err != nil {
 		t.Fatal(err)
@@ -440,7 +440,7 @@ func TestCheckOfThisComputerWithALockedStore(t *testing.T) {
 	locked := &lockedStore{Store: d.connections}
 	c, _, _ := d.core()
 	c.Service = connection.New(locked, runtimeOf{d.runtime}, catalog.Catalog{}, quiet{})
-	d.files.files = transfer.New(d.runtime)
+	d.files.files = withDrives(transfer.New(d.runtime), d.runtime)
 	c.queue = d.idleQueue(t)
 	if check, err := c.Check(t.Context(), wire.LocalID); err != nil || !check.Complete || check.Trash != wire.WayFolder || locked.asked != 0 {
 		t.Errorf("got %+v, %v after %d looks into the store", check, err, locked.asked)
@@ -553,7 +553,7 @@ func TestNoFoldersAboveANameThatCannotBe(t *testing.T) {
 	server := s3test.Start(t)
 	c, _, _ := d.core()
 	c.queue = d.idleQueue(t)
-	d.files.files = transfer.New(d.runtime)
+	d.files.files = withDrives(transfer.New(d.runtime), d.runtime)
 	if err := errors.Join(
 		d.connections.Add(store.Connection{ID: "c_bucket", Type: "s3", Root: s3test.Bucket, Options: server.Options()}),
 		d.connections.Add(store.Connection{ID: "c_buckets", Type: "s3", Options: server.Options()}),

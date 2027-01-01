@@ -28,6 +28,15 @@ func incomingFolder(home string) string {
 	return filepath.Join(home, ".incoming")
 }
 
+// onThisComputer is the place of a file in the built-in connection. One that is on none of its drives keeps its full path, so that whoever uses
+// it hears why that is no place.
+func (c *realCore) onThisComputer(file string) wire.Location {
+	if at, ok := c.runtime.FromDisk(file); ok {
+		return at
+	}
+	return wire.Location{Connection: wire.LocalID, Path: filepath.ToSlash(file)}
+}
+
 func (c *realCore) openDrops(logger *slog.Logger, folder, stateDir string) (*drops.Service, error) {
 	if real, err := filepath.EvalSymlinks(stateDir); err == nil { // or an engine that was started with another path to it has other drops
 		stateDir = real
@@ -37,7 +46,7 @@ func (c *realCore) openDrops(logger *slog.Logger, folder, stateDir string) (*dro
 		State:  stateDir,
 		Queue:  &transfers{c.queue, c, c.queue},
 		Logger: logger,
-		At:     onThisComputer,
+		At:     c.onThisComputer,
 		Check: func(path string) error {
 			switch {
 			case path == "":
@@ -104,7 +113,7 @@ func (h handed) Create(ctx context.Context, n wire.NewDrop) (wire.Drop, error) {
 		return wire.Drop{}, err
 	}
 	// The files wait as they are. That is asked only here: what waits there already is deleted all the same once it has arrived.
-	err := h.core.files.past("", onThisComputer(h.Folder), wire.Folder)
+	err := h.core.files.past("", h.core.onThisComputer(h.Folder), wire.Folder)
 	if e, ok := errors.AsType[*wire.Error](err); ok && e.Code == wire.CodeBadRequest {
 		return wire.Drop{}, wire.Errorf(wire.CodeCannotWrite, "filebridge would keep the files in %s until they are copied, but that is in the encrypted folder “%s”, and there everybody could read them. Copy the files from a pane, or remove that connection and encrypt another folder.", h.Folder, h.core.files.Label(e.Details.Connection))
 	} else if err != nil {

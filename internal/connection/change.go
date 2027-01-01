@@ -425,7 +425,7 @@ func (s *Service) free(id string, p plan, sameFiles bool, volumes []string) erro
 
 // Update changes a connection. What a person has chosen beside the options and the root can change at any time, see details.go.
 func (s *Service) Update(ctx context.Context, id string, change wire.ConnectionChange) (wire.Connection, error) {
-	if s.isLocal(id) {
+	if isLocal(id) {
 		return wire.Connection{}, wire.Errorf(wire.CodeBadRequest, "the built-in connection cannot be changed")
 	}
 	if isNothing(change) {

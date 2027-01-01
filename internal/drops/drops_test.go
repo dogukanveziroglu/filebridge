@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -115,6 +116,10 @@ type world struct {
 
 var then = time.Date(2020, 5, 17, 10, 30, 0, 0, time.UTC)
 
+// hasRights says that files have the permissions of Unix. Windows has lists, which a new file takes from its folder, and a mode is only what Go
+// makes of it.
+const hasRights = runtime.GOOS != "windows"
+
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{t: t, queue: &fakeQueue{transfers: map[string]*wire.Transfer{}, left: map[string][]wire.Location{}}, folder: filepath.Join(t.TempDir(), "filebridge", ".incoming"), room: 1 << 40, beside: wire.LocalID}
@@ -196,6 +201,7 @@ func (w *world) has(what, id string, all map[string]string) {
 			return err
 		}
 		name, _ := filepath.Rel(root, path)
+		name = filepath.ToSlash(name)
 		if entry.IsDir() {
 			got[name+"/"] = ""
 			return nil
@@ -216,7 +222,7 @@ func TestPieces(t *testing.T) {
 	w := newWorld(t)
 	id := w.begin(3)
 	for _, folder := range []string{w.folder, filepath.Join(w.folder, id)} {
-		if info, err := os.Stat(folder); err != nil || info.Mode().Perm() != 0o700 {
+		if info, err := os.Stat(folder); err != nil || hasRights && info.Mode().Perm() != 0o700 {
 			t.Errorf("%s: %v, %v", folder, info, err)
 		}
 	}
@@ -250,7 +256,7 @@ func TestPieces(t *testing.T) {
 	all := map[string]string{"a/": "", "a/b/": "", "a/none/": "", "a/none/deep/": "", "a/b/ışık.txt": "abcdefghi", "empty": ""}
 	w.has("all of it", id, all)
 	for _, name := range []string{"a/b/ışık.txt", "empty"} {
-		if info, err := os.Stat(filepath.Join(w.folder, id, name)); err != nil || !info.ModTime().Equal(then) || info.Mode().Perm() != 0o600 {
+		if info, err := os.Stat(filepath.Join(w.folder, id, name)); err != nil || !info.ModTime().Equal(then) || hasRights && info.Mode().Perm() != 0o600 {
 			t.Errorf("%s: %v %v", name, info, err)
 		}
 	}
@@ -831,8 +837,8 @@ func TestRoomForADrop(t *testing.T) {
 
 // A file that has all its bytes, but not its time, is none that the page has handed over. An empty one has all its bytes from the beginning.
 func TestLastPieceThatFails(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can read everything")
+	if os.Geteuid() == 0 || !hasRights {
+		t.Skip("everybody can read everything")
 	}
 	w := newWorld(t)
 	for name, content := range map[string]string{"empty": "", "full": "content"} {
@@ -887,6 +893,11 @@ func TestNoPlaceForDrops(t *testing.T) {
 	s := &Service{Config: w.config}
 	for err, code := range map[error]wire.Code{syscall.ENOSPC: wire.CodeNoRoom, syscall.EDQUOT: wire.CodeNoRoom, syscall.EIO: wire.CodeCannotWrite, fs.ErrPermission: wire.CodeCannotWrite, syscall.ENOTDIR: wire.CodeExists} {
 		want(t, err.Error(), s.explain(&fs.PathError{Op: "write", Path: "a", Err: err}, "a"), code)
+	}
+	if !hasRights {
+		for number, code := range map[syscall.Errno]wire.Code{39: wire.CodeNoRoom, 112: wire.CodeNoRoom, 123: wire.CodeBadRequest, 206: wire.CodeBadRequest, 5: wire.CodeCannotWrite} {
+			want(t, number.Error(), s.explain(&fs.PathError{Op: "write", Path: "a", Err: number}, "a"), code)
+		}
 	}
 }
 

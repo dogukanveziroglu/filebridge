@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -85,7 +84,11 @@ func (a *app) detailsOf(cmd *cobra.Command, f detailFlags, fromInput bool) (chan
 			if err != nil {
 				return change, err
 			}
-			change.DownloadTo = new("/" + toEngine(strings.TrimPrefix(filepath.ToSlash(full), "/")))
+			at, err := onComputer(full)
+			if err != nil {
+				return change, err
+			}
+			change.DownloadTo = new("/" + at.Path)
 		}
 	}
 	if given("note") {

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	system "runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -81,17 +81,17 @@ func TestTrashFolder(t *testing.T) {
 // If another account has made the trash, this one may not write into it.
 func TestTrashOfAnotherAccount(t *testing.T) {
 	t.Parallel()
-	if os.Geteuid() == 0 || system.GOOS == "windows" {
+	if os.Geteuid() == 0 {
 		t.Skip("no folder is closed")
 	}
 	for name, to := range map[string]*target{"local": localDisk(t), "openssh": openSSH(t, nil), "webdav": webDAV(t, nil)} {
 		files := New(runtime)
 		folder(t, to.root, ".filebridge-trash/op1")
 		closed := filepath.Join(to.root, ".filebridge-trash")
-		if err := os.Chmod(closed, 0o500); err != nil {
+		if err := testaccess.Shut(closed); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = os.Chmod(closed, 0o700) })
+		t.Cleanup(func() { _ = testaccess.Unshut(closed) })
 		path, err := files.TrashFolder(t.Context(), to.at(""), "op2")
 		if err != nil || path != ".filebridge-trash-op2" {
 			t.Errorf("%s: %q, %v", name, path, err)

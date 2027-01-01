@@ -584,6 +584,7 @@ func TestSourceChanges(t *testing.T) {
 		write := func(content string) {
 			if source.root == "" {
 				source.write(name, content)
+				time.Sleep(20 * time.Millisecond) // a time of just now counts as none, and the clock of Windows stands still for some milliseconds
 				return
 			}
 			// Never shorter in between: a server would send less than it has promised, which looks like a lost connection.

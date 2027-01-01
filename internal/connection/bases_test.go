@@ -188,7 +188,7 @@ func TestLensHasNoRoot(t *testing.T) {
 
 func TestWhatAConnectionIsBuiltOn(t *testing.T) {
 	s, f := newService()
-	s.hasLocal = true
+	s.HasDrives = false
 	addServers(t, f)
 	if err := f.Store.Add(store.Connection{ID: "c_here", Label: "here", Type: "alias", BuildsOn: on("local:srv")}); err != nil {
 		t.Fatal(err)

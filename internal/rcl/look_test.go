@@ -86,7 +86,7 @@ func TestListThroughLenses(t *testing.T) {
 // Whoever has forgotten that a connection is built on another one gets an error, and never the files at a wrong place.
 func TestNobodyOpensALens(t *testing.T) {
 	r, s := testRuntime(t, nil)
-	below := wire.Reference{Connection: wire.LocalID, Path: strings.TrimPrefix(t.TempDir(), "/")}
+	below := wire.Reference{Connection: wire.LocalID, Path: inBuiltIn(t.TempDir())}
 	for _, typ := range []string{"alias", "combine", "hasher", "crypt"} {
 		s.lensOn("c_"+typ, typ, below)
 		err := openOnly(r, "c_"+typ)
@@ -617,13 +617,16 @@ func TestLookAtAFileThatIsBeingWritten(t *testing.T) {
 
 // The folder of such a file can be deleted before the second list, or closed. That does not end the look.
 func TestLookWhileAFolderGoesAway(t *testing.T) {
+	if system.GOOS == "windows" {
+		t.Skip("the server of this test is on this computer, where nobody can delete a folder that is open")
+	}
 	for what, change := range map[string]func(folder string) error{
 		"deleted": os.RemoveAll,
 		"a file":  func(folder string) error { return errors.Join(os.RemoveAll(folder), os.WriteFile(folder, nil, 0o600)) },
 		"closed":  func(folder string) error { return os.Chmod(folder, 0) },
 	} {
 		t.Run(what, func(t *testing.T) {
-			if what == "closed" && (system.GOOS == "windows" || os.Getuid() == 0) {
+			if what == "closed" && os.Getuid() == 0 {
 				t.Skip("nobody can shut a folder here")
 			}
 			r, s := testRuntime(t, func(l *limits) { l.growing = 10 * time.Millisecond })
@@ -632,7 +635,7 @@ func TestLookWhileAFolderGoesAway(t *testing.T) {
 			t.Cleanup(func() { _ = os.Chmod(folder, 0o700) })
 			lists := 0
 			trustedServer(t, s, "c_nas", testssh.Config{Dir: root, Links: testssh.Honest, OnList: func(path string) {
-				if strings.TrimSuffix(path, "/") == folder {
+				if inBuiltIn(strings.TrimSuffix(path, "/")) == inBuiltIn(folder) {
 					if lists++; lists == 2 {
 						if err := change(folder); err != nil {
 							t.Error(err)
@@ -640,7 +643,7 @@ func TestLookWhileAFolderGoesAway(t *testing.T) {
 					}
 				}
 			}})
-			s.addVault("c_vault", "right", on("c_nas", root[1:]))
+			s.addVault("c_vault", "right", on("c_nas", inBuiltIn(root)))
 			state, err := r.Encryption(t.Context(), "c_vault")
 			if err != nil || state != wire.LookWrong { // because of the name of the folder
 				t.Errorf("got %q, %v", state, err)

@@ -181,6 +181,7 @@ func TestEraseOnFTPNoticesAnotherFolder(t *testing.T) {
 // Another account puts a folder of its own in the place of that of the operation, when that is closed already. In its own
 // folder it can exchange everything, also the work folder. vsftpd has no numbers, but says whose a folder is.
 func TestEraseOnFTPInAFolderOfAnotherAccount(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	for name, config := range ftpKindsWithoutLinks() {
 		t.Run(name, func(t *testing.T) {

@@ -18,7 +18,7 @@ type keychain struct {
 }
 
 // System returns the vault of this system.
-func System() Source { return keychain{service: application} }
+func System(string) Source { return keychain{service: application} }
 
 // Kind implements Source.
 func (keychain) Kind() string { return "keychain" }
@@ -50,39 +50,6 @@ func (k keychain) Put(ctx context.Context, name string, key []byte) error {
 func (k keychain) Delete(ctx context.Context, name string) error {
 	_, err := inTurn(ctx, func() ([]byte, error) { return nil, k.remove(name) })
 	return err
-}
-
-// turn is held during a call into the keychain.
-var turn = make(chan struct{}, 1)
-
-// inTurn runs call and waits for it as long as ctx allows. A call cannot be ended while the
-// system asks the user for a password. The next one then waits for its turn, so that there is
-// never more than one question on the screen.
-func inTurn(ctx context.Context, call func() ([]byte, error)) ([]byte, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	select {
-	case turn <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	type result struct {
-		text []byte
-		err  error
-	}
-	done := make(chan result, 1)
-	go func() {
-		defer func() { <-turn }()
-		text, err := call()
-		done <- result{text, err}
-	}()
-	select {
-	case r := <-done:
-		return r.text, r.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
 }
 
 func (k keychain) read(name string) ([]byte, error) {

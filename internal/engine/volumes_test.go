@@ -64,6 +64,7 @@ func (broken) Problem() error {
 func TestVolumeSupport(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // the name of the same on Windows
 	got := (&realCore{front: broken{}}).VolumeSupport()
 	if got.Folder != filepath.Join(home, "filebridge") || got.Problem == nil || got.Problem.Code != wire.CodeMountUnavailable || got.Problem.Details.Missing[0] != "fuse3" {
 		t.Errorf("got %+v with %+v", got, got.Problem)

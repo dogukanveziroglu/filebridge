@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -97,7 +98,11 @@ func TestCheckPath(t *testing.T) {
 
 func TestListLocalFolder(t *testing.T) {
 	ctx, root := listingContext(t), t.TempDir()
-	write(t, root, "sub/", "sub/b.txt", "sub/a, b: c.txt", "sub/deep/")
+	odd := "a, b: c.txt"
+	if runtime.GOOS == "windows" { // where the colon would make a hidden part of a file
+		odd = "a, b; c.txt"
+	}
+	write(t, root, "sub/", "sub/b.txt", "sub/"+odd, "sub/deep/")
 	modified := time.Date(2020, 2, 3, 4, 5, 6, 0, time.UTC)
 	if err := os.Chtimes(filepath.Join(root, "sub", "b.txt"), modified, modified); err != nil {
 		t.Fatal(err)
@@ -111,7 +116,7 @@ func TestListLocalFolder(t *testing.T) {
 	if !l.Complete || len(l.Warnings) != 0 || l.Warnings == nil || l.Next != nil {
 		t.Errorf("complete %v, warnings %q, next %v", l.Complete, l.Warnings, l.Next)
 	}
-	if got, want := names(l), []string{"a, b: c.txt", "b.txt", "deep"}; !slices.Equal(got, want) {
+	if got, want := names(l), []string{odd, "b.txt", "deep"}; !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 	file, folder := l.Entries[1], l.Entries[2]
@@ -297,6 +302,9 @@ func TestLinkThatCannotBeOpened(t *testing.T) {
 // rclone reads the names of a local folder first and then looks at each. What it does not
 // find then, it takes for deleted.
 func TestFolderMovedWhileItIsRead(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows moves no folder in which somebody has something open")
+	}
 	ctx, root := listingContext(t), t.TempDir()
 	const files = 3000
 	write(t, root, "here/", "here/folder/")
@@ -715,6 +723,9 @@ func TestUnknownSizeAndTime(t *testing.T) {
 	var modTime func() time.Time
 	f := &fakeFs{precision: time.Second, list: func(string) (fs.DirEntries, error) {
 		early = time.Now()
+		for !time.Now().Round(0).After(early.Round(0)) { // the clock of Windows stands still for some milliseconds
+			time.Sleep(time.Millisecond)
+		}
 		return fs.DirEntries{&fakeObject{remote: "doc", size: -1, modTime: modTime}}, nil
 	}}
 	at := func(v time.Time) func() time.Time { return func() time.Time { return v } }
@@ -748,6 +759,25 @@ func TestUnknownSizeAndTime(t *testing.T) {
 	modTime = func() time.Time { t.Error("ModTime was called"); return fixed }
 	if l, err := listFolder(ctx, f, ""); err != nil || l.Entries[0].MTime != nil {
 		t.Errorf("slow times: %+v, %v", l, err)
+	}
+}
+
+// Whoever looks at a file right after it was written gets its time. On Windows, that can be the time of now.
+func TestTimeOfAFileThatWasJustWritten(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	dir := t.TempDir()
+	_ = s.Add(store.Connection{ID: "c_disk", Type: "local", Root: dir})
+	err := r.Use(t.Context(), []string{"c_disk"}, func(ctx context.Context, b []*Backend) error {
+		for i := range 300 {
+			write(t, dir, "file")
+			if _, e, err := b[0].Find(ctx, "file"); err != nil || e.MTime == nil {
+				return fmt.Errorf("try %d: %+v, %w", i, e, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Error(err)
 	}
 }
 

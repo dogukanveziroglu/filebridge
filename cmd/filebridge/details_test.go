@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -204,13 +205,17 @@ func TestCopyAConnection(t *testing.T) {
 func TestCopyIntoTheFolderForDownloads(t *testing.T) {
 	f := startWithMany(t)
 	f.queue.set(wire.Transfer{ID: "t_1", State: wire.TransferFinished, Operation: wire.OperationCopy, Files: wire.FileCounts{Total: 1, Done: 1}})
-	f.listed[0].DownloadTo = "/home/anna/a␊b"
+	f.listed[0].DownloadTo = ourNames.OnThisComputer(ours("/home/anna/a␊b"))
 	r := f.run(t, "", "cp", "c_b:docs/a.txt")
-	want := &wire.Location{Connection: wire.LocalID, Path: "home/anna/a␊b"}
+	want := &wire.Location{Connection: wire.LocalID, Path: ours("/home/anna/a␊b")}
 	if r.code != exitOK || f.queue.created == nil || !reflect.DeepEqual(f.queue.created.Target, want) || len(f.queue.created.Sources) != 1 {
 		t.Errorf("got %+v, created %+v", r, f.queue.created)
 	}
-	contains(t, "the folder", r.errOut, `for downloads of this connection: /home/anna/a\x0ab`+"\n")
+	lineBreak := `a\x0ab`
+	if onWindows {
+		lineBreak = "a␊b" // which is what the disk has there
+	}
+	contains(t, "the folder", r.errOut, "for downloads of this connection: "+strings.TrimSuffix(onScreen("/home/anna/a"), "a")+lineBreak+"\n")
 	f.queue.created = nil
 	r = f.run(t, "", "cp", "c_a:docs/a.txt")
 	contains(t, "no folder", r.errOut, "no folder for downloads", "connections change c_a --download-to FOLDER")

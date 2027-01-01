@@ -127,7 +127,7 @@ func (s *Service) draftOf(ctx context.Context, n wire.NewDraft) (c store.Connect
 	if n.Label != "" || n.Type != "" || n.Root != "" || n.Start != "" {
 		return c, change, wire.Errorf(wire.CodeBadRequest, "a connection that signs in again keeps its name, its type and its folder").WithField("connection")
 	}
-	if s.isLocal(n.Connection) {
+	if isLocal(n.Connection) {
 		return c, change, wire.Errorf(wire.CodeBadRequest, "the built-in connection has no sign-in").WithField("connection")
 	}
 	if c, err = s.store.Connection(n.Connection); err != nil {

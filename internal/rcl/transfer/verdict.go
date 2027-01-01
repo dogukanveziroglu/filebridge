@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"os"
+	system "runtime"
 	"strings"
 	"syscall"
 
@@ -179,6 +180,12 @@ func diskVerdict(err error) verdict {
 	if errors.Is(err, os.ErrExist) {
 		return taken
 	}
+	if number, ok := errors.AsType[syscall.Errno](err); ok && system.GOOS == "windows" {
+		// Go takes some of its numbers for the same as others. That a server does not answer is for it as if nothing was there.
+		if number == windowsBadNetPath || !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) {
+			return windowsVerdict(uintptr(number))
+		}
+	}
 	is := func(numbers ...syscall.Errno) bool {
 		for _, number := range numbers {
 			if errors.Is(err, number) {
@@ -195,6 +202,45 @@ func diskVerdict(err error) verdict {
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, os.ErrPermission), errors.Is(err, errors.ErrUnsupported),
 		is(syscall.EINVAL, syscall.ENAMETOOLONG, syscall.ENOSPC, syscall.EROFS, syscall.EDQUOT,
 			syscall.EMLINK, syscall.ELOOP, syscall.ENOTDIR, syscall.EISDIR, syscall.ENOMEM):
+		return refused
+	}
+	return unclear
+}
+
+// The numbers of Windows for a rename that it has refused. It has other ones than all other systems, and Go has no names for most of them
+// there.
+const (
+	windowsInvalidFunction  = 1
+	windowsNotSameDevice    = 17
+	windowsWriteProtect     = 19
+	windowsSharingViolation = 32 // but not for a folder with an open file in it, see reason
+	windowsLockViolation    = 33
+	windowsHandleDiskFull   = 39
+	windowsNotSupported     = 50
+	windowsBadNetPath       = 53
+	windowsInvalidParameter = 87
+	windowsDiskFull         = 112
+	windowsInvalidName      = 123
+	windowsBadPathname      = 161
+	windowsBusy             = 170
+	windowsNameTooLong      = 206
+	windowsDirectory        = 267
+	windowsDeletePending    = 303
+	windowsTooManyLinks     = 1142
+	windowsQuotaExceeded    = 1295
+	windowsNotEnoughQuota   = 1816
+)
+
+// windowsVerdict is diskVerdict for a number of Windows.
+func windowsVerdict(number uintptr) verdict {
+	switch number {
+	case windowsNotSameDevice:
+		return impossible
+	case windowsSharingViolation, windowsLockViolation, windowsBusy:
+		return busy
+	case windowsInvalidFunction, windowsWriteProtect, windowsHandleDiskFull, windowsNotSupported, windowsInvalidParameter, windowsDiskFull,
+		windowsInvalidName, windowsBadPathname, windowsNameTooLong, windowsDirectory, windowsDeletePending,
+		windowsTooManyLinks, windowsQuotaExceeded, windowsNotEnoughQuota:
 		return refused
 	}
 	return unclear
@@ -223,6 +269,7 @@ func (r *renaming) reason(v verdict, err error) error {
 		return cannotMove("the server cannot move it there: " + text + "; " + stays)
 	}
 	var status *pkgsftp.StatusError
+	_, isLocal := r.b.Fs.(*local.Fs)
 	switch {
 	case errors.Is(err, syscall.EINVAL):
 		return refuse(wire.CodeBadRequest, "%q cannot be moved into itself", r.b.Shown(r.from))
@@ -230,6 +277,8 @@ func (r *renaming) reason(v verdict, err error) error {
 		return refuse(wire.CodeRemoteError, "the server refused to move %q: it cannot be moved into itself, or the path is too long", r.from)
 	case code == wire.CodeRemoteDenied && r.b.Any(isSMB):
 		return refuse(code, "the server refused to move %q: you have no right to do that, or something in it is open", r.from)
+	case code == wire.CodeRemoteDenied && system.GOOS == "windows" && isLocal: // it says "Access is denied" for both
+		return refuse(code, "Windows has refused to move %q: perhaps a program has something in it open, or you have no right to do that", r.b.Shown(r.from))
 	}
 	return certain(err)
 }

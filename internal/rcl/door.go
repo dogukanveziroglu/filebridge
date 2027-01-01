@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
 	"github.com/rclone/rclone/backend/ftp"
@@ -246,7 +247,7 @@ func (b *Backend) Has(ctx context.Context, path string) (bool, error) {
 	switch f := b.Fs.(type) {
 	case *local.Fs:
 		_, err := os.Lstat(pathOnDisk(f, path))
-		if errors.Is(err, os.ErrNotExist) {
+		if isMissing(err) {
 			return false, nil
 		}
 		return err == nil, err
@@ -374,13 +375,16 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 		}
 	}
 	switch {
-	case errors.Is(err, os.ErrNotExist) && strings.HasSuffix(name, fs.LinkSuffix) && isOn(f, "TranslateSymlinks"):
+	case isMissing(err) && strings.HasSuffix(name, fs.LinkSuffix) && isOn(f, "TranslateSymlinks"):
 		return wire.Entry{}, wire.Errorf(wire.CodeRemoteError, "%q stands for a link, which can only be read and copied while the option links of the connection is on", shown(f, path))
-	case errors.Is(err, syscall.ENAMETOOLONG): // nothing new can get that name either, and a volume has to say so
+	case isTooLong(err): // nothing new can get that name either, and a volume has to say so
 		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist: %w", shown(f, path), syscall.ENAMETOOLONG)
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+	case isMissing(err), errors.Is(err, syscall.ENOTDIR):
 		return wire.Entry{}, wire.Errorf(wire.CodePathNotFound, "%q does not exist", shown(f, path))
 	case err != nil:
+		return wire.Entry{}, err
+	}
+	if err := checkShort(f, path); err != nil {
 		return wire.Entry{}, err
 	}
 	entry := withRawPath(wire.Entry{Name: name, Path: path, Kind: wire.Special})
@@ -390,7 +394,7 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 		entry.Kind, entry.Size = wire.File, &size
 	case mode.IsDir():
 		entry.Kind = wire.Folder
-	case mode&os.ModeSymlink != 0:
+	case isLinkOnDisk(pathOnDisk(f, path), mode):
 		entry.Kind = wire.Link
 		return entry, nil
 	default:
@@ -403,6 +407,36 @@ func lookOnDisk(f *local.Fs, path, name string) (wire.Entry, error) {
 		entry.Mode = shownMode(info.Mode())
 	}
 	return entry, nil
+}
+
+// ShortName is the error of Look for a name that is only the short one of something, see names.ShortName.
+type ShortName = ourNames.ShortName
+
+func checkShort(f *local.Fs, path string) error {
+	if long := lookForLongName(pathOnDisk(f, path)); long != "" {
+		return wire.Errorf(wire.CodeBadRequest, "%w", ShortName{Name: path[strings.LastIndex(path, "/")+1:], Long: long})
+	}
+	return nil
+}
+
+var lookForLongName = longName // tests change it
+
+// CheckShort returns a ShortName if something is only found under that. No other place than a disk of Windows has such names.
+func (b *Backend) CheckShort(path string) error {
+	f, ok := b.Fs.(*local.Fs)
+	if !ok {
+		return nil
+	}
+	return checkShort(f, path)
+}
+
+// isTooLong reports whether nothing on this computer can have a name, because that is too long. Windows says ERROR_INVALID_NAME or
+// ERROR_FILENAME_EXCED_RANGE then, for which Go has no names there.
+func isTooLong(err error) bool {
+	if runtime.GOOS == "windows" {
+		return errors.Is(err, syscall.Errno(123)) || errors.Is(err, syscall.Errno(206))
+	}
+	return errors.Is(err, syscall.ENAMETOOLONG)
 }
 
 // ListsLinks reports whether listings show a symbolic link as a link, and not as what it leads to. Only
@@ -453,6 +487,9 @@ func (b *Backend) Flush(path string) error {
 		mode = os.O_RDWR
 	}
 	f, err := openNow(context.Background(), name, mode)
+	if runtime.GOOS == "windows" && errors.Is(err, os.ErrPermission) {
+		return nil // whoever makes such a file brings it to the disk as long as it is open, see finishNew
+	}
 	if err != nil {
 		return err
 	}
@@ -466,12 +503,21 @@ func (b *Backend) Flush(path string) error {
 	return flushAndClose(f)
 }
 
-func flushAndClose(f *os.File) error {
-	err := f.Sync()
-	if errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) {
-		err = nil // some file systems, mostly those in a network, have no such call
+func flushAndClose(f *os.File) error { return errors.Join(Sync(f), f.Close()) }
+
+// Sync returns when what is in an open file survives a power failure. Some file systems, mostly those in a network, have no such call, and then it
+// returns at once.
+func Sync(f *os.File) error {
+	if err := f.Sync(); !hasNoSync(err) {
+		return err
 	}
-	return errors.Join(err, f.Close())
+	return nil
+}
+
+// hasNoSync reports whether an error says that a file system has no such call. Windows has a number for it that Go does not know, and that is EPERM
+// on all other systems.
+func hasNoSync(err error) bool {
+	return errors.Is(err, errors.ErrUnsupported) || errors.Is(err, syscall.EINVAL) || runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1))
 }
 
 // IsSame reports whether two paths of the local disk are one name in one folder, although they are not

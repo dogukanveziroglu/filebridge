@@ -10,6 +10,17 @@ import (
 	"syscall"
 )
 
+// closeAround is only for Windows. Elsewhere, checkPlace refuses a folder that every user can change.
+func closeAround(string) error { return nil }
+
+// shut closes a folder for all others.
+func shut(dir string) error { return os.Chmod(dir, 0o700) }
+
+func isClosed(dir string) bool {
+	info, err := os.Stat(dir)
+	return err == nil && info.Mode().Perm()&0o077 == 0
+}
+
 // checkOwner returns an error if anybody but the user of this process, and root, can change
 // a file or folder.
 func checkOwner(path string) error {

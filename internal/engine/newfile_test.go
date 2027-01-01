@@ -19,7 +19,7 @@ import (
 func TestNewFile(t *testing.T) {
 	d := newDisk(t)
 	files := transfer.New(d.runtime)
-	d.files.files = files
+	d.files.files = withDrives(files, d.runtime)
 	c, _, _ := d.core()
 	c.queue = d.idleQueue(t)
 	docs, bucket := filepath.Join(d.folder, "docs"), rand.Text() // rclone keeps what is in memory until the program ends
@@ -32,8 +32,8 @@ func TestNewFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{docs + "/new", docs + "/İki␊satır.txt", docs + "/fb-notes", docs + "/.hidden"} {
-		entry, err := c.NewFile(t.Context(), wire.LocalID, wire.NewFile{Path: path[1:]})
-		if err != nil || entry.Path != path[1:] || entry.Name != filepath.Base(path) || entry.Kind != wire.File || entry.Size == nil || *entry.Size != 0 || entry.MTime == nil {
+		entry, err := c.NewFile(t.Context(), wire.LocalID, wire.NewFile{Path: inBuiltIn(path)})
+		if err != nil || entry.Path != inBuiltIn(path) || entry.Name != filepath.Base(path) || entry.Kind != wire.File || entry.Size == nil || *entry.Size != 0 || entry.MTime == nil {
 			t.Errorf("%s: got %+v, %v", path, entry, err)
 		}
 	}
@@ -45,18 +45,18 @@ func TestNewFile(t *testing.T) {
 		code                   wire.Code
 		text                   string
 	}{
-		{"it exists", wire.LocalID, docs[1:] + "/a.txt", wire.CodeExists, "a.txt"},
-		{"it exists and is empty", wire.LocalID, docs[1:] + "/empty", wire.CodeExists, "empty"},
+		{"it exists", wire.LocalID, inBuiltIn(docs) + "/a.txt", wire.CodeExists, "a.txt"},
+		{"it exists and is empty", wire.LocalID, inBuiltIn(docs) + "/empty", wire.CodeExists, "empty"},
 		{"it exists in a store, and is empty", "c_objects", bucket + "/a/new", wire.CodeExists, "new"},
-		{"a folder", wire.LocalID, d.folder[1:] + "/docs", wire.CodeExists, "docs"},
+		{"a folder", wire.LocalID, inBuiltIn(d.folder) + "/docs", wire.CodeExists, "docs"},
 		{"a folder in a store", "c_objects", bucket + "/a", wire.CodeExists, "a"},
-		{"the same characters in another form", wire.LocalID, docs[1:] + "/u\u0308", wire.CodeExists, "ü"},
-		{"a link to nowhere", wire.LocalID, d.folder[1:] + "/dead link", wire.CodeExists, "dead link"},
+		{"the same characters in another form", wire.LocalID, inBuiltIn(docs) + "/u\u0308", wire.CodeExists, "ü"},
+		{"a link to nowhere", wire.LocalID, inBuiltIn(d.folder) + "/dead link", wire.CodeExists, "dead link"},
 		{"the root", wire.LocalID, "", wire.CodeBadRequest, "a new file needs a name"},
-		{"a slash at the end", wire.LocalID, docs[1:] + "/x/", wire.CodeBadRequest, ""},
-		{"the folder above", wire.LocalID, docs[1:] + "/../x", wire.CodeBadRequest, ".."},
-		{"in the trash", wire.LocalID, docs[1:] + "/filebridge-trash/x", wire.CodeBadRequest, "uses itself"},
-		{"a temporary name", wire.LocalID, docs[1:] + "/fb-x.partial", wire.CodeBadRequest, "uses itself"},
+		{"a slash at the end", wire.LocalID, inBuiltIn(docs) + "/x/", wire.CodeBadRequest, ""},
+		{"the folder above", wire.LocalID, inBuiltIn(docs) + "/../x", wire.CodeBadRequest, ".."},
+		{"in the trash", wire.LocalID, inBuiltIn(docs) + "/filebridge-trash/x", wire.CodeBadRequest, "uses itself"},
+		{"a temporary name", wire.LocalID, inBuiltIn(docs) + "/fb-x.partial", wire.CodeBadRequest, "uses itself"},
 		{"a server without files", "c_way", "x", wire.CodeBadRequest, `"gate" only leads to other servers`},
 		{"beside the buckets", "c_objects", "bucket", wire.CodeBadRequest, "a file can only be in a bucket or a share; choose one of them first"},
 	} {
@@ -67,9 +67,9 @@ func TestNewFile(t *testing.T) {
 		name, connection, path string
 		code                   wire.Code
 	}{
-		{"the folder above is missing", wire.LocalID, docs[1:] + "/gone/x", wire.CodePathNotFound},
-		{"the folder above is a file", wire.LocalID, docs[1:] + "/a.txt/x", wire.CodeNotAFolder},
-		{"a place of the engine", wire.LocalID, d.places[1][1:] + "/x", wire.CodeBadRequest},
+		{"the folder above is missing", wire.LocalID, inBuiltIn(docs) + "/gone/x", wire.CodePathNotFound},
+		{"the folder above is a file", wire.LocalID, inBuiltIn(docs) + "/a.txt/x", wire.CodeNotAFolder},
+		{"a place of the engine", wire.LocalID, inBuiltIn(d.places[1]) + "/x", wire.CodeBadRequest},
 		{"further below a file in a store", "c_objects", bucket + "/a/new/b/c", wire.CodeNotAFolder},
 		{"no connection", "c_gone", "x", wire.CodeNotFound},
 	} {
@@ -77,7 +77,7 @@ func TestNewFile(t *testing.T) {
 			t.Errorf("%s: got %v, want %s", test.name, err, test.code)
 		}
 	}
-	for path, want := range map[string]string{docs + "/ü": "precious", docs + "/İki\nsatır.txt": ""} {
+	for path, want := range map[string]string{docs + "/ü": "precious", withLineBreaks(docs + "/İki␊satır.txt"): ""} {
 		if got, err := os.ReadFile(path); err != nil || string(got) != want {
 			t.Errorf("%q has %q, %v", path, got, err)
 		}

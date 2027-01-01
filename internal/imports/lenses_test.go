@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -44,6 +45,12 @@ func (a *asked) Begins(_ context.Context, _, absolute string) (begin, written st
 	return a.where[""], written, nil
 }
 
+// drive is in front of a whole path of this computer.
+var drive = map[bool]string{true: "C:"}[runtime.GOOS == "windows"]
+
+// inBuiltIn is such a path as the built-in connection has it.
+func inBuiltIn(path string) string { return strings.TrimPrefix(drive+path, "/") }
+
 // withRclone reads the settings with the real reader. PASS in them is a password.
 func withRclone(t *testing.T) (*world, *asked) {
 	t.Helper()
@@ -55,6 +62,9 @@ func withRclone(t *testing.T) (*world, *asked) {
 }
 
 func (w *world) conf(text string) string {
+	if runtime.GOOS == "windows" { // where a whole path begins with a drive
+		text = regexp.MustCompile(`([ =]|disk:)/srv/`).ReplaceAllString(text, "${1}"+drive+"/srv/")
+	}
 	return strings.ReplaceAll(text, "PASS", w.hidden("open sesame"))
 }
 
@@ -133,11 +143,11 @@ func TestEverythingOnEachOther(t *testing.T) {
 	}
 	on := func(folders ...string) (all string) { return fmt.Sprintf("%q", folders) }
 	for label, want := range map[string]string{
-		"beside": on("first=inner:", "second=both:deeper", "here=local:srv/photos"),
+		"beside": on("first=inner:", "second=both:deeper", "here=local:"+inBuiltIn("/srv/photos")),
 		"inner":  on("=vault:in/here"),
 		"vault":  on("=photos:vault"),
 		"photos": on("=nas:data/photos"),
-		"both":   on("=nas:a", "=parts:b", "=local:srv/c"),
+		"both":   on("=nas:a", "=parts:b", "=local:"+inBuiltIn("/srv/c")),
 		"parts":  on("=small:"),
 		"small":  on("=sums:small"),
 		"sums":   on("=store:bucket"),
@@ -281,6 +291,8 @@ func TestDiskWithAnEncoding(t *testing.T) {
 	}
 }
 
+var oneLetter = regexp.MustCompile(`\b([xyz])([:\]])`)
+
 func TestWhatCannotBeBuiltOn(t *testing.T) {
 	w, _ := withRclone(t)
 	for name, tt := range map[string]struct{ text, note string }{
@@ -314,8 +326,9 @@ func TestWhatCannotBeBuiltOn(t *testing.T) {
 		"a server that stands there":   {"[x]\ntype = alias\nremote = :sftp,host=nas.example:a\n", "no entry of its own"},
 		"a server with other settings": {"[x]\ntype = alias\nremote = nas,user=you:a\n", "different settings"},
 	} {
-		i := w.fromRclone(strings.ReplaceAll(tt.text, "EMPTY", "AAAAAAAAAAAAAAAAAAAAAA") + nasServer)
-		e := entryNamed(t, i, "x")
+		text := oneLetter.ReplaceAllString(tt.text, "the-$1$2") // which would be a drive on Windows
+		i := w.fromRclone(strings.ReplaceAll(text, "EMPTY", "AAAAAAAAAAAAAAAAAAAAAA") + nasServer)
+		e := entryNamed(t, i, "the-x")
 		if e.State != wire.ImportBlocked || !slices.ContainsFunc(e.Notes, func(n wire.ImportNote) bool { return strings.Contains(n.Message, tt.note) }) || len(e.BuildsOn) > 0 {
 			t.Errorf("%s: %s with %+v, want %q", name, e.State, e.Notes, tt.note)
 		}
@@ -551,7 +564,7 @@ password = open sesame
 func TestNothingIsBuiltOnWhatBelongsToTheEngine(t *testing.T) {
 	w, _ := withRclone(t)
 	refused := wire.Errorf(wire.CodeOptionInvalid, "this folder belongs to filebridge")
-	own := "srv/engine"
+	own := inBuiltIn("/srv/engine")
 	w.MayBuildOn = func(_ context.Context, at wire.Reference) (wire.Reference, error) {
 		if at.Connection == wire.LocalID && at.Path == own {
 			return at, refused
@@ -566,11 +579,11 @@ func TestNothingIsBuiltOnWhatBelongsToTheEngine(t *testing.T) {
 			t.Errorf("%s: %s, %+v", key, e.State, e.Notes)
 		}
 	}
-	own = "srv/c"
+	own = inBuiltIn("/srv/c")
 	if all, err := w.take(i, wire.ChosenEntry{Key: "c"}); !errors.Is(err, refused) || len(all) != 0 {
 		t.Errorf("got %+v, %v", all, err)
 	}
-	if all, err := w.take(i, wire.ChosenEntry{Key: "d"}); err != nil || len(all) != 1 || all["d"].BuildsOn[0].Path != "srv/d" { // without the link
+	if all, err := w.take(i, wire.ChosenEntry{Key: "d"}); err != nil || len(all) != 1 || all["d"].BuildsOn[0].Path != inBuiltIn("/srv/d") { // without the link
 		t.Errorf("got %+v, %v", all, err)
 	}
 }
@@ -579,7 +592,7 @@ func TestNothingIsBuiltOnWhatBelongsToTheEngine(t *testing.T) {
 func TestNothingIsBuiltOnTheEngineThroughWhatIsNew(t *testing.T) {
 	w, _ := withRclone(t)
 	refused := wire.Errorf(wire.CodeOptionInvalid, "this folder belongs to filebridge")
-	own := "srv/me/engine"
+	own := inBuiltIn("/srv/me/engine")
 	w.MayBuildOn = func(_ context.Context, at wire.Reference) (wire.Reference, error) {
 		if at.Connection != wire.LocalID {
 			return at, fmt.Errorf("nobody knows %q yet", at.Connection)
@@ -629,7 +642,7 @@ remote = both:a/docs
 			t.Errorf("%s: %s, %+v", e.Key, e.State, e.Notes)
 		}
 	}
-	own = "srv/me/docs"
+	own = inBuiltIn("/srv/me/docs")
 	if all, err := w.take(i, wire.ChosenEntry{Key: "beside"}); !errors.Is(err, refused) || len(all) != 0 {
 		t.Errorf("got %+v, %v", all, err)
 	}

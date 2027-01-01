@@ -64,9 +64,10 @@ var usualPorts = map[string]string{sftp: "22", ftp: "21", smb: "445", "https": "
 // implicitTLS is the port at which FTP is encrypted from the first byte.
 const implicitTLS = "990"
 
-var scheme = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*)://`)
+var scheme = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]+)://`)
 
-// HasScheme reports whether a text begins like sftp://. Nothing else can be meant by it then.
+// HasScheme reports whether a text begins like sftp://. Nothing else can be meant by it then. One letter is a drive of Windows, as in C://Users,
+// where the second slash means nothing.
 func HasScheme(text string) bool { return scheme.MatchString(text) }
 
 // problem is an error about what somebody has typed.

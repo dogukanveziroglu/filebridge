@@ -255,7 +255,7 @@ func TestSlash(t *testing.T) {
 		if id == wire.LocalID && runtime.GOOS == "windows" {
 			want = "／"
 		}
-		err := r.Use(t.Context(), []string{id}, func(_ context.Context, b []*Backend) error {
+		err := r.Use(t.Context(), []string{r.Anywhere(id)}, func(_ context.Context, b []*Backend) error {
 			if got := b[0].Slash(); got != want {
 				t.Errorf("%s: %q, want %q", id, got, want)
 			}

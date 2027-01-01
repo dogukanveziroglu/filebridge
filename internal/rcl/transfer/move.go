@@ -637,7 +637,7 @@ func isThere(ctx context.Context, b *rcl.Backend, path string) (bool, error) {
 	switch {
 	case err == nil:
 		return true, nil
-	case wire.CodeOf(err) == wire.CodePathNotFound, isFTP(b) && rcl.IsUnseen(err):
+	case wire.CodeOf(err) == wire.CodePathNotFound, isFTP(b) && rcl.IsUnseen(err), errors.As(err, new(rcl.ShortName)):
 		return false, nil
 	}
 	return false, err
@@ -864,6 +864,14 @@ func (r *renaming) onSMB(ctx context.Context, isOurs bool) (verdict, error) {
 }
 
 func (r *renaming) onDisk(ctx context.Context) (verdict, error) {
+	if nameOf(r.from) != nameOf(r.to) { // or it could not even go to the trash
+		if err := mayBeNew(r.b, r.to); err != nil {
+			return refused, err
+		}
+		if err := r.b.CheckShort(r.to); err != nil { // Windows refuses that of another thing, but takes the one of this thing, which then keeps its name
+			return taken, err
+		}
+	}
 	if v, err := r.checkDisk(ctx); err != nil {
 		return v, err
 	}

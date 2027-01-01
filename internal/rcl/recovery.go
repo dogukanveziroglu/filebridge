@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -175,6 +177,9 @@ func (r *Runtime) wholePath(c store.Connection, path string) (string, error) {
 	if lens.IsLens(c) {
 		return path, nil
 	}
+	if c.ID == wire.LocalID && r.drives != nil {
+		return r.pathOnDrive(path)
+	}
 	remote, err := r.remote(c.ID)
 	if err != nil {
 		return "", err
@@ -182,6 +187,9 @@ func (r *Runtime) wholePath(c store.Connection, path string) (string, error) {
 	root := remote
 	if c.ID != wire.LocalID {
 		_, root, _ = strings.Cut(remote, ":")
+	}
+	if c.Type == "local" {
+		root = filepath.ToSlash(ourNames.Usual(root))
 	}
 	if encoding, isOwn := encodingFor(c); isOwn && slashIn(c.Type, encoding) == realSlash {
 		root = rootPath(root) // as in setNames

@@ -546,10 +546,11 @@ func TestForget(t *testing.T) {
 	}
 
 	// Afterwards no list has them any more, and one can be the only version of something. So the engine says it.
-	folder, here := binned("e_1", "docs", wire.Folder, nil), binned("e_3", "srv/a", wire.File, nil)
+	folder, here := binned("e_1", "docs", wire.Folder, nil), binned("e_3", "a", wire.File, nil)
+	here.Path, here.Place = ours("/srv/a"), ours("/srv/bin/a")
 	here.Connection = wire.LocalID
 	f.queue.forgotten = []wire.TrashEntry{folder, here}
-	const want = "c_1:docs/, in the trash at c_1:bin/docs\n/srv/a, in the trash at /bin/srv/a\nTaken off the list: 2\n"
+	want := "c_1:docs/, in the trash at c_1:bin/docs\n" + onScreen("/srv/a") + ", in the trash at " + onScreen("/srv/bin/a") + "\nTaken off the list: 2\n"
 	if r := f.run(t, "", "trash", "forget", "--missing"); r.code != exitOK || r.out != want {
 		t.Errorf("--missing: %+v", r)
 	}

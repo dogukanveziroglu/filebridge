@@ -366,9 +366,11 @@ func (m *mounted) isAway() bool {
 			} else if !isThere {
 				continue
 			}
-			if says := asks(e); says == errGone {
+			switch asks(e) {
+			case nil: // somebody is at work there, so it is another one
+			case errGone:
 				isKnown = false
-			} else if says != nil {
+			default:
 				return false
 			}
 		}

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/s3test"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -183,6 +184,11 @@ func TestVersionsWithoutTheRules(t *testing.T) {
 	}
 }
 
+// inBuiltIn is a full path of this computer as the built-in connection has it, and fullPath is the opposite.
+func inBuiltIn(full string) string { return strings.TrimPrefix(filepath.ToSlash(full), "/") }
+
+func fullPath(path string) string { return names.OnThisComputer(path) }
+
 // here is what is in a folder of this computer.
 func here(t *testing.T, folder string) map[string]string {
 	t.Helper()
@@ -216,7 +222,7 @@ func timed(name string, at time.Time) string {
 func TestSaveVersionsOfS3(t *testing.T) {
 	t.Parallel()
 	g, server := objectStore(t, nil)
-	files, folder := New(runtime), t.TempDir()
+	files, folder := New(runtime), filepath.ToSlash(t.TempDir())
 	const name = "docs/ışık.tar.gz"
 	server.Put(name, "null")
 	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
@@ -230,7 +236,7 @@ func TestSaveVersionsOfS3(t *testing.T) {
 		t.Fatalf("got %+v, %v", found, err)
 	}
 	for i, v := range found.Versions {
-		saving := Saving{At: g.at(name), Version: v.ID, Folder: folder[1:]}
+		saving := Saving{At: g.at(name), Version: v.ID, Folder: inBuiltIn(folder)}
 		file, err := files.SaveVersion(t.Context(), saving)
 		if v.Deleted {
 			if wire.CodeOf(err) != wire.CodeBadRequest || !strings.Contains(err.Error(), "deleted then") {
@@ -240,24 +246,24 @@ func TestSaveVersionsOfS3(t *testing.T) {
 		}
 		title := timed("ışık.tar (%s).gz", *v.Time)
 		want[title] = server.Versions()[name][i].Content
-		if err != nil || "/"+file != folder+"/"+title {
+		if err != nil || fullPath(file) != folder+"/"+title {
 			t.Fatalf("%s: got %q, %v", v.ID, file, err)
 		}
-		if info, err := os.Stat("/" + file); err != nil || !info.ModTime().Equal(*v.Time) {
+		if info, err := os.Stat(fullPath(file)); err != nil || !info.ModTime().Equal(*v.Time) {
 			t.Errorf("%s: %v, %v", v.ID, info, err)
 		}
 	}
 	wantHere(t, "all versions", folder, want)
 
 	// Nothing is replaced, and a name that was chosen gets a number in the same way.
-	folder = t.TempDir()
+	folder = filepath.ToSlash(t.TempDir())
 	for _, name := range []string{"old", "x.txt"} {
 		if err := os.WriteFile(filepath.Join(folder, name), []byte("mine"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for title, name := range map[string]string{"old (2)": "old", "x (2).txt": "x.txt", "new.txt": "new.txt"} {
-		if file, err := files.SaveVersion(t.Context(), Saving{At: g.at("docs/ışık.tar.gz"), Version: found.Versions[1].ID, Folder: folder[1:], Name: name}); err != nil || filepath.Base(file) != title {
+		if file, err := files.SaveVersion(t.Context(), Saving{At: g.at("docs/ışık.tar.gz"), Version: found.Versions[1].ID, Folder: inBuiltIn(folder), Name: name}); err != nil || filepath.Base(file) != title {
 			t.Errorf("%s: got %q, %v", name, file, err)
 		}
 	}
@@ -281,10 +287,47 @@ func TestSavedAs(t *testing.T) {
 	}
 }
 
+// Windows can deny it to open a new file once more, and then nobody could bring it to the disk any more. So that comes while it is open.
+func TestSavedVersionIsOnTheDisk(t *testing.T) { // not beside others, because it changes how files get there
+	g, server := objectStore(t, nil)
+	server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
+	server.Put("a.txt", "one")
+	files, folder := New(runtime), filepath.ToSlash(t.TempDir())
+	found, err := files.Versions(t.Context(), g.at("a.txt"))
+	if err != nil || len(found.Versions) != 1 {
+		t.Fatalf("got %+v, %v", found, err)
+	}
+	was := syncFile
+	defer func() { syncFile = was }()
+	broken, synced := errors.New("the disk is broken"), 0
+	for _, want := range []error{broken, nil} {
+		syncFile = func(file *os.File) error {
+			if synced++; want != nil {
+				return want
+			}
+			if info, err := file.Stat(); err != nil || info.Size() != 3 {
+				t.Errorf("not all of it was written: %v, %v", info, err)
+			}
+			return was(file)
+		}
+		_, err := files.SaveVersion(t.Context(), Saving{At: g.at("a.txt"), Version: found.Versions[0].ID, Folder: inBuiltIn(folder), Name: "a.txt"})
+		if !errors.Is(err, want) || want != nil && wire.CodeOf(err) != wire.CodeCannotWrite {
+			t.Errorf("got %v, want %v", err, want)
+		}
+		if want != nil {
+			wantHere(t, "after a failure of the disk", folder, map[string]string{})
+		}
+	}
+	if synced != 2 {
+		t.Errorf("a file was brought to the disk %d times, want 2", synced)
+	}
+	wantHere(t, "then", folder, map[string]string{"a.txt": "one"})
+}
+
 func TestVersionsThatCannotBeSaved(t *testing.T) {
 	t.Parallel()
 	g, f := storeWithFront(t, nil)
-	files, folder := New(runtime), t.TempDir()
+	files, folder := New(runtime), filepath.ToSlash(t.TempDir())
 	first := f.server.Put("a.txt", "from before")
 	f.server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
 	f.server.Put("a.txt", "one")
@@ -293,7 +336,7 @@ func TestVersionsThatCannotBeSaved(t *testing.T) {
 	f.server.Put("a.txt", "two")
 	null := "null-" + strings.Trim(first.ETag, `"`)
 	save := func(path, version string) error {
-		_, err := files.SaveVersion(t.Context(), Saving{At: g.at(path), Version: version, Folder: folder[1:]})
+		_, err := files.SaveVersion(t.Context(), Saving{At: g.at(path), Version: version, Folder: inBuiltIn(folder)})
 		return err
 	}
 	for what, test := range map[string]struct {
@@ -361,7 +404,7 @@ func TestVersionsThatCannotBeSaved(t *testing.T) {
 	}
 	f.server.Set(func(w *s3test.Switches) { w.Versions = s3test.Never })
 	now := "null-" + strings.Trim(f.server.Put("b.txt", "now").ETag, `"`)
-	if _, err := files.SaveVersion(t.Context(), Saving{At: g.at("b.txt"), Version: now, Folder: folder[1:], Name: "b"}); err != nil || here(t, folder)["b"] != "now" {
+	if _, err := files.SaveVersion(t.Context(), Saving{At: g.at("b.txt"), Version: now, Folder: inBuiltIn(folder), Name: "b"}); err != nil || here(t, folder)["b"] != "now" {
 		t.Errorf("a file without versions, and the key may not: %v", err)
 	}
 
@@ -370,11 +413,11 @@ func TestVersionsThatCannotBeSaved(t *testing.T) {
 	}
 	f.server.Set(func(w *s3test.Switches) { w.Denies, w.Versions = nil, s3test.Enabled })
 	// Who may write into a folder need not be allowed to list it.
-	file, err := files.SaveVersion(t.Context(), Saving{At: g.at("a.txt"), Version: "v000002", Folder: folder[1:] + "/drop", Name: "a"})
+	file, err := files.SaveVersion(t.Context(), Saving{At: g.at("a.txt"), Version: "v000002", Folder: inBuiltIn(folder) + "/drop", Name: "a"})
 	if err := os.Chmod(filepath.Join(folder, "drop"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err != nil || "/"+file != folder+"/drop/a" {
+	if err != nil || fullPath(file) != folder+"/drop/a" {
 		t.Errorf("a folder that nobody may list: got %q, %v", file, err)
 	}
 	wantHere(t, "a folder that nobody may list", folder+"/drop", map[string]string{"a": "one"})
@@ -382,7 +425,7 @@ func TestVersionsThatCannotBeSaved(t *testing.T) {
 		if name == "closed" && os.WriteFile(filepath.Join(folder, name, "x"), nil, 0o600) == nil {
 			continue // whoever runs the tests may write everywhere
 		}
-		if _, err := files.SaveVersion(t.Context(), Saving{At: g.at("a.txt"), Version: "v000002", Folder: folder[1:] + "/" + name}); wire.CodeOf(err) != code {
+		if _, err := files.SaveVersion(t.Context(), Saving{At: g.at("a.txt"), Version: "v000002", Folder: inBuiltIn(folder) + "/" + name}); wire.CodeOf(err) != code {
 			t.Errorf("into %q: got %v", name, err)
 		}
 	}
@@ -411,8 +454,8 @@ func TestSaveWhatIsDamaged(t *testing.T) {
 	damaged := []byte(content)
 	damaged[len(damaged)/2] ^= 1
 	disk.write(place, string(damaged))
-	folder := t.TempDir()
-	_, err := New(runtime).SaveVersion(t.Context(), Saving{At: lens.at("a.txt"), Version: "e1", Place: place, Folder: folder[1:]})
+	folder := filepath.ToSlash(t.TempDir())
+	_, err := New(runtime).SaveVersion(t.Context(), Saving{At: lens.at("a.txt"), Version: "e1", Place: place, Folder: inBuiltIn(folder)})
 	if wire.CodeOf(err) != wire.CodeRemoteError || !strings.Contains(err.Error(), "nothing was saved: failed to authenticate") {
 		t.Errorf("got %v", err)
 	}
@@ -437,7 +480,7 @@ func halfOf(ctx context.Context, t *testing.T, f *front, files *Files, v Saving,
 	done := make(chan error, 1)
 	go func() { _, err := files.SaveVersion(ctx, v); done <- err }()
 	eventually(t, "the half", func() bool {
-		names, _ := filepath.Glob("/" + v.Folder + "/.fb-*.partial")
+		names, _ := filepath.Glob(fullPath(v.Folder) + "/.fb-*.partial")
 		if len(names) != 1 {
 			return len(done) > 0
 		}
@@ -457,9 +500,9 @@ func TestSavingThatStandsStill(t *testing.T) {
 	f.server.Put("a.txt", content)
 	f.server.Put("a.txt", "")
 	for what, quiet := range map[string]time.Duration{"the user stops": time.Hour, "nothing comes any more": time.Second} {
-		files, folder := New(runtime), t.TempDir()
+		files, folder := New(runtime), filepath.ToSlash(t.TempDir())
 		files.quietFor = quiet
-		saving := Saving{At: g.at("a.txt"), Version: "v000001", Folder: folder[1:], Name: "a"}
+		saving := Saving{At: g.at("a.txt"), Version: "v000001", Folder: inBuiltIn(folder), Name: "a"}
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		_, end := halfOf(ctx, t, f, files, saving, content)
@@ -485,8 +528,8 @@ func TestSaveOneVersionTwice(t *testing.T) {
 	f.server.Set(func(w *s3test.Switches) { w.Versions = s3test.Enabled })
 	f.server.Put("a.txt", "one")
 	f.server.Put("a.txt", "two")
-	files, folder := New(runtime), t.TempDir()
-	saving := Saving{At: g.at("a.txt"), Version: "v000001", Folder: folder[1:], Name: "a"}
+	files, folder := New(runtime), filepath.ToSlash(t.TempDir())
+	saving := Saving{At: g.at("a.txt"), Version: "v000001", Folder: inBuiltIn(folder), Name: "a"}
 	ctx, stop := context.WithCancel(t.Context())
 	temp, end := halfOf(ctx, t, f, files, saving, "one")
 	stop()
@@ -526,7 +569,7 @@ func TestSaveOneVersionTwice(t *testing.T) {
 		}
 		saving.Name = what
 		file, err := New(runtime).SaveVersion(t.Context(), saving)
-		if content, readErr := os.ReadFile("/" + file); err != nil || readErr != nil || string(content) != "one" {
+		if content, readErr := os.ReadFile(fullPath(file)); err != nil || readErr != nil || string(content) != "one" {
 			t.Errorf("%s: got %q, %v, %v", what, content, err, readErr)
 		}
 		if _, err := os.Lstat(temp); !errors.Is(err, os.ErrNotExist) {
@@ -569,13 +612,13 @@ func TestSaveFromTheTrash(t *testing.T) {
 	server.Mkdir(above)
 	for kind, g := range map[string]*target{"this computer": localDisk(t), "SFTP": ssh, "WebDAV": webDAV(t, nil), "FTP": ftpServer(t, ftpConfig{})} {
 		g.write(place, "old")
-		files, folder := New(runtime), t.TempDir()
+		files, folder := New(runtime), filepath.ToSlash(t.TempDir())
 		seen, err := files.Look(t.Context(), g.at(place))
 		if err != nil || seen.MTime == nil {
 			t.Fatalf("%s: %+v, %v", kind, seen, err)
 		}
 		was := wire.FileVersion{Size: seen.Size, Time: seen.MTime}
-		saving := Saving{At: g.at("docs/a.txt"), Version: "e1", Place: place, Was: was, Folder: folder[1:]}
+		saving := Saving{At: g.at("docs/a.txt"), Version: "e1", Place: place, Was: was, Folder: inBuiltIn(folder)}
 		if file, err := files.SaveVersion(t.Context(), saving); err != nil || filepath.Base(file) != timed("a (%s).txt", *was.Time) {
 			t.Errorf("%s: got %q, %v", kind, file, err)
 		}
@@ -606,8 +649,8 @@ func TestSaveWhatAProgramHasChanged(t *testing.T) {
 		if s.wantReplaced(t, kept, err); t.Failed() {
 			return
 		}
-		folder := t.TempDir()
-		saving := Saving{At: s.u.Target, Version: "e1", Place: s.old.Place, Was: wire.FileVersion{Size: kept.Old.Size, Time: kept.Old.MTime}, Folder: folder[1:], Name: "a"}
+		folder := filepath.ToSlash(t.TempDir())
+		saving := Saving{At: s.u.Target, Version: "e1", Place: s.old.Place, Was: wire.FileVersion{Size: kept.Old.Size, Time: kept.Old.MTime}, Folder: inBuiltIn(folder), Name: "a"}
 		if _, err := s.files.SaveVersion(t.Context(), saving); err != nil {
 			t.Errorf("nobody has changed it: %v", err)
 		}
@@ -646,8 +689,8 @@ func TestSaveWithoutASizeOnFTP(t *testing.T) {
 			if s.wantReplaced(t, kept, err); t.Failed() {
 				return
 			}
-			folder := t.TempDir()
-			saving := Saving{At: s.u.Target, Version: "e1", Place: s.old.Place, Was: wire.FileVersion{Size: kept.Old.Size, Time: kept.Old.MTime}, Folder: folder[1:], Name: "a"}
+			folder := filepath.ToSlash(t.TempDir())
+			saving := Saving{At: s.u.Target, Version: "e1", Place: s.old.Place, Was: wire.FileVersion{Size: kept.Old.Size, Time: kept.Old.MTime}, Folder: inBuiltIn(folder), Name: "a"}
 			if _, err := s.files.SaveVersion(t.Context(), saving); err != nil {
 				t.Errorf("nobody has changed it: %v", err)
 			}
@@ -769,7 +812,7 @@ func TestVersionsOfNextcloud(t *testing.T) {
 	c.put(versions+"1700000300", "now", 1_700_000_300) // from version 26 on
 	c.put(versions+"1700000100", "one", 1_700_000_100)
 	c.put(versions+"1700000200", "", 1_700_000_200)
-	files, folder := New(runtime), t.TempDir()
+	files, folder := New(runtime), filepath.ToSlash(t.TempDir())
 	at := g.at("ışık.txt")
 	got, err := files.Versions(t.Context(), at)
 	wantListed(t, "Nextcloud", got, err, "6e6f77 3 current", "1700000200 0", "1700000100 3")
@@ -780,7 +823,7 @@ func TestVersionsOfNextcloud(t *testing.T) {
 	for i, content := range []string{"now", "", "one"} {
 		v := got.Versions[i]
 		want[timed("ışık (%s).txt", *v.Time)] = content
-		if _, err := files.SaveVersion(t.Context(), Saving{At: at, Version: v.ID, Folder: folder[1:]}); err != nil {
+		if _, err := files.SaveVersion(t.Context(), Saving{At: at, Version: v.ID, Folder: inBuiltIn(folder)}); err != nil {
 			t.Errorf("%s: %v", v.ID, err)
 		}
 	}
@@ -802,7 +845,7 @@ func TestVersionsOfNextcloud(t *testing.T) {
 	c.put(versions+"1700000300", "one", 0)
 	got, err = files.Versions(t.Context(), g.at("b.txt"))
 	wantListed(t, "without times", got, err, "6e6f77 3 current without a time", "1700000200 0", "1700000100 3", "1700000300 3 without a time")
-	if file, err := files.SaveVersion(t.Context(), Saving{At: g.at("b.txt"), Version: "1700000300", Folder: t.TempDir()[1:]}); err != nil || filepath.Base(file) != "b.txt" {
+	if file, err := files.SaveVersion(t.Context(), Saving{At: g.at("b.txt"), Version: "1700000300", Folder: inBuiltIn(t.TempDir())}); err != nil || filepath.Base(file) != "b.txt" {
 		t.Errorf("without a time: got %q, %v", file, err)
 	}
 
@@ -826,7 +869,7 @@ func TestVersionsOfNextcloud(t *testing.T) {
 		if test.before != nil {
 			test.before()
 		}
-		if _, err := files.SaveVersion(t.Context(), Saving{At: at, Version: test.version, Folder: folder[1:]}); wire.CodeOf(err) != test.code {
+		if _, err := files.SaveVersion(t.Context(), Saving{At: at, Version: test.version, Folder: inBuiltIn(folder)}); wire.CodeOf(err) != test.code {
 			t.Errorf("%s: got %v, want %s", what, err, test.code)
 		}
 		c.mu.Lock()

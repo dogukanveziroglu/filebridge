@@ -10,6 +10,7 @@ import type { FakeEngine } from '../../fake/engine'
 import { daysAgo } from '../../fake/tree'
 import { hold, signedIn } from '../../test/engine'
 import { ConnectionsScreen } from '.'
+import { changesOf } from './DetailsPage'
 
 // Names, notes, groups, folders and duplicates of saved connections, and the list with its search and its orders.
 
@@ -471,4 +472,34 @@ test('a connection opens at its first folder, with its folder for downloads on t
   // Without such a folder, the other side stays where it was.
   await user.click(button('Open Print shop in Files'))
   expect(address()).toEqual({ right: 'c_p2f6s3u7k4vb:orders' })
+})
+
+test('a folder on a drive that was typed and taken back is no change either, so that of another window stays', async () => {
+  show()
+  const change = vi.spyOn(store.client, 'changeConnection')
+  named('Backup server').download_to = '/C:/one'
+  await openPage()
+  const folder = () => field('Folder for downloads').value
+  await waitFor(() => expect(folder()).toBe('C:/one'))
+  await user.type(field('Folder for downloads'), '2{Backspace}')
+  named('Backup server').download_to = '/C:/new'
+  await readAgain()
+  await waitFor(() => expect(folder()).toBe('C:/new'))
+  await user.type(field('Name (required)'), '2')
+  await user.click(button('Save'))
+  await row('Backup server2')
+  expect(change.mock.calls).toEqual([[server, { label: 'Backup server2' }]])
+  // What somebody types stays as it is, and is not written anew in the middle of a word.
+  await openPage('Backup server2')
+  await user.clear(field('Folder for downloads'))
+  await user.type(field('Folder for downloads'), '/D:')
+  expect(folder()).toBe('/D:')
+})
+
+test('on Windows, the folder for downloads begins with a drive, as everywhere else there', () => {
+  const nas = { ...named('Backup server'), download_to: '/C:/Users/me/Downloads' }
+  const home = 'C:/Users/me'
+  expect(changesOf(nas, { download_to: 'C:/Users/me/Downloads' }, home)).toEqual({}) // as the form shows it
+  expect(changesOf(nas, { download_to: '~/In' }, home)).toEqual({ download_to: 'C:/Users/me/In' })
+  expect(changesOf(nas, { download_to: 'D:\\In' }, home)).toEqual({ download_to: 'D:\\In' }) // the engine writes it in its way
 })

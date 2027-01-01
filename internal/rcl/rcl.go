@@ -51,6 +51,8 @@ type Config struct {
 	MayOpen func(path string) error
 	// Spool is the folder behind wire.SpoolID, an absolute path. Without it, there is no such connection.
 	Spool string
+	// Drives are in place of the root folder of this computer. Without them, they are those of the system, which only Windows has.
+	Drives Drives
 }
 
 // Runtime is rclone inside this process. rclone keeps global state, so there can be
@@ -69,6 +71,7 @@ type Runtime struct {
 	cacheDir string
 	mayOpen  func(path string) error // see Config
 	spool    string                  // see Config
+	drives   Drives                  // see Config; nil if this computer has one root folder
 	limits   limits
 	config   *storage
 	lenses   *lens.Table
@@ -152,17 +155,24 @@ func start(cfg Config, limits limits) (*Runtime, error) {
 		cacheDir:    cfg.CacheDir,
 		mayOpen:     cfg.MayOpen,
 		spool:       cfg.Spool,
+		drives:      cfg.Drives,
 		limits:      limits,
 		callback:    signin.NewCallback(),
 		generations: make(map[string]*generation),
 		looks:       looks{all: make(map[string]*looked)},
 		ends:        endedSessions{last: make(map[string]time.Time)},
 	}
+	if r.drives == nil {
+		r.drives = drivesOfSystem()
+	}
 	r.running, r.stop = context.WithCancelCause(context.Background())
 	learn := func(typ, name, value string) { r.learn(typ, name, value) }
 	r.config = newStorage(cfg.Store, learn, limits.resave)
 	r.lenses = lens.New(cfg.Store, func(c store.Connection) { r.learnAll(c.Type, c.Options) })
 	r.lenses.RootOf, r.lenses.ReadPath, r.lenses.PlaceOfRead = rootBelow, readPath, placeOfRead
+	if r.drives != nil {
+		r.lenses.OnDisk = r.pathOnDrive
+	}
 	r.config.written = r.lenses.Written
 	r.keys = newHostKeys(r.running, cfg.Store, limits)
 	r.ways = way.New(limits.ways, func(secret string) { r.redactor.Add(secret) }, func(text string) { fs.Debugf(nil, "%s", text) })
@@ -446,19 +456,26 @@ func (r *Runtime) List(ctx context.Context, id, path string) (wire.Listing, erro
 }
 
 func (r *Runtime) list(ctx context.Context, id, path string) (wire.Listing, error) {
+	at, err := r.OnDrive(wire.Location{Connection: id, Path: path})
+	if err != nil {
+		return wire.Listing{}, err
+	}
+	if at.IsList() {
+		return r.listDrives()
+	}
 	var listing wire.Listing
-	err := r.use(ctx, id, func(ctx context.Context, f fs.Fs) (err error) {
-		listing, err = listFolder(ctx, f, path)
+	err = r.use(ctx, at.Connection, func(ctx context.Context, f fs.Fs) (err error) {
+		listing, err = listFolder(ctx, f, at.Path)
 		return err
 	})
 	if err != nil {
-		return wire.Listing{}, err
+		return wire.Listing{}, at.Error(err)
 	}
 	for i, warning := range listing.Warnings {
 		listing.Warnings[i] = wire.Shorten(r.redactor.String(warning)) // as in explain
 	}
 	listing.Lost = wire.Shorten(r.redactor.String(listing.Lost))
-	return listing, nil
+	return at.Listing(listing), nil
 }
 
 // Stat returns the entry of one file or folder of a connection, as List shows it. It reads
@@ -479,9 +496,16 @@ func (r *Runtime) Stat(ctx context.Context, id, path string) (wire.Entry, error)
 }
 
 func (r *Runtime) stat(ctx context.Context, id, path string) (wire.Entry, error) {
+	at, err := r.OnDrive(wire.Location{Connection: id, Path: path})
+	if err != nil {
+		return wire.Entry{}, err
+	}
+	if at.IsList() {
+		return wire.Entry{Kind: wire.Folder}, nil
+	}
 	var entry wire.Entry
-	err := r.use(ctx, id, func(ctx context.Context, f fs.Fs) (err error) {
-		path, err := ownPath(f, path)
+	err = r.use(ctx, at.Connection, func(ctx context.Context, f fs.Fs) (err error) {
+		path, err := ownPath(f, at.Path)
 		if err != nil {
 			return err
 		}
@@ -493,9 +517,9 @@ func (r *Runtime) stat(ctx context.Context, id, path string) (wire.Entry, error)
 		return err
 	})
 	if err != nil {
-		return wire.Entry{}, err
+		return wire.Entry{}, at.Error(err)
 	}
-	return entry, nil
+	return at.Entry(entry), nil
 }
 
 // WithPath is lens.WithPath.

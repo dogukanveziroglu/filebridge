@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"slices"
 	"strings"
 	"time"
 
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -140,6 +142,7 @@ func readFolder(ctx context.Context, f fs.Fs, dir string) (contents, error) {
 	var before os.FileInfo
 	if isLocal {
 		before, _ = os.Stat(pathOnDisk(disk, dir))
+		_ = os.SameFile(before, before) // Windows looks up the number of the folder only now, and later another one can have the path
 	}
 	var count listCount
 	add := func(entries fs.DirEntries) error {
@@ -309,7 +312,26 @@ func modTime(ctx context.Context, f fs.Fs, entry fs.DirEntry, start time.Time) *
 	if f.Precision() == fs.ModTimeNotSupported {
 		asked = start // the backend may have made the time up while it was listing
 	}
-	return knownTime(entry.ModTime(ctx), asked)
+	t := entry.ModTime(ctx)
+	if isOnDisk(entry) && t.Unix() != 0 {
+		// A disk makes nothing up. And the clock of Windows stands still for some milliseconds, so what was just written there has the time of
+		// now. Without a time, it would be the same as an older file of its size.
+		t = t.UTC()
+		return &t
+	}
+	return knownTime(t, asked)
+}
+
+// isOnDisk reports whether something is on a disk of this computer, also below a wrapper such as crypt.
+func isOnDisk(entry fs.DirEntry) bool {
+	switch e := entry.(type) {
+	case fs.Object:
+		_, isLocal := fs.UnWrapObject(e).(*local.Object)
+		return isLocal
+	case *local.Directory:
+		return true
+	}
+	return false
 }
 
 // knownTime returns nil for the times with which backends say that they know none. One of them is the current time, so nothing that is
@@ -387,6 +409,9 @@ func lookUp(ctx context.Context, f fs.Fs, path string) (wire.Entry, error) {
 // special file, has no more than a name.
 func find(ctx context.Context, f fs.Fs, path string) (entry wire.Entry, isDead bool, err error) {
 	if path == "" {
+		if disk, ok := f.(*local.Fs); ok { // of which there can be several in one connection, see OnDrive
+			return wire.Entry{}, false, wire.Errorf(wire.CodeRemoteError, "%q was not found; perhaps its disk is not connected", filepath.ToSlash(ourNames.Usual(filepath.FromSlash(disk.Root()))))
+		}
 		return wire.Entry{}, false, wire.Errorf(wire.CodeRemoteError, "the root folder of the connection was not found")
 	}
 	parent, name := "", path
@@ -479,8 +504,8 @@ func isFile(ctx context.Context, f fs.Fs, path string) (bool, error) {
 // shown is a path as people write it. Those in the API have no slash in front, also if they begin at the
 // root of this computer.
 func shown(f fs.Fs, path string) string {
-	if disk, ok := f.(*local.Fs); ok && disk.Root() == "/" {
-		return "/" + path
+	if disk, ok := f.(*local.Fs); ok {
+		return shownOnDisk(disk.Root(), path)
 	}
 	return path
 }
@@ -499,5 +524,5 @@ func isNotFound(err error) bool {
 	if errors.As(err, &known) {
 		return false
 	}
-	return errors.Is(err, fs.ErrorDirNotFound) || errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, os.ErrNotExist)
+	return errors.Is(err, fs.ErrorDirNotFound) || errors.Is(err, fs.ErrorObjectNotFound) || isMissing(err)
 }

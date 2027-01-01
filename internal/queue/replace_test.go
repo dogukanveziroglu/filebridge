@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -967,16 +968,17 @@ func TestLateReplace(t *testing.T) {
 					if step == "back" {
 						b.files.failing("second", 1, &Refused{Err: wire.Errorf(wire.CodeInUse, "somebody has it open")})
 					}
-					first := true
+					var hasBegun atomic.Bool
 					v.lateStep = func(now string) time.Duration {
-						if now != step || !first {
+						if now != step || !hasBegun.CompareAndSwap(false, true) {
 							return 0
 						}
-						first = false
 						return late
 					}
 					tr := b.create(wire.Replace, at(there, ""), at(here, "a"))
-					time.Sleep(time.Millisecond)
+					for !hasBegun.Load() { // a slow disk can need longer for the plan than for one look
+						time.Sleep(time.Millisecond)
+					}
 					if cancel {
 						if _, err := b.Cancel(t.Context(), tr.ID); err != nil {
 							t.Fatal(err)

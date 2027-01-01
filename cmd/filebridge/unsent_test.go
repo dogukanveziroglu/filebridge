@@ -136,7 +136,7 @@ func TestStepsOfUnsentFiles(t *testing.T) {
 		{[]string{"retry", "w_1", "c_1:other/name"}, retry("other/name", false), "waits to be sent\n"},
 		{[]string{"retry", "w_1", "10:30.txt"}, retry("10:30.txt", false), "waits to be sent\n"},
 		{[]string{"send", "w_1"}, "w_1 send", "c_1:docs/w_1: not sent: you may not\n"},
-		{[]string{"save", "w_1", folder + "/"}, "w_1 save local " + folder[1:], "Saved as " + folder + "/report (2).odt\n"},
+		{[]string{"save", "w_1", folder + "/"}, "w_1 save local " + ours(folder), "Saved as " + onScreen(folder) + "/report (2).odt\n"},
 	} {
 		r := f.run(t, "", append([]string{"unsent"}, test.args...)...)
 		if got := f.changes.took(); r.code != exitOK || r.errOut != "" || got != test.asked || !strings.HasSuffix(r.out, test.says) {

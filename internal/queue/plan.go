@@ -915,6 +915,11 @@ func (s *Service) namesIn(ctx context.Context, r *run, t transfer, it item) (*fo
 	}
 	names := s.folderAt(rules)
 	if !it.existed {
+		if rules.ShortNames { // or everything in it would go into a folder with another name
+			if _, err := s.lookAt(ctx, r, wire.Location{Connection: t.target.Connection, Path: it.targetPath}); err != nil && !isMissing(err) {
+				return nil, err
+			}
+		}
 		return names, nil
 	}
 	listing, err := s.list(ctx, r, wire.Location{Connection: t.target.Connection, Path: it.targetPath})

@@ -190,6 +190,7 @@ func (f *file) follow(c *found.Connection, key string) {
 		if name != "" {
 			one.Path = strings.TrimPrefix(target[len(name):], ":")
 		}
+		one.Path = filepath.ToSlash(one.Path) // on Windows, rclone takes a backslash for a slash in every path, also at a server
 		if c.Type == "union" {
 			one.Path = withoutRule(one.Path)
 		}
@@ -249,7 +250,7 @@ func connectionIn(target string) (name string, own bool) {
 	if end < 0 || target[end] == '/' || target[end] == '\\' || !strings.Contains(target, ":") {
 		return "", false
 	}
-	if runtime.GOOS == "windows" && end == 1 && target[end] == ':' {
+	if letter := target[0] &^ 0x20; runtime.GOOS == "windows" && end == 1 && target[end] == ':' && letter >= 'A' && letter <= 'Z' {
 		return "", false // a drive
 	}
 	return target[:end], target[end] == ','

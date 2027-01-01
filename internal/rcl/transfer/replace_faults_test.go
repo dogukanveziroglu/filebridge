@@ -21,6 +21,7 @@ import (
 	"golang.org/x/net/webdav"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -105,7 +106,7 @@ func (f *faults) ask(name string) fate {
 	n, before := len(f.names), f.before
 	is := f.fates[n]
 	if f.isClosed {
-		_ = os.Chmod(f.closed, 0o700)
+		_ = testaccess.Unshut(f.closed)
 		f.isClosed = false
 	}
 	rename := 0
@@ -113,7 +114,7 @@ func (f *faults) ask(name string) fate {
 		rename = len(slices.DeleteFunc(slices.Clone(f.names), func(name string) bool { return !isRename(name) }))
 		is = max(is, f.renames[rename])
 		if slices.Contains(f.refuse, rename) {
-			f.isClosed = os.Chmod(f.closed, 0o500) == nil
+			f.isClosed = testaccess.Shut(f.closed) == nil
 		}
 	}
 	if f.isChange != nil && f.isChange(name) {

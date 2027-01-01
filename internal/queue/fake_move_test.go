@@ -123,6 +123,9 @@ func (f *fakeFiles) Look(ctx context.Context, at wire.Location) (wire.Entry, err
 		return wire.Entry{}, err
 	}
 	defer f.mu.Unlock()
+	if err := v.refuseShort(at.Path); err != nil {
+		return wire.Entry{}, err
+	}
 	path := v.actual(at.Path)
 	e, found := v.entry(path)
 	if !found || !v.isShown(path) && !v.asLink[path] {

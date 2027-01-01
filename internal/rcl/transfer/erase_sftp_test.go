@@ -31,7 +31,17 @@ import (
 func needsLinks(t *testing.T) {
 	t.Helper()
 	if system.GOOS == "windows" {
-		t.Skip("nothing can be deleted for good here yet")
+		t.Skip("the server of this test needs the links of a disk of Unix")
+	}
+}
+
+// needsDiskOfUnix skips a test of this computer that needs a disk of Unix, and one of which the server has the disk of this computer, but would
+// have that of a Unix elsewhere. On Windows, no name can have a > or a ", a mode closes nothing, a link to a folder is deleted as a folder is,
+// and nobody can rename what somebody has open.
+func needsDiskOfUnix(t *testing.T) {
+	t.Helper()
+	if system.GOOS == "windows" {
+		t.Skip("this test needs the names, the modes and the links of a disk of Unix")
 	}
 }
 

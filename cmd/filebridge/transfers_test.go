@@ -125,7 +125,7 @@ func ptr[T any](v T) *T { return &v }
 func transferIn(state wire.TransferState, done int64) wire.Transfer {
 	return wire.Transfer{ID: "t_1", State: state, Scanned: true,
 		Sources:   []wire.Location{{Connection: "c_1", Path: "docs"}, {Connection: "c_1", Path: "a.txt"}},
-		Target:    &wire.Location{Connection: wire.LocalID, Path: "srv/copy"},
+		Target:    &wire.Location{Connection: wire.LocalID, Path: ours("/srv/copy")},
 		Files:     wire.FileCounts{Total: 10, Done: done},
 		Bytes:     wire.ByteCounts{Total: 2048, Done: done * 100},
 		CreatedAt: time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC),
@@ -149,6 +149,9 @@ func (q *fakeQueue) finishWithProblems() {
 }
 
 func TestParsePlace(t *testing.T) {
+	if onWindows {
+		t.Skip("paths are others there, see TestParsePlaceOnWindows")
+	}
 	user, folder := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", user)
 	t.Chdir(folder)
@@ -257,7 +260,7 @@ func TestCopy(t *testing.T) {
 	if !reflect.DeepEqual(f.queue.created, want) {
 		t.Errorf("sent %+v, want %+v", f.queue.created, want)
 	}
-	contains(t, "summary", r.out, "From:    c_1:docs\nFrom:    c_1:a.txt\nTo:      /srv/copy\n", "t_1: finished, 10 of 10 files copied")
+	contains(t, "summary", r.out, "From:    c_1:docs\nFrom:    c_1:a.txt\nTo:      "+onScreen("/srv/copy")+"\n", "t_1: finished, 10 of 10 files copied")
 	if want := "active, 1 of 10 files copied, 100 B of 2.0 KiB, not all folders read yet, 10 files with 2.0 KiB so far\n" +
 		"waiting: no route \\x1b[2J, 5 of 10 files copied, 500 B of 2.0 KiB\n" +
 		"43%, 9 of 10 files copied, 900 B of 2.0 KiB\n" +
@@ -670,7 +673,7 @@ func TestTransfers(t *testing.T) {
 	created := time.Date(2026, 12, 22, 21, 0, 0, 0, time.UTC).Local().Format(timeFormat)
 	r := f.run(t, "", "transfers")
 	if want := "ID   WHAT  STATE                          DONE  SIZE     CREATED              FROM                 TO\n" +
-		"t_1  copy  finished, 2 skipped, 3 failed  5/10  2.0 KiB  " + created + "  c_1:docs and 1 more  /srv/copy\n"; r.code != exitOK || r.out != want {
+		"t_1  copy  finished, 2 skipped, 3 failed  5/10  2.0 KiB  " + created + "  c_1:docs and 1 more  " + onScreen("/srv/copy") + "\n"; r.code != exitOK || r.out != want {
 		t.Errorf("got  %d\n%s\nwant\n%s", r.code, r.out, want)
 	}
 	// To look at problems is not a failure.

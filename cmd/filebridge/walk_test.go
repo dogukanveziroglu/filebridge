@@ -170,7 +170,7 @@ func TestWhatFindLooksFor(t *testing.T) {
 	}{
 		{[]string{"find", "c_1:"}, all},
 		{[]string{"find", "c_1:/"}, all},
-		{[]string{"find", folder, "İş*.pdf"}, `{"at":[{"connection":"local","path":"` + folder[1:] + `"}],"find":{"name":"İş*.pdf","hidden":true}}`},
+		{[]string{"find", folder, "İş*.pdf"}, `{"at":[{"connection":"local","path":"` + ours(folder) + `"}],"find":{"name":"İş*.pdf","hidden":true}}`},
 		{[]string{"find", "c_1:a", "--files"}, `{"at":[{"connection":"c_1","path":"a"}],"find":{"kind":"file","hidden":true}}`},
 		{[]string{"find", "c_1:a", "--folders", "x"}, `{"at":[{"connection":"c_1","path":"a"}],"find":{"name":"x","kind":"folder","hidden":true}}`},
 		{[]string{"find", "c_1:", "--larger", "10M"}, strings.Replace(all, "true", `true,"larger":10485760`, 1)},

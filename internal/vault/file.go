@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 )
 
@@ -124,6 +125,9 @@ func write(tmp *os.File, path string, text []byte) error {
 
 // syncFolder makes a new file last through a power cut. Tests change it.
 var syncFolder = func(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil // Windows has no such call
+	}
 	dir, err := os.Open(path)
 	if err != nil {
 		return err

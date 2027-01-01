@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { noDetails } from '../../fake/world'
+import { folderText } from '../../lib/paths'
 import {
   cameFrom,
   fieldText,
@@ -54,6 +55,7 @@ describe('the path field', () => {
     ['', '/srv/backup/', '/srv/backup'],
     ['photos', '', 'photos'],
     ['2026/a', 'bucket', '2026/a'],
+    ['C:/Users/me', '', 'C:/Users/me'], // this computer with Windows
   ])('%j below %j is shown as %j and read back', (path, root, text) => {
     expect(fieldText(path, root)).toBe(text)
     expect(readField(text, root)).toBe(path)
@@ -68,6 +70,17 @@ describe('the path field', () => {
     expect(readField('/etc', '/srv/backup')).toBeNull()
     expect(readField('/srv/backup2', '/srv/backup')).toBeNull()
     expect(readField('/etc', '')).toBeNull()
+  })
+
+  test('a path of Windows can come from another program', () => {
+    expect(readField('C:\\Users\\me\\', '', true)).toBe('C:/Users/me')
+    expect(readField('d:\\', '', true)).toBe('d:')
+    expect(readField('C:\\Users', '')).toBe('C:\\Users') // on a server, that is one name
+    expect(readField('a\\b', '', true)).toBe('a\\b') // which can be a name elsewhere
+    expect(readField('\\\\server\\share', '', true)).toBe('\\\\server\\share') // the engine says what to do
+    expect(folderText('/C:/Users/me/Downloads')).toBe('C:/Users/me/Downloads')
+    expect(folderText('/D:')).toBe('D:/')
+    for (const folder of ['/home/me', '/', '', '/C:x', '/home/C:/x']) expect(folderText(folder)).toBe(folder)
   })
 
   test('spaces belong to a name, and what is wrong stays for the engine to refuse', () => {

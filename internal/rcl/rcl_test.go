@@ -43,7 +43,7 @@ func TestEnvironment(t *testing.T) {
 		"TMPDIR=" + temp, "TMP=" + temp, "TEMP=" + temp,
 		"SYSTEMROOT=" + os.Getenv("SYSTEMROOT"),
 		"RCLONE_TRANSFERS=77", "RCLONE_NO_CHECK_CERTIFICATE=true", "RCLONE_SFTP_HOST=evil.example",
-		"RCLONE_CONFIG_X_TYPE=local",
+		"RCLONE_CONFIG_XY_TYPE=local",
 	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Errorf("child: %v\n%s", err, out)
@@ -83,7 +83,7 @@ func environmentChild(t *testing.T, home string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rclone.NewFs(t.Context(), "X:"); !errors.Is(err, rclone.ErrorNotFoundInConfigFile) {
+	if _, err := rclone.NewFs(t.Context(), "XY:"); !errors.Is(err, rclone.ErrorNotFoundInConfigFile) {
 		t.Errorf("remote from the environment: %v", err)
 	}
 	// It would not be the missing host that is refused if the variable had worked.

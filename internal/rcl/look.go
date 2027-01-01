@@ -400,7 +400,7 @@ func (r *Runtime) needFolder(ctx context.Context, c store.Connection) error {
 		return err
 	}
 	isMade := false
-	err = r.UseSoon(ctx, place.Connection, func(_ context.Context, b *Backend) error {
+	err = r.UseSoon(ctx, r.Anywhere(place.Connection), func(_ context.Context, b *Backend) error {
 		isMade = !b.Fs.Features().CanHaveEmptyDirectories
 		return nil
 	})

@@ -52,10 +52,15 @@ func (s *Service) tidy(typ string, change *wire.ConnectionChange) error {
 		}
 	}
 	if to := change.DownloadTo; to != nil && *to != "" {
-		if !s.hasLocal || !strings.HasPrefix(*to, "/") {
-			return wire.Errorf(wire.CodeBadRequest, "the download folder must be a whole path on this computer, which begins with /").WithField("download_to")
+		folder, ok := names.InBuiltIn(*to, s.HasDrives)
+		if !ok {
+			begin := "/"
+			if s.HasDrives {
+				begin = "a drive, such as C:/Users"
+			}
+			return wire.Errorf(wire.CodeBadRequest, "the download folder must be a whole path on this computer, which begins with %s", begin).WithField("download_to")
 		}
-		change.DownloadTo = new(path.Clean(*to))
+		change.DownloadTo = new(path.Clean("/" + folder))
 	}
 	return nil
 }

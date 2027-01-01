@@ -18,6 +18,7 @@ LOGS=${LOGS:-$(mktemp -d)}
 mkdir -p "$LOGS" && LOGS=$(cd "$LOGS" && pwd) || exit 1
 
 linux() { [ "$(uname)" = Linux ]; }
+windows() { [[ $(uname) == MINGW* || $(uname) == MSYS* ]]; } # in Git Bash
 
 # download gets all modules that the tests need when they call Go themselves: they look at the program for every
 # system, and build all of rclone.
@@ -125,7 +126,7 @@ share() { # FOLDER NUMBER OF
 # somewhere fails if the workflow has a part on no computer with this system. Nobody would miss its tests.
 somewhere() { # PART
 	local system=macos-latest race=
-	if linux; then system=ubuntu-latest race='race: -race'; fi
+	if linux; then system=ubuntu-latest race='race: -race'; elif windows; then system=windows-latest; fi
 	grep -qE "^ *- [{] os: $system, parts: [^,}]*$1[ ,].*$race" .github/workflows/ci.yml || { echo "no computer has $1" >&2 && exit 2; }
 }
 
@@ -136,12 +137,14 @@ all_shares() { # NAME NUMBER OF
 }
 
 # The tests of the queue do not run side by side by themselves. So each one is a process of its own, and as many
-# run at the same time as there are processors. The log says which ones took longest, for the list above.
+# run at the same time as there are processors. On Windows a process needs a second or more to start, so eight of them
+# share the tests there. The log says which ones took longest, for the list above.
 queue_tests() { # NUMBER OF
-	local results=$LOGS/queue-$1-of-$2 tests result=0
+	local results=$LOGS/queue-$1-of-$2 tests result=0 groups='{ print $1, $1 }'
+	if windows; then groups='{ all[NR % 8] = all[NR % 8] "|" $1 } END { for (i in all) print "group-" i, substr(all[i], 2) }'; fi
 	tests=$(share internal/queue "$1" "$2") && mkdir -p "$results" && cd internal/queue || return 1
-	echo "$tests" | xargs -P "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" -n 1 sh -c \
-		'begun=$(date +%s); $1 "$2" -test.v -test.count=1 -test.timeout=25m "-test.run=^$4\$" >"$3/$4.out" 2>&1; result=$?
+	echo "$tests" | awk "$groups" | xargs -P "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" -n 2 sh -c \
+		'begun=$(date +%s); $1 "$2" -test.v -test.count=1 -test.timeout=25m "-test.run=^($5)\$" >"$3/$4.out" 2>&1; result=$?
 		echo "$4 $(($(date +%s) - begun))" >>"$3/seconds"; exit $result' \
 		sh "$wrapper" "$LOGS/queue.test" "$results" || result=1
 	cat "$results"/*.out
@@ -149,7 +152,8 @@ queue_tests() { # NUMBER OF
 }
 
 queue() { # NUMBER OF
-	go test -c $RACE -o "$LOGS/queue.test" ./internal/queue || exit 1
+	# Windows wants the .exe, and leaves it out when it looks for the program.
+	go test -c $RACE -o "$LOGS/queue.test$(if windows; then echo .exe; fi)" ./internal/queue || exit 1
 	start "queue-$1-of-$2" queue_tests "$1" "$2"
 }
 
@@ -209,6 +213,11 @@ rcl_rest() {
 		need rcl-rest TestCertificateAtOpenSSH TestOpenSSHOnTheWay TestOpenSSHWithoutFiles TestOpenSSHEndsOnTheWay \
 			TestOpenSSHFreezesBehindAnother TestNoServerIsNoSuccess TestEraseLeavesDisksAlone TestEraseWithoutStatx \
 			TestEraseWhereNobodyKnowsTheDisks TestEraseBelowADisk TestDeadNames
+	elif windows; then
+		need rcl-rest TestDrivesOfWindows TestLongPathsOfWindows TestJunctions TestShortNamesOfWindows TestAccessOfAReplacedFile TestAccessOfFilesThatAreNotFinished \
+			TestEraseEndsAnywhere TestEraseJunctions TestEraseInATrashThatIsAJunction TestEraseLeavesAMountedDiskAlone TestEraseByAShortName \
+			TestEraseNamesThatWindowsChanges TestEraseVeryDeepOnWindows TestEraseWhatIsReadOnly TestEraseWhatAProgramHasOpen TestEraseOneNameOfAReadOnlyFile TestEraseARepository \
+			TestEraseAProgramThatRuns TestEraseHoldsItsFolders TestEraseWhatNobodyMayDelete TestEraseNothingOfAnotherComputer
 	fi
 }
 
@@ -227,6 +236,11 @@ rcl_files() { # NUMBER OF
 		for server in openssh samba apache vsftpd proftpd; do
 			need rcl-files TestOriginalsLookTheSameInTheTrash/$server TestTrashOnlyToFindOut/$server TestTrashInAClosedFolder/$server
 		done
+	elif windows; then
+		need rcl-files TestErase/local TestEraseALink/local TestEraseTellsOfLinks/local TestEraseEndsWhatItHasNotBegunWith/local \
+			TestEraseOnlyWhatWasPutThere/local TestEraseInAnotherFolder/local TestEraseReadOnlyFolders/local TestEraseSettles TestEraseBesideWhatIsAboutToGo \
+			TestShortNamesWhereSomethingHasGone TestFilesWithNamesOfDevices TestMoveAFolderWithAnOpenFile TestVerdictAboutADiskOfWindows \
+			TestOwnShortNameAsANewOne
 	fi
 }
 
@@ -287,11 +301,27 @@ people() {
 # includes the licence list (internal/licences).
 others() {
 	local all unformatted
-	somewhere mounts
+	if ! windows; then somewhere mounts; fi
 	if linux; then somewhere people; fi
 	unformatted=$(gofmt -l cmd internal) || exit 1
 	[ -z "$unformatted" ] || { echo "gofmt would change these files:" "$unformatted" >&2 && exit 1; }
 	all=$(go list ./... | grep -v -E '/(internal/(queue|state|acceptance|rcl|volume/fusefront)|cmd/filebridge)(/|$)') || exit 1
+	if windows; then
+		# Nothing uses these two before a server can be shown as a folder there. And the commands would be with the programs, which do not run
+		# there yet.
+		start others packages $(echo "$all" | grep -v -E '/internal/(spool|volume)(/|$)') ./cmd/filebridge
+		# They are skipped where there is only one drive, where a disk makes no short names, or where a user may not do something.
+		need others TestDrivesAreListed TestTransfersOnDrives TestWhatIsOnNoDrive TestOwnFilesOnDrives TestNamesFromAnotherSystem TestOwnFilesOnWindows \
+			TestShortNamesOnDrives TestThroughLensesOnDrives TestSourceOnADriveInAnError TestPartsOnTwoDrives TestUnionOnTwoDrives TestAliasOfDrives \
+			TestOwnFilesThroughLensesOnDrives TestEncryptedFolderOnADriveIsKnown TestBuiltBehindALinkToAnotherDrive TestRestOfDrivesThroughLenses \
+			TestPlaceOfAFileThatWaits TestNamesOfWindowsInEncryptedFolders TestEncryptedFolderBehindAShortName \
+			TestEncryptedFolderOnADriveThatStandsForAFolder TestAnswersOfDrives TestFileThatOthersCanUseOnWindows TestFoldersThatOthersCanUseOnWindows \
+			TestPlacesThatOthersCanExchange TestUsualPlaceOnWindows \
+			TestHomeFolderBehindALinkWithoutADrive TestJunctionWithASlash TestConnectionWithTheNameOfADrive \
+			TestEraseWhereSomethingOfAnotherKindIs TestEraseLeavesWhatIsOfOthers TestEraseLooksBehindNoLink \
+			TestVaultOfWindows TestDamagedDataProtection
+		return
+	fi
 	start others packages $all
 	if linux; then
 		need others TestGnomeKeyring TestUnlock TestLogind TestPlacesInTheWorldOfAnotherProgram TestPlacesThatAreMountedTwice TestAnotherDiskAtThePlaceOfAVolume

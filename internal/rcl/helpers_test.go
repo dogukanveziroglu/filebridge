@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -303,3 +305,6 @@ func eventually(t *testing.T, what string, ok func() bool) {
 		}
 	}
 }
+
+// inBuiltIn is a full path of this computer as the built-in connection has it.
+func inBuiltIn(full string) string { return strings.TrimPrefix(filepath.ToSlash(full), "/") }

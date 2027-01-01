@@ -310,7 +310,7 @@ func TestAddOnOthers(t *testing.T) {
 		"without a name":            {[]string{"combine", "--on", "c_1:a"}, nil, "write --on NAME=ID:PATH"},
 		"a server":                  {[]string{"sftp", "--on", "c_1:a", "-o", "host=h"}, nil, "leave out --on"},
 		"an encrypted one":          {[]string{"crypt", "--on", "c_1:a"}, nil, "encrypt ID:PATH"},
-		"a folder of this computer": {[]string{"alias", "--on", "/srv"}, []wire.Reference{{Connection: "local", Path: "srv"}}, "Added c_new (x)"},
+		"a folder of this computer": {[]string{"alias", "--on", "/srv"}, []wire.Reference{{Connection: "local", Path: ours("/srv")}}, "Added c_new (x)"},
 	} {
 		f.created, f.recovery = nil, nil
 		r := f.run(t, "", append([]string{"connections", "add", "--label", "x"}, test.args...)...)

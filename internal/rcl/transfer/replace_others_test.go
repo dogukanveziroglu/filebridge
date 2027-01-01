@@ -14,6 +14,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -190,7 +191,7 @@ func TestReplaceStuckInBetween(t *testing.T) {
 	f.before = func(int) {
 		if isRename(f.names[len(f.names)-1]) {
 			if renames++; renames == 2 {
-				if err := os.Chmod(s.onDisk(""), 0o500); err != nil {
+				if err := testaccess.Shut(s.onDisk("")); err != nil {
 					t.Error(err)
 				}
 			}
@@ -198,7 +199,7 @@ func TestReplaceStuckInBetween(t *testing.T) {
 	}
 	f.arm(t, nil)
 	kept, err := s.files.Replace(t.Context(), s.u, s.r, s.old)
-	if err := os.Chmod(s.onDisk(""), 0o700); err != nil {
+	if err := testaccess.Unshut(s.onDisk("")); err != nil {
 		t.Fatal(err)
 	}
 	if isAnswer(err) || kept != (queue.Kept{}) {
@@ -518,6 +519,7 @@ func TestReplaceThroughAWrapper(t *testing.T) {
 
 // ProFTPD says "file" about a link, and only the list of its folder says more. Without that list, it could be one.
 func TestKindOnFTPWithoutAList(t *testing.T) {
+	needsDiskOfUnix(t)
 	t.Parallel()
 	var isRefused atomic.Bool
 	to := ftpServer(t, ftpConfig{facts: "proftpd", before: func(command, _ string) string {

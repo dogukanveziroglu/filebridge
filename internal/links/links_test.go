@@ -78,7 +78,8 @@ func (f *fixture) start(t *testing.T) {
 	if f.db, err = state.Open(f.dir); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { f.db.Close() })
+	db := f.db // and not the one of the engine after this one
+	t.Cleanup(func() { db.Close() })
 	if f.Service, err = Open(f.db, f.service, &f.saving); err != nil {
 		t.Fatal(err)
 	}

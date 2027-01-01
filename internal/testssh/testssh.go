@@ -957,10 +957,10 @@ func (m *memory) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 	file := m.find(r.Filepath)
 	touch := func() { m.change(file, func(a *attributes) { a.time = time.Now() }) }
 	touch()
-	return writerAt(func(p []byte, offset int64) (int, error) {
+	return writerAt{nil, func(p []byte, offset int64) (int, error) {
 		defer touch()
 		return to.WriteAt(p, offset)
-	}), nil
+	}}, nil
 }
 
 func (m *memory) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
@@ -1067,12 +1067,12 @@ func (w watchedReader) Fileread(r *sftp.Request) (io.ReaderAt, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readerAt(func(p []byte, offset int64) (int, error) {
+	return readerAt{file, func(p []byte, offset int64) (int, error) {
 		if err := w.onRead(r.Filepath, offset); err != nil {
 			return 0, err
 		}
 		return file.ReadAt(p, offset)
-	}), nil
+	}}, nil
 }
 
 type watchedWriter struct {
@@ -1085,21 +1085,38 @@ func (w watchedWriter) Filewrite(r *sftp.Request) (io.WriterAt, error) {
 	if err != nil {
 		return nil, err
 	}
-	return writerAt(func(p []byte, offset int64) (int, error) {
+	return writerAt{file, func(p []byte, offset int64) (int, error) {
 		if err := w.onWrite(r.Filepath, offset, p); err != nil {
 			return 0, err
 		}
 		return file.WriteAt(p, offset)
-	}), nil
+	}}, nil
 }
 
+// readerAt and writerAt are files with something in front of each request. Whoever closes one closes the file: as long as that is open, Windows
+// does not let the test delete it.
 type (
-	readerAt func(p []byte, offset int64) (int, error)
-	writerAt func(p []byte, offset int64) (int, error)
+	readerAt struct {
+		file io.ReaderAt
+		read func(p []byte, offset int64) (int, error)
+	}
+	writerAt struct {
+		file  io.WriterAt
+		write func(p []byte, offset int64) (int, error)
+	}
 )
 
-func (f readerAt) ReadAt(p []byte, offset int64) (int, error)  { return f(p, offset) }
-func (f writerAt) WriteAt(p []byte, offset int64) (int, error) { return f(p, offset) }
+func (f readerAt) ReadAt(p []byte, offset int64) (int, error)  { return f.read(p, offset) }
+func (f writerAt) WriteAt(p []byte, offset int64) (int, error) { return f.write(p, offset) }
+func (f readerAt) Close() error                                { return closeFile(f.file) }
+func (f writerAt) Close() error                                { return closeFile(f.file) }
+
+func closeFile(file any) error {
+	if c, ok := file.(io.Closer); ok { // those in memory have nothing to close
+		return c.Close()
+	}
+	return nil
+}
 
 type watchedCommander struct {
 	sftp.FileCmder

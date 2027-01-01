@@ -14,6 +14,7 @@ import (
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl"
+	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -161,10 +162,10 @@ func TestTrashInAClosedFolder(t *testing.T) {
 		files := New(runtime)
 		to.write("papers/a", "A")
 		before, closed := tree(t, to.root), filepath.Join(to.root, "papers")
-		if err := os.Chmod(closed, 0o500); err != nil {
+		if err := testaccess.Shut(closed); err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = os.Chmod(closed, 0o700) }()
+		defer func() { _ = testaccess.Unshut(closed) }()
 		_, err := files.TrashFolder(t.Context(), to.at("papers"), "op1")
 		wantCode(t, err, wire.CodeRemoteDenied)
 		if !strings.Contains(err.Error(), "nobody may make a folder for the trash") || strings.Contains(err.Error(), "cannot tell") {

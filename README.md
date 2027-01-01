@@ -68,10 +68,10 @@ What it cannot do yet:
   transfers have ended or were cancelled,
 - write to what rclone keeps in several places (`union`, `chunker` and `compress`), and open a vault of Cryptomator,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
-- connect without encryption (plain FTP, `http://`), except to this computer,
-- keep connections or show this computer on Windows, where it only compiles.
+- connect without encryption (plain FTP, `http://`), except to this computer.
 
-The tests run on Linux and macOS, with servers that are made for them and with real ones:
+What is built for Windows has not been tried there by people yet.
+The tests run on Linux and macOS, and most of them on Windows, with servers that are made for them and with real ones:
 OpenSSH, Samba, Apache, vsftpd and ProFTPD. Folders that show a server were tried with command line programs,
 and with no file manager or desktop program yet. Nothing has been tried with real cloud services yet: the
 sign-in and S3 are tested with programs that stand for them. Try S3 with files first that you can lose.
@@ -98,9 +98,9 @@ Start the engine. It runs until you press Ctrl+C, or until `./filebridge engine 
 ./filebridge engine run
 ```
 
-On a desktop, the first start puts a key for the saved connections into your keyring. On a
-server without a desktop, run `./filebridge init --key-file ~/filebridge.key` once before
-it (see "Where connections are kept").
+On a desktop, the first start puts a key for the saved connections into your keyring, and on Windows
+into a file that only your account can open. On a server without a desktop, run
+`./filebridge init --key-file ~/filebridge.key` once before it (see "Where connections are kept").
 
 Open the screens from a second terminal. Over SSH, the command prints an address and a code
 instead:
@@ -373,6 +373,9 @@ lists everything that is there, and puts it back.
   good with that folder. *Empty the trash* leaves the folder if there can be something new in it.
 - A folder in which a disk is mounted stays completely. If only a part of a folder can be deleted, the
   rest of it stays in the list, with the reason, and cannot be put back any more.
+- On Windows, a file stays that a program has open or that you may not delete, and with it the whole folder that
+  you have deleted, so it can still be put back. The reason names the first one. Close the program and try again.
+  What is on a drive that stands for a shared folder of another computer stays too.
 - In S3 it is different, see the next part.
 - If the folder belongs to somebody else, yours has a longer name: `.filebridge-trash-` and the time.
 - When you copy a folder, what is in its trash is not copied with it.
@@ -672,9 +675,10 @@ sign in again.
 
 Wherever a command takes `ID:PATH`, it also takes the whole name of the connection, and the address of a place if a
 connection leads there. What stands before the first colon is always a connection, so a server needs its
-`sftp://`. A command never adds a connection by itself: for a server that is not known it says how to add it. If
-two connections have the name, nothing happens, and the command names both. The same goes for an address to which
-connections of different users lead. Of those of one user, the command takes the one that begins highest on the server.
+`sftp://`. Only on Windows, one letter is a drive, as in `D:/docs`. A command never adds a connection by itself: for a
+server that is not known it says how to add it. If two connections have the name, nothing happens, and the command
+names both. The same goes for an address to which connections of different users lead. Of those of one user, the command
+takes the one that begins highest on the server.
 
 | Address | Meaning |
 |---|---|
@@ -885,7 +889,7 @@ command shows the question with its choices, ends with the exit code 1 and saves
 ## Try it without a trace
 
 `--home DIR` or the variable `FILEBRIDGE_HOME` keeps all files of the engine below one
-folder. On a desktop, the first start still puts a key into your keyring. If you do not want
+folder. On Linux and macOS, the first start still puts a key into your keyring. If you do not want
 that, make a key file first. It has to be outside of DIR. Folders that show a server are in
 `~/filebridge` all the same, unless you name another place for them.
 
@@ -903,12 +907,21 @@ keyring.
 
 Connections, their passwords and the approved server keys are in one encrypted file,
 `connections.sealed`. On Linux it is in `~/.config/filebridge`, on macOS in
-`~/Library/Application Support/filebridge`. The key that opens it is not in there:
+`~/Library/Application Support/filebridge`, and on Windows in `%LOCALAPPDATA%\filebridge`. The key that
+opens it is not in there:
 
 - **On a desktop** it is in the keyring of the system: GNOME Keyring, KWallet, KeePassXC or
   the macOS keychain. The engine creates the file and the key when it starts for the first
   time. Only GNOME Keyring is tested so far.
-- **On a server without a keyring** you can keep it in a file of your own. Stop the engine
+- **On Windows** it is in a file beside it, `connections.….key`, which Windows encrypts for your account
+  (DPAPI). The engine makes it when it starts for the first time, and you are never asked anything. The two
+  files belong together, so move or copy both. Other users cannot open the key, and a copy of the folder on
+  another computer opens nothing. Every program that you start can open it. If your account has no password,
+  so can whoever has the disk.
+  If you change your Windows password, all goes on. **If an administrator resets it, Windows does not open the
+  key any more**, until the password has its old value again. A Windows that was installed anew never opens it,
+  also not from a backup of the folder. If you want to be safe from that, begin with a key file, as on a server.
+- **On a server without a keyring**, or wherever you like, you can keep it in a file of your own. Stop the engine
   and run `filebridge init --key-file PATH`. That file is not encrypted: whoever can read
   it and `connections.sealed` can read all passwords, and the engine reminds you of that at
   every start. Keep a copy in a safe place, but not together with `connections.sealed`.

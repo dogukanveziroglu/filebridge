@@ -71,7 +71,7 @@ func TestOneTreeWithRclone(t *testing.T) {
 			if err != nil {
 				t.Fatal(what, err)
 			}
-			writeFile(t, filepath.Join(root, place.Path), string(stored))
+			writeFile(t, filepath.Join(root, PathToDisk(place.Path)), string(stored)) // not every disk can have a quote in a name
 		}
 
 		theirs := map[string]string{}
@@ -116,7 +116,7 @@ func TestOneTreeWithRclone(t *testing.T) {
 					if err != nil {
 						t.Fatal(what, err)
 					}
-					stored, err := os.ReadFile(filepath.Join(root, place.Path))
+					stored, err := os.ReadFile(filepath.Join(root, PathToDisk(place.Path)))
 					if err != nil {
 						t.Fatal(what, err)
 					}

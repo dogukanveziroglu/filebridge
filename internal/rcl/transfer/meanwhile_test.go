@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
+	"github.com/dogukanveziroglu/filebridge/internal/testaccess"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -55,7 +56,7 @@ func onEachMoment(t *testing.T, late int, refuse []int, test func(t *testing.T, 
 					isOver := !hasHappened.Load()
 					f.release()
 					f.disarm()
-					if err := os.Chmod(f.closed, 0o700); err != nil {
+					if err := testaccess.Unshut(f.closed); err != nil {
 						t.Error(err)
 					}
 					if t.Failed() {

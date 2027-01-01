@@ -1031,6 +1031,7 @@ func TestImportedConnectionsWork(t *testing.T) {
 	w.write(".ssh/known_hosts", "["+address+"]:"+port+" "+host.text())
 	to := map[string]string{"host": address, "port": port, "user": testssh.User}
 
+	skipWithoutAgent(t)
 	socket := testssh.Socket(t)
 	keyring := agent.NewKeyring()
 	if err := keyring.Add(agent.AddedKey{PrivateKey: locked.raw}); err != nil {

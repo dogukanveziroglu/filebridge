@@ -220,7 +220,7 @@ func join(dir, name string) string {
 // shown is a path as people write it. In the API, those of this computer have no slash in front.
 func shown(at wire.Location) string {
 	if at.Connection == wire.LocalID {
-		return "/" + at.Path
+		return names.OnThisComputer(at.Path)
 	}
 	return at.Path
 }

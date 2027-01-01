@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -318,14 +319,24 @@ func TestStat(t *testing.T) {
 	}
 }
 
+// onItsDrive returns where the backends have a folder of this computer.
+func onItsDrive(t *testing.T, r *Runtime, dir string) (connection, path string) {
+	t.Helper()
+	at, err := r.OnDrive(wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(filepath.ToSlash(dir), "/")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at.Connection, at.Path
+}
+
 func TestFlush(t *testing.T) {
 	r, _ := testRuntime(t, nil)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("content"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	folder := strings.TrimPrefix(filepath.ToSlash(dir), "/")
-	err := r.Use(t.Context(), []string{wire.LocalID}, func(_ context.Context, b []*Backend) error {
+	disk, folder := onItsDrive(t, r, dir)
+	err := r.Use(t.Context(), []string{disk}, func(_ context.Context, b []*Backend) error {
 		if err := b[0].Flush(folder + "/gone"); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("a missing file: %v", err)
 		}
@@ -333,6 +344,35 @@ func TestFlush(t *testing.T) {
 	})
 	if err != nil {
 		t.Error(err)
+	}
+}
+
+// A file system without the call to bring something to the disk is no failure. Each system says it with another number.
+func TestDisksThatCannotFlush(t *testing.T) {
+	for number, want := range map[syscall.Errno]bool{
+		syscall.EINVAL: true, syscall.ENOSYS: true, syscall.ENOTSUP: true, syscall.EIO: false, syscall.ENOSPC: false,
+		1: runtime.GOOS == "windows", // ERROR_INVALID_FUNCTION, and EPERM elsewhere
+	} {
+		if got := hasNoSync(&os.PathError{Op: "sync", Path: "file", Err: number}); got != want {
+			t.Errorf("%d (%v): %t, want %t", number, number, got, want)
+		}
+	}
+	if hasNoSync(nil) {
+		t.Error("no error counts as a disk without the call")
+	}
+	if runtime.GOOS == "darwin" {
+		return // it says something else about a device
+	}
+	f, err := os.OpenFile(os.DevNull, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Sync(); err == nil {
+		t.Error("a device can be brought to the disk, so this shows nothing")
+	}
+	if err := Sync(f); err != nil {
+		t.Errorf("a device: %v", err)
 	}
 }
 
@@ -354,8 +394,9 @@ func TestRenameOnDisk(t *testing.T) {
 	if err := os.Symlink("nowhere", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	folder := strings.TrimPrefix(filepath.ToSlash(dir), "/") + "/"
-	err := r.Use(t.Context(), []string{wire.LocalID, "c_memory"}, func(_ context.Context, b []*Backend) error {
+	disk, folder := onItsDrive(t, r, dir)
+	folder += "/"
+	err := r.Use(t.Context(), []string{disk, "c_memory"}, func(_ context.Context, b []*Backend) error {
 		for _, name := range []string{"file", "folder", "link"} {
 			if err := b[0].RenameOnDisk(folder+"from", folder+name); !errors.Is(err, os.ErrExist) {
 				t.Errorf("%s: %v", name, err)
@@ -400,11 +441,15 @@ func TestRenameWithoutTheCall(t *testing.T) {
 			}
 		}
 	}
+	intoItself := syscall.EINVAL
+	if runtime.GOOS == "windows" {
+		intoItself = 87 // ERROR_INVALID_PARAMETER
+	}
 	for from, want := range map[string]struct {
 		to  string
 		err error
 	}{
-		"gone": {"new", os.ErrNotExist}, "from": {"gone/new", os.ErrNotExist}, "folder": {"folder/new", syscall.EINVAL},
+		"gone": {"new", os.ErrNotExist}, "from": {"gone/new", os.ErrNotExist}, "folder": {"folder/new", intoItself},
 	} {
 		if err := rename(from, want.to); !errors.Is(err, want.err) {
 			t.Errorf("%s to %s: got error %v, want %v", from, want.to, err, want.err)
@@ -511,14 +556,42 @@ func TestLookWhileAFileIsReplaced(t *testing.T) {
 		return nil
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A name that no list shows counts as none. TestShortNamesOfWindows tries it with real ones.
+func TestLookAtAShortName(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	dir := t.TempDir()
+	write(t, dir, "long name.txt", "LONGNA~1.TXT")
+	_ = s.Add(store.Connection{ID: "c_disk", Type: "local", Root: dir})
+	was := lookForLongName
+	defer func() { lookForLongName = was }()
+	lookForLongName = func(path string) string {
+		if filepath.Base(path) == "LONGNA~1.TXT" {
+			return "long name.txt"
+		}
+		return ""
+	}
+	err := r.Use(t.Context(), []string{"c_disk"}, func(ctx context.Context, b []*Backend) error {
+		if e, err := b[0].Look(ctx, "LONGNA~1.TXT"); wire.CodeOf(err) != wire.CodeBadRequest || !errors.As(err, new(ShortName)) || !strings.Contains(err.Error(), `"LONGNA~1.TXT" is the short name that Windows has given to "long name.txt"`) {
+			t.Errorf("got %+v, %v", e, err)
+		}
+		if _, err := b[0].Look(ctx, "long name.txt"); err != nil {
+			t.Error(err)
+		}
+		return nil
+	})
+	if err != nil {
 		t.Error(err)
 	}
 }
 
 // Nobody may look at what the links lead to, but they can be moved and deleted all the same.
 func TestLookAtLinksToDeniedFiles(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("no folder is closed for root")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("no folder is closed for root, and on Windows a mode closes none")
 	}
 	r, s := testRuntime(t, nil)
 	dir := t.TempDir()

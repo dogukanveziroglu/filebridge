@@ -2,6 +2,7 @@ package rcl
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -237,7 +238,7 @@ func (a allowed) forUpload(gid int) fs.FileMode {
 
 func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made os.FileInfo, first, now fs.FileMode, err error) {
 	name := pathOnDisk(f, n.Name)
-	out, first, err := makeOnDisk(name, n.Replaces != "" || n.Shuts != 0)
+	out, first, err := makeOnDisk(name, n.Replaces != "", n.Shuts != 0)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -254,6 +255,17 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 	}()
 	if made = mine; err != nil {
 		return nil, 0, 0, err
+	}
+	if n.Replaces != "" {
+		took, err := takeAccess(out, pathOnDisk(f, n.Replaces))
+		// It can be another file then, also after an error, and only a file that is known here is deleted.
+		info, statErr := statOnDisk(took)
+		if out = took; statErr == nil {
+			mine, made = info, info
+		}
+		if err = cmp.Or(err, statErr); err != nil {
+			return nil, 0, 0, err
+		}
 	}
 	now = made.Mode().Perm()
 	if n.Replaces != "" && now&forOthers != 0 { // such as on a disk without permissions, where Shuts means nothing
@@ -278,7 +290,12 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 	if _, err := io.CopyBuffer(struct{ io.Writer }{out}, in, make([]byte, 256<<10)); err != nil {
 		return nil, 0, 0, err
 	}
-	if err := out.Close(); err != nil {
+	setsTime := !isOn(f, "NoSetModTime")
+	var at *time.Time
+	if setsTime {
+		at = &n.Time
+	}
+	if err := errors.Join(finishNew(out, at), out.Close()); err != nil {
 		return nil, 0, 0, err
 	}
 	// Some systems set the time once more when a file on another computer is closed, so this comes last.
@@ -289,7 +306,7 @@ func (b *Backend) putOnDisk(ctx context.Context, f *local.Fs, n NewFile) (made o
 	if !isSameOnDisk(made, info) { // then its content has to prove that it is the same one
 		err = in.isEndOf(last, info.Size(), n.Name)
 	}
-	if err == nil && !isOn(f, "NoSetModTime") {
+	if err == nil && setsTime && !hasTime(info, n.Time) {
 		err = setTimeOnDisk(last, n.Time)
 	}
 	if err == nil {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/imports/found"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/policy"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
@@ -76,6 +77,14 @@ func (b *builder) buildOn(e *entry, c raw, below []*entry) {
 				return
 			}
 		}
+		if one.entry == nil && names.HasDrives {
+			path, ok := names.InBuiltIn(one.path, true)
+			if !ok {
+				e.block(found.BuiltOn, "", "It is built on the folder %s, which is on no drive of this computer. For a shared folder of another one, make a connection of the type SMB.", one.path)
+				return
+			}
+			one.path = path
+		}
 		isBucket := one.entry != nil && policy.TopOf(one.entry.view.Type) == "bucket"
 		if isBucket && strings.Contains(strings.Trim(one.path, "/"), "//") {
 			e.block(found.BuiltOn, "", "There is a folder without a name in its path in “%s”, which filebridge cannot open.", label)
@@ -124,7 +133,7 @@ func (b *builder) see(e *entry, one base) {
 			e.view.LeadsTo = append(e.view.LeadsTo, key)
 		}
 	case !b.own:
-		e.note(onThisComputer, "", "It leads to the folder /%s of this computer.", one.path)
+		e.note(onThisComputer, "", "It leads to the folder %s of this computer.", names.OnThisComputer(one.path))
 	}
 	e.view.BuildsOn = append(e.view.BuildsOn, view)
 }

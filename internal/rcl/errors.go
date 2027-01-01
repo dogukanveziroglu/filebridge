@@ -247,7 +247,7 @@ func errorCode(err error) wire.Code {
 	case isUnreachable(err), isBusy(err), isFull(err): // the last two are not in the first, because such a server has answered
 		return wire.CodeRemoteUnreachable
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled),
-		errors.As(err, &timeout) && timeout.Timeout():
+		errors.As(err, &timeout) && timeout.Timeout(), errors.Is(err, windowsConnTimedOut):
 		return wire.CodeRemoteTimeout
 	case isSignInFailure(err):
 		return wire.CodeRemoteAuthFailed
@@ -275,6 +275,9 @@ func isUnreachable(err error) bool {
 			return true
 		}
 	}
+	if isLostOnWindows(err) {
+		return true
+	}
 	if errors.As(err, new(*smb2.TransportError)) { // it does not say what has happened
 		return true
 	}
@@ -287,6 +290,36 @@ func isUnreachable(err error) bool {
 	return errors.Is(err, io.EOF) && strings.Contains(err.Error(), "failed to send packet")
 }
 
+// The numbers of Windows for a connection that has ended or cannot be made. Go has the names from above there too, but the system never
+// returns their numbers. No other system has such large ones.
+const (
+	windowsNetDown         = syscall.Errno(10050)
+	windowsNetUnreachable  = syscall.Errno(10051)
+	windowsNetReset        = syscall.Errno(10052)
+	windowsConnAborted     = syscall.Errno(10053) // also if the server has ended it, and something was sent after that
+	windowsConnReset       = syscall.Errno(10054)
+	windowsConnTimedOut    = syscall.Errno(10060)
+	windowsConnRefused     = syscall.Errno(10061)
+	windowsHostDown        = syscall.Errno(10064)
+	windowsHostUnreachable = syscall.Errno(10065)
+)
+
+// windowsBadNetPath is what Windows says if a computer with a shared folder does not answer.
+const windowsBadNetPath = syscall.Errno(53)
+
+// isMissing reports whether an error of a disk or a server says that there is nothing with a name. For Go, windowsBadNetPath says that too, but
+// everything can still be there.
+func isMissing(err error) bool {
+	return errors.Is(err, os.ErrNotExist) && !errors.Is(err, windowsBadNetPath)
+}
+
+func isLostOnWindows(err error) bool {
+	number, ok := errors.AsType[syscall.Errno](err)
+	return ok && slices.Contains([]syscall.Errno{
+		windowsNetDown, windowsNetUnreachable, windowsNetReset, windowsConnAborted, windowsConnReset, windowsConnRefused, windowsHostDown, windowsHostUnreachable,
+	}, number)
+}
+
 // isUnconnected reports whether there was not even a connection.
 func isUnconnected(err error) bool {
 	if errors.As(err, new(*net.DNSError)) {
@@ -296,7 +329,7 @@ func isUnconnected(err error) bool {
 		return true
 	}
 	// It has ended while SSH was still agreeing on its keys. Many servers do that when too many begin at the same time.
-	return isHandshakeError(err) && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF))
+	return isHandshakeError(err) && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || isLostOnWindows(err))
 }
 
 // hasNoTime reports whether an answer over HTTP says that the server has no time now, or gets too many requests. 502 and 504 are not among

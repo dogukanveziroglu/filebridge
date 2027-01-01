@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/dogukanveziroglu/filebridge/internal/home"
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/vault"
 )
@@ -24,6 +25,9 @@ func Init(ctx context.Context, dirs home.Dirs, keyFiles vault.Source, path strin
 		return err
 	}
 	defer unlock()
+	if err := dirs.Check(); err != nil {
+		return fmt.Errorf("cannot use the engine's folders: %w", err)
+	}
 	if err := checkOutside(dirs, path); err != nil {
 		return err
 	}
@@ -33,9 +37,9 @@ func Init(ctx context.Context, dirs home.Dirs, keyFiles vault.Source, path strin
 // checkOutside refuses a key file in a folder of the engine: whoever gets a copy of the
 // folder would have the key as well.
 func checkOutside(dirs home.Dirs, path string) error {
-	real, err := filepath.EvalSymlinks(path)
+	real, err := names.RealPath(path)
 	if errors.Is(err, fs.ErrNotExist) { // the file is still to be made
-		real, err = filepath.EvalSymlinks(filepath.Dir(path))
+		real, err = names.RealPath(filepath.Dir(path))
 		if errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("there is no folder %s for the key file", filepath.Dir(path))
 		}

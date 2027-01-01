@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/store"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 
@@ -907,5 +908,28 @@ func TestNamesThatNobodyCanWrite(t *testing.T) {
 	table, _ := withVault(t, settings("a password"))
 	if _, err := table.Below(t.Context(), at("vault:"+older+".txt"), wire.File); err == nil || !strings.Contains(err.Error(), "with another one") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// With readable names, a file has another name on the disk than people see. That one says nothing to them, also if it is the short name of
+// something else there.
+func TestShortNameInAReadableFolder(t *testing.T) {
+	table, _ := withVault(t, settings("a password", "filename_encryption", "off", "directory_name_encryption", "false"))
+	short := func(name, long string) error {
+		return wire.Errorf(wire.CodeBadRequest, "%w", names.ShortName{Name: name, Long: long})
+	}
+	file, folder := table.must(t, "vault:docs/LONGNA~1", wire.File), table.must(t, "vault:docs/LONGNA~1", wire.Folder)
+	for what, test := range map[string]struct {
+		err  error
+		want string
+	}{
+		"a file":                {file.Error(short("LONGNA~1.bin", "long name of a file.bin")), `"LONGNA~1" is the short name that Windows has given to "long name of a file", so`},
+		"a file and its source": {table.must(t, "nas:x", wire.File).Error(short("LONGNA~1.bin", "long name.bin"), file), `"LONGNA~1" is the short name that Windows has given to "long name", so`},
+		"a folder":              {folder.Error(short("LONGNA~1", "long name.bin")), `"LONGNA~1" is the short name that Windows has given to "long name", so`},
+		"of somebody else":      {file.Error(short("LONGNA~1.bin", "long name.binary")), `"LONGNA~1" is the short name that Windows has given to "long name.binary", so`},
+	} {
+		if !strings.Contains(test.err.Error(), test.want) || !IsShort(test.err) || wire.CodeOf(test.err) != wire.CodeBadRequest {
+			t.Errorf("%s: got %v, want %s", what, test.err, test.want)
+		}
 	}
 }

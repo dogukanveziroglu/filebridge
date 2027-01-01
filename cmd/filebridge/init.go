@@ -21,7 +21,8 @@ func (a *app) initCommand() *cobra.Command {
 
 This is for computers without a vault, such as servers. On a desktop you do not need it:
 there, the engine creates the store when it starts and keeps the key in the vault of the
-system.
+system. On Windows, that key is lost if an administrator resets your password or Windows is
+installed anew. A key file is not.
 
 The key file is not encrypted. It is created if it is missing, must be outside of the
 folders of the engine, and only its owner may have access to it. The engine reads it at

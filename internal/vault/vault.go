@@ -1,7 +1,8 @@
 // Package vault keeps the key of the sealed store: in the operating system's vault, or in a
 // file that the user has named. See docs/design/engine.md, section 5, "Secrets at rest".
 //
-// System returns the vault of this system, and File is the source for key files.
+// System returns the vault of this system, and File is the source for key files. System gets the config
+// folder of the engine, because Windows only encrypts the key, and keeping it is up to us.
 package vault
 
 import (
@@ -12,11 +13,11 @@ import (
 	"fmt"
 )
 
-// A Source keeps 32-byte keys under names. Its errors are ErrNotFound, ErrLocked,
+// A Source keeps 32-byte keys under names. Its errors are ErrNotFound, ErrLocked, ErrLost,
 // ErrUnavailable, the error of ctx or something else that the user has to see.
 type Source interface {
-	// Kind names the source in the key slots of the store: "file", "keychain" or
-	// "secret-service".
+	// Kind names the source in the key slots of the store: "file", "keychain",
+	// "secret-service" or "windows".
 	Kind() string
 	// Get may ask the user to unlock the vault, so it can take as long as ctx allows.
 	Get(ctx context.Context, name string) ([]byte, error)
@@ -31,6 +32,8 @@ var (
 	ErrNotFound = errors.New("the vault has no such key")
 	// ErrLocked means that the vault is there but closed, or that the user has refused.
 	ErrLocked = errors.New("the vault is locked")
+	// ErrLost means that the key is there, and that the system opens it for this user no more.
+	ErrLost = errors.New("the system does not open the key any more")
 	// ErrUnavailable means that this system has no vault, as on most servers, or that it does
 	// not answer.
 	ErrUnavailable = errors.New("this system has no vault")

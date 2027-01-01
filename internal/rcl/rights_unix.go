@@ -125,9 +125,9 @@ func (o openedOnDisk) chown(uid, gid int) error     { return o.Chown(uid, gid) }
 func (o openedOnDisk) setList(list []byte) error    { return setAccessList(o.File, list) }
 func (o openedOnDisk) close()                       { _ = o.Close() }
 
-// makeOnDisk makes an empty file and leaves it open. With isPrivate, nobody else could ever open it. first is the mode that every
-// new file gets there.
-func makeOnDisk(name string, isPrivate bool) (file *os.File, first fs.FileMode, err error) {
+// makeOnDisk makes an empty file and leaves it open. If it replaces another one, or shuts somebody out, nobody else could ever open it. first is
+// the mode that every new file gets there.
+func makeOnDisk(name string, replaces, shuts bool) (file *os.File, first fs.FileMode, err error) {
 	make := func(mode fs.FileMode) (*os.File, error) {
 		return os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	}
@@ -139,7 +139,7 @@ func makeOnDisk(name string, isPrivate bool) (file *os.File, first fs.FileMode, 
 		return nil, 0, errors.Join(err, file.Close())
 	}
 	first = info.Mode().Perm()
-	if !isPrivate || first&forOthers == 0 {
+	if !replaces && !shuts || first&forOthers == 0 {
 		return file, first, nil
 	}
 	// Somebody can have opened this one already, and would see what is written into it.

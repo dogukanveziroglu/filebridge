@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/dogukanveziroglu/filebridge/internal/address"
+	ourNames "github.com/dogukanveziroglu/filebridge/internal/names"
 	"github.com/dogukanveziroglu/filebridge/internal/rcl/lens"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -173,18 +174,19 @@ func (a *app) parseThings(ctx context.Context, args []string) ([]wire.Location, 
 // and ".." mean a folder that nobody has named.
 func (a *app) parseThing(ctx context.Context, arg string) (wire.Location, error) {
 	path, id := filepath.ToSlash(arg), ""
+	drive := filepath.VolumeName(path)
 	if connection, rest, found := cutConnection(arg); found {
-		path, id = rest, connection+":"
+		path, id, drive = rest, connection+":", ""
 	}
 	if address.HasScheme(arg) { // where %2e is a dot, and %2f a slash
 		path = address.Decoded(path)
 	}
-	bare := strings.TrimRight(path, "/")
-	switch bare[strings.LastIndex(bare, "/")+1:] {
-	case ".", "..":
+	if isUnnamed(path, drive) {
 		return wire.Location{}, usageError{fmt.Errorf("%s does not name what it means; write the name of the folder", shown(arg))}
 	}
-	if bare == path || bare == "" || address.HasScheme(arg) && strings.LastIndex(bare, "/") < len("//") { // the root
+	bare := strings.TrimRight(path, "/")
+	isRoot := bare == filepath.VolumeName(bare) // on Windows, C: without the slash would be the current folder of the drive
+	if bare == path || isRoot || address.HasScheme(arg) && strings.LastIndex(bare, "/") < len("//") {
 		return a.parsePlace(ctx, arg)
 	}
 	if id != "" { // only the server knows whether it is a link
@@ -198,14 +200,26 @@ func (a *app) parseThing(ctx context.Context, arg string) (wire.Location, error)
 	if err != nil {
 		return wire.Location{}, err
 	}
-	if info, err := os.Lstat(link); err == nil && info.Mode()&os.ModeSymlink != 0 {
-		real, err := filepath.EvalSymlinks(link)
+	if info, err := os.Lstat(link); err == nil && ourNames.IsLink(link, info.Mode()) {
+		real, err := ourNames.RealPath(link)
 		if err != nil {
 			real = "the full path of that"
 		}
 		return wire.Location{}, usageError{fmt.Errorf("%q is a link with a slash; write %s for the link itself, or %s for what it leads to", arg, bare, real)}
 	}
 	return a.parsePlace(ctx, bare)
+}
+
+// isUnnamed reports whether a path means a folder that nobody has named. drive is what is in front of it on Windows, or "": there, C: alone
+// is the folder in which that drive was left, as "." is, and C:.. is the one above.
+func isUnnamed(path, drive string) bool {
+	rest := strings.TrimPrefix(path, drive)
+	if rest == "" {
+		return len(drive) == 2 // and not a whole shared folder
+	}
+	rest = strings.TrimRight(rest, "/")
+	name := rest[strings.LastIndex(rest, "/")+1:]
+	return name == "." || name == ".."
 }
 
 // parseName reads the new name for something in a connection. place is how somebody has written that.
