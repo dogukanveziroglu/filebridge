@@ -62,6 +62,10 @@ func startScreens(t *testing.T, env ...string) *screens {
 			t.Fatal(err)
 		}
 	}
+	// What the desktop of this computer would open a file with must not matter, and above all not start.
+	if err := os.WriteFile(filepath.Join(opener, "xdg-mime"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	return &screens{engine: start(t, append(env, "PATH="+opener+":"+os.Getenv("PATH"), "DISPLAY=:0")...), opened: opened}
 }
 

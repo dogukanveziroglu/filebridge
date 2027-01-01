@@ -32,7 +32,8 @@ export type Group = 'yours' | 'waiting' | 'deleted'
 export function groupsOf(changes: readonly Change[]): Record<Group, Change[]> {
   const groups: Record<Group, Change[]> = { yours: [], waiting: [], deleted: [] }
   for (const change of changes) {
-    if (change.state !== 'kept') groups[change.state === 'deleted' ? 'deleted' : needsYou(change) ? 'yours' : 'waiting'].push(change)
+    // What becomes of a save in a file that is open in a program is decided below the panes.
+    if (change.state !== 'kept' && !change.edit) groups[change.state === 'deleted' ? 'deleted' : needsYou(change) ? 'yours' : 'waiting'].push(change)
   }
   return groups
 }

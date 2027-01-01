@@ -5,7 +5,7 @@ import { Menu, MenuButton, type MenuItem, type Point } from '../../components/Me
 import { Name } from '../../components/Name'
 import { toast } from '../../components/Toast'
 import { type Column, VirtualList } from '../../components/VirtualList'
-import { useConnections, useEngine } from '../../engine/hooks'
+import { useConnections, useEngine, useEngineState } from '../../engine/hooks'
 import { isOnlyAWay } from '../../engine/jump'
 import { encryptedAround, encryptedIn, encrypts, isVault, leavesFiles, looksLikeVault, vaultAt } from '../../engine/lens'
 import type { Connection, EntryKind, Location, Operation } from '../../engine/types'
@@ -199,6 +199,8 @@ export interface PaneProps {
   onOther: () => void
   /** Shows what is in the selected file, or what is known about what is selected. */
   onLook: (what: What) => void
+  /** Opens a file in its program, to edit it or only to read. */
+  onOpenFile: (row: Row, isReadOnly: boolean) => void
   /** An old version of a file is in this new file of this computer. */
   onSaved: (file: string | null) => void
   /** What is being dragged. `set` with null ends it, and takes the panes back that have only looked into folders. */
@@ -234,6 +236,7 @@ export function Pane({
   onForget,
   onOther,
   onLook,
+  onOpenFile,
   onSaved,
   drag,
   dropNote,
@@ -272,6 +275,7 @@ export function Pane({
     latest.current = pane
   })
   const connections = useConnections().data
+  const doubleClick = useEngineState((state) => state.shown?.double_click) ?? 'preview'
   const spring = useSpring()
   /** The last event of a drag that was about a row. The pane gets it too. */
   const overRow = useRef<Event | null>(null)
@@ -329,7 +333,8 @@ export function Pane({
     // Not with several of them selected: that would take the others out of the selection.
     if (row.entry.kind === 'file' && row.problem === null && chosen.length < 2) {
       pane.select(new Set([row.key]))
-      onLook('preview')
+      if (doubleClick === 'edit' || doubleClick === 'read') onOpenFile(row, doubleClick === 'read' || fixed !== undefined)
+      else onLook(doubleClick)
     }
   }
   const startSearch = () => {
@@ -391,6 +396,9 @@ export function Pane({
     else if (event.key === 'Delete' || (event.metaKey && event.key === 'Backspace')) remove()
     else if (event.key === 'F2') rename()
     else if (event.key === 'F3') onLook('preview')
+    else if (event.key === 'F4') {
+      if (only?.entry.kind === 'file') onOpenFile(only, fixed !== undefined)
+    }
     else if ((event.altKey && event.key === 'Enter') || (isFinder && event.key.toLowerCase() === 'i')) onLook('details')
     else if (event.key === 'F7') add(event.shiftKey ? 'file' : 'folder')
     else if (command && event.key.toLowerCase() === 'f') filterField.current?.focus()
@@ -703,6 +711,7 @@ export function Pane({
           }}
           onDuplicate={duplicate}
           onLook={onLook}
+          onOpenFile={(isReadOnly) => only && onOpenFile(only, isReadOnly)}
           onNew={add}
           onChoose={choose}
           onSelectAll={selectAll}
@@ -907,6 +916,7 @@ function RowMenu({
   onVersions,
   onDuplicate,
   onLook,
+  onOpenFile,
   onNew,
   onChoose,
   onSelectAll,
@@ -940,6 +950,7 @@ function RowMenu({
   onVersions: () => void
   onDuplicate: () => void
   onLook: (what: What) => void
+  onOpenFile: (isReadOnly: boolean) => void
   onNew: (what: 'folder' | 'file') => void
   /** Uploads files, or a folder. */
   onChoose: (areFolders: boolean) => void
@@ -983,6 +994,12 @@ function RowMenu({
     'separator',
     { label: 'Preview', icon: 'eye', shortcut: 'F3', disabled: nothing, onSelect: () => onLook('preview') },
     { label: 'Details', icon: 'info', shortcut: 'Alt+Enter', disabled: nothing, onSelect: () => onLook('details') },
+    ...(row?.entry.kind === 'file'
+      ? ([
+          { label: 'Edit', icon: 'edit', shortcut: 'F4', disabled: !isOne || isFixed, onSelect: () => onOpenFile(false) },
+          { label: 'Open to read', disabled: !isOne, onSelect: () => onOpenFile(true) },
+        ] as const)
+      : []),
     ...(row?.entry.kind === 'file' && !isFixed ? ([...(connection?.can.includes('links') ? [share] : []), versions] as const) : []),
     'separator',
     { label: 'New folder', icon: 'newFolder', shortcut: 'F7', disabled: !canAdd, onSelect: () => onNew('folder') },

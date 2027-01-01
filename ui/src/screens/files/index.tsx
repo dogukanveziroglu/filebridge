@@ -19,6 +19,7 @@ import { CompareDialog, type Compared, comparedIn } from '../jobs/CompareDialog'
 import { readsOnly } from '../encrypted/words'
 import { useClipboard } from './clipboard'
 import { type Drag, fromOutside, useOutside } from './drag'
+import { EditLines } from './EditLines'
 import styles from './Files.module.css'
 import { Lines } from './Lines'
 import { hasMoved, useMoved } from './moved'
@@ -29,6 +30,7 @@ import type { Picked, Task } from './requests'
 import { keyFor, toRows, visibleRows } from './rows'
 import { load, type Rule, safeRule, save } from './saved'
 import { useLook } from './useLook'
+import { useOpenFile } from './useOpenFile'
 import { type PaneState, usePane } from './usePane'
 import { useTasks } from './useTasks'
 import { useUploads } from './useUploads'
@@ -135,6 +137,7 @@ export function FilesScreen() {
   })
   const uploads = useUploads(tasks.adopt)
   const look = useLook(panes, active, focusList)
+  const files = useOpenFile()
   const { data: connections } = useConnections()
   // As at the first start, when both sides show the same and nothing says how there can be anything else.
   const isAlone = connections !== null && connections.every((each) => each.built_in)
@@ -368,6 +371,9 @@ export function FilesScreen() {
           focusList(other(side))
         }}
         onLook={look.show}
+        onOpenFile={(row, isReadOnly) => {
+          if (pane.place) files.open(pane.place.connection, row.entry, isReadOnly)
+        }}
         onSaved={(file) => setSaved({ file })}
         drag={{
           get: dragged,
@@ -447,6 +453,7 @@ export function FilesScreen() {
           onAsk={tasks.hold}
           onHide={tasks.hide}
         >
+          <EditLines />
           {uploads.lines}
         </Lines>
         <Button variant="quiet" icon="panes" className={styles['compare']} off={notCompared} onClick={() => setCompared(comparable)}>
@@ -468,6 +475,7 @@ export function FilesScreen() {
       {tasks.question}
       {uploads.question}
       {look.window}
+      {files.question}
       {compared && <CompareDialog compared={compared} isEmpty={[isEmpty('left'), isEmpty('right')]} onClose={() => setCompared(null)} />}
       {dropped && (
         <MoveQuestion

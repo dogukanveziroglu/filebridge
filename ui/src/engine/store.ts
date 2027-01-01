@@ -11,10 +11,14 @@ import type {
   Choose,
   ClearedTransfers,
   Connection,
-  Contact,
   ConnectionChange,
   ConnectionCopy,
+  Contact,
   Created,
+  DoubleClick,
+  Edit,
+  EditAnswer,
+  EndedEdit,
   Engine,
   EraseTrash,
   ForgetTrash,
@@ -22,23 +26,26 @@ import type {
   ImportChoice,
   Job,
   JobChange,
+  Location,
   NewConnection,
   NewCopy,
+  NewEdit,
   NewJob,
   NewTransfer,
   NewVolume,
   RemovedChange,
+  RemovedEdit,
   RemovedJob,
   RemovedTransfer,
   RemovedVolume,
-  Shown,
   RetryChange,
   NewPause,
   Pause,
   UnsentRoom,
+  Run,
+  Shown,
   Speed,
   SpeedLimits,
-  Run,
   StartRun,
   Transfer,
   Unlock,
@@ -75,6 +82,8 @@ export interface State {
   gone: ReadonlySet<string>
   /** What programs have saved in volumes and what is not at the servers yet, the oldest first. */
   changes: Loaded<Change[]>
+  /** The files of servers that are open in programs, the newest first. */
+  edits: Loaded<Edit[]>
   /** The limits for the speed. */
   speed: Loaded<Speed>
   /** Whether everything is paused. */
@@ -115,6 +124,7 @@ const signedOut: State = {
   volumes: nothing,
   gone: new Set(),
   changes: nothing,
+  edits: nothing,
   speed: nothing,
   pause: nothing,
   room: nothing,
@@ -632,6 +642,12 @@ export class EngineStore {
       } else if (event.name === 'change_removed') {
         const removed: RemovedChange = JSON.parse(event.data)
         this.hear(removed.id, null)
+      } else if (event.name === 'edit') {
+        const edit: Edit = JSON.parse(event.data)
+        this.putEdit(edit)
+      } else if (event.name === 'edit_removed') {
+        const removed: RemovedEdit = JSON.parse(event.data)
+        this.dropEdit(removed.id)
       } else if (event.name === 'contact') {
         const contact: Contact = JSON.parse(event.data)
         this.putContact(contact)
@@ -684,6 +700,7 @@ export class EngineStore {
         this.loadTransfers(signal),
         this.loadVolumes(signal),
         this.loadChanges(signal),
+        this.loadEdits(signal),
         this.loadSpeed(signal),
         this.loadPause(signal),
         this.loadShown(signal),
@@ -715,6 +732,13 @@ export class EngineStore {
     ).catch((err: unknown) => this.failed('changes', err))
   }
 
+  private async loadEdits(signal: AbortSignal): Promise<void> {
+    await this.replaying(
+      () => this.client.edits(signal),
+      ({ edits }) => this.set({ edits: { data: edits, error: null } }),
+    ).catch((err: unknown) => this.failed('edits', err))
+  }
+
   private async loadSpeed(signal: AbortSignal): Promise<void> {
     await this.replaying(() => this.client.speed(signal), this.putSpeed).catch((err: unknown) => this.failed('speed', err))
   }
@@ -733,6 +757,28 @@ export class EngineStore {
     if (this.state.shown !== undefined) return
     const shown = await this.client.shown(signal).catch(() => null)
     if (!signal.aborted) this.set({ shown })
+  }
+
+  /** Opens a file of a server in a program of its computer. Each of these throws an EngineError when it fails. */
+  newEdit = (edit: NewEdit): Promise<Edit> => this.replaying(() => this.client.newEdit(edit), this.putEdit)
+
+  answerEdit = (id: string, answer: EditAnswer): Promise<Edit> =>
+    this.replaying(
+      () => this.client.answerEdit(id, answer),
+      (edit) => this.putEdit(edit),
+    )
+
+  async endEdit(id: string, keep: Location | null = null): Promise<EndedEdit> {
+    const ended = await this.client.endEdit(id, keep)
+    this.dropEdit(id)
+    return ended
+  }
+
+  /** What a double-click on a file does, for this window and for the next ones. */
+  setDoubleClick(double_click: DoubleClick): void {
+    const shown = { ...(this.state.shown ?? { left: null, right: null, active: 'left' as const }), double_click }
+    this.set({ shown })
+    this.keepShown(shown)
   }
 
   /**
@@ -805,7 +851,7 @@ export class EngineStore {
     }
   }
 
-  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes' | 'speed' | 'pause' | 'room' | 'jobs', err: unknown): void {
+  private failed(what: 'engine' | 'connections' | 'transfers' | 'volumes' | 'changes' | 'edits' | 'speed' | 'pause' | 'room' | 'jobs', err: unknown): void {
     if (isAbort(err) || this.state.link.state === 'signed_out') return
     this.set({ [what]: { data: this.state[what].data, error: toEngineError(err) } })
   }
@@ -846,6 +892,18 @@ export class EngineStore {
     const fromTrash = ['restore', 'erase'].includes(transfer.operation) || transfer.sources.some(({ path }) => isInTrash(path))
     const signal = this.running?.signal
     if (stands && fromTrash && signal) void this.loadTransfers(signal)
+  }
+
+  private putEdit = (edit: Edit): void => {
+    const { data, error } = this.state.edits
+    if (data === null || edit.id === '') return // the list is on its way, or it is a file of this computer
+    const isKnown = data.some(({ id }) => id === edit.id)
+    this.set({ edits: { data: isKnown ? data.map((each) => (each.id === edit.id ? edit : each)) : [edit, ...data], error } })
+  }
+
+  private dropEdit(id: string): void {
+    const { data, error } = this.state.edits
+    if (data?.some((each) => each.id === id)) this.set({ edits: { data: data.filter((each) => each.id !== id), error } })
   }
 
   private putContact(contact: Contact): void {

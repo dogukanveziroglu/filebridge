@@ -2,10 +2,12 @@ package engine
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -46,6 +48,9 @@ func (s *lastShown) SetShown(shown wire.Shown) error {
 	if err := checkShown(shown); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	shown.DoubleClick = cmp.Or(shown.DoubleClick, s.now.DoubleClick)
 	data, err := json.Marshal(shown)
 	if err != nil {
 		return err
@@ -53,8 +58,6 @@ func (s *lastShown) SetShown(shown wire.Shown) error {
 	if len(data) > mostShown {
 		return wire.Errorf(wire.CodeBadRequest, "these paths are too long to be kept")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if old, err := json.Marshal(s.now); err == nil && bytes.Equal(old, data) {
 		return nil
 	}
@@ -75,6 +78,9 @@ func checkShown(s wire.Shown) error {
 	}
 	if s.Active != "left" && s.Active != "right" {
 		return wire.Errorf(wire.CodeBadRequest, "active must be left or right").WithField("active")
+	}
+	if !slices.Contains([]string{"", "preview", "details", "edit", "read"}, s.DoubleClick) {
+		return wire.Errorf(wire.CodeBadRequest, "double_click must be preview, details, edit or read").WithField("double_click")
 	}
 	return nil
 }

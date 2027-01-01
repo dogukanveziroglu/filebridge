@@ -72,6 +72,7 @@ import { FakeContents } from './contents'
 import { cleanLabel, tidy } from './details'
 import { FakeDrafts } from './drafts'
 import { FakeDrops } from './drops'
+import { FakeEdits } from './edits'
 import { Failure, payload } from './fail'
 import { exportOf } from './exports'
 import { FakeImports } from './imports'
@@ -106,6 +107,7 @@ const queries: Record<string, readonly string[]> = {
   'DELETE /connections/*': ['force'],
   'GET /transfers/*/items': ['state', 'cursor'],
   'DELETE /changes/*': ['version'],
+  'DELETE /edits/*': ['connection', 'keep'],
   'GET /walks/*': ['cursor'],
   'PUT /drops/*/content': ['n', 'path', 'from', 'size', 'mtime'],
   'GET /trash': ['connection', 'before', 'replaced', 'transfer', 'run', 'cursor'],
@@ -210,6 +212,11 @@ export class FakeEngine {
     reach: (connection) => this.reach(connection),
     emit: (event, data) => this.emit(event, data),
   })
+  readonly edits = new FakeEdits({
+    connections: this.connections,
+    reach: (connection) => this.reach(connection),
+    emit: (event, data) => this.emit(event, data),
+  })
   readonly links = new FakeLinks((id) => this.connection(id))
   readonly drops = new FakeDrops({
     tree: this.connection('local').tree,
@@ -267,6 +274,7 @@ export class FakeEngine {
       this.transfers.step(0.5)
       this.volumes.tell()
       this.changes.step()
+      this.edits.step()
       this.jobs.step(0.5)
     }, 500)
     return () => clearInterval(clock)
@@ -326,7 +334,7 @@ export class FakeEngine {
       case 'GET /shown':
         return { status: 200, body: this.lastShown }
       case 'PUT /shown':
-        this.lastShown = fields(body, 'left', 'right', 'active') as unknown as Shown
+        this.lastShown = { double_click: this.lastShown.double_click, ...fields(body, 'left', 'right', 'active', 'double_click') } as unknown as Shown
         return { status: 204, body: null }
       case 'GET /speed':
         return { status: 200, body: this.speed }
@@ -570,6 +578,19 @@ export class FakeEngine {
         return { status: 200, body: this.used(await this.volumes.mount(id), this.volumes.get(id).connection) }
       case 'POST /volumes/*/unmount':
         return { status: 200, body: await this.volumes.unmount(id, fields(body, 'force').force === true) }
+      case 'GET /edits':
+        return { status: 200, body: { edits: this.edits.list(), strays: [] } }
+      case 'POST /edits':
+        return { status: 201, body: this.edits.create(fields(body, 'connection', 'path', 'read_only', 'start')) }
+      case 'GET /edits/*':
+        return { status: 200, body: this.edits.get(id) }
+      case 'POST /edits/*/open':
+        this.edits.open(id)
+        return { status: 204, body: null }
+      case 'POST /edits/*/answer':
+        return { status: 200, body: this.edits.answer(id, fields(body, 'question', 'choice', 'seen')) }
+      case 'DELETE /edits/*':
+        return { status: 200, body: this.edits.end(id, query.get('connection') === null ? null : (query.get('keep') ?? '')) }
       case 'GET /changes':
         return { status: 200, body: this.changes.list() }
       case 'GET /changes/*':

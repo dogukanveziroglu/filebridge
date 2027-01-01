@@ -311,7 +311,11 @@ export interface Shown {
   left: Location | null
   right: Location | null
   active: 'left' | 'right'
+  /** What a double-click on a file does. Whoever leaves it out changes nothing about it. */
+  double_click?: DoubleClick
 }
+
+export type DoubleClick = 'preview' | 'details' | 'edit' | 'read'
 
 /** How it was when the engine has used a server for the last time, whatever for. All of it is null if nothing was asked since the engine has started. */
 export interface Contact {
@@ -937,6 +941,7 @@ export type Code =
   | 'mount_unavailable'
   | 'not_supported'
   | 'no_room'
+  | 'cannot_open'
   | 'needs_answer'
   | 'paused'
 
@@ -1581,6 +1586,75 @@ export interface Change {
   transfer: string
   /** Why it was not sent, or what it waits for. */
   reason: ErrorPayload | null
+  /** The edit that has saved it. Then everything about it is decided there, see `Edit`. */
+  edit?: string
+}
+
+/** `start` opens the copy in the usual program as soon as it is here, on the desktop of the one who has opened this page with `filebridge ui`. */
+export interface NewEdit {
+  connection: string
+  path: string
+  read_only?: boolean
+  start?: boolean
+}
+
+export type EditState = 'fetching' | 'open' | 'saved' | 'sending' | 'waiting' | 'asks'
+export type EditQuestion = 'changed' | 'gone' | 'empty' | 'missing' | 'refused' | 'read_only'
+export type EditChoice = 'mine' | 'theirs' | 'both' | 'again' | 'retry' | 'keep' | 'stop'
+
+/** One file of a server that is open in a program of the computer of the engine, and what has become of each save. */
+export interface Edit {
+  /** Empty for a file of this computer, which is opened where it is. */
+  id: string
+  connection: string
+  path: string
+  /** The copy, as a path of this computer. Empty until it is here. */
+  file: string
+  read_only: boolean
+  state: EditState
+  /** Of fetching. */
+  bytes: ByteCounts
+  saved_at: string | null
+  /** The last save that is at the server. */
+  sent_at: string | null
+  question: EditQuestion | ''
+  /** The answers that it can have. */
+  choices: EditChoice[]
+  mine: Entry | null
+  /** What the server has instead. The answer `mine` sends it back. Null: nobody knows, or nothing is there. */
+  theirs: Entry | null
+  /** What it waits for, why it asks, or why no program was started. */
+  reason: ErrorPayload | null
+  /** The server has the file only in an encrypted form, and the copy can be read. */
+  is_encrypted: boolean
+  created_at: string
+}
+
+export interface EditAnswer {
+  question: EditQuestion
+  choice: EditChoice
+  seen?: Entry
+}
+
+/** `folder` shows the folder of the copy instead of its program. */
+export interface OpenEdit {
+  folder?: boolean
+}
+
+export interface RemovedEdit {
+  id: string
+}
+
+export interface Edits {
+  edits: Edit[]
+  /** Folders with copies that no edit names. */
+  strays: string[]
+}
+
+/** `file` is where the copy was kept, and `stays` has other files beside it, which nobody deletes. */
+export interface EndedEdit {
+  file: string
+  stays: string[]
 }
 
 /** `path` is another place in the same connection, or empty. `force`: the folder at the server is the right one. */

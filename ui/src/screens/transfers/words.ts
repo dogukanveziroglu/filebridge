@@ -780,6 +780,7 @@ export const aBrowser = 'a browser'
 /** What it is about: "report.pdf", "report.pdf and notes.txt" or "report.pdf and 5 others". */
 export function titleOf(transfer: Transfer, connections: Connections): string {
   const { sources, operation, files, volume } = transfer
+  if (volume?.id === 'edits') return 'In files that are open in programs'
   if (volume) return volume.name ? `In the folder ${volume.name}` : 'In a folder that is not in the list any more'
   // Only the first 100 are here.
   if (isFromPage(transfer) && sources.length > 1 && files.total > 0) return plural(files.total, 'file')

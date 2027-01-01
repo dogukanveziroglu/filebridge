@@ -8,4 +8,7 @@ type Shown struct {
 	Right *Location `json:"right"`
 	// Active is left or right.
 	Active string `json:"active"`
+	// DoubleClick is what a double-click on a file does: preview, details, edit or read. Whoever leaves it out changes nothing about it. Empty: nobody has
+	// chosen anything, and then it is preview.
+	DoubleClick string `json:"double_click,omitempty"`
 }

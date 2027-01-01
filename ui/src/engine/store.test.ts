@@ -449,7 +449,7 @@ test('a page that is loaded again asks for the proof first', async () => {
   await store.start(null)
   await vi.waitFor(() => expect(store.getState().transfers.data).toEqual([]))
   // One proof is enough for as long as the event stream is open.
-  expect(urls).toEqual(['/v1/hello', '/v1/events', '/v1/engine', '/v1/connections', '/v1/transfers', '/v1/volumes', '/v1/changes', '/v1/speed', '/v1/pause', '/v1/changes/room', '/v1/shown', '/v1/jobs'])
+  expect(urls).toEqual(['/v1/hello', '/v1/events', '/v1/engine', '/v1/connections', '/v1/transfers', '/v1/volumes', '/v1/changes', '/v1/edits', '/v1/speed', '/v1/pause', '/v1/changes/room', '/v1/shown', '/v1/jobs'])
 })
 
 test('a used ticket from the history is not sent again, and costs no session', async () => {

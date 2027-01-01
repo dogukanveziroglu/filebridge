@@ -35,6 +35,17 @@ func TestShown(t *testing.T) {
 	if got := s.Shown(); !reflect.DeepEqual(got, want) {
 		t.Errorf("after what was refused: %+v", got)
 	}
+	// A page that only says what it shows does not know what a double-click does.
+	want.DoubleClick = "edit"
+	if err := s.SetShown(want); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetShown(wire.Shown{Active: "left"}); err != nil || s.Shown().DoubleClick != "edit" {
+		t.Errorf("the double-click is %q, %v", s.Shown().DoubleClick, err)
+	}
+	if err := s.SetShown(wire.Shown{Active: "left", DoubleClick: "run"}); wire.CodeOf(err) != wire.CodeBadRequest {
+		t.Errorf("an unknown double-click: %v", err)
+	}
 	if err := os.WriteFile(file, []byte(`{"left":{"conn`), 0o600); err != nil {
 		t.Fatal(err)
 	}

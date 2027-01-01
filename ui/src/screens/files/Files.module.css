@@ -577,6 +577,14 @@
   flex-wrap: wrap;
 }
 
+/* The answers to a question stay together on a line. */
+.answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  padding-bottom: var(--s1);
+}
+
 .roomy .lastText {
   display: block;
   /* As much as .server-text has: a long reason of a server must not push the buttons away. */

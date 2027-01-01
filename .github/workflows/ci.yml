@@ -70,7 +70,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: chromium, browser: chromium, install: --only-shell chromium, tests: WebScreens Copy Moves Between Trash Replace Volume ManyTabs Killed Browse LargeFolder Upload Change Encrypted Vault Certificates Preview Code Jobs }
+          - { name: chromium, browser: chromium, install: --only-shell chromium, tests: WebScreens Copy Moves Between Trash Replace Volume ManyTabs Killed Browse LargeFolder Upload Change Encrypted Vault Certificates Preview Edit Code Jobs }
           - { name: webkit 1 of 2, browser: webkit, install: webkit, options: --workers 4 --shard 1/2 }
           - { name: webkit 2 of 2, browser: webkit, install: webkit, options: --workers 4 --shard 2/2, tests: WebScreens Copy Moves LargeFolder Preview Browse }
     env:

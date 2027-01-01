@@ -20,6 +20,10 @@ import type {
   Drop,
   DropFolder,
   DropPiece,
+  Edit,
+  EditAnswer,
+  Edits,
+  EndedEdit,
   Engine,
   Entry,
   EntryKind,
@@ -42,13 +46,15 @@ import type {
   LinksAt,
   Listing,
   Location,
+  Lock,
   Look,
   MadeLink,
   NewConnection,
-  Lock,
   NewCopy,
   NewDraft,
   NewDrop,
+  NewEdit,
+  OpenEdit,
   NewExport,
   NewFile,
   NewFolder,
@@ -72,10 +78,9 @@ import type {
   SavedVersion,
   SaveVersion,
   SendDrop,
+  ServerSignIn,
   Session,
   SharedLink,
-  Side,
-  Size,
   Shown,
   NewNotices,
   Notices,
@@ -83,6 +88,9 @@ import type {
   Pause,
   NewPause,
   UnsentRoom,
+  Side,
+  SignInAnswer,
+  Size,
   Speed,
   SpeedLimits,
   SpeedOff,
@@ -92,8 +100,6 @@ import type {
   TransferSpeed,
   Trash,
   TrustDecision,
-  ServerSignIn,
-  SignInAnswer,
   TypedAddress,
   Unlock,
   Volume,
@@ -651,6 +657,31 @@ export class EngineClient {
   /** Deletes one for good, but only the version that the user has seen. */
   async giveUpChange(id: string, version: number): Promise<void> {
     await this.send('DELETE', path`/v1/changes/${id}`, { query: { version: String(version) } })
+  }
+
+  /** The files of servers that are open in programs, the newest first. */
+  edits(signal?: AbortSignal): Promise<Edits> {
+    return this.json('GET', '/v1/edits', signal ? { signal } : {})
+  }
+
+  /** Opens one, or returns the edit that is there. The copy comes later. */
+  newEdit(body: NewEdit): Promise<Edit> {
+    return this.json('POST', '/v1/edits', { body })
+  }
+
+  /** Starts the program of one again, or shows the folder of its copy. */
+  async openEdit(id: string, body: OpenEdit): Promise<void> {
+    await this.send('POST', path`/v1/edits/${id}/open`, { body })
+  }
+
+  /** Does what a person has chosen. After `theirs` and `again`, the answer is another edit. */
+  answerEdit(id: string, body: EditAnswer): Promise<Edit> {
+    return this.json('POST', path`/v1/edits/${id}/answer`, { body })
+  }
+
+  /** Ends one and deletes its copy. With a folder of this computer, the copy goes there, and is not sent any more. */
+  endEdit(id: string, keep: Location | null): Promise<EndedEdit> {
+    return this.json('DELETE', path`/v1/edits/${id}`, keep ? { query: { connection: keep.connection, keep: keep.path } } : {})
   }
 
   /** The open event stream. Read it with readEvents (events.ts). */

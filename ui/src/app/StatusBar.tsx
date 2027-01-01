@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react'
 import { ProgressBar } from '../components/Progress'
-import { useChanges, useConnections, useEngineState, useJobs, useTransfers } from '../engine/hooks'
+import { useChanges, useConnections, useEdits, useEngineState, useJobs, useTransfers } from '../engine/hooks'
 import { isAtWork, sideNames, waitsForUser } from '../engine/jobs'
 import { Icon } from '../icons/Icon'
 import { useKeptFocus } from '../lib/focus'
 import { formatCount, formatPercent, formatSpeed, plural } from '../lib/format'
 import { visibleText } from '../lib/text'
 import { progressText } from '../screens/jobs/words'
+import { isUnsentEdit } from '../screens/files/editWords'
 import { isUnsent, needsYou } from '../screens/unsent/words'
 import { type Activity, summarise } from './activity'
 import { PauseButton } from './Pause'
@@ -25,6 +26,7 @@ export function StatusBar({ warnings }: { warnings: EngineWarnings }) {
     <footer ref={bar} className={styles['bar']}>
       <TransferIndicator />
       <JobsIndicator />
+      <EditsIndicator />
       <UnsentIndicator />
       <PauseButton />
       {warnings.all.length > 0 && (
@@ -111,6 +113,24 @@ function JobsIndicator() {
   )
 }
 
+/** The files of servers that are open in programs. What was saved there and is not at the server stands first. */
+function EditsIndicator() {
+  const { data } = useEdits()
+  const all = data ?? []
+  if (all.length === 0) return null
+  const unsent = all.filter(isUnsentEdit).length
+  const asks = all.some(({ question }) => question !== '')
+  const text = unsent > 0 ? `${plural(unsent, 'save')} ${unsent === 1 ? 'is' : 'are'} not at the server` : `${plural(all.length, 'file')} ${all.length === 1 ? 'is' : 'are'} open`
+  return (
+    <a {...linkTo('files', {})} className={styles['item']}>
+      <span className={unsent > 0 || asks ? styles['danger'] : undefined}>
+        <Icon name={unsent > 0 || asks ? 'error' : 'edit'} />
+        <span className={styles['text']}>{text}</span>
+      </span>
+    </a>
+  )
+}
+
 /** What programs have saved here and no server has. Nobody may shut down a computer without knowing that. */
 function UnsentIndicator() {
   const { data, error } = useChanges()
@@ -118,7 +138,7 @@ function UnsentIndicator() {
   if (data === null) {
     return error ? <a {...link}>Unsent files could not be read</a> : null
   }
-  const unsent = data.filter(isUnsent)
+  const unsent = data.filter((each) => isUnsent(each) && !each.edit) // those of an edit are counted there
   if (unsent.length === 0) return null
   const yours = unsent.filter(needsYou).length
   const [all, some] = [`${plural(unsent.length, 'file')} not sent yet`, `${formatCount(yours)} ${yours === 1 ? 'needs' : 'need'} you`]

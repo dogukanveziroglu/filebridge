@@ -9,7 +9,7 @@ const go = Object.values(sources).join('\n')
 const [rules = ''] = Object.values(import.meta.glob<string>('../../../internal/compare/decide.go', { query: '?raw', import: 'default', eager: true }))
 
 // Types that only programs outside of the browser need, and one that is no JSON but a part of an address.
-const notForBrowsers = ['RuntimeFile', 'Ticket', 'Error', 'Content', 'Seen', 'Front']
+const notForBrowsers = ['RuntimeFile', 'NewTicket', 'Ticket', 'Error', 'Content', 'Seen', 'Front']
 
 // Where this side says more than a plain "string".
 const narrower: Record<string, string> = {
@@ -20,6 +20,8 @@ const narrower: Record<string, string> = {
   'FileVersions.kept': "'yes' | 'no' | ''",
   'VolumeSupport.drives': 'string[] | null',
   'Shown.active': "'left' | 'right'",
+  'Shown.double_click': 'DoubleClick',
+  'Edit.question': "EditQuestion | ''",
   'Preview.kind': "'picture' | 'text' | 'nothing'",
   'TrustDecision.decision': "'accept' | 'replace'",
   'Job.needs': "'waits' | 'stopped' | 'not_seen' | 'late' | 'empty' | 'entries' | ''",

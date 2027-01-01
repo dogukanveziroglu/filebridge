@@ -3,11 +3,11 @@ import { Button } from '../components/Button'
 import { Dialog } from '../components/Dialog'
 import { ErrorPanel } from '../components/ErrorPanel'
 import { RadioGroup, Switch } from '../components/Field'
-import { MenuButton } from '../components/Menu'
+import { MenuButton, type MenuItem } from '../components/Menu'
 import { Loading } from '../components/States'
 import { type EngineError, toEngineError } from '../engine/errors'
-import { useEngine } from '../engine/hooks'
-import type { AtSignIn, NewNotices, NoticeLevel, Notices } from '../engine/types'
+import { useEngine, useEngineState } from '../engine/hooks'
+import type { AtSignIn, DoubleClick, NewNotices, NoticeLevel, Notices } from '../engine/types'
 import { Icon } from '../icons/Icon'
 import { visibleText } from '../lib/text'
 import { useRead } from '../screens/connections/read'
@@ -18,6 +18,7 @@ import { useThemeItems } from './ThemeMenu'
 /** What is about filebridge as a whole. It is one button, because a narrow window has no room for another. */
 export function SettingsMenu() {
   const colours = useThemeItems()
+  const doubleClick = useDoubleClickItems()
   const [open, setOpen] = useState<'sign-in' | 'speed' | 'notices' | null>(null)
   return (
     <>
@@ -26,13 +27,27 @@ export function SettingsMenu() {
         variant="quiet"
         label="Settings"
         icon="settings"
-        items={[...colours, 'separator', { label: 'Limit the speed…', onSelect: () => setOpen('speed') }, { label: 'Notifications…', onSelect: () => setOpen('notices') }, { label: 'Start at the sign-in…', onSelect: () => setOpen('sign-in') }]}
+        items={[...colours, 'separator', ...doubleClick, 'separator', { label: 'Limit the speed…', onSelect: () => setOpen('speed') }, { label: 'Notifications…', onSelect: () => setOpen('notices') }, { label: 'Start at the sign-in…', onSelect: () => setOpen('sign-in') }]}
       />
       {open === 'sign-in' && <SignInDialog onClose={() => setOpen(null)} />}
       {open === 'speed' && <SpeedDialog onClose={() => setOpen(null)} />}
       {open === 'notices' && <NoticesDialog onClose={() => setOpen(null)} />}
     </>
   )
+}
+
+const doubleClicks: readonly { what: DoubleClick; label: string }[] = [
+  { what: 'preview', label: 'A double-click on a file shows a preview' },
+  { what: 'details', label: '… shows its details' },
+  { what: 'edit', label: '… opens it in its program to edit' },
+  { what: 'read', label: '… opens it in its program to read' },
+]
+
+/** What a double-click on a file does. The engine keeps it, because each of its starts is another page for the browser. */
+function useDoubleClickItems(): MenuItem[] {
+  const engine = useEngine()
+  const now = useEngineState((state) => state.shown?.double_click) ?? 'preview'
+  return doubleClicks.map(({ what, label }) => ({ label, checked: what === now, onSelect: () => engine.setDoubleClick(what) }))
 }
 
 /** Whether the system starts the engine when its user signs in. */
