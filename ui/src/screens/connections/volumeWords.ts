@@ -45,6 +45,8 @@ export const isAway = ({ code, details }: ErrorPayload) => ['remote_unreachable'
 /** The end of "Waiting: the server does not answer". */
 export function waitsFor(reason: ErrorPayload, connections: readonly Connection[]): string {
   if (isAway(reason)) return 'the server does not answer'
+  // Nobody knows whether the folder is there. The message says more.
+  if (reason.code === 'mount_unavailable') return 'this computer has not mounted it as it should'
   const title = errorTitle(reason, connections)
   return title.charAt(0).toLowerCase() + title.slice(1)
 }

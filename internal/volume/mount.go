@@ -392,8 +392,8 @@ func (s *Service) finish(v *volume, l *live) {
 		switch {
 		case l.isWanted:
 			v.isMissed = false
-		case l.mountErr != nil:
-			v.reason = reasonOf(l.mountErr)
+		case l.mountErr != nil: // what it says holds only as long as something can be mounted there
+			v.reason = &wire.ErrorPayload{Code: wire.CodeMountUnavailable, Message: "This computer could not mount the folder as it should, and has taken it away again. Try it once more."}
 		default:
 			why := ""
 			if e, ok := l.mounted.(Explained); ok {

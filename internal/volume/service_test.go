@@ -742,6 +742,28 @@ func TestServiceCloseWithAnUnfinishedMount(t *testing.T) {
 	}
 }
 
+// A Mac needs too long for a mount, and then takes it away again. That says nothing about the server, and nobody has to look for a mount that has gone.
+func TestServiceSaysWhoseFaultALateMountIs(t *testing.T) {
+	c := newServiceComputer(t)
+	c.front.after = wire.Errorf(wire.CodeRemoteTimeout, "macOS has not finished. It may still be mounted.")
+	c.open(t)
+	v := c.create(t, wire.NewVolume{})
+	if _, err := c.s.Mount(t.Context(), v.ID); err != c.front.after {
+		t.Fatal(err)
+	}
+	now := c.get(t, v.ID)
+	if now.State != wire.VolumeWaiting || now.Reason == nil || now.Reason.Code != wire.CodeMountUnavailable || !now.Reason.Retryable ||
+		now.Reason.Message != "macOS has not finished. It may still be mounted." {
+		t.Errorf("while nobody knows whether it is mounted: %+v with %+v", now, now.Reason)
+	}
+	if err := c.front.mounted()[v.Name].Unmount(true); err != nil {
+		t.Fatal(err)
+	}
+	if now = c.until(t, v.ID, wire.VolumeOff); now.Reason == nil || strings.Contains(now.Reason.Message, "may still be mounted") {
+		t.Errorf("after it has gone: %+v", now.Reason)
+	}
+}
+
 // A late command at startup is undone before the next try.
 func TestServiceRetriesAfterALateMount(t *testing.T) {
 	c := newServiceComputer(t)

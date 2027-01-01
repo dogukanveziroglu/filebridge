@@ -360,7 +360,10 @@ func (s *Service) view(v *volume) wire.Volume {
 		one.Warnings = append(one.Warnings, noRoomText)
 	}
 	if live.mountErr != nil {
+		// It is this computer that has not done it. remote_timeout would say that the server does not answer, and an error that no other try can end would
+		// make the screens offer a check of the connection.
 		one.State, one.Reason = wire.VolumeWaiting, reasonOf(live.mountErr)
+		one.Reason.Code, one.Reason.Retryable = wire.CodeMountUnavailable, true
 	} else if shut := s.cfg.Gates.Shut(v.at()); shut != nil {
 		one.State, one.Reason = wire.VolumeWaiting, shut
 	} else if isAnswered, locked := asked.result(); locked != nil {
