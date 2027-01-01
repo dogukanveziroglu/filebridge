@@ -1819,6 +1819,12 @@
 - **Files:** `internal/volume/nfsfront/mounted.go`, `front_test.go`, `internal/volume/place_darwin_test.go`, `docs/design/volumes.md` (section 12)
 - **Next / open issue:** `TestCoverOfAFolderThatIsDeleted` has to run on a Mac: nobody has read what APFS says.
 
+## 2027-01-01 21:05 — A program signs in to a Google endpoint of its own again
+- **Done:** A connection with `client_credentials` and another `endpoint` was refused with "nobody has signed in", because the values that the guard fixes for the backend did not have that option. It never falls back to the account of this computer, so it may open, also beside an empty key file.
+- **Result:** three new cases fail on the code before; `env_auth` beside it is still refused.
+- **Files:** `internal/rcl/guard.go`, `gcloud_test.go`
+- **Next / open issue:** none.
+
 ## 2027-01-01 21:05 — A late mount is about this computer and not about the server
 - **Done:** While nobody knew whether a late mount was there, `filebridge mounts` and the screens said "Waiting: the server does not answer". They say now what macOS has not done. After the mount has gone, the reason does not say any more that it may still be there.
 - **Result:** the new test fails on the code before, in both places.
