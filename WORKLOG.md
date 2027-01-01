@@ -2423,3 +2423,9 @@
 - **Done**  Run editors from the directory of the private copy and give them its base name. Describe the two reads in the content inventory. Carry the SFTP handle and content checks from the Mac review.
 - **Result**  Five editor programs, six save methods, the focused SFTP and listing tests, policy checks and acceptance import checks passed. The Windows queue and Darwin transfer packages passed vet.
 - **Files**  internal/queue/edits_test.go, internal/rcl/ways_test.go and internal/rcl/transfer/newfiles_test.go
+
+## 2027-01-01 19:49 — Recognize a lost HTTP connection and check transfer progress after an interruption
+- **Found**  S3 reported a closed idle connection during a part upload as a generic error. A transfer could already be waiting for the server while its last upload still showed a live byte count. A busy CI runner could spend most of the short network timeout processing an entire WebDAV response.
+- **Done**  Recognize the exact HTTP transport error in a URL error. Keep unrelated server messages unchanged. Check the saved offset after the active upload releases its byte count. Test the 400 ms inactivity limit with a controlled clock and verify all 60,000 WebDAV entries separately. Bring in the S3 test server fix from 5b36a3b79.
+- **Result**  The S3 regression reproduced the classification error and passed afterwards. Both directions of the interrupted S3 and OpenSSH transfers passed. The changed listing tests, 64 S3 deletion scenarios, the two-request regression, policy and import checks passed.
+- **Files**  internal/rcl, internal/rcl/transfer and internal/acceptance/half_test.go

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -65,7 +66,7 @@ const (
 type front struct {
 	server  *s3test.Server
 	own     *httptest.Server
-	running atomic.Int64 // requests
+	running atomic.Int64 // connections, including those whose request has not reached ServeHTTP yet
 	url     string
 
 	mu   sync.Mutex
@@ -80,22 +81,36 @@ type front struct {
 func inFront(t testing.TB, server *s3test.Server) *front {
 	t.Helper()
 	f := &front{server: server}
-	f.own = httptest.NewServer(f)
+	f.start(t, f)
+	return f
+}
+
+func (f *front) start(t testing.TB, handler http.Handler) {
+	t.Helper()
+	f.own = httptest.NewUnstartedServer(handler)
+	f.own.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			f.running.Add(1)
+		case http.StateClosed, http.StateHijacked:
+			f.running.Add(-1)
+		}
+	}
+	f.own.Start()
 	t.Cleanup(f.own.Close)
 	f.url = f.own.URL
-	return f
 }
 
 // rest waits until nothing of an engine that has ended is still at work here, or on its way.
 func (f *front) rest(t testing.TB) {
 	t.Helper()
-	f.own.CloseClientConnections()
-	eventually(t, "the end of the last requests", func() bool { return f.running.Load() == 0 })
+	eventually(t, "the end of the last requests", func() bool {
+		f.own.CloseClientConnections()
+		return f.running.Load() == 0
+	})
 }
 
 func (f *front) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	f.running.Add(1)
-	defer f.running.Add(-1)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		return

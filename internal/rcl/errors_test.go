@@ -79,6 +79,9 @@ func TestMapError(t *testing.T) {
 
 		{"smb connection lost", &os.LinkError{Op: "rename", Old: "a", New: "b", Err: &smb2.TransportError{Err: io.EOF}}, wire.CodeRemoteUnreachable},
 		{"no answer", &url.Error{Op: "Put", URL: "http://x", Err: io.EOF}, wire.CodeRemoteUnreachable},
+		{"closed idle connection", &url.Error{Op: "Put", URL: "https://x/part", Err: errors.New("http: server closed idle connection")}, wire.CodeRemoteUnreachable},
+		{"the same text outside a request", errors.New("http: server closed idle connection"), wire.CodeRemoteError},
+		{"another error with the same words", &url.Error{Op: "Put", URL: "https://x/part", Err: errors.New("server says http: server closed idle connection")}, wire.CodeRemoteError},
 		{"webdav 429", &webdav.Error{StatusCode: 429}, wire.CodeRemoteUnreachable},
 		{"webdav 503", &webdav.Error{StatusCode: 503}, wire.CodeRemoteUnreachable},
 		{"webdav 504", &webdav.Error{StatusCode: 504}, wire.CodeRemoteError},
@@ -173,6 +176,11 @@ func TestMapError(t *testing.T) {
 	// Where there was not even a connection, it does not matter what was tried.
 	unsent := &smithy.OperationError{ServiceID: "S3", OperationName: "GetObject", Err: &smithyhttp.RequestSendError{Err: &url.Error{Op: "Put", URL: "http://x/bucket/key", Err: refused}}}
 	if got := wantCode(t, mapError(fmt.Errorf("cannot read it: %w", unsent)), wire.CodeRemoteUnreachable); got.Message != plainDial(refused) {
+		t.Errorf("the message is %q", got.Message)
+	}
+	closed := &smithy.OperationError{ServiceID: "S3", OperationName: "UploadPart",
+		Err: &smithyhttp.RequestSendError{Err: &url.Error{Op: "Put", URL: "https://x/part", Err: errors.New("http: server closed idle connection")}}}
+	if got := wantCode(t, mapError(fmt.Errorf("upload a part: %w", closed)), wire.CodeRemoteUnreachable); got.Message != "upload a part: the service does not answer: it has closed the connection before the end of its answer" {
 		t.Errorf("the message is %q", got.Message)
 	}
 	// Somebody has put a text of his own around it.

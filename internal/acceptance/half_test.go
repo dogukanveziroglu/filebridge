@@ -67,8 +67,16 @@ func (e *engine) goesOn(from, to wire.Location, signal os.Signal, cut, mend func
 	id := tr.ID
 	e.await(id, "nearly there", func(tr wire.Transfer) bool { return tr.Bytes.Done > 12*filmSpeed })
 	cut()
-	e.await(id, "waiting", isWaiting)
-	item := e.items(id, "")[0]
+	// The transfer can report that the server is away while the last upload still has its live byte count.
+	// Wait for that attempt to return before comparing the saved offset with the visible progress.
+	var item wire.TransferItem
+	e.await(id, "waiting with the interrupted copy settled", func(tr wire.Transfer) bool {
+		if !isWaiting(tr) {
+			return false
+		}
+		item = e.items(id, "")[0]
+		return item.State != wire.ItemCopying || item.ResumedAt != nil && item.Bytes == *item.ResumedAt
+	})
 	if item.ResumedAt == nil || *item.ResumedAt < filmSpeed || item.Bytes != *item.ResumedAt {
 		e.t.Fatalf("without a line, the file is %+v, and goes on at %v", item, item.ResumedAt)
 	}

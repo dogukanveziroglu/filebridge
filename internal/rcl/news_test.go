@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,10 +14,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/testssh"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
+
+	"github.com/rclone/rclone/fs"
 )
 
 // told are the numbers that somebody has heard while a list has come.
@@ -85,6 +89,14 @@ func TestListThatTakesLong(t *testing.T) {
 	}
 	s.add("c_dav", "webdav", map[string]string{"url": slowDAV(t, 5000, 500, limit/4), "vendor": "other"})
 	long("webdav", "c_dav", "big", 5000, 8)
+	var watcher listWatcher
+	if err := r.use(t.Context(), "c_dav", func(_ context.Context, f fs.Fs) error {
+		watcher = httpClient(f, "srv", "c").Transport.(listWatcher)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("already received", func(t *testing.T) { checkReceivedList(t, watcher, limit) })
 
 	root := t.TempDir()
 	for i := range 1200 {
@@ -99,18 +111,54 @@ func TestListThatTakesLong(t *testing.T) {
 	trustedServer(t, s, "c_sftp", testssh.Config{Dir: root, Links: testssh.Honest, OnNames: func(string, int64) { time.Sleep(limit / 4) }})
 	long("sftp", "c_sftp", inBuiltIn(filepath.Join(root, "big")), 1200, 8)
 
-	// The answer is there, and it takes longer than that to understand it.
-	s.add("c_all", "webdav", map[string]string{"url": slowDAV(t, 60_000, 60_000, 0), "vendor": "other"})
-	openInTime(t, r, "c_all")
-	if listing, err := r.List(t.Context(), "c_all", "big"); err != nil || len(listing.Entries) != 60_000 {
-		t.Errorf("a list that comes at once: %d entries, %v", len(listing.Entries), err)
-	}
-
 	// If nothing comes any more, the limit counts.
 	s.add("c_silent", "webdav", map[string]string{"url": slowDAV(t, 100, 100, 3*limit), "vendor": "other"})
 	openInTime(t, r, "c_silent")
 	_, err := r.List(t.Context(), "c_silent", "big")
 	wantCode(t, err, wire.CodeRemoteTimeout)
+}
+
+// A whole answer can take longer to understand than a server may be silent.
+// Feed a copy of the backend's watcher a complete response. A clock of
+// our own makes the reads slow even on a fast machine.
+func checkReceivedList(t *testing.T, w listWatcher, limit time.Duration) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := withIdleLimit(t.Context(), limit)
+		defer cancel()
+		body := `<multistatus xmlns="DAV:">` + fmt.Sprintf(davFolder, "") + davMember("/dav/a", "200 OK") + "</multistatus>"
+		w.next = roundTrip(func(req *http.Request) (*http.Response, error) {
+			return say(req, http.StatusMultiStatus, body), nil
+		})
+		resp, err := w.RoundTrip(httptest.NewRequestWithContext(ctx, "PROPFIND", "/dav/", nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var part [16]byte
+		for range 10 {
+			time.Sleep(limit / 4)
+			if _, err := io.ReadFull(resp.Body, part[:]); err != nil {
+				t.Fatal(err)
+			}
+			if ctx.Err() != nil {
+				t.Fatalf("while reading the answer: %v", context.Cause(ctx))
+			}
+		}
+		time.Sleep(limit)
+		synctest.Wait()
+		wantCode(t, context.Cause(ctx), wire.CodeRemoteTimeout)
+	})
+}
+
+// Use the ordinary time limit for the full backend. With the race detector
+// a single local step on 60,000 entries can outlast the short limit above.
+func TestLargeWebDAVList(t *testing.T) {
+	r, s := testRuntime(t, nil)
+	s.add("c_all", "webdav", map[string]string{"url": slowDAV(t, 60_000, 60_000, 0), "vendor": "other"})
+	listing, err := r.List(t.Context(), "c_all", "big")
+	if err != nil || !listing.Complete || len(listing.Entries) != 60_000 {
+		t.Errorf("a list that comes at once: %d entries, complete %t, %v", len(listing.Entries), listing.Complete, err)
+	}
 }
 
 // A store sends a list in pages. If it says of each that there is one more, and none of them has a name, that is no sign of life.

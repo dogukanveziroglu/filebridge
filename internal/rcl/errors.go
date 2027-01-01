@@ -227,7 +227,7 @@ func Said(err error) error {
 		return err
 	case errors.As(err, &sent):
 		why := sent.Err.Error()
-		if errors.Is(sent, io.EOF) || errors.Is(sent, io.ErrUnexpectedEOF) {
+		if closedBeforeReply(sent) {
 			why = "it has closed the connection before the end of its answer"
 		}
 		return answer{err, before + "the service does not answer: " + why}
@@ -285,11 +285,18 @@ func isUnreachable(err error) bool {
 	}
 	// The server has closed the connection before its answer.
 	var request *url.Error
-	if errors.As(err, &request) && (errors.Is(request, io.EOF) || errors.Is(request, io.ErrUnexpectedEOF)) {
+	if errors.As(err, &request) && closedBeforeReply(request) {
 		return true
 	}
 	// The SFTP library has no type for a request that it could not send.
 	return errors.Is(err, io.EOF) && strings.Contains(err.Error(), "failed to send packet")
+}
+
+// The transport can notice that a reused connection was closed just before an upload. net/http keeps errServerClosedIdle private.
+// Match only the transport's whole error, never a message from a server.
+func closedBeforeReply(request *url.Error) bool {
+	return errors.Is(request, io.EOF) || errors.Is(request, io.ErrUnexpectedEOF) ||
+		request.Err != nil && request.Err.Error() == "http: server closed idle connection"
 }
 
 // The numbers of Windows for a connection that has ended or cannot be made. Go has the names from above there too, but the system never
