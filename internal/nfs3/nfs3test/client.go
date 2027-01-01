@@ -32,7 +32,7 @@ type Client struct {
 	ListSize, NamesSize uint32
 
 	conn   net.Conn
-	writes sync.Mutex
+	writes chan struct{} // one writer, so a cancelled call can also stop waiting for its turn
 
 	mu      sync.Mutex
 	xid     uint32
@@ -62,7 +62,7 @@ func Dial(t testing.TB, addr string) *Client {
 
 // New is a client over a connection, which belongs to it afterwards.
 func New(conn net.Conn) *Client {
-	c := &Client{conn: conn, xid: rand.Uint32(), waiting: map[uint32]chan []byte{}, gone: make(chan struct{})}
+	c := &Client{conn: conn, writes: make(chan struct{}, 1), xid: rand.Uint32(), waiting: map[uint32]chan []byte{}, gone: make(chan struct{})}
 	go c.read()
 	return c
 }
@@ -124,12 +124,26 @@ func (c *Client) Last() []byte {
 
 // Send sends a record that begins with a number, and returns the answer with the same one.
 func (c *Client) Send(ctx context.Context, record []byte) ([]byte, error) {
+	if len(record) < 4 {
+		return nil, fmt.Errorf("a call has only %d bytes", len(record))
+	}
 	answer := make(chan []byte, 1)
 	xid := binary.BigEndian.Uint32(record)
 	c.mu.Lock()
+	if c.waiting[xid] != nil {
+		c.mu.Unlock()
+		return nil, fmt.Errorf("a call with number %d is still waiting", xid)
+	}
 	c.waiting[xid], c.last = answer, record
 	c.mu.Unlock()
-	if err := c.WriteRaw(append(binary.BigEndian.AppendUint32(nil, 1<<31|uint32(len(record))), record...)); err != nil {
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.waiting[xid] == answer { // read may have given the number to another call already
+			delete(c.waiting, xid)
+		}
+	}()
+	if err := c.write(ctx, append(binary.BigEndian.AppendUint32(nil, 1<<31|uint32(len(record))), record...)); err != nil {
 		return nil, err
 	}
 	select {
@@ -150,10 +164,39 @@ func (c *Client) Send(ctx context.Context, record []byte) ([]byte, error) {
 }
 
 // WriteRaw sends bytes as they are.
-func (c *Client) WriteRaw(b []byte) error {
-	c.writes.Lock()
-	defer c.writes.Unlock()
-	_, err := c.conn.Write(b)
+func (c *Client) WriteRaw(b []byte) error { return c.write(context.Background(), b) }
+
+func (c *Client) write(ctx context.Context, b []byte) error {
+	select {
+	case c.writes <- struct{}{}:
+		defer func() { <-c.writes }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		if c.conn.SetWriteDeadline(time.Unix(1, 0)) != nil {
+			c.Close()
+		}
+		close(done)
+	})
+	n, err := c.conn.Write(b)
+	if !stop() {
+		<-done // the deadline must be gone before the next writer gets its turn
+		_ = c.conn.SetWriteDeadline(time.Time{})
+	}
+	if n != 0 && n < len(b) {
+		c.Close() // the next record would be read as the rest of this one
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err == nil && n != len(b) {
+		return io.ErrShortWrite
+	}
 	return err
 }
 
@@ -206,7 +249,7 @@ func Results(answer []byte) ([]byte, error) {
 	if kind := in.number(); kind != 1 {
 		return nil, fmt.Errorf("it is no answer: %x", answer)
 	}
-	isDenied := in.number() == 1
+	isDenied := in.yes()
 	if !isDenied {
 		if flavor, body := in.number(), in.text(); flavor != 0 || body != "" {
 			return nil, fmt.Errorf("the server says who it is: %d %x", flavor, body)

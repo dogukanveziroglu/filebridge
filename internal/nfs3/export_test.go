@@ -10,9 +10,9 @@ import (
 
 // Limits are those of a server that a test wants to reach. 0 is the usual one.
 type Limits struct {
-	Connections, Calls, Answers int
-	Content                     int64
-	Unread, Remembered          time.Duration
+	Connections, Calls, Answers, Strange int
+	Content                              int64
+	Unread, Remembered                   time.Duration
 }
 
 func ServeWith(l net.Listener, h Handler, logger *slog.Logger, to Limits) *Server {
@@ -20,7 +20,7 @@ func ServeWith(l net.Listener, h Handler, logger *slog.Logger, to Limits) *Serve
 	for _, one := range []struct {
 		to   *int
 		from int
-	}{{&limits.connections, to.Connections}, {&limits.calls, to.Calls}, {&limits.answers, to.Answers}} {
+	}{{&limits.connections, to.Connections}, {&limits.calls, to.Calls}, {&limits.answers, to.Answers}, {&limits.strange, to.Strange}} {
 		if one.from != 0 {
 			*one.to = one.from
 		}

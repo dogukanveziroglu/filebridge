@@ -1754,3 +1754,8 @@
 - **Done**  Compare each spelling difference on its parent filesystem. Restore directory permissions through the verified handle. Keep serving if a failed mount cannot be rolled back. Check the current mount location, release listing timers on close and retire stale readers before reusing a read.
 - **Result**  The simulated case change at a filesystem boundary failed on the old lookup. The regression, volume checks and selected race tests passed on Linux. Go vet passed for Darwin, Linux and Windows. The new macOS directory tests still need a Mac.
 - **Files**  internal/volume, internal/volume/nfsfront, docs/design/volumes.md
+
+## 2027-01-01 17:45 — Handle cancellation under NFS load
+- **Done**  Keep the reader available when no handler slot is free. Cancel the test client's write and pending call together. Check reply status, exclusive creation, hard-link renames and directory ancestry in the test helpers.
+- **Result**  The NFS packages passed on Linux with regression and race checks. The final combined local check excluded TestWholeModel.
+- **Files**  internal/nfs3 and its test client

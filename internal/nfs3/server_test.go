@@ -694,6 +694,34 @@ func TestStrangersHoldUpOnlyThemselves(t *testing.T) {
 	}
 }
 
+// A connection that has not got its first answer yet can go away while all its calls wait for the handler.
+func TestStrangerGoesWhileAllCallsWait(t *testing.T) {
+	tree := nfs3test.NewTree(nil)
+	began := make(chan context.Context, 2)
+	tree.Before = func(ctx context.Context, _, _ string) error {
+		began <- ctx
+		<-ctx.Done()
+		return nfs3.ErrIO
+	}
+	c := start(t, tree, nfs3.Limits{Strange: 1}).client(t)
+	go func() { _, _ = c.GetAttr(t.Context(), "first") }()
+	first := <-began
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := c.GetAttr(ctx, "second"); err != nfs3.ErrJukebox {
+		t.Errorf("when all places are taken: %v", err)
+	}
+	if _, err := c.Write(ctx, "third", 0, make([]byte, 64<<10), nfs3.Unstable); err != nfs3.ErrJukebox {
+		t.Errorf("a large call when all places are taken: %v", err)
+	}
+	c.Close()
+	select {
+	case <-first.Done():
+	case <-time.After(2 * time.Second):
+		t.Error("the first call still waits after the connection has gone")
+	}
+}
+
 // A read of a stranger has no handle that is right, and so nothing comes of it. It must not keep the memory that it has asked for until its answer is out.
 func TestStrangersKeepNoMemory(t *testing.T) {
 	l := pipes{noListener{make(chan struct{})}, make(chan net.Conn)}
