@@ -67,6 +67,12 @@ type fakePauses struct{ api.Pauses }
 
 func (fakePauses) SubscribePause(func(wire.Pause)) {}
 
+type anyNotices = api.Notices // as anyJobs
+
+type fakeNotices struct{ anyNotices }
+
+func (fakeNotices) SubscribeNotices(func(wire.Notices)) {}
+
 type fakeSpeeds struct{ api.Speeds }
 
 type fakeContacts struct{}
@@ -88,6 +94,7 @@ func startWith(t *testing.T, screens http.Handler) *httptest.Server {
 		Changes:     fakeChanges{},
 		Speeds:      fakeSpeeds{},
 		Pauses:      fakePauses{},
+		Notices:     fakeNotices{},
 		Contacts:    fakeContacts{},
 		Jobs:        fakeJobs{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},

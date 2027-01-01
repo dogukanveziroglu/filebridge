@@ -20,20 +20,22 @@ import (
 
 type bench struct {
 	*testdesktop.Desktop
-	icon   Icon
-	clicks chan int32
-	opens  atomic.Int64
-	shown  atomic.Int64
-	ended  chan error
-	end    chan struct{}
-	endBus func()
+	icon    Icon
+	clicks  chan int32
+	opens   atomic.Int64
+	shown   atomic.Int64
+	told    atomic.Int64
+	address string
+	ended   chan error
+	end     chan struct{}
+	endBus  func()
 }
 
 func newBench(t *testing.T, patience time.Duration) *bench {
 	address, endBus := testdesktop.StartBus(t)
-	b := &bench{Desktop: testdesktop.New(t, address), clicks: make(chan int32, 9), ended: make(chan error, 1), end: make(chan struct{}), endBus: endBus}
+	b := &bench{Desktop: testdesktop.New(t, address), clicks: make(chan int32, 9), ended: make(chan error, 1), end: make(chan struct{}), endBus: endBus, address: address}
 	icon, err := NewIcon(Options{Patience: patience, Asks: Asks{
-		Click: func(id int32) { b.clicks <- id }, Opens: func() { b.opens.Add(1) }, Press: func() { b.clicks <- -1 }, Shown: func() { b.shown.Add(1) },
+		Click: func(id int32) { b.clicks <- id }, Opens: func() { b.opens.Add(1) }, Press: func() { b.clicks <- -1 }, Shown: func() { b.shown.Add(1) }, Told: func() { b.told.Add(1) },
 	}})
 	if err != nil {
 		t.Fatal(err)

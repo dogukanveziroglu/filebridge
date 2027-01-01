@@ -1,13 +1,13 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Button } from '../components/Button'
 import { Dialog } from '../components/Dialog'
 import { ErrorPanel } from '../components/ErrorPanel'
-import { Switch } from '../components/Field'
+import { RadioGroup, Switch } from '../components/Field'
 import { MenuButton } from '../components/Menu'
 import { Loading } from '../components/States'
 import { type EngineError, toEngineError } from '../engine/errors'
 import { useEngine } from '../engine/hooks'
-import type { AtSignIn } from '../engine/types'
+import type { AtSignIn, NewNotices, NoticeLevel, Notices } from '../engine/types'
 import { Icon } from '../icons/Icon'
 import { visibleText } from '../lib/text'
 import { useRead } from '../screens/connections/read'
@@ -18,7 +18,7 @@ import { useThemeItems } from './ThemeMenu'
 /** What is about filebridge as a whole. It is one button, because a narrow window has no room for another. */
 export function SettingsMenu() {
   const colours = useThemeItems()
-  const [open, setOpen] = useState<'sign-in' | 'speed' | null>(null)
+  const [open, setOpen] = useState<'sign-in' | 'speed' | 'notices' | null>(null)
   return (
     <>
       <MenuButton
@@ -26,10 +26,11 @@ export function SettingsMenu() {
         variant="quiet"
         label="Settings"
         icon="settings"
-        items={[...colours, 'separator', { label: 'Limit the speed…', onSelect: () => setOpen('speed') }, { label: 'Start at the sign-in…', onSelect: () => setOpen('sign-in') }]}
+        items={[...colours, 'separator', { label: 'Limit the speed…', onSelect: () => setOpen('speed') }, { label: 'Notifications…', onSelect: () => setOpen('notices') }, { label: 'Start at the sign-in…', onSelect: () => setOpen('sign-in') }]}
       />
       {open === 'sign-in' && <SignInDialog onClose={() => setOpen(null)} />}
       {open === 'speed' && <SpeedDialog onClose={() => setOpen(null)} />}
+      {open === 'notices' && <NoticesDialog onClose={() => setOpen(null)} />}
     </>
   )
 }
@@ -93,6 +94,70 @@ function SignInDialog({ onClose }: { onClose: () => void }) {
               </Button>
             </div>
           )}
+        </>
+      )}
+    </Dialog>
+  )
+}
+
+const levels: { value: NoticeLevel; label: string; hint: string }[] = [
+  { value: 'all', label: 'Everything', hint: 'Also when something that took longer than a minute is done, and when a folder is away for more than five minutes or is back.' },
+  { value: 'needs', label: 'Only what needs me', hint: 'Such as a sign-in, or files that could not be sent.' },
+  { value: 'off', label: 'Nothing', hint: 'The icon still shows an exclamation mark if something needs you.' },
+]
+
+/** What the icon tells while no page is in front. */
+function NoticesDialog({ onClose }: { onClose: () => void }) {
+  const { client } = useEngine()
+  const question = useId()
+  const [{ data, error }, readAgain] = useRead((from, signal) => from.notices(signal))
+  const [changed, setChanged] = useState<Notices | null>(null)
+  const [failure, setFailure] = useState<EngineError | null>(null)
+  const [busy, setBusy] = useState(false)
+  const now = changed ?? data
+
+  const change = async (to: NewNotices) => {
+    if (busy) return
+    setBusy(true)
+    setFailure(null)
+    try {
+      setChanged(await client.setNotices(to))
+    } catch (err) {
+      setFailure(toEngineError(err))
+    }
+    setBusy(false)
+  }
+
+  return (
+    <Dialog title="Notifications" onClose={onClose}>
+      {error && <ErrorPanel error={error} title="This could not be read" onRetry={readAgain} />}
+      {!error && now === null && <Loading>Asking the engine…</Loading>}
+      {now && now.problem !== '' && (
+        <ul className={styles['list']}>
+          <li className={styles['problem']}>
+            <Icon name="warning" />
+            <p>{visibleText(now.problem)}</p>
+          </li>
+        </ul>
+      )}
+      {now && now.problem === '' && (
+        <>
+          <p>They come from the icon of filebridge in the tray, while nobody looks at this page. They never have the name of a file.</p>
+          <p id={question}>Tell me about</p>
+          <RadioGroup
+            labelledBy={question}
+            value={now.show}
+            options={levels}
+            onChange={(show) => void change({ show: levels.find(({ value }) => value === show)?.value ?? now.show, names: now.names })}
+          />
+          <Switch
+            label="With the names of servers and jobs"
+            hint="Everybody who sees your screen can read them, also while it is locked if your system shows notifications then."
+            checked={now.names}
+            disabled={now.show === 'off'}
+            onChange={(names) => void change({ show: now.show, names })}
+          />
+          {failure && <ErrorPanel error={failure} title="This could not be changed" />}
         </>
       )}
     </Dialog>

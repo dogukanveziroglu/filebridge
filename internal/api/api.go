@@ -172,6 +172,7 @@ type Config struct {
 	AtSignIn    AtSignIn
 	Speeds      Speeds
 	Pauses      Pauses
+	Notices     Notices
 	Contacts    Contacts
 	Shown       Shown
 	Jobs        Jobs
@@ -225,6 +226,7 @@ func New(cfg Config) http.Handler {
 			s.events.add(id, wire.EventRemoved, wire.RemovedTransfer{ID: id})
 		})
 	cfg.Speeds.Subscribe(func(is wire.Speed) { s.events.add(wire.EventSpeed, wire.EventSpeed, is) })
+	cfg.Notices.SubscribeNotices(func(is wire.Notices) { s.events.add(wire.EventNotices, wire.EventNotices, is) })
 	cfg.Pauses.SubscribePause(func(is wire.Pause) { s.events.add(wire.EventPause, wire.EventPause, is) })
 	cfg.Changes.SubscribeRoom(func(is wire.UnsentRoom) { s.events.add(wire.EventRoom, wire.EventRoom, is) })
 	cfg.Contacts.Subscribe(func(c wire.Contact) {
@@ -246,7 +248,7 @@ func New(cfg Config) http.Handler {
 
 func (s *server) allRoutes() []route {
 	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.signInRoutes(), s.walkRoutes(), s.dropRoutes(), s.contentRoutes(),
-		s.atSignInRoutes(), s.speedRoutes(), s.pauseRoutes(), s.shownRoutes(), s.jobRoutes())
+		s.atSignInRoutes(), s.speedRoutes(), s.pauseRoutes(), s.noticeRoutes(), s.shownRoutes(), s.jobRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

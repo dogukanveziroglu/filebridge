@@ -2,6 +2,8 @@ package tray
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -16,6 +18,8 @@ type fakeExplorer struct {
 	has    bool
 	isBusy bool
 	tip    string // that it shows
+	// notices are the balloons that it has got.
+	notices []string
 }
 
 func newFakeExplorer(t *testing.T) *fakeExplorer {
@@ -34,7 +38,12 @@ func newFakeExplorer(t *testing.T) *fakeExplorer {
 		}
 		switch what {
 		case nimAdd, nimModify:
-			e.has, e.tip = true, windows.UTF16ToString(d.tip[:])
+			if e.has = true; d.flags&nifTip != 0 {
+				e.tip = windows.UTF16ToString(d.tip[:])
+			}
+			if d.flags&nifInfo != 0 {
+				e.notices = append(e.notices, windows.UTF16ToString(d.infoTitle[:])+": "+windows.UTF16ToString(d.info[:]))
+			}
 		case nimDelete:
 			e.has = false
 		}
@@ -121,5 +130,57 @@ func TestExplorerThatIsBusy(t *testing.T) {
 	close(end)
 	if err := <-ended; err != nil || e.has {
 		t.Errorf("the icon is still there: %v, %v", e.has, err)
+	}
+}
+
+// A notification comes to the Explorer as it is, cut where the room ends, also if that was busy. A click on it comes to us.
+func TestNoticeOnWindows(t *testing.T) {
+	e := newFakeExplorer(t)
+	told := make(chan struct{}, 1)
+	icon, err := NewIcon(Options{Patience: time.Second, Asks: Asks{Shown: func() {}, Told: func() { told <- struct{}{} }}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	icon.Show(says(MarkWell, "well"))
+	icon.Tell(Notice{"filebridge", "before the icon is there"})
+	end, ended := make(chan struct{}), make(chan error, 1)
+	go func() { ended <- icon.Run(end) }()
+	waits := func(want string) {
+		t.Helper()
+		for begin := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+			e.mu.Lock()
+			all := slices.Clone(e.notices)
+			e.mu.Unlock()
+			if len(all) > 0 && all[len(all)-1] == want {
+				return
+			}
+			if time.Since(begin) > 10*time.Second {
+				t.Fatalf("the Explorer has got %q and not %q", all, want)
+			}
+		}
+	}
+	waits("filebridge: before the icon is there")
+	e.busy(true)
+	icon.Tell(Notice{"filebridge", "a & b"})
+	time.Sleep(80 * time.Millisecond)
+	e.busy(false)
+	waits("filebridge: a & b")
+	icon.Tell(Notice{strings.Repeat("t", 70), strings.Repeat("😀", 200)})
+	waits(strings.Repeat("t", 62) + "…: " + strings.Repeat("😀", 127) + "…")
+	e.shows(t, "well")
+
+	w := icon.(*windowIcon)
+	w.mu.Lock()
+	window := w.window
+	w.mu.Unlock()
+	postMessage.Call(uintptr(window), wmIcon, 0, ninBalloonClick)
+	select {
+	case <-told:
+	case <-time.After(10 * time.Second):
+		t.Error("a click on the notification does not come")
+	}
+	close(end)
+	if err := <-ended; err != nil {
+		t.Error(err)
 	}
 }

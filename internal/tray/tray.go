@@ -86,6 +86,8 @@ type Asks struct {
 	Press func()
 	// Shown says that the icon is there.
 	Shown func()
+	// Told is a click on the last notification.
+	Told func()
 }
 
 // Options are what an icon is made with.
@@ -99,6 +101,8 @@ type Options struct {
 type Icon interface {
 	// Show changes what can be seen. Any thread can call it, also before Run, and it waits for nobody.
 	Show(v View)
+	// Tell shows a notification in place of the last one, or none if the system has no place for it. It waits for nobody either.
+	Tell(n Notice)
 	// Run shows the icon until end is closed or the session ends, which is no error. On a Mac, the first thread of the program has to call it.
 	Run(end <-chan struct{}) error
 }

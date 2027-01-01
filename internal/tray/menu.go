@@ -391,7 +391,13 @@ func connectionAt(v wire.Volume) string {
 
 // need is something that waits until somebody does something. leadsTo is a place on the screens. key is what it is about, whatever the numbers in its
 // text are.
-type need struct{ key, text, leadsTo string }
+type need struct {
+	key, text, leadsTo string
+	// plain is the text without the name in it, or "" if it has none.
+	plain string
+	// count is how many things it is about, if there can be more of them.
+	count int64
+}
 
 // needs are all of them, the most important first. They follow the rules of the screens.
 func (s *State) needs(w work) (all []need) {
@@ -404,14 +410,14 @@ func (s *State) needs(w work) (all []need) {
 		{"connections", "The connections could not be read", "connections"},
 	} {
 		if slices.Contains(s.unread, one.list) { // or the icon would say that all is well
-			all = append(all, need{"unread " + one.list, one.text, one.leadsTo})
+			all = append(all, need{key: "unread " + one.list, text: one.text, leadsTo: one.leadsTo})
 		}
 	}
 	if s.Room.IsLow {
-		all = append(all, need{"room", fmt.Sprintf("The room for files that wait is %d %% full", min(99, s.Room.Used*100/max(1, s.Room.Most))), "unsent"})
+		all = append(all, need{key: "room", text: fmt.Sprintf("The room for files that wait is %d %% full", min(99, s.Room.Used*100/max(1, s.Room.Most))), leadsTo: "unsent"})
 	}
 	if w.stuck > 0 {
-		all = append(all, need{"unsent", count(w.stuck, "file could not be sent", "files could not be sent"), "unsent"})
+		all = append(all, need{key: "unsent", text: count(w.stuck, "file could not be sent", "files could not be sent"), leadsTo: "unsent", count: w.stuck})
 	}
 	// Several transfers and folders can wait for the same answer.
 	asked := map[need]bool{}
@@ -431,10 +437,10 @@ func (s *State) needs(w work) (all []need) {
 		case v.Reason == nil:
 		case v.State == wire.VolumeWaiting && !v.Reason.Retryable:
 			if !ask(v.Reason, v.Connection) { // its own line in the menu says so too
-				all = append(all, need{"folder " + v.ID, quoted(v.Name) + " needs you", connectionAt(v)})
+				all = append(all, need{key: "folder " + v.ID, text: quoted(v.Name) + " needs you", leadsTo: connectionAt(v), plain: "A " + thing + " needs you"})
 			}
 		case v.State == wire.VolumeOff && v.AtStart:
-			all = append(all, need{"mount " + v.ID, quoted(v.Name) + " could not be mounted", "connections?at=" + v.Connection})
+			all = append(all, need{key: "mount " + v.ID, text: quoted(v.Name) + " could not be mounted", leadsTo: "connections?at=" + v.Connection, plain: "A " + thing + " could not be mounted"})
 		}
 	}
 	var unnamed int64
@@ -451,18 +457,19 @@ func (s *State) needs(w work) (all []need) {
 		}
 	}
 	if unnamed > 0 {
-		all = append(all, need{"waits", count(unnamed, "transfer needs you", "transfers need you"), "transfers"})
+		all = append(all, need{key: "waits", text: count(unnamed, "transfer needs you", "transfers need you"), leadsTo: "transfers", count: unnamed})
 	}
 	if w.failed > 0 {
-		all = append(all, need{"failed", count(w.failed, "file has failed in a transfer", "files have failed in transfers"), "transfers"})
+		all = append(all, need{key: "failed", text: count(w.failed, "file has failed in a transfer", "files have failed in transfers"), leadsTo: "transfers", count: w.failed})
 	}
 	for _, j := range sortedJobs(s.jobs) {
 		if j.Needs == "waits" || j.Name != "" && j.Needs != "" { // as needing on the screens
-			text := "A comparison needs you"
+			plain := "A comparison needs you"
+			text := plain
 			if j.Name != "" {
 				text = quoted(j.Name) + " needs you"
 			}
-			all = append(all, need{"job " + j.ID, text, "jobs?id=" + j.ID})
+			all = append(all, need{key: "job " + j.ID, text: text, leadsTo: "jobs?id=" + j.ID, plain: plain})
 		}
 	}
 	return all
@@ -486,15 +493,24 @@ func (s *State) about(reason *wire.ErrorPayload, connection string) (n need, isN
 		wire.CodeWrongVault:       "The vault of " + who + " is not in its place",
 		wire.CodeTrustRequired:    who + " shows a key that you have not accepted yet",
 	}[reason.Code]
-	return need{string(reason.Code) + " " + connection, text, "connections?at=" + connection}, true
+	plain := map[wire.Code]string{
+		wire.CodeRemoteAuthFailed: "A server has refused the sign-in",
+		wire.CodeCodeRequired:     "A server wants you to sign in",
+		wire.CodeWrongPassword:    "The password of an encrypted folder is not the right one",
+		wire.CodeLocked:           "A vault is locked",
+		wire.CodeWrongVault:       "A vault is not in its place",
+		wire.CodeTrustRequired:    "A server shows a key that you have not accepted yet",
+	}[reason.Code]
+	return need{key: string(reason.Code) + " " + connection, text: text, leadsTo: "connections?at=" + connection,
+		plain: cmp.Or(plain, "A server needs you")}, true // without any text here, the other one would be said, and it has the name
 }
 
 func aboutStore(code wire.Code) (n need, isNamed bool) {
 	switch code {
 	case wire.CodeStoreUninitialised:
-		return need{"store", "filebridge has no place for passwords yet", "connections"}, true
+		return need{key: "store", text: "filebridge has no place for passwords yet", leadsTo: "connections"}, true
 	case wire.CodeStoreLocked, wire.CodeStoreWrongKey, wire.CodeStoreDamaged:
-		return need{"store", "The passwords of the connections cannot be read", "connections"}, true
+		return need{key: "store", text: "The passwords of the connections cannot be read", leadsTo: "connections"}, true
 	}
 	return need{}, false
 }

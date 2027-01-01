@@ -77,6 +77,9 @@ import type {
   Side,
   Size,
   Shown,
+  NewNotices,
+  Notices,
+  PageInFront,
   Pause,
   NewPause,
   UnsentRoom,
@@ -164,6 +167,18 @@ export class EngineClient {
 
   speedOn(): Promise<Speed> {
     return this.json('POST', '/v1/speed/on')
+  }
+
+  notices(signal?: AbortSignal): Promise<Notices> {
+    return this.json('GET', '/v1/notices', { signal })
+  }
+
+  setNotices(body: NewNotices): Promise<Notices> {
+    return this.json('PUT', '/v1/notices', { body })
+  }
+
+  setFront(body: PageInFront): Promise<void> {
+    return this.json('PUT', '/v1/front', { body })
   }
 
   pause(signal?: AbortSignal): Promise<Pause> {

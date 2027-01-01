@@ -41,6 +41,8 @@ var (
 	askLimit = 30 * time.Second
 	// askAgain is how long the list of the connections counts as new.
 	askAgain = time.Second
+	// frontLimit is for the question whether somebody looks at a page of ours.
+	frontLimit = 3 * time.Second
 	// askAllEvery is how often everything is asked for without an event: that a job is late, or has waited for a whole day, is only a matter of time.
 	askAllEvery = time.Hour
 )
@@ -72,6 +74,9 @@ type Core struct {
 	wake   chan struct{}
 
 	expected time.Time // when an engine that is about to come was asked for
+
+	teller  *teller
+	leadsTo string // where a click on the last notification goes
 }
 
 // Run follows the engine until ctx ends, somebody has ended the icon, or the engine has ended for good.
@@ -80,6 +85,7 @@ func (c *Core) Run(ctx context.Context) {
 	defer stop()
 	c.mu.Lock()
 	c.stop, c.wake, c.busy = stop, make(chan struct{}, 1), map[Action]bool{}
+	c.teller = newTeller(c.Dirs.State)
 	if c.HadEngine {
 		c.state.Engine = Starting
 	} else if c.IsExpected {
@@ -184,8 +190,12 @@ func (c *Core) follow(ctx context.Context, engine *client.Client) {
 	defer again.Stop()
 	var draw <-chan time.Time
 	var drawn time.Time
+	say := time.NewTimer(0)
+	defer say.Stop()
 	for {
 		select {
+		case <-say.C:
+			say.Reset(c.tells(ctx, engine))
 		case <-ended:
 			return
 		case e := <-events:
@@ -196,6 +206,7 @@ func (c *Core) follow(ctx context.Context, engine *client.Client) {
 				if c.askAll(ctx, engine) != nil {
 					return
 				}
+				say.Reset(0)
 			} else if draw == nil && e.Name != wire.EventContact && e.Name != wire.EventSpeed {
 				draw = time.After(max(0, drawEvery-time.Since(drawn)))
 			}
@@ -205,6 +216,7 @@ func (c *Core) follow(ctx context.Context, engine *client.Client) {
 			c.draw()
 			knows := c.state.knows()
 			c.mu.Unlock()
+			say.Reset(0)
 			if !knows {
 				c.askConnections(ctx, engine)
 			}
@@ -212,6 +224,7 @@ func (c *Core) follow(ctx context.Context, engine *client.Client) {
 			if c.askAll(ctx, engine) != nil {
 				return
 			}
+			say.Reset(0)
 		case <-c.wake: // somebody has opened the menu
 			c.mu.Lock()
 			isWhole, isNew := len(c.state.unread) == 0, time.Since(c.asked) < askAgain
@@ -230,12 +243,12 @@ func (c *Core) askAll(ctx context.Context, engine *client.Client) error {
 	defer cancel()
 	var a answers
 	for path, answer := range map[string]any{"engine": &a.engine, "connections": &a.connections, "volumes": &a.volumes, "transfers": &a.transfers, "changes": &a.changes, "jobs": &a.jobs,
-		"pause": &a.pause, "changes/room": &a.room} {
+		"pause": &a.pause, "changes/room": &a.room, "notices": &a.notices} {
 		err := ask(ctx, engine, path, answer)
 		said, ok := errors.AsType[*wire.Error](err)
 		switch {
 		case err == nil || ok && said.Code == wire.CodeBadRequest: // an older engine does not know all of them
-		case ok && said.Code != wire.CodeEngineStopping && path == "changes/room": // the list of the files says it
+		case ok && said.Code != wire.CodeEngineStopping && (path == "changes/room" || path == "notices"): // the list of the files says it, and nobody has to hear of the other one
 		case ok && said.Code != wire.CodeEngineStopping:
 			a.unread = append(a.unread, path)
 		default:
@@ -303,6 +316,48 @@ func (c *Core) askAtSignIn(ctx context.Context) {
 	defer c.mu.Unlock()
 	c.asking, c.state.AtSignIn = false, on
 	c.draw()
+}
+
+// tells makes a notification if there is something to say, and returns after how long to ask again. While somebody looks at a page of ours, that says it.
+func (c *Core) tells(ctx context.Context, engine *client.Client) (again time.Duration) {
+	c.mu.Lock()
+	c.teller.notes(c.state.ends)
+	c.state.ends = nil
+	due, again := c.teller.look(&c.state, time.Now())
+	c.mu.Unlock()
+	if len(due) == 0 {
+		return again
+	}
+	ctx, cancel := context.WithTimeout(ctx, frontLimit)
+	defer cancel()
+	var is wire.Front
+	err := ask(ctx, engine, "front", &is)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	c.teller.says(due, now)
+	if err := c.teller.save(); err != nil { // without that, the next icon would say all of it once more, and this one each time that it is asked
+		return growsAgain
+	}
+	if err == nil && is.Front {
+		return again
+	}
+	n, leadsTo := notice(due)
+	c.teller.last, c.leadsTo = now, leadsTo
+	c.Icon.Tell(n)
+	return again
+}
+
+// Told is a click on the last notification.
+func (c *Core) Told() {
+	c.mu.Lock()
+	isRunning, a := c.state.Engine == Running, Action{DoScreen, c.leadsTo}
+	isAtWork := c.busy == nil || c.busy[a]
+	if isRunning && !isAtWork {
+		c.busy[a] = true
+		go c.act(a, Running)
+	}
+	c.mu.Unlock()
 }
 
 // draw shows the state if it says something else than before. Whoever calls it has the lock.

@@ -89,6 +89,7 @@ type fakeEngine struct {
 	queue       fakeQueue
 	speeds      fakeSpeeds
 	allPauses   fakePauses
+	notices     fakeNotices
 	volumes     fakeVolumes
 	changes     fakeChanges
 	services    fakeServices
@@ -363,6 +364,7 @@ func startWith(t *testing.T, all api.Jobs) *fakeEngine {
 		Walks:       &f.walks,
 		Speeds:      speedsOf{&f.speeds},
 		Pauses:      &f.allPauses,
+		Notices:     &f.notices,
 		Contacts:    noContacts{},
 		Contents:    badNames{},
 		Jobs:        all,

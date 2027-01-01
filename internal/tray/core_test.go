@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,7 +85,7 @@ func (e *fakeEngine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if answer == nil && (name == "pause" || name == "changes/room") { // as an engine from before
+	if answer == nil && slices.Contains([]string{"pause", "changes/room", "notices", "front"}, name) { // as an engine from before
 		status = http.StatusBadRequest
 	}
 	if status != 0 {
@@ -120,15 +122,22 @@ func (e *fakeEngine) tell(name string, data any) {
 
 // seen is an icon that nobody sees. It remembers what it was told last, and how often.
 type seen struct {
-	mu    sync.Mutex
-	view  View
-	times int
+	mu      sync.Mutex
+	view    View
+	times   int
+	notices []Notice
 }
 
 func (s *seen) Show(v View) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.view, s.times = v, s.times+1
+}
+
+func (s *seen) Tell(n Notice) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.notices = append(s.notices, n)
 }
 
 func (*seen) Run(<-chan struct{}) error { return nil }
@@ -499,4 +508,65 @@ func TestFewNews(t *testing.T) {
 	if _, now := b.icon.now(); now-before > 10 {
 		t.Errorf("200 transfers were drawn %d times", now-before)
 	}
+}
+
+// The core says what it finds to the icon, writes it down before, and a click opens the screen that it is about. While somebody looks at a page of ours,
+// it says nothing, and not later either.
+func TestCoreTells(t *testing.T) {
+	old := []time.Duration{needsFor, collects}
+	needsFor, collects = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { needsFor, collects = old[0], old[1] })
+	for _, isInFront := range []bool{false, true} {
+		t.Run(fmt.Sprint("a page is in front: ", isInFront), func(t *testing.T) {
+			b, dirs := newCoreBench(t)
+			e := newEngine(t, dirs, func(e *fakeEngine) {
+				e.lists["front"] = wire.Front{Front: isInFront}
+				e.lists["notices"] = wire.Notices{Show: wire.NoticesAll, Names: true}
+				e.lists["connections"] = []wire.Connection{{ID: "c_1", Label: "NAS", Type: "sftp"}}
+			})
+			b.begin()
+			b.shows("nothing is on its way")
+			b.Told() // of a notification that nobody has made: it opens the screens
+			if a := <-b.did; a != (Action{DoScreen, ""}) {
+				t.Errorf("a click on nothing did %+v", a)
+			}
+			e.tell(wire.EventVolume, wire.Volume{ID: "v_1", Connection: "c_1", Name: "NAS", State: wire.VolumeWaiting, Reason: reason(wire.CodeRemoteAuthFailed)})
+			file := filepath.Join(dirs.State, "notices.json")
+			for begin := time.Now(); ; time.Sleep(time.Millisecond) {
+				if data, _ := os.ReadFile(file); strings.Contains(string(data), "remote_auth_failed c_1") {
+					break
+				} else if time.Since(begin) > 10*time.Second {
+					t.Fatalf("it is not written down: %s", data)
+				}
+			}
+			if isInFront {
+				time.Sleep(100 * time.Millisecond)
+				if all := b.icon.told(); len(all) != 0 {
+					t.Errorf("somebody looks at the page, and the icon says %+v", all)
+				}
+				return
+			}
+			for begin := time.Now(); len(b.icon.told()) == 0; time.Sleep(time.Millisecond) {
+				if time.Since(begin) > 10*time.Second {
+					t.Fatal("nothing is said")
+				}
+			}
+			if all := b.icon.told(); all[0] != (Notice{"filebridge", "“NAS” has refused the sign-in"}) {
+				t.Errorf("it has said %+v", all)
+			}
+			time.Sleep(2 * oneClick)
+			b.Told()
+			b.Told()
+			if a := <-b.did; a != (Action{DoScreen, "connections?at=c_1"}) || len(b.did) != 0 {
+				t.Errorf("a click did %+v, and %d more", a, len(b.did))
+			}
+			time.Sleep(2 * oneClick) // both clicks are over before the next test
+		})
+	}
+}
+
+func (s *seen) told() []Notice {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.notices)
 }

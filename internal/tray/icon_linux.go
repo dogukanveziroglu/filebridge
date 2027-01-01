@@ -85,7 +85,8 @@ type menuEvent struct {
 
 type item struct {
 	Options
-	news chan struct{}
+	news    chan struct{}
+	notices chan Notice // has room for one
 
 	mu       sync.Mutex
 	view     View
@@ -98,7 +99,7 @@ type item struct {
 
 // NewIcon makes the icon of this system.
 func NewIcon(o Options) (Icon, error) {
-	return &item{Options: o, news: make(chan struct{}, 1), revision: 1, toldRev: 1}, nil
+	return &item{Options: o, news: make(chan struct{}, 1), notices: make(chan Notice, 1), revision: 1, toldRev: 1}, nil
 }
 
 // CanShow returns a NoPlaceError if nobody could see the icon here.
@@ -195,6 +196,13 @@ func (i *item) Run(end <-chan struct{}) error {
 		i.Asks.Shown()
 		return true
 	}
+	telling, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		i.tellAll(telling, conn)
+	}()
+	defer func() { stop(); <-stopped }()
 	screen := screenOf()
 	var tired <-chan time.Time
 	if !hasWatcher(context.Background(), conn) || !register() {

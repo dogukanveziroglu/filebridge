@@ -123,6 +123,9 @@ func (b *barIcon) Show(v View) {
 	}
 }
 
+// Tell implements Icon. macOS takes notifications only from an app with a bundle and a signature, see wire.Notices.Problem.
+func (b *barIcon) Tell(Notice) {}
+
 // onFirstThread calls a method of ours there, also while the menu is open. It does not wait for it.
 func (b *barIcon) onFirstThread(method string) {
 	b.handler.Send(sel("performSelectorOnMainThread:withObject:waitUntilDone:"), sel(method), objc.ID(0), false)

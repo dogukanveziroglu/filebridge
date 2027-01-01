@@ -51,7 +51,10 @@ import type {
   Session,
   SignInAnswer,
   Size,
+  NewNotices,
   NewPause,
+  Notices,
+  PageInFront,
   Pause,
   UnsentRoom,
   Speed,
@@ -189,6 +192,9 @@ export class FakeEngine {
   })
   lastShown: Shown = { left: null, right: null, active: 'left' }
   atSignIn: AtSignIn = { on: false, file: '', notes: [] }
+  notices: Notices = { show: 'all', names: false, problem: '' }
+  /** What pages have said about themselves. */
+  readonly inFront: PageInFront[] = []
   pause: Pause = { paused: false, since: null, until: null }
   room: UnsentRoom = { used: 0, most: 10_000_000_000, is_low: false }
   speed: Speed = { up: 0, down: 0, times: [], off: false, until: null, now: { up: 0, down: 0 }, changes: null }
@@ -332,6 +338,16 @@ export class FakeEngine {
       }
       case 'POST /speed/on':
         return { status: 200, body: this.limit({ off: false, until: null }) }
+      case 'GET /notices':
+        return { status: 200, body: this.notices }
+      case 'PUT /notices': {
+        this.notices = { ...this.notices, ...(fields(body, 'show', 'names') as unknown as NewNotices) }
+        this.emit('notices', this.notices)
+        return { status: 200, body: this.notices }
+      }
+      case 'PUT /front':
+        this.inFront.push(fields(body, 'page', 'front') as unknown as PageInFront)
+        return { status: 204, body: null }
       case 'GET /pause':
         return { status: 200, body: this.pause }
       case 'POST /pause': {

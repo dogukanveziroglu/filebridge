@@ -104,7 +104,7 @@ func (a *app) rootCommand() *cobra.Command {
 		SilenceUsage:      true,
 		CompletionOptions: cobra.CompletionOptions{DisableDefaultCmd: true},
 	},
-		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.trayCommand(), a.providersCommand(),
+		a.initCommand(), a.engineCommand(), a.statusCommand(), a.uiCommand(), a.trayCommand(), a.notifyCommand(), a.providersCommand(),
 		a.connectionsCommand(), a.encryptCommand(), a.unlockCommand(), a.lockCommand(), a.importCommand(), a.exportCommand(), a.lsCommand(), a.findCommand(), a.sizeCommand(), a.infoCommand(), a.catCommand(), a.trustCommand(),
 		a.cpCommand(), a.mvCommand(), a.renameCommand(), a.rmCommand(), a.mkdirCommand(), a.touchCommand(),
 		a.compareCommand(), a.runCommand(), a.jobsCommand(), a.runsCommand(),

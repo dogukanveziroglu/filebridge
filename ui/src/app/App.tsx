@@ -16,6 +16,7 @@ import { TrashScreen } from '../screens/trash'
 import { UnsentScreen } from '../screens/unsent'
 import styles from './App.module.css'
 import { Connecting, SignIn, Unreachable } from './Gate'
+import { useFront } from './front'
 import { PauseStrip } from './Pause'
 import { linkTo, type ScreenName, useQuery, useScreen } from './router'
 import { SettingsMenu } from './Settings'
@@ -58,6 +59,7 @@ function Shell() {
   const screen = useScreen()
   const warnings = useEngineWarnings()
   useHiddenDraft()
+  useFront()
   const nav = useRef<HTMLElement>(null)
   useKeptFocus(nav, () => nav.current?.querySelector<HTMLElement>('[aria-current]')) // a link can go away, see hasUnsent
   // Most people have no folder in which programs can write. Only the answer and not the list, or each file that a program saves would

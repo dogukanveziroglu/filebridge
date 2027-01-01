@@ -49,7 +49,8 @@ func (a *app) trayCommand() *cobra.Command {
 		Use:   "tray",
 		Short: "Show the icon of filebridge in the " + trayHere,
 		Long: `Show the icon of filebridge in the ` + trayHere + `. It says whether something is on its way or needs you, and its
-menu opens the folders of your servers and the screens.
+menu opens the folders of your servers and the screens, and makes everything wait ("filebridge pause"). What
+it tells with notifications is up to "filebridge notify".
 
 It comes by itself with "filebridge engine start", and when you sign in if the engine does. Its menu can hide
 it. Then it stays away until you use this command. It ends with the engine.
@@ -238,7 +239,7 @@ func (a *app) runIcon(ctx context.Context, unattended, hadEngine bool) error {
 			return err == nil && s.On && s.Problem == ""
 		},
 	}
-	options := tray.Options{Asks: tray.Asks{Click: core.Click, Opens: core.Opens, Press: core.Press, Shown: func() {
+	options := tray.Options{Asks: tray.Asks{Click: core.Click, Opens: core.Opens, Press: core.Press, Told: core.Told, Shown: func() {
 		if !unattended {
 			say(a.out, "%s\n", iconSays)
 			unattended = true

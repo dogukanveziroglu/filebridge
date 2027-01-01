@@ -16,6 +16,7 @@ import (
 
 // desk is a desktop of a test, with the program on it. Nothing of it can be seen anywhere.
 type desk struct {
+	address string // of the bus
 	*background
 	*testdesktop.Desktop
 	opened string // a file with a line for everything that was opened
@@ -24,7 +25,7 @@ type desk struct {
 func newDesk(t *testing.T) *desk {
 	address, _ := testdesktop.StartBus(t)
 	bin := t.TempDir()
-	d := &desk{Desktop: testdesktop.New(t, address), opened: filepath.Join(bin, "opened")}
+	d := &desk{Desktop: testdesktop.New(t, address), address: address, opened: filepath.Join(bin, "opened")}
 	script := "#!/bin/sh\necho \"$1\" >>" + d.opened + "\ncat \"$1\" >>" + d.opened + " 2>/dev/null\nexit 3\n" // no browser is there
 	if err := os.WriteFile(filepath.Join(bin, "xdg-open"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -199,5 +200,39 @@ func TestNoPlaceForAnIcon(t *testing.T) {
 	contains(t, "before the first start", other.must(exitError, "tray"), "If filebridge has never run here", "engine start")
 	if _, err := os.Stat(other.folder); !os.IsNotExist(err) {
 		t.Error("the icon has made a home folder")
+	}
+}
+
+// The built program says what has failed over the bus of the desktop, without the name of the file, once, and a click opens the list. A new icon does not
+// say it again.
+func TestNotificationOfTheWholeProgram(t *testing.T) {
+	d := newDesk(t)
+	d.Begin()
+	server := testdesktop.NewNotifier(t, d.address, "body", "body-markup", "actions")
+	server.Begin()
+	d.must(exitOK, "engine", "start")
+	d.says(isCalm)
+	d.must(exitError, "cp", filepath.Join(t.TempDir(), "a secret name"), "local:tmp")
+	d.says("filebridge: 1 thing needs you")
+	for begin := time.Now(); len(server.All()) == 0; time.Sleep(100 * time.Millisecond) {
+		if time.Since(begin) > time.Minute {
+			t.Fatal("nothing is said")
+		}
+	}
+	if got := server.All()[0]; got.Title != "filebridge" || got.Text != "1 file has failed in a transfer" {
+		t.Errorf("it says %+v", got)
+	}
+	server.Click()
+	d.Wait("the screens", func() bool {
+		opened, _ := os.ReadFile(d.opened)
+		return strings.Contains(string(opened), "/transfers#ticket=") || strings.Contains(d.Text(), "without the web screens") // as if nobody has built them
+	})
+	d.Click("Hide this icon, filebridge goes on")
+	d.Wait("the end of the icon", func() bool { return len(d.Icons()) == 0 })
+	d.must(exitOK, "tray")
+	d.says("filebridge: 1 thing needs you")
+	time.Sleep(17 * time.Second)
+	if all := server.All(); len(all) != 1 {
+		t.Errorf("a new icon says it again: %+v", all)
 	}
 }

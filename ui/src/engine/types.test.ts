@@ -9,7 +9,7 @@ const go = Object.values(sources).join('\n')
 const [rules = ''] = Object.values(import.meta.glob<string>('../../../internal/compare/decide.go', { query: '?raw', import: 'default', eager: true }))
 
 // Types that only programs outside of the browser need, and one that is no JSON but a part of an address.
-const notForBrowsers = ['RuntimeFile', 'Ticket', 'Error', 'Content', 'Seen']
+const notForBrowsers = ['RuntimeFile', 'Ticket', 'Error', 'Content', 'Seen', 'Front']
 
 // Where this side says more than a plain "string".
 const narrower: Record<string, string> = {

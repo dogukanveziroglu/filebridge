@@ -37,6 +37,9 @@ type State struct {
 	// Pause is that for everything, or nil if the engine has none, and Room that for the files that wait.
 	Pause *wire.Pause
 	Room  wire.UnsentRoom
+	// Notices are the settings of the notifications, and ends what has come to its end since somebody has last looked at that.
+	Notices wire.Notices
+	ends    []saying
 	// Unsent is how many files were not sent when the last engine ended.
 	Unsent int64
 	// IsStuck says that some of them are not sent by the next engine either, before somebody does something.
@@ -87,23 +90,29 @@ type answers struct {
 	jobs        []wire.Job
 	pause       *wire.Pause
 	room        wire.UnsentRoom
+	notices     wire.Notices
 	unread      []string
 }
 
 func (s *State) begin(a answers) {
 	s.Engine, s.Store, s.CanMount = Running, a.engine.Store, a.engine.Volumes.Problem == nil
-	s.Connections, s.unread, s.Pause, s.Room = a.connections, a.unread, a.pause, a.room
+	s.Connections, s.unread, s.Pause, s.Room, s.Notices = a.connections, a.unread, a.pause, a.room, a.notices
+	transfers, jobs := s.transfers, s.jobs // from before a break of the stream, or nil
 	s.Volumes, s.transfers, s.changes, s.jobs = map[string]wire.Volume{}, map[string]transfer{}, map[string]change{}, map[string]wire.Job{}
 	for _, v := range a.volumes {
 		s.Volumes[v.ID] = v
 	}
 	for _, t := range a.transfers {
+		s.notesEnd(transfers[t.ID].endOf(t))
 		s.setTransfer(t)
 	}
 	for _, c := range a.changes {
 		s.setChange(c)
 	}
 	for _, j := range a.jobs {
+		if before, isThere := jobs[j.ID]; isThere && j.LastRun != nil {
+			s.notesEnd(s.endOfRun(before, *j.LastRun))
+		}
 		s.setJob(j)
 	}
 }
@@ -142,6 +151,7 @@ func (s *State) hear(name string, data []byte) (isKnown bool) {
 		if json.Unmarshal(data, &t) != nil {
 			return false
 		}
+		s.notesEnd(s.transfers[t.ID].endOf(t))
 		s.setTransfer(t)
 	case wire.EventChange:
 		var c wire.Change
@@ -161,6 +171,10 @@ func (s *State) hear(name string, data []byte) (isKnown bool) {
 			return false
 		}
 		s.Pause = &p
+	case wire.EventNotices:
+		if json.Unmarshal(data, &s.Notices) != nil {
+			return false
+		}
 	case wire.EventRoom:
 		if json.Unmarshal(data, &s.Room) != nil {
 			return false
@@ -170,11 +184,17 @@ func (s *State) hear(name string, data []byte) (isKnown bool) {
 		if json.Unmarshal(data, &j) != nil {
 			return false
 		}
+		if before, isThere := s.jobs[j.ID]; isThere && j.LastRun != nil {
+			s.notesEnd(s.endOfRun(before, *j.LastRun))
+		}
 		s.setJob(j)
 	case wire.EventRun:
 		var r wire.Run
 		if json.Unmarshal(data, &r) != nil {
 			return false
+		}
+		if j, isThere := s.jobs[r.Job]; isThere {
+			s.notesEnd(s.endOfRun(j, r))
 		}
 		if j, isThere := s.jobs[r.Job]; isThere && (j.LastRun == nil || !r.StartedAt.Before(j.LastRun.StartedAt)) {
 			j.LastRun = &r
@@ -196,6 +216,12 @@ func (s *State) hear(name string, data []byte) (isKnown bool) {
 		}
 	}
 	return true // also one of a newer engine that says nothing to us
+}
+
+func (s *State) notesEnd(one saying, is bool) {
+	if is {
+		s.ends = append(s.ends, one)
+	}
 }
 
 func (s *State) setTransfer(t wire.Transfer) {

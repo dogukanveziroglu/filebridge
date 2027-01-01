@@ -53,6 +53,7 @@ type realCore struct {
 	screens  *lastShown
 	trusted  *trusted
 	speeds   *speed.Service
+	notices  *notices
 	started  chan struct{} // closed when all of these are there, see signedIn
 	// using makes sure that no connection is deleted or led somewhere else while a new transfer or a volume begins to use it.
 	using sync.RWMutex
@@ -100,6 +101,9 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	}
 	c.runtime.Remember(c.trusted)
 	if c.speeds, err = speed.Open(context.Background(), c.db, c.runtime.Pacer()); err != nil { // before the first step of the queue
+		return nil, errors.Join(err, c.Close())
+	}
+	if c.notices, err = openNotices(context.Background(), c.db); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
 	c.runtime.SignedIn = c.signedIn
@@ -162,6 +166,9 @@ func (c *realCore) Speeds() api.Speeds { return c.speeds }
 
 // Pauses is the pause for everything.
 func (c *realCore) Pauses() api.Pauses { return c.queue }
+
+// Notices are the settings of the notifications.
+func (c *realCore) Notices() api.Notices { return c.notices }
 
 // LastShown keeps what the screens have shown last.
 func (c *realCore) LastShown() api.Shown { return c.screens }

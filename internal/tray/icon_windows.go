@@ -11,6 +11,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -64,11 +65,16 @@ const (
 	wmUser            = 0x0400
 	ninSelect         = wmUser     // a click, or the space bar
 	ninKeySelect      = wmUser + 1 // the enter key
+	ninBalloonShow    = wmUser + 2
+	ninBalloonHide    = wmUser + 3
+	ninBalloonClick   = wmUser + 5 // NIN_BALLOONUSERCLICK: a click on a notification
 	wmIcon            = 0x8000 + 1 // what the Explorer tells about the icon
 	wmNews            = 0x8000 + 2 // Show was called
+	wmNotice          = 0x8000 + 3 // and Tell
 
 	nimAdd, nimModify, nimDelete, nimSetFocus, nimSetVersion = 0, 1, 2, 3, 4
 	nifMessage, nifIcon, nifTip, nifShowTip                  = 0x01, 0x02, 0x04, 0x80
+	nifInfo, niifNoSound, niifRespectQuietTime               = 0x10, 0x10, 0x80
 	iconVersion                                              = 4
 
 	mfGrayed, mfChecked, mfPopup, mfSeparator = 0x001, 0x008, 0x010, 0x800
@@ -144,6 +150,8 @@ type windowIcon struct {
 
 	mu     sync.Mutex
 	view   View
+	notice *Notice // that the Explorer has not got yet
+	tries  int     // how often it was too busy for it
 	window windows.HWND
 
 	// The rest belongs to the thread of the window.
@@ -160,6 +168,7 @@ type windowIcon struct {
 const (
 	timerOffer = 1 + iota
 	timerPatience
+	timerNotice
 )
 
 type picture struct {
@@ -200,6 +209,59 @@ func (w *windowIcon) Show(v View) {
 	if w.window != 0 {
 		postMessage.Call(uintptr(w.window), wmNews, 0, 0)
 	}
+}
+
+// Tell implements Icon.
+func (w *windowIcon) Tell(n Notice) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.notice, w.tries = &n, 0
+	if w.window != 0 {
+		postMessage.Call(uintptr(w.window), wmNotice, 0, 0)
+	}
+}
+
+// shows gives a notification to the Explorer. If that is not there, the notification waits for it, and if it is too busy, it is asked some more times.
+func (w *windowIcon) shows() {
+	w.mu.Lock()
+	n := w.notice
+	w.mu.Unlock()
+	if n == nil || !w.isThere {
+		return
+	}
+	d := iconData{flags: nifInfo, infoFlags: noticeFlags}
+	fill(d.infoTitle[:], n.Title)
+	fill(d.info[:], n.Text)
+	isTaken := w.tell(nimModify, d)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.tries++; w.notice != n { // another one has come, and its message too
+		return
+	}
+	if isTaken || w.tries >= mostTries {
+		w.notice = nil
+		return
+	}
+	setTimer.Call(uintptr(w.window), timerNotice, uintptr(tryAgain.Milliseconds()), 0)
+}
+
+// noticeFlags are those of each notification: without a sound, and not in the first hour of somebody who is new to this Windows. heardNotice hears what the
+// Explorer does with one. Both are for a test at a real desktop.
+var (
+	noticeFlags uint32 = niifNoSound | niifRespectQuietTime
+	heardNotice        = func(what uintptr) {}
+)
+
+// mostTries is how often a notification is offered to an Explorer that is busy.
+const mostTries = 5
+
+// fill writes as much of a text as there is room for, and no half of a character. The last place is the end of the text.
+func fill(room []uint16, text string) {
+	letters := []rune(strings.ReplaceAll(text, "\x00", ""))
+	for used := len(utf16.Encode(letters)); used >= len(room); used = len(utf16.Encode(letters)) {
+		letters = append(letters[:max(0, len(letters)-2)], '…')
+	}
+	copy(room, utf16.Encode(letters))
 }
 
 func (w *windowIcon) now() View {
@@ -264,12 +326,19 @@ func (w *windowIcon) answer(window, message, first, second, taskbarCreated uintp
 	case wmNews, wmDPIChanged, wmDisplayChange, wmSettingChange: // the scale or the colour of the taskbar can be another one
 		w.update()
 		return 0
+	case wmNotice:
+		w.shows()
+		return 0
 	case taskbarCreated: // the Explorer has crashed, or has come only now
 		w.isThere, w.picture, w.tip = false, picture{}, ""
 		w.offer()
 		return 0
 	case wmTimer:
 		killTimer.Call(window, first)
+		if first == timerNotice {
+			w.shows()
+			return 0
+		}
 		if first == timerPatience && !w.isThere { // as on a Windows without the Explorer
 			w.isTired, w.isOver = true, true
 			destroyWindow.Call(window)
@@ -279,6 +348,10 @@ func (w *windowIcon) answer(window, message, first, second, taskbarCreated uintp
 		return 0
 	case wmIcon:
 		switch second & 0xffff {
+		case ninBalloonShow, ninBalloonHide:
+			heardNotice(second & 0xffff)
+		case ninBalloonClick:
+			w.Asks.Told()
 		case ninSelect, ninKeySelect, wmContextMenu:
 			w.open(int32(int16(first&0xffff)), int32(int16(first>>16&0xffff)))
 		}
@@ -356,6 +429,7 @@ func (w *windowIcon) offer() {
 	killTimer.Call(uintptr(w.window), timerPatience) // whoever has come once is waited for without an end
 	w.tell(nimSetVersion, iconData{version: iconVersion})
 	w.Asks.Shown()
+	w.shows()
 }
 
 func (w *windowIcon) update() {

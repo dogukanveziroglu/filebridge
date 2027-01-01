@@ -262,6 +262,7 @@ func (b *backend) serve(ctx context.Context, opts Options, logger *slog.Logger, 
 			AtSignIn:    &atSignIn{engine: opts.Self},
 			Speeds:      b.Speeds(),
 			Pauses:      b.Pauses(),
+			Notices:     b.Notices(),
 			Contacts:    b.Contacts(),
 			Shown:       b.LastShown(),
 			Jobs:        b.Jobs(),
@@ -387,6 +388,7 @@ type core interface {
 	Contents() api.Contents
 	Speeds() api.Speeds
 	Pauses() api.Pauses
+	Notices() api.Notices
 	Contacts() api.Contacts
 	LastShown() api.Shown
 	Jobs() api.Jobs

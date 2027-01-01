@@ -92,6 +92,29 @@ export interface UnsentRoom {
   is_low: boolean
 }
 
+/** What the icon tells with notifications: everything, only what needs somebody, or nothing. */
+export type NoticeLevel = 'all' | 'needs' | 'off'
+
+export interface Notices {
+  show: NoticeLevel
+  /** Whether they can have the names of connections and jobs. Those of files are in none. */
+  names: boolean
+  /** Why this computer shows none, or "". */
+  problem: string
+}
+
+export interface NewNotices {
+  show: NoticeLevel
+  names: boolean
+}
+
+/** Whether somebody looks at a page. It says so again at least every 30 seconds. */
+export interface PageInFront {
+  /** A random name, other for each window. */
+  page: string
+  front: boolean
+}
+
 export interface TransferSpeed {
   limit: number
 }

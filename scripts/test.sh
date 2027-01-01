@@ -438,8 +438,9 @@ icon() {
 	if windows; then pictures=$(cygpath -w "$pictures"); fi
 	if linux; then alone="unshare -Urm"; fi
 	if linux && [ -z "${GITHUB_ACTIONS:-}" ]; then alone="${wrapper:+$wrapper }$alone"; fi # there, nothing may be mounted below TEST_TMPDIR, see people
-	RACE='' FILEBRIDGE_TEST_DESKTOP=$pictures wrapper=$alone start icon packages -run '^TestIconOnTheDesktop$' ./internal/tray
+	RACE='' FILEBRIDGE_TEST_DESKTOP=$pictures wrapper=$alone start icon packages -run '^(TestIconOnTheDesktop|TestNoticeOnTheDesktop)$' ./internal/tray
 	need icon TestIconOnTheDesktop
+	if windows; then need icon TestNoticeOnTheDesktop; fi
 }
 
 # others is everything that is in no other part, so a new package cannot be forgotten. That

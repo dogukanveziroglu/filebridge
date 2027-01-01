@@ -52,7 +52,7 @@ func newClientOf(t *testing.T) *clientOf {
 		}
 	})
 	c.handler = api.New(api.Config{
-		Backend: &backend{core: c.core}, Transfers: c.core.Transfers(), Volumes: c.core.Volumes(), Changes: c.core.Changes(), Services: c.core.Services(), Walks: c.core.Walks(), Drops: c.core.Drops(), Contents: c.core.Contents(), Speeds: c.core.Speeds(), Pauses: c.core.Pauses(), Contacts: c.core.Contacts(), Shown: c.core.LastShown(), Jobs: c.core.Jobs(),
+		Backend: &backend{core: c.core}, Transfers: c.core.Transfers(), Volumes: c.core.Volumes(), Changes: c.core.Changes(), Services: c.core.Services(), Walks: c.core.Walks(), Drops: c.core.Drops(), Contents: c.core.Contents(), Speeds: c.core.Speeds(), Pauses: c.core.Pauses(), Notices: c.core.Notices(), Contacts: c.core.Contacts(), Shown: c.core.LastShown(), Jobs: c.core.Jobs(),
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte("token")), ProofKey: []byte("key")}},
 		Address:     "127.0.0.1:1", Logger: logger, Redactor: redactor, Screens: http.NotFoundHandler(),
 	})

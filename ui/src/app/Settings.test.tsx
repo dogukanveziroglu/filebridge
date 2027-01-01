@@ -64,3 +64,31 @@ test('a file of somebody else stays, and the switch goes back', async () => {
   expect((await within(dialog).findByRole('alert')).textContent).toContain('Somebody has changed /x')
   expect(start.checked).toBe(true)
 })
+
+async function openNotices() {
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Settings' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Notifications…' }))
+  return { user, dialog: within(await screen.findByRole('dialog', { name: 'Notifications' })) }
+}
+
+test('somebody chooses what the icon tells, and whether it has names in it', async () => {
+  const { user, dialog } = await openNotices()
+  const all = await dialog.findByRole<HTMLInputElement>('radio', { name: 'Everything' })
+  expect(all.checked).toBe(true)
+  await user.click(dialog.getByRole('radio', { name: 'Only what needs me' }))
+  await dialog.findByRole('radio', { name: 'Only what needs me', checked: true })
+  await user.click(dialog.getByRole('switch', { name: 'With the names of servers and jobs' }))
+  await dialog.findByRole('switch', { checked: true })
+  expect(fake.notices).toEqual({ show: 'needs', names: true, problem: '' })
+  await user.click(dialog.getByRole('radio', { name: 'Nothing' }))
+  await dialog.findByRole('radio', { name: 'Nothing', checked: true })
+  expect(dialog.getByRole<HTMLInputElement>('switch').disabled).toBe(true)
+})
+
+test('a computer that shows none says why, and there is nothing to choose', async () => {
+  fake.notices = { show: 'all', names: false, problem: 'macOS shows notifications only for an app that is signed.' }
+  const { dialog } = await openNotices()
+  expect(await dialog.findByText('macOS shows notifications only for an app that is signed.')).toBeTruthy()
+  expect(dialog.queryByRole('radio')).toBeNull()
+})

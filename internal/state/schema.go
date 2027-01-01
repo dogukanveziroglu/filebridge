@@ -2,7 +2,7 @@ package state
 
 // migrations bring the database from version i to version i+1. A released one is never
 // changed; a change of the tables is a new one at the end.
-var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables, trustTable, speedTable, jobTables, goneColumn, givenUpColumn, halfColumns, pauseTable}
+var migrations = []string{queueTables, trashTables, eraseTables, replaceTables, newsColumns, betweenTables, objectTables, volumeTable, changeTables, usesTable, originColumn, linkTable, lensTables, trustTable, speedTable, jobTables, goneColumn, givenUpColumn, halfColumns, pauseTable, noticesTable}
 
 // Times are milliseconds since 1970. Paths are stored as they are, also when they are not
 // valid UTF-8.
@@ -616,5 +616,15 @@ CREATE TABLE pause (
 	n                 INTEGER PRIMARY KEY CHECK (n = 1),
 	since             INTEGER NOT NULL,
 	until             INTEGER NOT NULL -- 0 if somebody has to end it
+) STRICT;
+`
+
+// noticesTable is for what the user has chosen about notifications, see docs/design/tray.md.
+const noticesTable = `
+-- There is one row at most.
+CREATE TABLE notices (
+	n                 INTEGER PRIMARY KEY CHECK (n = 1),
+	show              TEXT NOT NULL CHECK (show IN ('all', 'needs', 'off')),
+	names             INTEGER NOT NULL -- 1 if they can have the names of connections and jobs
 ) STRICT;
 `
