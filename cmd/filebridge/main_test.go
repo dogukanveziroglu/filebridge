@@ -340,6 +340,11 @@ type noContacts struct{}
 
 func (noContacts) Subscribe(func(wire.Contact)) {}
 
+// noEdits has no file that is open in a program. Those are tried with the real engine, see internal/acceptance.
+type noEdits struct{ api.Edits }
+
+func (noEdits) Subscribe(func(wire.Edit), func(string)) {}
+
 func startFake(t *testing.T) *fakeEngine {
 	t.Helper()
 	return startWith(t, &fakeJobs{})
@@ -368,6 +373,7 @@ func startWith(t *testing.T, all api.Jobs) *fakeEngine {
 		Contacts:    noContacts{},
 		Contents:    badNames{},
 		Jobs:        all,
+		Edits:       noEdits{},
 		Credentials: []api.Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: key}},
 		Address:     server.Listener.Addr().String(),
 		Logger:      slog.New(slog.DiscardHandler),

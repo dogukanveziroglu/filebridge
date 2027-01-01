@@ -51,7 +51,7 @@ func (s *server) routes() []route {
 		{pattern: "GET /v1/imports/{id}", status: ok, handle: s.importPreview},
 		{pattern: "POST /v1/imports/{id}/connections", status: http.StatusCreated, handle: s.takeOver, body: true},
 		{pattern: "DELETE /v1/imports/{id}", status: http.StatusNoContent, handle: s.deleteImport},
-		{pattern: "POST /v1/ui/tickets", status: http.StatusCreated, handle: s.newTicket},
+		{pattern: "POST /v1/ui/tickets", status: http.StatusCreated, handle: s.newTicket, body: true},
 		{pattern: "GET /v1/ui/tickets/{id}", status: ok, handle: s.ticket},
 		{pattern: "POST " + sessionPath, status: http.StatusCreated, handle: s.newSession, body: true},
 		{pattern: "GET /v1/transfers", status: ok, handle: s.transfers, query: []string{"run"}},
@@ -308,8 +308,11 @@ func (s *server) parts(ctx context.Context, run string) (any, error) {
 	return views, err
 }
 
-// isPart reports whether a transfer is a part of a run. The run says how far it is, and a list of transfers would be full of them.
-func isPart(t wire.Transfer) bool { return strings.HasPrefix(t.Origin, wire.RunOrigin) }
+// isPart reports whether a transfer is a part of a run, or fetches the copy of an edit. Those say how far it is, and a list of transfers would be full of
+// them.
+func isPart(t wire.Transfer) bool {
+	return strings.HasPrefix(t.Origin, wire.RunOrigin) || strings.HasPrefix(t.Origin, wire.EditOrigin)
+}
 
 func (s *server) createTransfer(r *http.Request) (any, error) {
 	var n wire.NewTransfer

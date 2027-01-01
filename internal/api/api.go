@@ -176,6 +176,7 @@ type Config struct {
 	Contacts    Contacts
 	Shown       Shown
 	Jobs        Jobs
+	Edits       Edits
 	Credentials []Credentials
 	// Address is the real listening address, such as 127.0.0.1:41733.
 	Address  string
@@ -243,12 +244,15 @@ func New(cfg Config) http.Handler {
 		func(j wire.Job) { s.events.add(j.ID, wire.EventJob, s.job(j)) },
 		func(id string) { s.events.add(id, wire.EventJobRemoved, wire.RemovedJob{ID: id}) },
 		func(r wire.Run) { s.events.add(r.ID, wire.EventRun, s.run(r)) })
+	cfg.Edits.Subscribe(
+		func(e wire.Edit) { s.events.add(e.ID, wire.EventEdit, s.edit(e)) },
+		func(id string) { s.events.add(id, wire.EventEditRemoved, wire.RemovedEdit{ID: id}) })
 	return s
 }
 
 func (s *server) allRoutes() []route {
 	return slices.Concat(s.routes(), s.volumeRoutes(), s.changeRoutes(), s.serviceRoutes(), s.signInRoutes(), s.walkRoutes(), s.dropRoutes(), s.contentRoutes(),
-		s.atSignInRoutes(), s.speedRoutes(), s.pauseRoutes(), s.noticeRoutes(), s.shownRoutes(), s.jobRoutes())
+		s.atSignInRoutes(), s.speedRoutes(), s.pauseRoutes(), s.noticeRoutes(), s.shownRoutes(), s.jobRoutes(), s.editRoutes())
 }
 
 // Proof computes the answer to a hello question. The client uses it too.

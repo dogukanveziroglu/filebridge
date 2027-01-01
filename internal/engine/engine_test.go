@@ -65,6 +65,7 @@ func (f *fakeCore) Services() api.Services { return nil }
 func (f *fakeCore) Walks() api.Walks { return nil }
 
 func (f *fakeCore) Drops() api.Drops       { return nil }
+func (f *fakeCore) Edits() api.Edits       { return noEdits{} }
 func (f *fakeCore) Speeds() api.Speeds     { return &speed.Service{} }
 func (f *fakeCore) Pauses() api.Pauses     { return noPause{} }
 func (f *fakeCore) Notices() api.Notices   { return &notices{} }
@@ -838,3 +839,8 @@ func (noPause) Paused() wire.Pause                                          { re
 func (noPause) PauseAll(context.Context, wire.NewPause) (wire.Pause, error) { return wire.Pause{}, nil }
 func (noPause) ResumeAll(context.Context) (wire.Pause, error)               { return wire.Pause{}, nil }
 func (noPause) SubscribePause(func(wire.Pause))                             {}
+
+// noEdits is for tests in which no file is open.
+type noEdits struct{ api.Edits }
+
+func (noEdits) Subscribe(func(wire.Edit), func(string)) {}

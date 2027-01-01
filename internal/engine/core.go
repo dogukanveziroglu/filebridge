@@ -13,6 +13,7 @@ import (
 	"github.com/dogukanveziroglu/filebridge/internal/api"
 	"github.com/dogukanveziroglu/filebridge/internal/connection"
 	"github.com/dogukanveziroglu/filebridge/internal/drops"
+	"github.com/dogukanveziroglu/filebridge/internal/edits"
 	imported "github.com/dogukanveziroglu/filebridge/internal/imports"
 	"github.com/dogukanveziroglu/filebridge/internal/jobs"
 	"github.com/dogukanveziroglu/filebridge/internal/links"
@@ -45,6 +46,7 @@ type realCore struct {
 	front    volume.Front
 	walks    *walk.Service
 	drops    *drops.Service
+	edits    *edits.Service
 	glances  *glances
 	jobs     *jobs.Service
 	sleeper  *sleeper
@@ -112,7 +114,7 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	c.versions = files
 	onDisks := withDrives(files, c.runtime)
 	ours := newOwnFiles(onDisks, cfg.Store, c.runtime, func() []string { return append(own(), cfg.Spool) }) // that can be a link to another disk
-	ours.shown, ours.incoming = shown, incomingFolder(home)
+	ours.shown, ours.incoming, ours.open = shown, incomingFolder(home), openFolder(home)
 	c.files = newThrough(ours, onDisks, c.runtime)
 	c.files.vaults.table.Learn, c.runtime.Vaults = c.runtime.LearnPassphrase, c.files.vaults
 	// Before the first step of the queue: whoever looks at the folder of a dead mount gets an error, or waits for another engine.
@@ -147,6 +149,9 @@ func startWithFront(front volume.Front, cfg rcl.Config, home, stateDir, mounts s
 	}
 	c.walks = walk.New(walked{c.files, c.Service, &mountTable{}}, c.queue)
 	if c.drops, err = c.openDrops(cfg.Logger, ours.incoming, stateDir); err != nil {
+		return nil, errors.Join(err, c.Close())
+	}
+	if c.edits, err = c.openEdits(cfg.Logger, unsent, ours.open, stateDir); err != nil {
 		return nil, errors.Join(err, c.Close())
 	}
 	if err = c.openJobs(cfg.Logger); err != nil {
@@ -582,7 +587,7 @@ func (c *realCore) Warnings() []string {
 	return slices.Concat(c.runtime.Warnings(), c.db.Warnings(), c.warnings, c.volumes.Warnings())
 }
 
-// Close stops the sign-ins, the walks, the drops, the runs, the volumes and the transfers first, so that they end in good order, and closes the
+// Close stops the sign-ins, the walks, the drops, the edits, the runs, the volumes and the transfers first, so that they end in good order, and closes the
 // database last. It also works if the start has failed half-way.
 func (c *realCore) Close() error {
 	within := func(limit time.Duration, end func(context.Context) error) error {
@@ -606,6 +611,9 @@ func (c *realCore) Close() error {
 	}
 	if c.drops != nil {
 		errs = append(errs, limited(c.drops.Close))
+	}
+	if c.edits != nil {
+		errs = append(errs, limited(c.edits.Close))
 	}
 	if c.jobs != nil {
 		errs = append(errs, limited(c.jobs.Close))

@@ -482,6 +482,8 @@ func printSource(t wire.Transfer, at wire.Location) string {
 // printTarget is where a transfer puts things.
 func printTarget(t wire.Transfer) string {
 	switch {
+	case t.Volume != nil && t.Volume.ID == wire.EditsID:
+		return "files that are open in programs"
 	case t.Volume != nil && t.Volume.Name == "": // somebody has put a file back after the folder was removed
 		return "a folder that is not in the list any more"
 	case t.Volume != nil:

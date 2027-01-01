@@ -275,6 +275,9 @@ func stateOfUnsent(c wire.Change) string {
 	if c.Reason != nil {
 		text += ": " + shortReason(c.Reason)
 	}
+	if c.Edit != "" {
+		text += ". The file is open in a program, see: filebridge edits"
+	}
 	return text
 }
 

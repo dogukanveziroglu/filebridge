@@ -75,23 +75,8 @@ func (u unsent) Retry(ctx context.Context, id string, how wire.RetryChange) (wir
 
 // Save implements api.Changes.
 func (u unsent) Save(ctx context.Context, id string, folder wire.Location) (wire.Entry, error) {
-	if err := checkPath("path", folder.Path); err != nil {
-		return wire.Entry{}, err
-	}
-	// The copy goes to the disk as it is, so not through a connection that is built on another one.
-	if p, err := u.core.files.Below(ctx, folder, wire.Folder); err != nil || p.Location != folder || !u.core.files.IsLocal(folder) {
-		return wire.Entry{}, wire.Errorf(wire.CodeBadRequest, "choose a folder of this computer for the copy").WithField("connection")
-	}
-	if err := u.core.files.readOnly(folder); err != nil {
-		return wire.Entry{}, wire.AboutField(err, "path")
-	}
-	if err := u.core.files.past("path", folder, wire.Folder); err != nil {
-		return wire.Entry{}, err
-	}
-	found, err := u.core.findSoon(ctx, folder.Connection, folder.Path)
-	if _, ok := found[folder.Path]; ok || isInVolume(err) {
-		return wire.Entry{}, wire.Errorf(wire.CodeBadRequest, "this folder shows the files of a server; choose another one, so that the copy is safe on this computer").WithField("path")
-	} else if err != nil {
+	folder, err := u.core.mayKeepIn(ctx, folder)
+	if err != nil {
 		return wire.Entry{}, err
 	}
 	content, change, err := u.Read(ctx, id)
@@ -104,6 +89,28 @@ func (u unsent) Save(ctx context.Context, id string, folder wire.Location) (wire
 	}
 	to := wire.Location{Connection: folder.Connection, Path: below(folder.Path, change.Path[strings.LastIndex(change.Path, "/")+1:])}
 	return u.core.files.own.save(ctx, content, folder, to)
+}
+
+// mayKeepIn refuses a folder into which nobody can save what a program has written and the server does not have.
+func (c *realCore) mayKeepIn(ctx context.Context, folder wire.Location) (wire.Location, error) {
+	if err := checkPath("path", folder.Path); err != nil {
+		return folder, err
+	}
+	// The copy goes to the disk as it is, so not through a connection that is built on another one.
+	if p, err := c.files.Below(ctx, folder, wire.Folder); err != nil || p.Location != folder || !c.files.IsLocal(folder) {
+		return folder, wire.Errorf(wire.CodeBadRequest, "choose a folder of this computer for the copy").WithField("connection")
+	}
+	if err := c.files.readOnly(folder); err != nil {
+		return folder, wire.AboutField(err, "path")
+	}
+	if err := c.files.past("path", folder, wire.Folder); err != nil {
+		return folder, err
+	}
+	found, err := c.findSoon(ctx, folder.Connection, folder.Path)
+	if _, ok := found[folder.Path]; ok || isInVolume(err) {
+		return folder, wire.Errorf(wire.CodeBadRequest, "this folder shows the files of a server; choose another one, so that the copy is safe on this computer").WithField("path")
+	}
+	return folder, err
 }
 
 func below(folder, name string) string { return strings.TrimPrefix(folder+"/"+name, "/") }

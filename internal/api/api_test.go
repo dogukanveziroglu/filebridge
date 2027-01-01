@@ -157,12 +157,13 @@ type fixture struct {
 	contacts *fakeContacts
 	shown    fakeShown
 	jobs     *fakeJobs
+	edits    *fakeEdits
 	handler  http.Handler
 	log      bytes.Buffer
 }
 
 func newFixture(change ...func(f *fixture, cfg *Config)) *fixture {
-	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}, contents: &fakeContents{}, speeds: &fakeSpeeds{}, pauses: &fakePauses{}, notices: &fakeNotices{}, contacts: &fakeContacts{}, jobs: &fakeJobs{}}
+	f := &fixture{fake: &fake{}, queue: &fakeQueue{}, volumes: &fakeVolumes{}, changes: &fakeChanges{}, links: &fakeServices{}, walks: &fakeWalks{}, drops: &fakeDrops{}, contents: &fakeContents{}, speeds: &fakeSpeeds{}, pauses: &fakePauses{}, notices: &fakeNotices{}, contacts: &fakeContacts{}, jobs: &fakeJobs{}, edits: &fakeEdits{}}
 	redactor := redact.New()
 	redactor.Add(password)
 	cfg := Config{
@@ -180,6 +181,7 @@ func newFixture(change ...func(f *fixture, cfg *Config)) *fixture {
 		Shown:       &f.shown,
 		Contents:    f.contents,
 		Jobs:        f.jobs,
+		Edits:       f.edits,
 		Credentials: []Credentials{{Client: "owner", TokenHash: sha256.Sum256([]byte(token)), ProofKey: []byte("key")}},
 		Address:     address,
 		Logger:      slog.New(redactor.Handler(slog.NewTextHandler(&f.log, &slog.HandlerOptions{Level: slog.LevelDebug}))),
@@ -517,7 +519,7 @@ func TestSurplusInput(t *testing.T) {
 	for _, target := range []string{
 		"GET /v1/engine", "POST /v1/engine/stop", "DELETE /v1/connections/c_1", "POST /v1/connections/c_1/check",
 		"GET /v1/connections/c_1/files", "GET /v1/hello?client=owner&nonce=" + strings.Repeat("0f", 32),
-		"POST /v1/ui/tickets", "GET /v1/ui/tickets/x", "GET /", "GET /assets/index.js",
+		"GET /v1/ui/tickets/x", "GET /", "GET /assets/index.js",
 		"DELETE /v1/transfers/t_1", "POST /v1/transfers/t_1/pause", "POST /v1/transfers/t_1/cancel", "POST /v1/transfers/clear", "GET /v1/events",
 		"POST /v1/transfers/t_1/restore", "GET /v1/trash", "GET /v1/walks/w_1", "POST /v1/walks/w_1/go_on", "DELETE /v1/walks/w_1",
 	} {

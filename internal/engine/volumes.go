@@ -388,11 +388,14 @@ func (o *ownFiles) outside(ctx context.Context, connection string, paths ...stri
 
 // isIncoming reports whether a place is in the folder for files that a page hands over, also if a link leads there. What is in it goes when
 // it has been copied.
-func (o *ownFiles) isIncoming(place string) bool {
-	if o.incoming == "" {
+func (o *ownFiles) isIncoming(place string) bool { return leadsInto(place, o.incoming) }
+
+// leadsInto reports whether a place is a folder or in it, also if links lead there. Nothing is in a folder without a name.
+func leadsInto(place, folder string) bool {
+	if folder == "" {
 		return false
 	}
-	folder, more := follow(o.incoming, func(fs.FileInfo) {})
+	folder, more := follow(folder, func(fs.FileInfo) {})
 	here, rest := follow(place, func(fs.FileInfo) {})
 	return isWithin(filepath.Join(here, rest), filepath.Join(folder, more))
 }
@@ -432,6 +435,9 @@ func (o *ownFiles) mayShow(_ context.Context, place string) error {
 	}
 	if o.isIncoming(place) {
 		err = wire.Errorf(wire.CodeBadRequest, "in the folder for files that a page hands over")
+	}
+	if leadsInto(place, o.open) {
+		err = wire.Errorf(wire.CodeBadRequest, "in the folder for files that are open in a program")
 	}
 	for _, own := range o.places() { // one that is not there for now, such as a key file on a disk, would be looked for in the volume
 		if here, rest := follow(own, func(fs.FileInfo) {}); own != "" && isWithin(filepath.Join(here, rest), place) {

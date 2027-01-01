@@ -52,6 +52,7 @@ const (
 	CodeMountUnavailable   Code = "mount_unavailable" // this computer cannot show servers as folders
 	CodeNotSupported       Code = "not_supported"     // this service or connection can never do it
 	CodeNoRoom             Code = "no_room"           // on a disk of this computer
+	CodeCannotOpen         Code = "cannot_open"       // a file that is a program, or for which this computer has none
 	CodeNeedsAnswer        Code = "needs_answer"      // a brake of a run, see StartRun
 	CodePaused             Code = "paused"            // everything is, see Pause; it goes on by itself after that
 )
@@ -72,7 +73,7 @@ func (c Code) Status() int {
 	case CodeTrustRequired, CodeCodeRequired, CodeNotAFolder, CodeStoreUninitialised, CodeInUse, CodeExists, CodeChanged, CodeNotCopied, CodeNeedsAnswer:
 		return http.StatusConflict
 	case CodeOptionInvalid, CodeOptionDenied, CodeSetupRequired, CodeSecretsRequired, CodeCannotMove, CodeCannotErase, CodePasswordRequired, CodeFileInvalid,
-		CodeCannotWrite, CodeNotSupported, CodeWrongPassword, CodeLocked, CodeWrongVault:
+		CodeCannotWrite, CodeCannotOpen, CodeNotSupported, CodeWrongPassword, CodeLocked, CodeWrongVault:
 		return http.StatusUnprocessableEntity
 	case CodeStoreLocked, CodeStoreWrongKey:
 		return http.StatusLocked

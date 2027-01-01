@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"github.com/dogukanveziroglu/filebridge/internal/desktop"
 	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
@@ -368,7 +369,7 @@ func (a *app) signInByCode(ctx context.Context, address string, enter <-chan err
 }
 
 func (a *app) newTicket(ctx context.Context) (t wire.Ticket, err error) {
-	_, err = a.call(ctx, http.MethodPost, "/v1/ui/tickets", nil, &t)
+	_, err = a.call(ctx, http.MethodPost, "/v1/ui/tickets", wire.NewTicket{Desktop: desktop.From(os.Getenv)}, &t)
 	return t, err
 }
 
