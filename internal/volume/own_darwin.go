@@ -38,21 +38,45 @@ func OpenOwn(place string) (*Own, error) {
 	if !info.IsDir() { // also a link
 		return nil, &fs.PathError{Op: "open", Path: place, Err: unix.ENOTDIR}
 	}
+	return openOwn(place, info, unix.Open, (*Own).Chmod)
+}
+
+// openOwn takes the two calls separately so a test can exchange the folders at the moment of the retry.
+func openOwn(place string, info fs.FileInfo, open func(string, int, uint32) (int, error), restore func(*Own, fs.FileMode) error) (*Own, error) {
 	const how = unix.O_SEARCH | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
-	folder, err := unix.Open(place, how, 0)
-	if err == unix.EACCES {
-		if err = unix.Fchmodat(unix.AT_FDCWD, place, uint32(ToMount), unix.AT_SYMLINK_NOFOLLOW); err == nil {
-			folder, err = unix.Open(place, how, 0)
-			_ = unix.Fchmodat(unix.AT_FDCWD, place, uint32(info.Mode().Perm()), unix.AT_SYMLINK_NOFOLLOW)
+	folder, err := open(place, how, 0)
+	changed := err == unix.EACCES
+	var failed error
+	if changed {
+		if now, err := os.Lstat(place); err != nil || !os.SameFile(info, now) {
+			return nil, errors.Join(err, badPlace("Another folder has just come to %s. Try again.", place))
+		}
+		if err := unix.Fchmodat(unix.AT_FDCWD, place, uint32(ToMount), unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			return nil, &fs.PathError{Op: "chmod", Path: place, Err: err}
+		}
+		folder, err = open(place, how, 0)
+		if err != nil {
+			// One last try only to restore the permissions. The name alone may belong to another folder by now.
+			failed = &fs.PathError{Op: "open", Path: place, Err: err}
+			folder, err = open(place, how, 0)
 		}
 	}
 	if err != nil {
+		if failed != nil {
+			return nil, errors.Join(failed, &fs.PathError{Op: "open to restore permissions", Path: place, Err: err})
+		}
 		return nil, &fs.PathError{Op: "open", Path: place, Err: err}
 	}
 	own := &Own{os.NewFile(uintptr(folder), place)}
 	if now, err := own.file.Stat(); err != nil || !os.SameFile(info, now) {
 		own.Close()
-		return nil, errors.Join(err, badPlace("Another folder has just come to %s. Try again.", place))
+		return nil, errors.Join(failed, err, badPlace("Another folder has just come to %s. Try again.", place))
+	}
+	if changed {
+		if err := restore(own, info.Mode().Perm()); err != nil || failed != nil {
+			own.Close()
+			return nil, errors.Join(failed, err)
+		}
 	}
 	return own, nil
 }
@@ -94,7 +118,7 @@ func (o *Own) closesEmpty() bool {
 }
 
 // Where returns the path of the folder at the moment, also if a folder above it has another name by now. It asks only the disk on which the
-// folder is, and not what is mounted there. It can be called at any moment, also after Close.
+// folder is, and not what is mounted there. It can be called at any moment. After Close it is fs.ErrClosed.
 func (o *Own) Where() (string, error) {
 	path := make([]byte, unix.PathMax)
 	var stays runtime.Pinner // only the system sees where it is
@@ -106,16 +130,19 @@ func (o *Own) Where() (string, error) {
 		return "", err
 	}
 	var failed error
-	err = raw.Control(func(file uintptr) {
+	if raw.Control(func(file uintptr) {
 		_, failed = unix.FcntlInt(file, unix.F_GETPATH, int(uintptr(unsafe.Pointer(&path[0]))))
-	})
-	if err = errors.Join(err, failed); err != nil {
-		return "", &fs.PathError{Op: "fcntl", Path: o.file.Name(), Err: err}
+	}) != nil {
+		failed = fs.ErrClosed // that is its only error, and Control says it with one that nobody can compare (read: os/rawconn.go)
+	}
+	if failed != nil {
+		return "", &fs.PathError{Op: "fcntl", Path: o.file.Name(), Err: failed}
 	}
 	return filepath.Clean(unix.ByteSliceToString(path)), nil
 }
 
 // IsCovered reports whether something is mounted on the folder. It asks nobody else, so it also says that while the system is just unmounting it.
+// After Close it is fs.ErrClosed.
 func (o *Own) IsCovered() (bool, error) {
 	const mountStatus, isMountPoint = 0x4, 0x1 // ATTR_DIR_MOUNTSTATUS, DIR_MNTSTATUS_MNTPOINT
 	what := unix.Attrlist{Bitmapcount: unix.ATTR_BIT_MAP_COUNT, Dirattr: mountStatus}
@@ -125,13 +152,15 @@ func (o *Own) IsCovered() (bool, error) {
 		return false, err
 	}
 	var failed error
-	err = raw.Control(func(file uintptr) {
+	if raw.Control(func(file uintptr) {
 		if _, _, e := syscall.Syscall6(unix.SYS_FGETATTRLIST, file, uintptr(unsafe.Pointer(&what)), uintptr(unsafe.Pointer(&said)), unsafe.Sizeof(said), 0, 0); e != 0 {
 			failed = e
 		}
-	})
-	if err = errors.Join(err, failed); err != nil {
-		return false, &fs.PathError{Op: "fgetattrlist", Path: o.file.Name(), Err: err}
+	}) != nil {
+		failed = fs.ErrClosed // as in Where
+	}
+	if failed != nil {
+		return false, &fs.PathError{Op: "fgetattrlist", Path: o.file.Name(), Err: failed}
 	}
 	return said.status&isMountPoint != 0, nil
 }

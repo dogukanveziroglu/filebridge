@@ -11,6 +11,33 @@ import (
 	"time"
 )
 
+func TestNapsClosesItsChannel(t *testing.T) {
+	for _, cancelParent := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			n, err := noticeNaps(ctx, func() (time.Duration, error) { return 0, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cancelParent {
+				cancel()
+			} else if err := n.Close(); err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			select {
+			case _, ok := <-n.Sleeps():
+				if ok {
+					t.Error("unexpected sleep after shutdown")
+				}
+			default:
+				t.Errorf("sleep channel still open (parent cancelled: %t)", cancelParent)
+			}
+		})
+	}
+}
+
 // After a long sleep, everybody who has waited since gets an answer, and then all goes on with new connections. A short one is nothing.
 func TestNaps(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

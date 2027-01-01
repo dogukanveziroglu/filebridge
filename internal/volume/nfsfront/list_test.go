@@ -393,6 +393,31 @@ func TestAskAgainOnlyOnce(t *testing.T) {
 	})(t)
 }
 
+func TestCloseForgetsLists(t *testing.T) {
+	m := mounted(t, newMemory("a"))
+	if err := m.opens(m.top); err != nil {
+		t.Fatal(err)
+	}
+	l := m.kept(m.root, listFor)
+	if l == nil {
+		t.Fatal("the list is missing")
+	}
+	m.handler.Close()
+	if l.forget.Stop() {
+		t.Error("the timer of the list was still running")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.lists.by) != 0 || m.lists.names != 0 || len(m.lists.entered) != 0 {
+		t.Error("the handler still keeps lists of the mount")
+	}
+	// A list that the core was still making can come after Close.
+	m.keeps(m.top, m.sorted(nil))
+	if len(m.lists.by) != 0 {
+		t.Error("the handler kept a late list")
+	}
+}
+
 // A list with 200,000 names has 20 MiB, and somebody can ask for it once a second. So the old one goes when a new one comes.
 func TestOldListsAreGone(t *testing.T) {
 	v := newHuge(1000)

@@ -6,8 +6,23 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
+
+// differentCaseOnDisk compares two absolute, case-folded matches. The folder
+// above a mount and the disk below it can use different rules for names.
+func differentCaseOnDisk(a, b string, sensitive func(string) bool) bool {
+	above := string(filepath.Separator)
+	others := strings.Split(b, "/")
+	for i, name := range strings.Split(a, "/") {
+		if i >= len(others) || name != others[i] && sensitive(above) {
+			return true
+		}
+		above = filepath.Join(above, name)
+	}
+	return false
+}
 
 // isOfOthers reports whether something certainly belongs to another user.
 func isOfOthers(info fs.FileInfo) bool {

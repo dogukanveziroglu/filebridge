@@ -114,6 +114,7 @@ func (h *handler) Read(ctx context.Context, handle nfs3.Handle, offset uint64, c
 		return nfs3.Read{Attr: h.attr(t)}, nil
 	}
 	want := span{handle, int64(offset), int(min(uint64(count), mostPiece, size-offset))}
+	h.leavesWeak(t) // a piece kept for a retry belongs to the reader that fetched it
 	p := h.files.pieces[want]
 	if p == nil {
 		p = &piece{span: want, since: time.Now(), done: make(chan struct{})}
@@ -177,7 +178,6 @@ func (h *handler) isOpen(t *thing) (is, isRead bool) {
 
 // opens returns the open file for a thing. The caller holds the lock.
 func (h *handler) opens(t *thing) *file {
-	h.leavesWeak(t)
 	if f := h.files.by[t.handle]; f != nil {
 		if f.node.File == t.node.File {
 			return f

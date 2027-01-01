@@ -117,6 +117,7 @@ type question struct {
 // live is a volume that is in the file system.
 type live struct {
 	mounted  Mounted
+	mountErr error // the mount failed and the system may still have it
 	keep     func()
 	isWanted bool          // that it goes
 	going    int           // the unmounts that have not failed
@@ -206,28 +207,34 @@ func (s *Service) Close(ctx context.Context) error {
 		all = append(all, v)
 	}
 	s.mu.Unlock()
-	ended := make(chan struct{})
+	ended := make(chan error, 1)
 	go func() {
-		defer close(ended)
 		s.common.ending(ctx) // while programs can still reach their files
 		var together sync.WaitGroup
-		for _, v := range all {
+		left := make([]error, len(all))
+		for i, v := range all {
 			together.Go(func() {
 				v.turn <- struct{}{} // a mount that is on its way sees that it is too late, and ends soon
 				defer v.free()
 				if err := s.unmount(ctx, v, true); err != nil {
+					left[i] = err
 					s.cfg.Logger.Error("cannot unmount a volume", "volume", v.id, "error", err)
 				}
 			})
 		}
 		together.Wait()
 		s.common.Close() // what a program still has open gets an error, and nobody waits any more
+		err := errors.Join(left...)
+		if err != nil {
+			s.stop() // a failed unmount can leave follow waiting for ever
+		}
 		s.working.Wait()
+		ended <- err
 	}()
 	defer s.stop()
 	select {
-	case <-ended:
-		return nil
+	case err := <-ended:
+		return err
 	case <-ctx.Done():
 		return errors.New("some volumes did not go in time")
 	}
@@ -341,7 +348,12 @@ func (s *Service) view(v *volume) wire.Volume {
 	if !one.ReadOnly && s.hasNoRoom() {
 		one.Warnings = append(one.Warnings, noRoomText)
 	}
-	if shut := s.cfg.Gates.Shut(v.at()); shut != nil {
+	if live.mountErr != nil {
+		// It is this computer that has not done it. remote_timeout would say that the server does not answer, and an error that no other try can end would
+		// make the screens offer a check of the connection.
+		one.State, one.Reason = wire.VolumeWaiting, reasonOf(live.mountErr)
+		one.Reason.Code, one.Reason.Retryable = wire.CodeMountUnavailable, true
+	} else if shut := s.cfg.Gates.Shut(v.at()); shut != nil {
 		one.State, one.Reason = wire.VolumeWaiting, shut
 	} else if isAnswered, locked := asked.result(); locked != nil {
 		one.State, one.Reason = wire.VolumeWaiting, reasonOf(locked)

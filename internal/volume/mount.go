@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
@@ -84,6 +85,16 @@ func (s *Service) triesAgain(v *volume, pauses []time.Duration) {
 	if s.isClosed || !v.isMissed || s.volumes[v.id] != v {
 		return
 	}
+	if l := v.live; l != nil { // a late command is still being undone
+		go func() {
+			select {
+			case <-l.gone:
+				s.triesAgain(v, pauses)
+			case <-s.running.Done():
+			}
+		}()
+		return
+	}
 	select {
 	case v.turn <- struct{}{}:
 		s.working.Go(func() { s.comesBack(v, pauses) })
@@ -101,7 +112,7 @@ func (s *Service) mount(v *volume, comesBack bool) error {
 		if isGoing {
 			return wire.Errorf(wire.CodeInUse, "“%s” is just being unmounted. Try again.", s.nameOf(v))
 		}
-		return nil
+		return now.mountErr
 	}
 	if now != nil { // somebody has unmounted it, and the front has not seen that yet
 		s.finish(v, now)
@@ -114,8 +125,8 @@ func (s *Service) mount(v *volume, comesBack bool) error {
 	time.Sleep(s.cfg.closedFor - time.Since(left))
 	mounted, err := s.show(v)
 	keep := func() {}
-	if err == nil {
-		keep = s.cfg.Gates.Keep(v.at()) // not with the lock, because the queue has one of its own and calls gatesChanged
+	if mounted != nil {
+		keep = sync.OnceFunc(s.cfg.Gates.Keep(v.at())) // a shutdown can race with finish
 	} else if wire.CodeOf(err) != wire.CodeInUse {
 		s.mu.Lock()
 		r := v.row
@@ -126,15 +137,17 @@ func (s *Service) mount(v *volume, comesBack bool) error {
 	defer s.mu.Unlock()
 	v.coming = ""
 	s.announce(v.id)
-	if err != nil {
+	if mounted == nil {
 		v.state, v.reason, v.isMissed, v.space = wire.VolumeOff, reasonOf(err), comesBack, nil
 		return err
 	}
-	l := &live{mounted: mounted, keep: keep, gone: make(chan struct{})}
-	v.state, v.live = wire.VolumeOn, l
+	l := &live{mounted: mounted, mountErr: err, keep: keep, gone: make(chan struct{})}
+	v.state, v.live, v.isMissed = wire.VolumeOn, l, comesBack && err != nil
 	s.working.Go(func() { s.follow(v, l) })
-	s.asks(v)
-	return nil
+	if err == nil {
+		s.asks(v)
+	}
+	return err
 }
 
 // asks finds out in the background whether the server lets anybody in, by a question about the folder of the volume. The volume waits
@@ -249,16 +262,19 @@ func (s *Service) show(v *volume) (Mounted, error) {
 	}
 	s.countsTop(r.at(), 1)
 	mounted, err := s.cfg.Front.Mount(s.viewOf(v, r), Mount{Volume: r.id, Name: r.name, Place: place, IsOurs: isOurs})
-	if err != nil {
+	if mounted == nil {
 		s.countsTop(r.at(), -1)
 		s.noteMounted(v, r.mounted) // after a crash, the next start tries it once more
 		return nil, err
 	}
-	if err := s.fronts.add(r.id, mounted.Number()); err != nil {
-		s.cfg.Logger.Warn("cannot write down a mount", "error", err)
+	// Keep the root protected even when the system could not undo a failed mount.
+	if number := mounted.Number(); number != 0 {
+		if err := s.fronts.add(r.id, number); err != nil {
+			s.cfg.Logger.Warn("cannot write down a mount", "error", err)
+		}
 	}
 	s.notes(v, place)
-	return mounted, nil
+	return mounted, err
 }
 
 // cleanUp takes away what a crash has left of a volume that is off, because the start of the engine can have had too little time for it.
@@ -340,14 +356,21 @@ func (s *Service) noteSeen(v *volume) bool {
 
 // follow waits until a mount has gone, whoever has done that, and then until its front has ended.
 func (s *Service) follow(v *volume, l *live) {
-	<-l.mounted.Gone()
+	select {
+	case <-l.mounted.Gone():
+	case <-s.running.Done(): // the engine could not take the mount away
+		l.keep()
+		return
+	}
 	s.finish(v, l)
 	go func() {
 		select {
 		case <-l.mounted.Ended():
 			s.countsTop(v.at(), -1)
-			if err := s.fronts.remove(v.id, l.mounted.Number()); err != nil {
-				s.cfg.Logger.Warn("cannot write down the end of a mount", "error", err)
+			if number := l.mounted.Number(); number != 0 {
+				if err := s.fronts.remove(v.id, number); err != nil {
+					s.cfg.Logger.Warn("cannot write down the end of a mount", "error", err)
+				}
 			}
 		case <-s.running.Done(): // the next engine may need the number, if this one cannot end
 		}
@@ -365,7 +388,12 @@ func (s *Service) finish(v *volume, l *live) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		v.live, v.state, v.space, v.left = nil, wire.VolumeOff, nil, time.Now()
-		if !l.isWanted {
+		switch {
+		case l.isWanted:
+			v.isMissed = false
+		case l.mountErr != nil: // what it says holds only as long as something can be mounted there
+			v.reason = &wire.ErrorPayload{Code: wire.CodeMountUnavailable, Message: "This computer could not mount the folder as it should, and has taken it away again. Try it once more."}
+		default:
 			v.reason = &wire.ErrorPayload{Code: wire.CodeChanged, Message: s.goneText()}
 		}
 		s.announce(v.id)

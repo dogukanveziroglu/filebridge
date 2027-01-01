@@ -288,10 +288,12 @@ func TestMacUnmountWhileInUse(t *testing.T) {
 	}
 }
 
-// "diskutil unmount" is what Finder does for "Eject".
+// "diskutil unmount" is what Finder does for "Eject". If the folder is deleted right after it, the front can ask nobody
+// any more whether it is covered.
 func TestMacSomebodyElseUnmounts(t *testing.T) {
 	t.Parallel()
-	for name, script := range map[string]string{"umount": `umount "$M"`, "diskutil": `diskutil unmount "$M"`} {
+	const deletes = "umount and rmdir"
+	for name, script := range map[string]string{"umount": `umount "$M"`, "diskutil": `diskutil unmount "$M"`, deletes: `umount "$M" && rmdir "$M"`} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := macFront(t)
@@ -307,7 +309,9 @@ func TestMacSomebodyElseUnmounts(t *testing.T) {
 			wantClosedSoon(t, "gone", m.Gone())
 			t.Logf("the front has noticed it after %v", time.Since(begin))
 			wantClosedSoon(t, "ended", m.Ended())
-			wantModeOf(t, at, volume.Closed)
+			if name != deletes {
+				wantModeOf(t, at, volume.Closed)
+			}
 		})
 	}
 }
@@ -330,8 +334,10 @@ func TestMacWhileSomebodyUnmounts(t *testing.T) {
 					return
 				default:
 				}
-				if l, _, err := m.line(); err == nil && l == nil && f.os.isCovered(m.below) {
-					without.Add(1)
+				if l, _, err := m.line(); err == nil && l == nil {
+					if covered, err := f.os.isCovered(m.below); err == nil && covered {
+						without.Add(1)
+					}
 				}
 			}
 		}()

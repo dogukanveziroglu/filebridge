@@ -197,14 +197,20 @@ func checkSignInOfComputer(provider string, options map[string]string) error {
 	instead := "a key of its own"
 	switch provider {
 	case "google cloud storage":
-		// A service_account_file is no reason to let it pass, because rclone goes on without it if it is empty.
-		if !isOn(options["env_auth"]) || isOn(options["anonymous"]) || options["service_account_credentials"] != "" {
+		// rclone uses the key before env_auth. The guard checks the file and gives the backend the very bytes it read.
+		if !isOn(options["env_auth"]) || isOn(options["anonymous"]) || options["service_account_credentials"] != "" || options["service_account_file"] != "" {
 			return nil
 		}
 		instead = "a sign-in of its own, or switch anonymous on"
 	case "azureblob", "azurefiles":
-		if !isOn(options["use_msi"]) && options["msi_client_id"] == "" {
-			return nil
+		// Both backends use azureblob/auth.NewClient. A shared key takes precedence over use_msi, but env_auth comes first.
+		if !isOn(options["env_auth"]) {
+			if options["account"] != "" && options["key"] != "" {
+				return nil
+			}
+			if !isOn(options["use_msi"]) && options["msi_client_id"] == "" {
+				return nil
+			}
 		}
 	default:
 		return nil

@@ -34,10 +34,7 @@ func (macOS) table() ([]line, error) {
 	}
 }
 
-func (macOS) isCovered(folder *volume.Own) bool {
-	is, err := folder.IsCovered()
-	return err == nil && is
-}
+func (macOS) isCovered(folder *volume.Own) (bool, error) { return folder.IsCovered() }
 
 // watch implements computer. The kernel tells whoever asks for it of everything that is mounted and unmounted (EVFILT_FS). If it does not, the table is only
 // looked at now and then.

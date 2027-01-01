@@ -522,9 +522,20 @@ func (o *ownFiles) mayRead(files []string) error {
 
 // mayName is check for a file that an option of a connection names, see rcl.Runtime.
 func (o *ownFiles) mayName(file string) error {
-	file, err := filepath.Abs(file) // as the system does it
-	if err != nil {
-		return err
+	// On Unix the parent of a link's target can differ from the parent of the
+	// link. Keep ".." until follow has seen the link, just as os.Open does.
+	if filepath.Separator == '\\' {
+		absolute, err := filepath.Abs(file)
+		if err != nil {
+			return err
+		}
+		file = absolute
+	} else if !filepath.IsAbs(file) {
+		here, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		file = here + "/" + file
 	}
 	now, err := o.look()
 	if err != nil {

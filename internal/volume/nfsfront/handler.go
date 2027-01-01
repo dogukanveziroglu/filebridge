@@ -99,6 +99,10 @@ func (h *handler) Close() error {
 	for _, f := range h.files.by {
 		f.close(notConnected)
 	}
+	for _, l := range h.lists.by {
+		l.forget.Stop()
+	}
+	h.lists = newLists()
 	return nil
 }
 
@@ -306,6 +310,11 @@ func (h *handler) find(ctx context.Context, folder *thing, dir nfs3.Handle, name
 			return nil, false, nfs3.ErrNoEnt
 		}
 	}
+	// Only LOOKUP names the folder handle. isOnlyListed borrows one to
+	// consult the last list, which does not mean the client used it.
+	h.mu.Lock()
+	h.walks(dir)
+	h.mu.Unlock()
 	n, err := h.lookOrOld(ctx, folder, dir, name)
 	if isOld = err == errOld; isOld {
 		h.mu.Lock()
@@ -339,7 +348,6 @@ var errOld = errors.New("nobody can say more than the last list")
 func (h *handler) lookOrOld(ctx context.Context, folder *thing, dir nfs3.Handle, name string) (volume.Node, error) {
 	h.mu.Lock()
 	var old *entry
-	h.walks(dir)
 	if l := h.last(folder, dir); l != nil {
 		old = h.named(l, name)
 	}
@@ -386,7 +394,7 @@ func (h *handler) GetAttr(ctx context.Context, handle nfs3.Handle) (_ *nfs3.Attr
 		return h.openable(ctx, t, handle)
 	}
 	h.mu.Lock()
-	h.walks(append([]nfs3.Handle{t.folder.id}, t.folder.others...)...) // whoever goes through the folder asks for this about each name that the client knows
+	h.walksIn(t.folder)
 	h.mu.Unlock()
 	isOpen, isRead := h.isOpen(t)
 	if isRead {
@@ -417,6 +425,9 @@ func (h *handler) isOnlyListed(ctx context.Context, t *thing) bool {
 		if l := h.last(t.folder, dir); l != nil {
 			is := h.named(l, t.name)
 			isListed = is != nil && is.File == t.node.File
+			if isListed && t.node.Kind == wire.Folder {
+				h.walksIn(t.folder)
+			}
 			break
 		}
 	}

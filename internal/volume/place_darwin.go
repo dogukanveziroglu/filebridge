@@ -14,7 +14,7 @@ var ofTheSystem = []string{".DS_Store", ".localized"}
 
 // SamePlace reports whether two paths without links lead to one place. Most disks of a Mac do not tell upper from lower case, none tells the
 // two forms of a letter with an accent apart, and everything of the user has a second path below /System/Volumes/Data. It asks a disk only if
-// two paths differ in nothing but case, and then the folder above the first difference.
+// two paths differ in nothing but case, at each component where the spelling differs.
 func SamePlace(a, b string) bool {
 	if a == b {
 		return true
@@ -35,17 +35,11 @@ func sameForm(path string) string {
 // tellsCase reports whether the disk has two paths, which differ only in case, as two places. If nobody knows it, they are one: then something
 // is refused, and nothing is taken for what it is not.
 func tellsCase(a, b string) bool {
-	above := string(filepath.Separator)
-	others := strings.Split(b, "/")
-	for i, name := range strings.Split(a, "/") {
-		if i >= len(others) || name != others[i] {
-			break
-		}
-		above = filepath.Join(above, name)
-	}
-	const caseSensitive = 11 // _PC_CASE_SENSITIVE
-	is, err := unix.Pathconf(above, caseSensitive)
-	return err == nil && is == 1
+	return differentCaseOnDisk(a, b, func(above string) bool {
+		const caseSensitive = 11 // _PC_CASE_SENSITIVE
+		is, err := unix.Pathconf(above, caseSensitive)
+		return err == nil && is == 1
+	})
 }
 
 // sameName is SamePlace for the last names of two paths.

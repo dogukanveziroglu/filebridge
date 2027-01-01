@@ -25,7 +25,7 @@ import (
 	"github.com/rclone/rclone/fs/config/obscure"
 	"github.com/rclone/rclone/lib/encoder"
 	"github.com/rclone/rclone/lib/env"
-	"golang.org/x/oauth2"
+	"github.com/rclone/rclone/lib/oauthutil"
 )
 
 type newFsFunc = func(ctx context.Context, name, root string, m configmap.Mapper) (fs.Fs, error)
@@ -85,6 +85,11 @@ func (r *Runtime) guard(ctx context.Context, provider string, options fs.Options
 	access.provider = provider
 	o.addAccess(access)
 	managed, err := r.check(ctx, o, provider, options, m)
+	if provider == "google cloud storage" && managed["token"] != "" {
+		// The first read belongs to the check. Later reads must still see renewals and respect a change of sign-in.
+		access.firstToken = managed["token"]
+		delete(managed, "token")
+	}
 	if err == nil {
 		err = access.fits()
 	}
@@ -361,11 +366,24 @@ func (r *Runtime) checkOptions(provider string, options fs.Options, m configmap.
 		return nil, err
 	}
 	if file := values["service_account_file"]; file != "" {
-		// If it cannot be read, the backend says so.
-		if key, err := os.ReadFile(env.ShellExpand(file)); err == nil {
+		key, err := os.ReadFile(env.ShellExpand(file))
+		if err == nil {
 			if err := policy.CheckGoogleKey("service_account_file", key); err != nil {
 				return nil, err
 			}
+		}
+		if provider == "google cloud storage" && !policy.StaysAtService(provider, values) && values["service_account_credentials"] == "" {
+			// Without a key, rclone tries anonymous, then env_auth, then access_token. A file read error stops it in every case.
+			if err != nil {
+				return nil, wire.Errorf(wire.CodeOptionInvalid, "cannot read the file in service_account_file").WithField("service_account_file")
+			}
+			anonymous, _ := strconv.ParseBool(values["anonymous"])
+			fromEnv, _ := strconv.ParseBool(values["env_auth"])
+			asProgram, _ := strconv.ParseBool(values["client_credentials"]) // then it never asks for the account of this computer
+			if len(key) == 0 && !anonymous && (fromEnv || values["access_token"] == "" && !asProgram && !isToken(values["token"])) {
+				return nil, wire.Errorf(wire.CodeOptionInvalid, "the file in service_account_file is empty").WithField("service_account_file")
+			}
+			values["service_account_credentials"] = string(key)
 		}
 	}
 	return values, nil
@@ -449,10 +467,10 @@ func (r *Runtime) mayOpenFolder(root string) error {
 	return r.mayOpen(root)
 }
 
-// isToken reports whether rclone can use a saved sign-in, see GetToken in lib/oauthutil/oauthutil.go.
+// GetToken also understands AccessToken and RefreshToken in old configurations. Let it rewrite only a private copy here.
 func isToken(text string) bool {
-	var token oauth2.Token
-	return json.Unmarshal([]byte(text), &token) == nil && token.AccessToken != ""
+	token, err := oauthutil.GetToken("", configmap.Simple{"token": text})
+	return err == nil && token.AccessToken != ""
 }
 
 // largestPart is how much of a file fits into one packet of SFTP. Our library ends the connection when a larger packet than 256 KiB comes, and so
@@ -476,19 +494,33 @@ func (r *Runtime) check(ctx context.Context, o *opening, provider string, option
 	// servers of Google.
 	isGoogle := provider == "google cloud storage"
 	isElsewhere := isGoogle && !policy.StaysAtService(provider, values)
-	if file := values["service_account_file"]; isElsewhere && file != "" && values["service_account_credentials"] == "" {
-		if key, err := os.ReadFile(env.ShellExpand(file)); err == nil && len(key) == 0 {
-			return nil, wire.Errorf(wire.CodeOptionInvalid, "the file in service_account_file is empty").WithField("service_account_file")
+	var google configmap.Simple
+	signIn := values
+	if isElsewhere {
+		// Another read can find the file empty or the sign-in gone. In either case rclone could use the account of this computer.
+		google = configmap.Simple{
+			"service_account_file":        "",
+			"service_account_credentials": values["service_account_credentials"],
+			"env_auth":                    "false",
+			"anonymous":                   cmp.Or(values["anonymous"], "false"),
+			"access_token":                values["access_token"],
+			"client_credentials":          cmp.Or(values["client_credentials"], "false"),
 		}
+		signIn = google
 	}
 	// Some backends would ask for "rclone config" then, or say something else that helps nobody.
-	if in, _ := policy.SignInOf(provider); in.Browser && !policy.SignsInOtherwise(values) {
+	if in, _ := policy.SignInOf(provider); in.Browser && !policy.SignsInOtherwise(signIn) {
 		switch token := values[in.Option]; {
 		case token == "" && (!isGoogle || isElsewhere):
 			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "nobody has signed in to this connection yet; sign in")
 		case token != "" && (!json.Valid([]byte(token)) || isElsewhere && !isToken(token)):
 			return nil, wire.Errorf(wire.CodeRemoteAuthFailed, "the saved sign-in of this connection is damaged; sign in again")
+		case isElsewhere:
+			google["token"] = token
 		}
+	}
+	if isElsewhere {
+		return google, nil
 	}
 
 	switch provider {
@@ -708,6 +740,13 @@ func partsOfSecret(name, value string) []string {
 		}
 		if json.Unmarshal([]byte(value), &token) == nil {
 			parts = append(parts, token.Access, token.Refresh, token.ID)
+		}
+		// As in GetToken, a malformed old field must not hide a valid token in the current format from this check.
+		if name == "token" {
+			var old struct{ AccessToken, RefreshToken string }
+			if json.Unmarshal([]byte(value), &old) == nil && (old.AccessToken != "" || old.RefreshToken != "") {
+				parts = append(parts, old.AccessToken, old.RefreshToken)
+			}
 		}
 	}
 	return parts

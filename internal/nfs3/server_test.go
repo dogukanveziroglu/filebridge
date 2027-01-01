@@ -423,6 +423,12 @@ func untilThereIsRoom(call func() error) (err error) {
 func TestManyReadsAtOnce(t *testing.T) {
 	s, _, c, _, file := mounted(t, nfs3.Limits{})
 	clients := []*nfs3test.Client{c, s.client(t)}
+	// The first connection has already mounted the volume. Give the second
+	// one a successful call too, before the burst of 100 reads per connection.
+	// TestStrangerGoesWhileAllCallsWait covers the lower limit before that.
+	if _, err := clients[1].GetAttr(t.Context(), file); err != nil {
+		t.Fatal(err)
+	}
 	want := strings.Repeat("8 bytes ", nfs3.MostData/8)
 	var all sync.WaitGroup
 	for i := range 200 {
@@ -691,6 +697,34 @@ func TestStrangersHoldUpOnlyThemselves(t *testing.T) {
 		if err := untilThereIsRoom(func() error { _, err := c.GetAttr(t.Context(), root); return err }); err != nil {
 			t.Fatalf("beside a stranger: %v", err)
 		}
+	}
+}
+
+// A connection that has not got its first answer yet can go away while all its calls wait for the handler.
+func TestStrangerGoesWhileAllCallsWait(t *testing.T) {
+	tree := nfs3test.NewTree(nil)
+	began := make(chan context.Context, 2)
+	tree.Before = func(ctx context.Context, _, _ string) error {
+		began <- ctx
+		<-ctx.Done()
+		return nfs3.ErrIO
+	}
+	c := start(t, tree, nfs3.Limits{Strange: 1}).client(t)
+	go func() { _, _ = c.GetAttr(t.Context(), "first") }()
+	first := <-began
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := c.GetAttr(ctx, "second"); err != nfs3.ErrJukebox {
+		t.Errorf("when all places are taken: %v", err)
+	}
+	if _, err := c.Write(ctx, "third", 0, make([]byte, 64<<10), nfs3.Unstable); err != nfs3.ErrJukebox {
+		t.Errorf("a large call when all places are taken: %v", err)
+	}
+	c.Close()
+	select {
+	case <-first.Done():
+	case <-time.After(2 * time.Second):
+		t.Error("the first call still waits after the connection has gone")
 	}
 }
 

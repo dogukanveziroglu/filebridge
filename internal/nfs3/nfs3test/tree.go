@@ -35,7 +35,7 @@ type item struct {
 	parent   *item
 	children map[string]*child // of a folder
 	data     []byte            // or where a link leads to
-	verifier nfs3.Verifier     // of the Create that has made it
+	verifier *nfs3.Verifier    // nil unless an exclusive Create made it
 }
 
 type child struct {
@@ -396,9 +396,13 @@ func (t *Tree) Create(ctx context.Context, _ *nfs3.Caller, h nfs3.Handle, name s
 	i, m, err := t.new(ctx, "Create", h, name, nfs3.Regular, 0o644, how.Attr)
 	switch {
 	case err == nil && how.Verifier != nil:
-		i.verifier = *how.Verifier
-	case err == nfs3.ErrExist && i.Type == nfs3.Regular && !how.IsGuarded && (how.Verifier == nil || *how.Verifier == i.verifier):
-		i.set(how.Attr)
+		i.verifier = new(*how.Verifier)
+	case err == nfs3.ErrExist && i != nil && i.Type == nfs3.Regular && !how.IsGuarded:
+		if how.Verifier == nil {
+			i.set(how.Attr)
+		} else if i.verifier == nil || *how.Verifier != *i.verifier {
+			return m, err
+		}
 		m.Handle, m.Attr = i.handle, i.attr()
 		return m, nil
 	}
@@ -481,7 +485,17 @@ func (t *Tree) Rename(ctx context.Context, from nfs3.Handle, name string, to nfs
 	if i == nil {
 		return source, target, nfs3.ErrNoEnt
 	}
-	if there := dir.children[newName]; there != nil && there.item != i.item {
+	if i.Type == nfs3.Directory {
+		for at := dir; at != t.root; at = at.parent {
+			if at == i.item {
+				return source, target, nfs3.ErrInval
+			}
+		}
+	}
+	if there := dir.children[newName]; there != nil {
+		if there.item == i.item {
+			return source, target, nil
+		}
 		if there.Type != i.Type || len(there.children) > 0 {
 			return source, target, nfs3.ErrExist
 		}
