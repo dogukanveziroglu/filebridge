@@ -1848,3 +1848,9 @@
 - **Result:** the new test fails on the code before. The two calls of macOS were only vetted here.
 - **Files:** `internal/volume/own_darwin.go`, `place_darwin_test.go`, `internal/volume/nfsfront/mounted.go`, `front_test.go`
 - **Next / open issue:** `TestOpenOwnOnAMac` has to run on a Mac.
+
+## 2027-01-01 21:47 — Two tests that failed by chance
+- **Found**  On Windows, a file could not be replaced because the web server of the test had not closed it yet, although the client had its last byte. On Linux, two requests at once changed the counters of a test of sealed uploads, and the race detector stopped the tests beside it too.
+- **Done**  The test waits for its web server before it replaces the file, and a lock guards the counters.
+- **Result**  Both passed several times with the race detector. Windows vet passed, and the native run there is pending.
+- **Files**  internal/rcl/transfer/open_test.go and internal/rcl/transfer/turned_test.go
