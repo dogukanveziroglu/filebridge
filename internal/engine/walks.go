@@ -90,6 +90,35 @@ func (w walked) IsStore(at wire.Location) bool {
 	return slices.ContainsFunc(all, func(c store.Connection) bool { return slices.Contains(chargingStores, c.Type) })
 }
 
+// IsSame implements walk.Files.
+func (w walked) IsSame(ctx context.Context, above, below wire.Location) (isSame, isKnown bool, err error) {
+	from, err := w.find(ctx, above)
+	if err != nil {
+		return false, false, err
+	}
+	to, err := w.find(ctx, below)
+	if err != nil || from.Parts != nil || to.Parts != nil || from.Connection != to.Connection || !strings.HasPrefix(to.Path+"/", strings.TrimPrefix(from.Path+"/", "/")) {
+		return false, false, err
+	}
+	one, err := w.own.runtime.OnDrive(from.Location)
+	if err != nil || one.IsList() {
+		return false, false, err
+	}
+	other, err := w.own.runtime.OnDrive(to.Location)
+	if err != nil {
+		return false, false, err
+	}
+	var said struct{ isSame, isKnown bool }
+	err = w.own.runtime.UseSoon(ctx, other.Connection, func(ctx context.Context, b *rcl.Backend) (err error) {
+		said.isSame, said.isKnown, err = b.IsSameFolder(ctx, one.Path, other.Path)
+		return err
+	})
+	if err != nil {
+		return false, false, w.errorAt(ctx, other.Error(err), to) // the function may still be running
+	}
+	return said.isSame, said.isKnown, nil
+}
+
 // Follow implements walk.Files. The rules are those of a change of a connection, see docs/design/connections.md.
 func (w walked) Follow(connection string) (isSame func() (bool, error), err error) {
 	at := wire.Location{Connection: connection}

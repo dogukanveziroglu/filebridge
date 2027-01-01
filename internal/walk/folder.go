@@ -20,6 +20,7 @@ type folder struct {
 	mtime *time.Time
 	above *folder     // nil for one at which the walk begins
 	print names.Print // of its list
+	alike int         // how many on the way to it, and itself, look like one above them and are none, see mostAlike
 	tries int
 	until time.Time // when it can be asked for again, if the server has refused it
 }
@@ -36,6 +37,18 @@ func (f *folder) way() iter.Seq[names.Step] {
 			}
 		}
 	}
+}
+
+// mostAlike is how many folders in each other can look like one above them without being a link, as after a copy of a folder into itself. A server
+// can also show a disk that follows links by itself and does not tell. With two links on it, there would be twice as many folders on each level.
+const mostAlike = 5
+
+// up returns the folder n steps above.
+func (f *folder) up(n int) *folder {
+	for ; n > 0; n-- {
+		f = f.above
+	}
+	return f
 }
 
 // found is what was found in one folder.
@@ -80,8 +93,18 @@ func (f *finder) read(ctx context.Context, files Files, dir *folder, isStore boo
 	if err != nil {
 		return nil, err
 	}
-	if names.LeadsBack(listing.Entries, listing.FollowsLinks, dir.way()) > 0 {
-		return is, nil
+	if n := names.LeadsBack(listing.Entries, listing.FollowsLinks, dir.way()); n > 0 {
+		isSame, isKnown, err := files.IsSame(ctx, dir.up(n).at, dir.at)
+		dir.alike = dir.above.alike + 1
+		switch {
+		case err != nil:
+			return nil, err
+		case isSame: // what is in it, the walk has above
+			return is, nil
+		case !isKnown || dir.alike > mostAlike:
+			is.lost = &wire.ErrorPayload{Code: wire.CodeRemoteError, Message: "it looks like a folder above it, so this takes it for a link that leads back, and does not go into it"}
+			return is, nil
+		}
 	}
 	if dir.above != nil {
 		is.counts.Folders = 1
@@ -103,7 +126,7 @@ func (f *finder) read(ctx context.Context, files Files, dir *folder, isStore boo
 		is.adds(e)
 		at := wire.Location{Connection: dir.at.Connection, Path: e.Path}
 		if e.Kind == wire.Folder {
-			is.folders = append(is.folders, &folder{at: at, mtime: e.MTime, above: dir})
+			is.folders = append(is.folders, &folder{at: at, mtime: e.MTime, above: dir, alike: dir.alike})
 		}
 		if len(starts) > 1 {
 			for _, one := range starts[keyOfPlace(at)] {

@@ -114,6 +114,55 @@ func TestWalksAndVolumes(t *testing.T) {
 	}
 }
 
+// Somebody has copied a folder into itself twice, with all times, and there is a link that leads back. Everything is counted once.
+func TestWalksAndFoldersThatLookAlike(t *testing.T) {
+	n := newNAS(t)
+	n.unlock(t)
+	when := time.Unix(1_700_000_000, 0)
+	docs := filepath.Join(n.served, "docs")
+	if err := os.MkdirAll(filepath.Join(docs, "backup", "backup", "backup"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "backup/a", "backup/backup/a", "backup/backup/backup/only here"} {
+		if err := errors.Join(os.WriteFile(filepath.Join(docs, name), []byte("1234567"), 0o600), os.Chtimes(filepath.Join(docs, name), when, when)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"backup/backup/backup", "backup/backup", "backup", ""} {
+		if err := os.Chtimes(filepath.Join(docs, name), when, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := n.start(t)
+	size := func(at wire.Location) wire.Walk {
+		w, err := c.Walks().Start(t.Context(), wire.NewWalk{At: []wire.Location{at}, Count: true})
+		for deadline := time.Now().Add(time.Minute); err == nil && w.State != wire.WalkDone; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("no end: %+v", w)
+			}
+			w, err = c.Walks().Get(w.ID, "")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	here, there := wire.Location{Connection: wire.LocalID, Path: strings.TrimPrefix(docs, "/")}, wire.Location{Connection: "c_nas", Path: "docs"}
+	for _, at := range []wire.Location{here, there} {
+		if w := size(at); w.Files != 4 || w.Folders != 3 || w.Unread != 0 {
+			t.Errorf("%s: %+v", at.Connection, w)
+		}
+	}
+	if err := errors.Join(os.Symlink("..", filepath.Join(docs, "backup", "up")), os.Chtimes(filepath.Join(docs, "backup"), when, when)); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []wire.Location{here, there} {
+		if w := size(at); w.Files != 4 || w.Folders != 3 || w.Unread != 0 {
+			t.Errorf("%s, with a link: %+v", at.Connection, w)
+		}
+	}
+}
+
 // The folders that are left would be read at the new place, under the paths of the old one.
 func TestWalkOfAChangedConnection(t *testing.T) {
 	n := newShownNAS(t)

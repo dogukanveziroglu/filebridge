@@ -1749,3 +1749,9 @@
 - **Result:** the front's tests pass on a real Mac (run 52992187601), and so do 2,000 random scenarios with gaps on Linux.
 - **Files:** `internal/volume/nfsfront/{handler,handles,read,attr,mounted,front}.go`, `internal/volume/{mount,service,list,own_darwin,place_darwin}.go`, `docs/design/volumes.md` (section 12)
 - **Next / open issue:** the sharper test for the unmount (`TestMacWhileSomebodyUnmounts`) has not run on a Mac yet. A command with a path in such a folder does not find a name whose accents the server writes in the other form.
+
+## 2027-01-01 16:33 — Sizes and searches read a folder that only looks like one above it
+- **Found:** Somebody who has copied a folder into itself, or has folders of one name in each other, got a size that was too small, and the answer said that it was all. Such a folder was taken for a link that leads back, also on this computer.
+- **Done:** The server is asked whether the two are one folder: by the links on the way over SFTP, by the numbers of its files over SMB, and by `unique` over FTP. If they are, it is left out without a word. If not, it is read. Only where nobody can tell, such as over WebDAV, it is left out and named as not read.
+- **Result:** A folder with two copies of itself has 4 of 4 files, and not 1. A link that leads back still changes nothing, also at a real Samba server. Not tried: Windows servers, and the real ProFTPD here.
+- **Files:** `internal/rcl/same.go`, `internal/walk/`, `internal/engine/walks.go`, `docs/design/browser.md`
