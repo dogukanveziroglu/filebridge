@@ -142,7 +142,11 @@ func transferIn(t *testing.T, c core, id string, state wire.TransferState) (now 
 			return now
 		}
 	}
-	t.Fatalf("the transfer is %s with %d failed files, want %s; the reason is %+v", now.State, now.Files.Failed, state, now.Reason)
+	failed, err := c.Transfers().Items(t.Context(), id, wire.ItemFailed, "")
+	for _, item := range failed.Items {
+		t.Logf("%s has failed after %d attempts: %+v", item.Source.Path, item.Attempts, item.Error)
+	}
+	t.Fatalf("the transfer is %s with %d failed files, want %s; the reason is %+v, %v", now.State, now.Files.Failed, state, now.Reason, err)
 	return now
 }
 
