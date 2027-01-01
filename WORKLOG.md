@@ -1794,3 +1794,15 @@
 - **Done**  Keep the mount and its root protected until it is gone. Show the reason for waiting, keep transfers out and preserve the ability to unmount. Report shutdown errors and leave the recovery record for the next start. A stalled command cannot hold up the service.
 - **Result**  The tests for a late result, failed rollback, an uncertain mount table, a busy folder and shutdown reproduced the failures and passed after the changes. Focused race checks, full volume, NFS front and NFS server tests passed on Linux. Darwin vet passed. A late mount with an unknown number uses the recorded path at the next start.
 - **Files**  internal/volume and internal/volume/nfsfront
+
+## 2027-01-01 19:37 — Prove both ways of rejecting a changed SFTP upload
+- **Found**  A Mac runner saw the open file differ from the name. The reader was closed before the asynchronous read request that the test waited for.
+- **Done**  Check the rejection at FSTAT explicitly. Use a second attempt to require a READ and a byte mismatch. Check both files, the existing destination and the private permissions.
+- **Result**  The focused OpenSSH tests passed normally and with the race detector. The updated test passed four more times under the race detector. Policy and import checks passed.
+- **Files**  internal/rcl/transfer/newfiles_test.go
+
+## 2027-01-01 19:45 — Drain pending S3 requests before advancing the test clock
+- **Found**  The S3 test could move its clock forward by two minutes while a second delete had reached the HTTP server but was still waiting to enter the handler. A controlled delay reproduced the missing object during restoration.
+- **Done**  Wait for the old erase reservation and accepted connections before proceeding. Cover two concurrent deletes after a batch refusal.
+- **Result**  All 64 erase scenarios and the additional regression passed on Linux, including with the race detector. The delayed 503 case passed separately. The service returned ErrAtWork as expected. Policy and acceptance imports and Darwin arm64 vet passed.
+- **Files**  internal/rcl/transfer/meanwhile_store_test.go and store_front_test.go
