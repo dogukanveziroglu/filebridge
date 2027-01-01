@@ -404,7 +404,7 @@ func (w *walk) step() error {
 	if len(f.names) == 0 {
 		var err error
 		f.names, err = f.dir.Readdirnames(batch)
-		if err != nil && !errors.Is(err, io.EOF) {
+		if err != nil && err != io.EOF {
 			return w.giveUp(err)
 		}
 		if len(f.names) == 0 {

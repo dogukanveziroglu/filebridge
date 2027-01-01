@@ -237,7 +237,7 @@ func (c *noted) Read(p []byte) (n int, err error) {
 		return n, err
 	}
 	_, _ = c.hasher.Write(p[:n]) // cannot fail
-	if errors.Is(err, io.EOF) {
+	if err == io.EOF {
 		for t, is := range c.hasher.Sums() {
 			if !strings.EqualFold(is, c.sums[t]) {
 				c.failed = errDamaged
@@ -317,7 +317,7 @@ func (r *reading) Read(p []byte) (int, error) {
 	for more := 0; size == r.want && err == nil; size += int64(more) {
 		more, err = r.ReadCloser.Read(make([]byte, 1))
 	}
-	ended := errors.Is(err, io.EOF)
+	ended := err == io.EOF // a line that has broken over SFTP has it in its error too
 	if errors.Is(err, errDamaged) {
 		r.failed = err // and the target does not get the last bytes
 	} else if r.want >= 0 && (size > r.want || ended && size < r.want) {

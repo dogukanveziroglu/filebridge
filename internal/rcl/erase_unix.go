@@ -449,7 +449,7 @@ func (f *frame) read() error {
 	}
 	var err error
 	f.names, err = f.dir.Readdirnames(batch)
-	if errors.Is(err, io.EOF) || errors.Is(err, os.ErrNotExist) { // somebody else has deleted the folder
+	if err == io.EOF || errors.Is(err, os.ErrNotExist) { // somebody else has deleted the folder
 		return nil
 	}
 	return err

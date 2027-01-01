@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/dogukanveziroglu/filebridge/internal/queue"
@@ -283,6 +285,30 @@ func TestSourceThatPanics(t *testing.T) {
 				t.Errorf("got %d bytes", n)
 			}
 		}
+	}
+}
+
+// brokenFile is a file at a server whose line breaks in the middle of it.
+type brokenFile struct {
+	*object.MemoryObject
+	err error
+}
+
+func (f brokenFile) Open(context.Context, ...fs.OpenOption) (io.ReadCloser, error) {
+	half := f.Content()[:f.Size()/2]
+	return io.NopCloser(io.MultiReader(bytes.NewReader(half), iotest.ErrReader(f.err))), nil
+}
+
+// The library for SFTP says "connection lost: EOF" of a line that has broken. That is not the end of a file which is shorter by now.
+func TestBrokenLineIsNoEnd(t *testing.T) {
+	lost := fmt.Errorf("connection lost: %w", io.EOF)
+	s := &source{Object: brokenFile{object.NewMemoryObject("a", time.Now(), []byte("content")), lost}, retries: 1, sums: hash.NewHashSet(proof)}
+	in, err := s.Open(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := io.ReadAll(in); !errors.Is(err, lost) || string(text) != "con" {
+		t.Errorf("got %q, %v", text, err)
 	}
 }
 

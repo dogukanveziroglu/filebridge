@@ -1705,3 +1705,9 @@
 - **Done:** each new connection over SMB is tried once by the library, and again by whoever has asked for the work, but not after a refusal. A complete copy is given up only after its disk was asked twice.
 - **Result:** counted in the log of Samba, one refusal for each list and not three. With idle connections that were broken, and with one or two new ones lost, all commands do the same as before.
 - **Files:** `internal/rcl/guard.go`, `internal/queue/copy.go`, `internal/acceptance/guardedservers_linux_test.go`, `docs/design/engine.md`
+
+## 2027-01-01 16:05 — A line that breaks over SFTP is not the end of a file
+- **Found:** The library for SFTP says "connection lost: EOF", and that error has `io.EOF` in it. So a download whose line broke said that its source had changed, and used up one of its attempts. A mounted folder said that the file was too short.
+- **Done:** Whoever reads content compares with `io.EOF` itself. A test reads the code of all packages that talk to servers, and allows the other way only where somebody asks whether a connection has ended.
+- **Result:** Both say that the server is away, and wait for it. The new tests fail without the correction.
+- **Files:** `internal/rcl/transfer/{source,open,versions,writable}.go`, `internal/rcl/newfile.go`, `internal/rcl/lens/content.go`, `internal/volume/read.go`, `internal/policy/ends_test.go`

@@ -40,7 +40,7 @@ func endedEarly(missing int64, err error) error {
 	if errors.Is(err, errIsAnother) {
 		return errIsAnother
 	}
-	if err == nil || errors.Is(err, io.EOF) { // which would look like the end of an FTP connection
+	if err == nil || err == io.EOF { // which would look like the end of an FTP connection
 		return wire.Errorf(wire.CodeRemoteError, text, missing)
 	}
 	return fmt.Errorf(text+": %w", missing, err)
@@ -384,7 +384,7 @@ func (f *sftpFile) isDescribed(ctx context.Context, seen wire.Entry) bool {
 	size := *f.now.Size
 	last := min(size, 1)
 	n, err := f.ReadAt(make([]byte, last+1), size-last)
-	if err != nil && !errors.Is(err, io.EOF) || int64(n) < last {
+	if err != nil && err != io.EOF || int64(n) < last {
 		return false
 	}
 	rcl.Progress(ctx)
@@ -448,7 +448,7 @@ func (f *sftpFile) part(ctx context.Context, from, to int64) ([]byte, error) {
 		// Some systems have files that are made when somebody reads them, and say that these are empty.
 		if n, err := f.ReadAt(make([]byte, 1), from); n > 0 && from == 0 {
 			return nil, errTooLong
-		} else if n == 0 && !errors.Is(err, io.EOF) {
+		} else if n == 0 && err != io.EOF {
 			return nil, err
 		}
 		return nil, nil

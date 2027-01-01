@@ -671,7 +671,7 @@ func (s *sized) isEndOf(file io.ReaderAt, size int64, name string) error {
 	end := s.end[len(s.end)-int(min(size, int64(len(s.end)))):]
 	found := make([]byte, len(end))
 	_, err := file.ReadAt(found, size-int64(len(end)))
-	if err == nil && !bytes.Equal(found, end) || errors.Is(err, io.EOF) {
+	if err == nil && !bytes.Equal(found, end) || err == io.EOF {
 		err = errOther(name)
 	}
 	return err
@@ -738,7 +738,7 @@ func writeRest(file interface {
 	found := make([]byte, len(content)+1)
 	n, err := file.ReadAt(found, 0)
 	switch {
-	case err != nil && !errors.Is(err, io.EOF):
+	case err != nil && err != io.EOF:
 		return err
 	case !strings.HasPrefix(content, string(found[:n])):
 		return errOther(name)

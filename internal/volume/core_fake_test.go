@@ -729,3 +729,6 @@ func inBubble(test func(t *testing.T)) func(t *testing.T) {
 func isCode(err error, code wire.Code) bool { return err != nil && wire.CodeOf(err) == code }
 
 var errCoreDown = wire.Errorf(wire.CodeRemoteUnreachable, "nobody is there")
+
+// errCoreLost is what the library for SFTP says of a line that has broken, and that is no end of a file.
+var errCoreLost = wire.Errorf(wire.CodeRemoteUnreachable, "connection lost: %w", io.EOF)

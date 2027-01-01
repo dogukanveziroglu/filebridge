@@ -365,7 +365,7 @@ func readSMBFolder(share *smb2.Share, at string, to func([]os.FileInfo) error) e
 	defer func() { _ = folder.Close() }()
 	for {
 		infos, err := folder.Readdir(1000)
-		if errors.Is(err, io.EOF) {
+		if err == io.EOF {
 			return to(nil) // see readSFTPFolder
 		} else if err != nil {
 			return err

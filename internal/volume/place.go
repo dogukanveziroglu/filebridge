@@ -494,7 +494,7 @@ func hasFiles(place string) (bool, error) {
 		return false, err
 	}
 	defer folder.Close()
-	if _, err = folder.Readdirnames(1); errors.Is(err, io.EOF) {
+	if _, err = folder.Readdirnames(1); err == io.EOF {
 		return false, nil
 	}
 	return err == nil, err
@@ -534,7 +534,7 @@ func closeOwn(ctx context.Context, place string) error {
 		return cannotUse(place, err)
 	}
 	switch _, err := folder.Readdirnames(1); {
-	case errors.Is(err, io.EOF):
+	case err == io.EOF:
 		return nil
 	case err != nil:
 		return cannotUse(place, err)
