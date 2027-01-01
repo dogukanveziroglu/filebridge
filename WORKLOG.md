@@ -2666,3 +2666,9 @@
 ## 2027-01-01 23:19 — A new package is tried on all three systems in minutes
 - **Done**  The repeated tests at GitHub take the names of packages, a pattern and whether something is mounted (`-f packages=`, `-f run=`, `-f mounts=true`), and run only these, on Linux, macOS and Windows. Until now, a whole run of two hours was the only way to hear whether something new works on a Mac or on Windows.
 - **Files**  .github/workflows/ci.yml and scripts/repeat.sh
+
+## 2027-01-01 23:04 — What the store of copies needs of the spool
+- **Done:** A spool can take in a file of another one (`Bring`), on the same disk or on a second one, and the two have nothing in common afterwards. The error about missing room says how much of that the disk lacks (`FullError.Disk`), because only this helps if somebody else deletes something there, and `Freed` tells the spool of it. With `Config.IsMade`, the folder of a spool is never made or moved in the place of a disk that is missing.
+- **Result:** the spool and the one in memory pass with the race detector. For `Bring`, each call to the disk fails once, and nothing is left.
+- **Files:** `internal/spool`, `internal/testspool`
+- **Next / open issue:** nobody uses the three yet but `internal/copies`. The core asks for `FullError.Missing` as before.

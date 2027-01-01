@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"maps"
 	"math"
@@ -199,24 +200,64 @@ func (h *handle) fill(ctx context.Context, from *handle) error {
 	size, at := from.Size(), from.Time()
 	if h.file.Clone(from.file) == nil {
 		h.spool.shares(h.content, from.content, size)
-	} else {
-		if err := h.spool.takes(h.content, 0, size); err != nil {
+	} else if err := h.takesFrom(ctx, from.file, size); err != nil {
+		return err
+	}
+	return h.ages(at)
+}
+
+// brings is fill for a file of another spool. Each of the two counts for all that it has, also if their disk needs the room only once: the other spool
+// does not tell when its file goes, and from then on the room is that of this one.
+func (h *handle) brings(ctx context.Context, from File) error {
+	defer h.whole.Unlock() // see folder.make
+	size, at := from.Size(), from.Time()
+	isCloned := false
+	if other, isReal := from.(*handle); isReal {
+		leave, err := other.enter(ctx)
+		if err != nil {
 			return err
 		}
-		piece := make([]byte, min(size, 1<<20))
-		for done := int64(0); done < size; done += int64(len(piece)) {
-			if err := ctx.Err(); err != nil {
+		defer leave()
+		if isCloned = h.file.Clone(other.file) == nil; isCloned {
+			if err := h.spool.takes(h.content, 0, size); err != nil {
 				return err
 			}
-			piece = piece[:min(size-done, int64(len(piece)))]
-			if n, err := from.file.ReadAt(piece, done); n < len(piece) {
-				return err
-			}
-			if _, err := h.file.WriteAt(piece, done); err != nil {
-				return h.spool.refused(err, size)
-			}
+			h.spool.mu.Lock()
+			h.isFound = true // only the disk knows how much of it is for this file alone
+			h.spool.mu.Unlock()
 		}
 	}
+	if !isCloned {
+		if err := h.takesFrom(ctx, from, size); err != nil {
+			return err
+		}
+	}
+	return h.ages(at)
+}
+
+// takesFrom writes the first bytes of a file into a new one.
+func (h *handle) takesFrom(ctx context.Context, from io.ReaderAt, size int64) error {
+	if err := h.spool.takes(h.content, 0, size); err != nil {
+		return err
+	}
+	piece := make([]byte, min(size, 1<<20))
+	for done := int64(0); done < size; done += int64(len(piece)) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		piece = piece[:min(size-done, int64(len(piece)))]
+		if n, err := from.ReadAt(piece, done); n < len(piece) {
+			return cmp.Or(err, io.ErrUnexpectedEOF)
+		}
+		if _, err := h.file.WriteAt(piece, done); err != nil {
+			return h.spool.refused(err, size)
+		}
+	}
+	return nil
+}
+
+// ages gives a new file its time.
+func (h *handle) ages(at time.Time) error {
 	err := h.file.SetTime(at)
 	if err == nil {
 		h.size, h.at, err = h.file.Stat()
@@ -384,11 +425,14 @@ func (s *folder) takes(c *content, over, size int64) error {
 		}
 	}
 	if left := s.left(); more > 0 && more > left {
-		missing := more - left
-		if missing < 0 { // the disk has less than it should keep, and more was close to the largest number
-			missing = math.MaxInt64
+		lacks := func(left int64) int64 {
+			missing := more - left
+			if left < 0 && missing < 0 { // the disk has less than it should keep, and more was close to the largest number
+				return math.MaxInt64
+			}
+			return max(missing, 0)
 		}
-		return &FullError{Missing: missing}
+		return &FullError{Missing: lacks(left), Disk: lacks(s.free - s.Leave)}
 	}
 	c.isWritten = true
 	s.lends(c, changes)

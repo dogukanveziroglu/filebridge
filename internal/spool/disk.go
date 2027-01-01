@@ -132,7 +132,7 @@ func (f file) Clone(from diskFile) error {
 // orFull returns ErrFull if an error says that there is no room, or that the user may not have more of it. need is what the call wants.
 func orFull(err error, need int64) error {
 	if isFull(err) {
-		return &FullError{Missing: max(need, 1), OfDisk: true}
+		return &FullError{Missing: max(need, 1), OfDisk: true, Disk: max(need, 1)}
 	}
 	return err
 }

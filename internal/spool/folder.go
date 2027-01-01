@@ -81,6 +81,9 @@ func open(cfg Config, d disk) (s *folder, aside string, err error) {
 			return nil, "", err
 		}
 	}
+	if cfg.IsMade && !isOurs {
+		return nil, "", ErrNotThere
+	}
 	_, s.isOlder = files[olderName]
 	for name := range files {
 		marked, isMark := strings.CutSuffix(name, lateMark)
@@ -103,8 +106,10 @@ func open(cfg Config, d disk) (s *folder, aside string, err error) {
 		}
 		files = nil
 	}
-	if err := d.MakeFolder(cfg.Folder); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, aside, err
+	if !cfg.IsMade {
+		if err := d.MakeFolder(cfg.Folder); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, aside, err
+		}
 	}
 	if !isOurs {
 		if err := s.signs(idName); err != nil {
@@ -141,6 +146,15 @@ func IsThere(cfg Config) bool {
 	}
 	isOurs, err := s.isOurs(files)
 	return err == nil && isOurs
+}
+
+// DatabaseOf returns the name of the database whose files are in a folder, or "" if it is no spool.
+func DatabaseOf(folder string) (string, error) {
+	id, err := os.ReadFile(filepath.Join(folder, idName))
+	if isMissing(err) {
+		return "", nil
+	}
+	return string(id), err
 }
 
 // Number returns the number of a file by its name in the folder of the spool. It is 0 for everything else that can be there.
@@ -431,6 +445,25 @@ func (s *folder) Copy(ctx context.Context, n, from int64) (File, error) {
 	return h, nil
 }
 
+// Bring implements Spool.
+func (s *folder) Bring(ctx context.Context, n int64, from File) (File, error) {
+	// What the disk has lost of it has to show here, and not to look like a whole copy. So has the rest of one that is still being copied.
+	if err := from.Sync(); err != nil {
+		return nil, err
+	}
+	h, err := s.make(n, false, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.brings(ctx, from); err != nil {
+		_ = s.breaks(err, h.content)
+		_ = s.Delete(n) // or the next start does it
+		_ = h.Close()
+		return nil, err
+	}
+	return h, nil
+}
+
 // lostNames returns how often the disk has lost names, and what it said the last time.
 func (s *folder) lostNames() (times int, err error) {
 	s.mu.Lock()
@@ -511,6 +544,16 @@ func (s *folder) Frees(n int64) int64 {
 		}
 	}
 	return max(room, 0)
+}
+
+// Freed implements Spool.
+func (s *folder) Freed(room int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if room > 0 && s.free != unknown {
+		s.free = min(s.free+room, mostFree)
+		s.gone = append(s.gone, given{room, time.Now()})
+	}
 }
 
 // Room implements Spool.
