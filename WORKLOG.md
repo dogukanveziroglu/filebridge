@@ -2673,3 +2673,10 @@
 - **Done**  All five, tried under what had made them fail: 300 times, in another order, or with one processor.
 - **Also**  The tools for that put the tests onto the wrong disk twice: where something is mounted, and on Windows, where only the queue may have the second disk, because everybody may rename and delete there.
 - **Files**  tests in internal/acceptance, internal/engine, internal/rcl, internal/rcl/transfer and internal/volume/nfsfront, scripts/repeat.sh and .github/workflows/ci.yml
+
+## 2027-01-01 23:48 — A folder on a Mac comes back although the second process is late
+- **Found**  In the repeated tests on a Mac, the folder of one killed engine did not come back with the next one: the process that answers for a crashed engine had not started within ten seconds, because the computer had too much to do. That counted as "cannot be mounted", which nobody tries again, and not as "late", which is tried again at the start. At a sign-in every program is late, so this can happen to people.
+- **Done**  It is late now, with "Try it again", and a volume that has to come back is tried again after 5, 10, 20 seconds and so on.
+- **Result**  `TestFrontCannotStartTheGuard` has a second process that says nothing. All tests of the front and the guard passed with the race detector.
+- **Next**  On Linux, a mount command that needs longer than its limit still counts as "cannot be mounted". It has not been seen, and a second try beside a late one needs more thought.
+- **Files**  internal/volume/nfsfront/{front,keeper}.go and docs/design/volumes.md

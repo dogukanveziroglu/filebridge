@@ -179,7 +179,7 @@ func (f *front) Mount(v volume.View, m volume.Mount) (volume.Mounted, error) {
 	// All that waits in there has a limit of its own. But a disk with the place can be silent, and nobody can end a mount_nfs that waits for the system.
 	most := f.leaving + 3*f.limit
 	if f.keeper != nil {
-		most += guardAnswers
+		most += f.keeper.within
 	}
 	pending := &lateMount{place: m.Place, ready: make(chan struct{}), gone: make(chan struct{}), ended: make(chan struct{})}
 	r, ok := inTime(most, func() result {
@@ -236,6 +236,9 @@ func (f *front) mount(v volume.View, m volume.Mount) (*macMount, error) {
 	if w, canTell := handler.(writing); canTell && isWritable && f.keeper != nil { // before any program can write there
 		if err := f.keeper.keeps(now.from, at); err != nil {
 			now.leaves()
+			if err == errLate { // as in notMounted: at a sign-in, every program is late
+				return nil, wire.Errorf(wire.CodeRemoteTimeout, "Programs could not hear of it if filebridge crashed while they save, because a second process has not started within %s. This Mac can have too much to do at the moment. Try it again.", f.keeper.within)
+			}
 			return nil, wire.Errorf(wire.CodeMountUnavailable, "Programs could not hear of it if filebridge crashed while they save, because a second process does not start: %w", err)
 		}
 		w.isWatched(watching{f.keeper, now.from})
