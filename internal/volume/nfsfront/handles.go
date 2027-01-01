@@ -23,8 +23,9 @@ import (
 // their own, or a search through a million files would drive out the folder in which a shell stands. Only a handle whose folder is forgotten too is stale.
 const handleSize, folderSize = 32, 8
 
-// mostThings is how many files and how many folders are known. Tests change it.
-const mostThings = 100_000
+// mostThings is how many files and how many folders are known. Tests change it. mostRenewed is how many handles a folder has besides the first one. Each time
+// without a list can need one more, see renews.
+const mostThings, mostRenewed = 100_000, 32
 
 // thing is what a handle stands for. The lock of the handler guards all but the first three.
 type thing struct {
@@ -173,24 +174,19 @@ func (h *handler) forgetsOld(all *list.List) {
 	}
 }
 
-// renews gives a folder a new handle without invalidating any walk still in progress.
-// The caller holds the lock.
+// renews gives a folder another handle. The client takes it for another folder then, about which it knows nothing. What it has of the old one still works, also
+// for a shell that has stood there for hours and asks for nothing. Nobody hears when that ends, so an old one goes only when there are too many of them: the
+// oldest with which no program can be at work, as far as anybody knows. The first one always stays. The caller holds the lock.
 func (h *handler) renews(t *thing) {
 	above := binary.BigEndian.Uint64([]byte(t.id))
 	h.renewed++ // and not one for each folder: if it was forgotten since the last time, the client would get that handle again
 	t.handle = h.handleOf(above, fmt.Sprint(h.renewed, " after ", t.node.File), 0)
-	// Keep the original handle and its last complete list. A renewed handle
-	// can expire only after both the client's ACCESS and the last walk expire.
-	t.others = slices.DeleteFunc(t.others, func(old nfs3.Handle) bool {
-		if h.isIn(old) {
-			return false
-		}
-		if h.by[old] == t {
-			delete(h.by, old)
-			delete(h.lists.entered, old)
-		}
-		return true
-	})
+	for len(t.others) >= mostRenewed {
+		i := max(0, slices.IndexFunc(t.others, func(old nfs3.Handle) bool { return !h.isIn(old) }))
+		delete(h.by, t.others[i])
+		delete(h.lists.entered, t.others[i])
+		t.others = slices.Delete(t.others, i, i+1)
+	}
 	t.others = append(t.others, t.handle)
 	h.by[t.handle] = t
 }

@@ -36,6 +36,7 @@ type fakeMac struct {
 
 	fails     error                                 // of the table
 	coverErr  error                                 // of the held folder
+	asked     func()                                // before somebody hears of that
 	mounting  func(from, at string) (string, error) // in place of a mount
 	going     string                                // somebody is just unmounting this, so the table does not have it
 	unmounted []string                              // how it was asked
@@ -58,6 +59,9 @@ func (c *fakeMac) table() ([]line, error) {
 }
 
 func (c *fakeMac) isCovered(folder *volume.Own) (bool, error) {
+	if c.asked != nil {
+		c.asked()
+	}
 	at, err := folder.Where()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -727,6 +731,47 @@ func TestFrontWhileTheMountStatusIsUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantClosedSoon(t, "ended", m.Ended())
+}
+
+// "umount NAS && rmdir NAS": nobody can ask the folder below the mount any more. The volume must not count as mounted for ever then.
+func TestFrontWhenTheFolderGoesToo(t *testing.T) {
+	for what, problem := range map[string]error{"the folder is deleted": syscall.ENOENT, "its disk is away": syscall.EBADF} {
+		t.Run(what, func(t *testing.T) {
+			b := newMacBench(t)
+			at := b.folder("NAS")
+			m := b.mountAt(at)
+			b.mac.mu.Lock()
+			b.mac.all, b.mac.coverErr = nil, &fs.PathError{Op: "fgetattrlist", Path: at, Err: problem}
+			b.mac.mu.Unlock()
+			if got := m.Places(); len(got) != 0 {
+				t.Errorf("it is still at %q", got)
+			}
+			b.mac.tell()
+			wantClosedSoon(t, "gone", m.Gone())
+			wantClosedSoon(t, "ended", m.Ended())
+		})
+	}
+}
+
+// The mount goes between the two questions of somebody who looks where it is. Then nobody may hear that it is still there: a mount would be taken for done.
+func TestFrontGoesWhileSomebodyLooks(t *testing.T) {
+	b := newMacBench(t)
+	b.every = time.Hour
+	at := b.folder("NAS")
+	b.mac.mounting = func(from, at string) (string, error) {
+		b.mac.add("nfs", from, at)
+		<-b.mac.news // the front looks by itself only once
+		return "", nil
+	}
+	m := b.mountAt(at)
+	time.Sleep(50 * time.Millisecond) // it has done so
+	b.mac.mu.Lock()
+	b.mac.all = nil
+	b.mac.mu.Unlock()
+	b.mac.asked = m.leaves
+	if got := m.Places(); len(got) != 0 {
+		t.Errorf("it has gone, and is at %q", got)
+	}
 }
 
 func TestFrontWhileSomebodyUnmountsAfterARename(t *testing.T) {

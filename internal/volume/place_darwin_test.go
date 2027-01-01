@@ -215,6 +215,38 @@ func TestOpenOwnOnAMac(t *testing.T) {
 			t.Errorf("%s is one of the engine", wrong)
 		}
 	}
+
+	own.Close()
+	_, whereErr := own.Where()
+	_, coverErr := own.IsCovered()
+	if !errors.Is(whereErr, fs.ErrClosed) || !errors.Is(coverErr, fs.ErrClosed) {
+		t.Errorf("after its end: %v, %v", whereErr, coverErr)
+	}
+}
+
+// Somebody unmounts a folder and deletes it at once. What the front hears then about the folder that it holds must say that nothing is mounted there, or that the
+// folder is gone: with any other error, the volume would count as mounted for ever.
+func TestCoverOfAFolderThatIsDeleted(t *testing.T) {
+	place := filepath.Join(t.TempDir(), "NAS")
+	if err := os.Mkdir(place, Closed); err != nil {
+		t.Fatal(err)
+	}
+	own, err := OpenOwn(place)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer own.Close()
+	if is, err := own.IsCovered(); is || err != nil {
+		t.Errorf("before: %v, %v", is, err)
+	}
+	if err := os.Remove(place); err != nil {
+		t.Fatal(err)
+	}
+	is, err := own.IsCovered()
+	t.Logf("a deleted folder: %v, %v", is, err)
+	if is || err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("after it was deleted: %v, %v", is, err)
+	}
 }
 
 // An access list counts before the mode, and a new folder can get one from the folder above it, such as in one that is shared with others.

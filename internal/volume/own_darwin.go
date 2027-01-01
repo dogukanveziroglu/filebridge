@@ -118,7 +118,7 @@ func (o *Own) closesEmpty() bool {
 }
 
 // Where returns the path of the folder at the moment, also if a folder above it has another name by now. It asks only the disk on which the
-// folder is, and not what is mounted there. It can be called at any moment, also after Close.
+// folder is, and not what is mounted there. It can be called at any moment. After Close it is fs.ErrClosed.
 func (o *Own) Where() (string, error) {
 	path := make([]byte, unix.PathMax)
 	var stays runtime.Pinner // only the system sees where it is
@@ -130,16 +130,19 @@ func (o *Own) Where() (string, error) {
 		return "", err
 	}
 	var failed error
-	err = raw.Control(func(file uintptr) {
+	if raw.Control(func(file uintptr) {
 		_, failed = unix.FcntlInt(file, unix.F_GETPATH, int(uintptr(unsafe.Pointer(&path[0]))))
-	})
-	if err = errors.Join(err, failed); err != nil {
-		return "", &fs.PathError{Op: "fcntl", Path: o.file.Name(), Err: err}
+	}) != nil {
+		failed = fs.ErrClosed // that is its only error, and Control says it with one that nobody can compare (read: os/rawconn.go)
+	}
+	if failed != nil {
+		return "", &fs.PathError{Op: "fcntl", Path: o.file.Name(), Err: failed}
 	}
 	return filepath.Clean(unix.ByteSliceToString(path)), nil
 }
 
 // IsCovered reports whether something is mounted on the folder. It asks nobody else, so it also says that while the system is just unmounting it.
+// After Close it is fs.ErrClosed.
 func (o *Own) IsCovered() (bool, error) {
 	const mountStatus, isMountPoint = 0x4, 0x1 // ATTR_DIR_MOUNTSTATUS, DIR_MNTSTATUS_MNTPOINT
 	what := unix.Attrlist{Bitmapcount: unix.ATTR_BIT_MAP_COUNT, Dirattr: mountStatus}
@@ -149,13 +152,15 @@ func (o *Own) IsCovered() (bool, error) {
 		return false, err
 	}
 	var failed error
-	err = raw.Control(func(file uintptr) {
+	if raw.Control(func(file uintptr) {
 		if _, _, e := syscall.Syscall6(unix.SYS_FGETATTRLIST, file, uintptr(unsafe.Pointer(&what)), uintptr(unsafe.Pointer(&said)), unsafe.Sizeof(said), 0, 0); e != 0 {
 			failed = e
 		}
-	})
-	if err = errors.Join(err, failed); err != nil {
-		return false, &fs.PathError{Op: "fgetattrlist", Path: o.file.Name(), Err: err}
+	}) != nil {
+		failed = fs.ErrClosed // as in Where
+	}
+	if failed != nil {
+		return false, &fs.PathError{Op: "fgetattrlist", Path: o.file.Name(), Err: failed}
 	}
 	return said.status&isMountPoint != 0, nil
 }

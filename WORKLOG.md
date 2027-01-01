@@ -1806,3 +1806,27 @@
 - **Done**  Wait for the old erase reservation and accepted connections before proceeding. Cover two concurrent deletes after a batch refusal.
 - **Result**  All 64 erase scenarios and the additional regression passed on Linux, including with the race detector. The delayed 503 case passed separately. The service returned ErrAtWork as expected. Policy and acceptance imports and Darwin arm64 vet passed.
 - **Files**  internal/rcl/transfer/meanwhile_store_test.go and store_front_test.go
+
+## 2027-01-01 21:05 — An old handle of a folder works for as long as somebody can have it
+- **Done:** A folder on a Mac that loses its list gets another handle, and the old one went after two minutes without a question. So a shell that stood there was told "Stale NFS file handle" after the next outage, and a program that had copied a large file could miss the next name without an error. Now none goes because it is old: a folder keeps the first one and the last 32 others.
+- **Result:** two new tests fail on the code before, and the one for the limit too, which had 70 handles; the whole package passes with the race detector on Linux.
+- **Files:** `internal/volume/nfsfront/{handles,list}.go`, `handles_renew_test.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** none.
+
+## 2027-01-01 21:05 — A mount is over when the folder below it is gone too
+- **Done:** After `umount NAS && rmdir NAS`, or when the disk with the folder is away, nobody can ask the folder any more whether something is mounted on it. That counted as "still mounted" for ever: the volume could neither be mounted nor unmounted until the engine was started again. Now these two errors say that nothing is there.
+- **Result:** the new test fails on the code before, for both errors. That a deleted folder and a dead disk answer like this was read in the sources of HFS+ and of the kernel.
+- **Files:** `internal/volume/nfsfront/mounted.go`, `front_test.go`, `internal/volume/place_darwin_test.go`, `docs/design/volumes.md` (section 12)
+- **Next / open issue:** `TestCoverOfAFolderThatIsDeleted` has to run on a Mac: nobody has read what APFS says.
+
+## 2027-01-01 21:14 — A Mac test deletes the folder right after the unmount
+- **Done:** `TestMacSomebodyElseUnmounts` has a third case, `umount` and `rmdir` in one command, which is what the front has to notice without the folder.
+- **Result:** only vetted here, because it needs a Mac.
+- **Files:** `internal/volume/nfsfront/front_darwin_test.go`
+- **Next / open issue:** it runs with the mounts of the Mac job in the CI.
+
+## 2027-01-01 21:18 — Nobody hears that a mount is there when its folder was just let go
+- **Done:** The raw access of Go to a closed file fails with an error that cannot be compared with `os.ErrClosed`. The folder below a mount now says `fs.ErrClosed` after its end, as on Linux, and the front takes that for a mount that has gone. Before, whoever looked in that moment heard that it is still there, and a mount was taken for done.
+- **Result:** the new test fails on the code before. The two calls of macOS were only vetted here.
+- **Files:** `internal/volume/own_darwin.go`, `place_darwin_test.go`, `internal/volume/nfsfront/mounted.go`, `front_test.go`
+- **Next / open issue:** `TestOpenOwnOnAMac` has to run on a Mac.
