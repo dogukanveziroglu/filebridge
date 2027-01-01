@@ -1643,6 +1643,9 @@ the Linux keyring need `dbus-daemon` and `gnome-keyring-daemon`, or they are ski
 tests of the screens, also those in a real browser, are described in
 [ui/README.md](ui/README.md).
 
+A test that fails only now and then shows itself when it runs again and again: `scripts/repeat.sh 20 ./internal/queue` does that for twenty minutes, each time in
+another order, and says at the end what has failed and how often.
+
 ## Documentation
 
 - [Engine design](docs/design/engine.md): how the engine works and why, its HTTP API and

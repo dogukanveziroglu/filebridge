@@ -2638,3 +2638,9 @@
 - **Found**  The test looked for a warning right after the cancel, and the queue had sometimes not tried yet. It failed once on a Mac, and 6 times in some 160 runs here.
 - **Done**  It waits for the first try. **Result**  No failure in 161 runs.
 - **Files**  internal/queue/half_test.go
+
+## 2027-01-01 22:55 — Tests that fail by chance are looked for, and not waited for
+- **Found**  In each of the last whole runs, two or three tests failed that had passed for days. Each of them was a moment in the test itself: a look before something had happened, or a limit that one slow computer needed longer for.
+- **Done**  `scripts/repeat.sh` repeats the tests of packages for some minutes, in another order and on another number of processors each time, and lists what has failed, how often and with what words. In the CI the same runs by hand for 14 groups on the three systems (`-f repeat=35`), and nothing else runs then.
+- **Result**  A test that fails one time in four was named with its words after 70 rounds. The first run at GitHub is pending.
+- **Files**  scripts/repeat.sh, .github/workflows/ci.yml and README.md
