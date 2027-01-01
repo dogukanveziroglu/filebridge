@@ -2441,3 +2441,9 @@
 - Remember one request to refresh failed lists when the menu opens during the delay. Cancel it if a full refresh intervenes. The test that reopened the menu once used to time out.
 - Hold the details action at the right edge as transfer rates and messages change. The regression test used to see an 88 pixel shift. Check pointer and keyboard activation and widths of 320, 720 and 1280 pixels.
 - Linux isolated home and tray tests passed with the race detector. Type checks, lint, build and the copy flow with the real engine in Chromium passed. The Windows sharing test and WebKit still need the platform runs.
+
+## 2027-01-01 20:31 — Wait for the server before checking a transfer
+- Wait for the SSH server to record a successful key sign-in. Verify one sign-in with no code prompts and avoid opening a second session to probe it.
+- Break a multipart upload on parts 2 and 5 so the stored bytes exceed the old read-ahead boundary. Require one restart from the beginning, the whole new content and no abandoned uploads.
+- Let the test WebDAV server close range reads before simulating the gateway completing the rename. A delayed close reproduced a removal while the file was open. All errors, the exact count of moves and both restart paths remain checked.
+- Linux sign-in, S3, SFTP and gateway regressions passed with the race detector. Windows vet passed for transfer. The native Windows run is pending.

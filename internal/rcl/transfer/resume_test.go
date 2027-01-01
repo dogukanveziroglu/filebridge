@@ -1050,16 +1050,17 @@ func (b *blocksSeen) add(head string, at int, piece string) {
 // Somebody puts the state of filebridge back to what it was yesterday, or a virtual machine goes back. Then it knows an old half, and not that it has gone
 // on with it since. If the source was changed in secret meanwhile, two contents would get one random number.
 func TestHalfFromAnEarlierState(t *testing.T) {
-	for name, start := range map[string]func(t *testing.T) (to *target, size int, upTo func(part int64)){ // of five, or 0 for all of them
-		"parts of a store": func(t *testing.T) (*target, int, func(int64)) {
+	for name, start := range map[string]func(t *testing.T) (to *target, size int, stops [2]int64, upTo func(part int64)){
+		"parts of a store": func(t *testing.T) (*target, int, [2]int64, func(int64)) {
 			g, server := partsOfStore(t)
 			var fails atomic.Int64
 			failingPart(server, &fails)
-			return g, 23 << 20, fails.Store
+			// When part 2 fails, rclone can already have read part 3. The store must have part 4 on the next try.
+			return g, 23 << 20, [2]int64{2, 5}, fails.Store
 		},
-		"a server": func(t *testing.T) (*target, int, func(int64)) {
+		"a server": func(t *testing.T) (*target, int, [2]int64, func(int64)) {
 			g, _, h := hookedSFTP(t, false)
-			return g, 5 << 20, func(part int64) {
+			return g, 5 << 20, [2]int64{2, 4}, func(part int64) {
 				h.set(func() {
 					h.write = func(_ string, at int64, data []byte) error {
 						if part > 0 && at+int64(len(data)) > part<<20 {
@@ -1073,17 +1074,20 @@ func TestHalfFromAnEarlierState(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			disk := localDisk(t)
-			to, size, upTo := start(t)
+			to, size, stops, upTo := start(t)
 			disk.write("film", bytesOf(size))
 			k := newPersistent(t, New(runtime), disk.at("film"), to.at("film"))
 			k.seals = 3
 			var last queue.Half
-			for _, part := range []int64{2, 4} {
+			for _, part := range stops {
 				upTo(part)
 				last = *cmp.Or(k.half, &queue.Half{})
-				if _, err := k.try(); err == nil || !k.half.GoesOn || k.half.Reach <= last.Reach {
+				if _, err := k.try(); err == nil || k.half == nil || !k.half.GoesOn || k.half.Reach <= last.Reach {
 					t.Fatalf("%v, and it has left %+v", err, k.half)
 				}
+			}
+			if k.half.Size <= last.Reach {
+				t.Fatalf("the target has %d bytes, want more than the %d read on the first try", k.half.Size, last.Reach)
 			}
 			changeInSecret(t, disk, "film", last.Reach+sealBlock)
 			now, _ := disk.read("film")
@@ -1093,9 +1097,16 @@ func TestHalfFromAnEarlierState(t *testing.T) {
 			if !slices.Equal(k.why, []string{whyGone}) {
 				t.Errorf("it began anew %q", k.why)
 			}
-			if stored, _ := to.read("film"); stored != "" {
-				if got, ok := k.seals.opened(stored); !ok || got != now {
-					t.Errorf("the copy has %d bytes, and opens: %t", len(got), ok)
+			stored, found := to.read("film")
+			if !found || stored == "" {
+				t.Fatal("the copy is missing or empty")
+			}
+			if got, ok := k.seals.opened(stored); !ok || got != now {
+				t.Errorf("the copy has %d bytes, and opens: %t", len(got), ok)
+			}
+			if server, ok := storesOfParts.Load(to.id); ok {
+				if left := server.(*s3test.Server).Unfinished(); len(left) > 0 {
+					t.Errorf("the store still has the uploads %q", left)
 				}
 			}
 		})

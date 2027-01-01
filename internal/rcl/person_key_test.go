@@ -109,8 +109,13 @@ func TestKeyComesBeforeACode(t *testing.T) {
 	cert, _ := key.certificate(t, testssh.User)
 	c.Options["pubkey"] = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cert)))
 	_ = s.Add(c)
-	if now := beginSignIn(t, r, "c_key"); now.State != wire.SignInDone || server.SignIns() != 1 {
-		t.Errorf("%+v, %+v", now, now.Error)
+	if now := beginSignIn(t, r, "c_key"); now.State != wire.SignInDone {
+		t.Fatalf("%+v, %+v", now, now.Error)
+	}
+	// The client can hear success before NewServerConn returns and the test server counts it. Listing the files would open another connection.
+	eventually(t, "the server to record the sign-in", func() bool { return server.SignIns() > 0 })
+	if answers, _ := codes.Seen(); len(answers) != 0 || server.SignIns() != 1 {
+		t.Errorf("%d code answers and %d sign-ins, want none and one", len(answers), server.SignIns())
 	}
 }
 
