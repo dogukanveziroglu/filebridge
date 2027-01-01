@@ -195,7 +195,8 @@ func TestMemoryOfAClosedFile(t *testing.T) {
 	})
 	h.release()
 	if got, err := reader.readAll(); got != "Food" && got != "Good" || err != nil {
-		t.Errorf("the reader has %q, %v", got, err)
+		again, _ := reader.readAll()
+		t.Errorf("the reader has %q, %v, and then %q. The server has %q, the list %v, and Windows was asked for %q", got, err, again, filesIn(t, s.root)["file"], s.left(), s.back)
 	}
 	s.wantServer(map[string]string{"file": "Food"})
 	if !slices.Contains(s.back, `\file`) {

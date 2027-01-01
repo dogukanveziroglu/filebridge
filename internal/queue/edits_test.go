@@ -289,8 +289,15 @@ func (b *editBench) answers(id string, a wire.EditAnswer) wire.Edit {
 
 func (b *editBench) writes(file, text string) {
 	b.t.Helper()
+	before, _ := os.Stat(file)
 	if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
 		b.t.Fatal(err)
+	}
+	// All of this happens in a moment, and the clock of Windows goes in steps. Nobody could tell two saves of the same length apart.
+	if now, err := os.Stat(file); err == nil && before != nil && now.ModTime().Equal(before.ModTime()) {
+		if err := os.Chtimes(file, time.Time{}, now.ModTime().Add(time.Millisecond)); err != nil {
+			b.t.Fatal(err)
+		}
 	}
 }
 
