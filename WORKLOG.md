@@ -2377,3 +2377,8 @@
 - **Done**  Start the asynchronous close after ReadAt returns, preserving both the size limit and broken-connection errors.
 - **Result**  Three focused small-file tests passed on Linux with and without the race detector. Windows go vet passed.
 - **Files**  internal/rcl/small.go and small_test.go
+
+## 2027-01-01 18:23 — Start the Windows tray twice and check Windows file sharing
+- **Done**  Unregister the Windows tray window class when the icon exits. Exercise two starts and report an early exit. Verify the notification history with the same owner and permission checks as the engine. Check extensionless names through the real validation path and cover replacing an open file as well as replacing it after the reader closes.
+- **Result**  Focused race and normal checks passed on Linux. Windows package compilation and vet passed. The real Windows desktop still needs CI.
+- **Files**  internal/tray, internal/desktop and internal/edits

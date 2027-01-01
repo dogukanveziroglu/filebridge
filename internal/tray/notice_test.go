@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dogukanveziroglu/filebridge/internal/home"
 	"github.com/dogukanveziroglu/filebridge/internal/wire"
 )
 
@@ -81,6 +82,10 @@ var secret = []wire.Connection{{ID: "c_1", Label: "Secret project", Type: "sftp"
 // What needs somebody is said once, after a moment, without a name, and also after a new start of the icon never again.
 func TestNoticeOnce(t *testing.T) {
 	b := newTelling(t, answers{connections: secret})
+	// The engine closes its state folder before the icon writes there. On Windows the file inherits its access list.
+	if err := home.Close(b.dir); err != nil {
+		t.Fatal(err)
+	}
 	b.goes(time.Hour)
 	b.wants("with nothing to say")
 	b.volume(wire.VolumeWaiting, wire.CodeRemoteAuthFailed)
@@ -98,7 +103,7 @@ func TestNoticeOnce(t *testing.T) {
 	b.teller = newTeller(b.dir)
 	b.goes(48 * time.Hour)
 	b.wants("the same after two days and after a new start")
-	if info, err := os.Stat(b.file); err != nil || info.Mode().Perm()&0o077 != 0 {
+	if info, err := os.Lstat(b.file); err != nil || !info.Mode().IsRegular() || !home.IsClosed(b.file) {
 		t.Errorf("the file with what was said: %v, %v", info, err)
 	}
 	b.volume(wire.VolumeOn, "")
@@ -107,6 +112,11 @@ func TestNoticeOnce(t *testing.T) {
 	b.volume(wire.VolumeWaiting, wire.CodeRemoteAuthFailed)
 	b.goes(20 * time.Second)
 	b.wants("once more after two hours, and now with names", "“Secret project” has refused the sign-in")
+	if data, err := os.ReadFile(b.file); err != nil {
+		t.Fatal(err)
+	} else if strings.Contains(string(data), secret[0].Label) {
+		t.Error("the notification history contains the name of the server")
+	}
 }
 
 // 500 files fail one after the other, a server comes and goes all the time, and six things come at once. Nobody is flooded.

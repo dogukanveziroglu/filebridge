@@ -1,10 +1,13 @@
 package edits
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 // Office opens a file with this mark protected.
@@ -20,8 +23,8 @@ func TestMarkOfAForeignFile(t *testing.T) {
 	}
 }
 
-// A program can give another file its name while somebody reads the copy.
-func TestReadHoldsUpNobody(t *testing.T) {
+// MoveFileEx can refuse to replace an open destination. Once the reader has finished, the same save must work.
+func TestReplaceAfterRead(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "a.txt")
 	writes(t, file, "first")
 	writes(t, file+".new", "second")
@@ -29,8 +32,20 @@ func TestReadHoldsUpNobody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
-	if err := os.Rename(file+".new", file); err != nil {
-		t.Errorf("the save of a program has failed: %v", err)
+	err = os.Rename(file+".new", file)
+	if closeErr := f.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) || errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		if got, readErr := os.ReadFile(file); readErr != nil || string(got) != "first" {
+			t.Fatalf("the refusal changed the original: %q, %v", got, readErr)
+		}
+		err = os.Rename(file+".new", file)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "second" {
+		t.Errorf("the save left %q, %v", got, err)
 	}
 }

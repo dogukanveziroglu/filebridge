@@ -41,6 +41,7 @@ var (
 	postMessage      = user32.NewProc("PostMessageW")
 	postQuitMessage  = user32.NewProc("PostQuitMessage")
 	registerClass    = user32.NewProc("RegisterClassExW")
+	unregisterClass  = user32.NewProc("UnregisterClassW")
 	registerMessage  = user32.NewProc("RegisterWindowMessageW")
 	scaleOfWindow    = user32.NewProc("GetDpiForWindow")
 	setForeground    = user32.NewProc("SetForegroundWindow")
@@ -286,6 +287,8 @@ func (w *windowIcon) Run(end <-chan struct{}) error {
 	if r, _, err := registerClass.Call(uintptr(unsafe.Pointer(&class))); r == 0 {
 		return fmt.Errorf("RegisterClassEx: %w", err)
 	}
+	// The class belongs to the process and its callback to this icon. The next icon needs its own callback.
+	defer func() { unregisterClass.Call(uintptr(unsafe.Pointer(name)), 0) }()
 	// Not one that is only for messages: those do not hear of a new taskbar.
 	window, _, err := createWindow.Call(0, uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(name)), 0, 0, 0, 0, 0, 0, 0, 0, 0)
 	if window == 0 {

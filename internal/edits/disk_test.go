@@ -148,6 +148,39 @@ func TestSaveWhileACopyIsDeleted(t *testing.T) {
 	}
 }
 
+// An editor renames the open file as a backup, then puts a new file in its place. On Windows the first rename needs FILE_SHARE_DELETE.
+// Moving the new file directly over an open destination can fail even when the reader shares deletion.
+func TestReadHoldsUpNobody(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.txt")
+	writes(t, file, "first")
+	writes(t, file+".new", "other")
+	was, err := look(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Even the size and time can be the same after the save.
+	if err := os.Chtimes(file+".new", time.Time{}, was.info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := reads(t.Context(), file, was, func(p []byte) error {
+		if string(p) != "first" {
+			t.Fatalf("the reader got %q", p)
+		}
+		if err := os.Rename(file, file+".old"); err != nil {
+			return err
+		}
+		return os.Rename(file+".new", file)
+	})
+	if !errors.Is(err, errChanging) || sum != "" {
+		t.Fatalf("reading across a save gave %q, %v", sum, err)
+	}
+	for path, want := range map[string]string{file: "other", file + ".old": "first"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("%s has %q, %v, want %q", path, got, err, want)
+		}
+	}
+}
+
 // Every kind of save is another print, and a read that was not of one file from its beginning to its end is none.
 func TestPrintAndRead(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "a.txt")

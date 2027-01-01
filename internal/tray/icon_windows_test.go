@@ -135,6 +135,12 @@ func TestExplorerThatIsBusy(t *testing.T) {
 
 // A notification comes to the Explorer as it is, cut where the room ends, also if that was busy. A click on it comes to us.
 func TestNoticeOnWindows(t *testing.T) {
+	// Each window has a callback for its own icon, also when the process has shown one before.
+	t.Run("first", testNoticeOnWindows)
+	t.Run("again", testNoticeOnWindows)
+}
+
+func testNoticeOnWindows(t *testing.T) {
 	e := newFakeExplorer(t)
 	told := make(chan struct{}, 1)
 	icon, err := NewIcon(Options{Patience: time.Second, Asks: Asks{Shown: func() {}, Told: func() { told <- struct{}{} }}})
@@ -143,11 +149,20 @@ func TestNoticeOnWindows(t *testing.T) {
 	}
 	icon.Show(says(MarkWell, "well"))
 	icon.Tell(Notice{"filebridge", "before the icon is there"})
-	end, ended := make(chan struct{}), make(chan error, 1)
-	go func() { ended <- icon.Run(end) }()
+	end, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		if err := icon.Run(end); err != nil {
+			t.Error(err)
+		}
+	}()
+	defer func() {
+		close(end)
+		<-ended
+	}()
 	waits := func(want string) {
 		t.Helper()
-		for begin := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		for begin := time.Now(); ; {
 			e.mu.Lock()
 			all := slices.Clone(e.notices)
 			e.mu.Unlock()
@@ -156,6 +171,11 @@ func TestNoticeOnWindows(t *testing.T) {
 			}
 			if time.Since(begin) > 10*time.Second {
 				t.Fatalf("the Explorer has got %q and not %q", all, want)
+			}
+			select {
+			case <-ended:
+				t.Fatalf("the icon has ended before the Explorer got %q", want)
+			case <-time.After(5 * time.Millisecond):
 			}
 		}
 	}
@@ -178,9 +198,5 @@ func TestNoticeOnWindows(t *testing.T) {
 	case <-told:
 	case <-time.After(10 * time.Second):
 		t.Error("a click on the notification does not come")
-	}
-	close(end)
-	if err := <-ended; err != nil {
-		t.Error(err)
 	}
 }

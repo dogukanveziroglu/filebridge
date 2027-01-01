@@ -25,7 +25,7 @@ func isWritten(file string) bool {
 	return errors.Is(err, windows.ERROR_SHARING_VIOLATION)
 }
 
-// openToRead lets programs do everything with the file meanwhile. With os.Open, a program could not give another file its name, and its save would fail.
+// openToRead lets an editor write or rename the open file. Windows can still refuse a MoveFileEx that replaces an open destination.
 func openToRead(file string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(file)
 	if err != nil {
