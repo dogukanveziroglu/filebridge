@@ -1,6 +1,6 @@
 # Vaults of Cryptomator
 
-This belongs to [lenses.md](lenses.md), and changes one sentence of it: see "The queue". The format is built, in `internal/cryptomator`, and so is everything that only reads: the first slice of "How the work is cut". What writes is a plan. *Tried* means that the program `cryptomator-cli` 0.7.1 has shown it, on Linux, over a folder of the same computer. *Said* means that it stands in the documentation of Cryptomator. The other apps, a sync program and a real service were not tried.
+This belongs to [lenses.md](lenses.md), and changes one sentence of it: see "The queue". The format is built, in `internal/cryptomator`, and so is everything that only reads: the first slice of "How the work is cut". Changes to existing vaults are experimental on local disks, SFTP, SMB, FTP and WebDAV. Creation and passphrase changes remain planned. *Tried* means that the program `cryptomator-cli` 0.7.1 has shown it, on Linux, over a folder of the same computer. *Said* means that it stands in the documentation of Cryptomator. The other apps, a sync program and a real service were not tried.
 
 A vault is a folder on any server that Cryptomator, Mountain Duck and Cyberduck open too, also on a phone. For filebridge it becomes a connection that is built on another one: the server below has the sign-in, the gate and the disk. Three things are different, and most of this text is about them:
 - **Where a folder is, only the server knows.** The tree is flat there. Each folder has a random id, and its content is in a place that follows from the id. In the folder around it there is an entry with its name, and in that a small file with the id. So a path costs one question for each folder on it, and somebody else can give a folder another name while we work in it.
@@ -62,7 +62,7 @@ queue, volumes, walks → through → ownFiles → inVaults → onDrives → rcl
 
 ## What came after this design
 
-Previews, comparing, jobs, half files and the mounted folders of a Mac and of Windows were built later. This is what each of them asks of a vault that is only read:
+Previews, comparing, jobs, half files and the mounted folders of a Mac and of Windows were built later. The table below describes the read-only case. A writable vault can also receive files from a saved copy job (TestVaultAsJobTarget). The test checks that an existing file stays intact and a second comparison schedules no work.
 
 | What | The answer |
 |---|---|

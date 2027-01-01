@@ -151,14 +151,14 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M107: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`, `TestLinkThatIsRefused`, `TestLinkAndTheEndOfTheEngine`
 - M124: internal/acceptance: `TestVolumeOfAVault`, `TestSeveralVaults`; internal/engine: `TestVaultOverServers`, `TestVaultAtAnObjectStore`, `TestVaultsOfOtherFormats`, `TestVaultWhoseServerFails`, `TestVaultWhileSomebodyRenames`, `TestNothingIsWrittenInAVault`; internal/rcl/vaults: `TestTheirs`, `TestDamaged`
 - M126: internal/acceptance: `TestVaultInBrowser`; ui/src/screens/encrypted/vault.test.tsx: `a folder with a vault says so, and its passphrase opens it`; cmd/filebridge: `TestEncryptOpensAVault`
-- M127: internal/acceptance: `TestVolumeOfAVault`, `TestVaultInBrowser`; internal/engine: `TestLockedVault`, `TestLockWhileACopyReads`; cmd/filebridge: `TestLockAndUnlock`
+- M127: internal/acceptance: `TestVolumeOfAVault`, `TestVaultInBrowser`, `TestVaultCopyInAnEditor`; internal/engine: `TestLockedVault`, `TestLockWhileACopyReads`; cmd/filebridge: `TestLockAndUnlock`
 - M128: internal/acceptance: `TestVolumeOfAVault`, `TestCopyWaitsForTheVault`
 - M129: internal/acceptance: `TestSeveralVaults`; internal/engine: `TestTwoWaysToAVault`
-- M131: internal/acceptance: `TestSeveralVaults`; internal/engine: `TestVaultOverServers`
+- M131: internal/acceptance: `TestSeveralVaults`, `TestVaultThroughItsWholeLife`; internal/engine: `TestVaultOverServers`, `TestChangesInAVaultOverServers`
 - M173: internal/acceptance: `TestSeveralVaults`; internal/rcl/vaults: `TestLock`
 - M174: internal/engine: `TestReadingInVaults`
 - M175: internal/acceptance: `TestVaultInBrowser`; ui/src/screens/encrypted/vault.test.tsx: `a vault is locked and unlocked`
-- M133: internal/acceptance: `TestVolumeOfAVault`; internal/engine: `TestVaultOverServers`
+- M133: internal/acceptance: `TestVolumeOfAVault`; internal/engine: `TestVaultOverServers`, `TestWritingInVaults`, `TestChangesInAVaultOverServers`
 - M135: internal/tray: `TestIconOnTheDesktop`, `TestMenu`, `TestClicks`; cmd/filebridge: `TestIconFollowsTheEngine`, `TestIconIsHiddenAndQuits`, `TestNoPlaceForAnIcon`
 - M136: internal/autostart: `TestRealSignIn`, `TestRealSignInWithOddPaths`, `TestRealSignInOpensNoWindow`; cmd/filebridge: `TestEngineStart`, `TestAtSignInOverTheAPI`; ui/src/app/Settings.test.tsx: `the start at the sign-in is switched on and off, and says what else has to be known`
 - M139: cmd/filebridge: `TestServerFromStartToEnd`; internal/acceptance: `TestCriterion16SecretsStayInside`
@@ -214,7 +214,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - T139: ui/src/screens/files/upload.test.tsx: `the browser asks before the page goes as soon as something was dropped, also behind another screen`; cmd/filebridge: `TestCommandsSayWhatIsOnlyHere`
 - T62: internal/acceptance: `TestJobsInBrowser`, `TestJobsWithCommands`, `TestJobsBetweenAllKindsOfSides`; internal/jobs: `TestMeet`; internal/compare: `TestModel`
 - T63: internal/acceptance: `TestJobsBetweenAllKindsOfSides`, `TestJobsOfAKilledEngine`, `TestJobsWithServersInTrouble`, `TestJobsWithACode`, `TestJobsPausedAndCancelled`, `TestJobsWhenADiskOfAServerIsGone`, `TestUpdateCopiesWhatWasChanged`
-- T64: internal/acceptance: `TestJobsBetweenAllKindsOfSides`, `TestJobsOfAKilledEngine`, `TestJobsWithServersInTrouble`, `TestJobsWithACertificate`, `TestJobsWithALimit`, `TestJobsWithADiskThatComesAndGoes`, `TestJobsWhenADiskIsGone`, `TestJobsWithCommands`, `TestUpdateCopiesWhatWasChanged`; internal/queue: `TestNightlyCopies`
+- T64: internal/engine: `TestVaultAsJobTarget`; internal/acceptance: `TestJobsBetweenAllKindsOfSides`, `TestJobsOfAKilledEngine`, `TestJobsWithServersInTrouble`, `TestJobsWithACertificate`, `TestJobsWithALimit`, `TestJobsWithADiskThatComesAndGoes`, `TestJobsWhenADiskIsGone`, `TestJobsWithCommands`, `TestUpdateCopiesWhatWasChanged`; internal/queue: `TestNightlyCopies`
 - T66: internal/acceptance: `TestJobsInBrowser`; ui/src/screens/jobs/jobs.test.tsx: `a plan says what will happen, and its button has the numbers of what is still ticked`; internal/jobs: `TestMeet`
 - T67: internal/acceptance: `TestCopyInAllDirections`, `TestKilledDuringACopy`, `TestUploadsBreakOffOnGuardedServers`
 - T69: internal/acceptance: `TestEditOverSFTP`, `TestEditInAnEncryptedFolder`, `TestEditInBrowser`, `TestEditCommand`, `TestOpenCommand`, `TestEditWithManySaves`, `TestVolumeBesideAnEdit`; internal/queue: `TestEditSaves`, `TestEditByRealPrograms`; internal/desktop: `TestOpenOnLinux`, `TestKindOf`

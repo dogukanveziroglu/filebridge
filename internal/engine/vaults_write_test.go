@@ -361,6 +361,48 @@ func erases(t *testing.T, l *through, connection, folder string, things ...queue
 
 // TestChangesInAVaultOverServers does everything in the vault of their program that people can do there, over a disk, SFTP and WebDAV. After each step, the
 // package cryptomator finds in the folder of the server what has to be there, and no request has anything plain in it.
+// A saved copy job writes through the unlocked vault connection. The next
+// comparison sees the new file, and a copy leaves other entries intact.
+func TestVaultAsJobTarget(t *testing.T) {
+	const passphrase = "a job writes into a vault"
+	v, err := testvault.New(passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Put("docs/other.txt", "leave me here"); err != nil {
+		t.Fatal(err)
+	}
+	s, source := newTroubled(t, v, passphrase), t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "report.txt"), []byte("new content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	job := wire.NewJob{Name: "Reports", A: at(source), B: wire.Location{Connection: s.id, Path: "docs"}, Mode: wire.ModeCopy}
+	var made wire.Job
+	s.wants("save the job", s.ask("POST", "/v1/jobs", job, &made, false), "")
+	compare := func() wire.Run {
+		t.Helper()
+		var run wire.Run
+		s.wants("compare", s.ask("POST", "/v1/jobs/"+made.ID+"/compare", wire.NewRun{}, &run, false), "")
+		return s.run(run.ID, isPlanned)
+	}
+	plan := compare()
+	if plan.State != wire.RunReady || plan.Steps.Total != 1 || len(plan.Brakes) != 0 {
+		t.Fatalf("expected one copy: %+v, %v, %v", plan.Steps, plan.Brakes, plan.Reason)
+	}
+	s.wants("run", s.ask("POST", "/v1/runs/"+plan.ID+"/start", wire.StartRun{Seen: plan.Seen}, nil, false), "")
+	done := s.run(plan.ID, func(r wire.Run) bool { return r.State == wire.RunEnded })
+	if done.Steps.Done != 1 || done.Steps.Failed != 0 {
+		t.Fatalf("job did not finish the copy: %+v, %v", done.Steps, done.Reason)
+	}
+	plain := inVaultNow(t, nil, at(s.folder), passphrase)
+	if plain["docs/report.txt"] != "file new content" || plain["docs/other.txt"] != "file leave me here" {
+		t.Fatalf("wrong vault contents after the job: %v", plain)
+	}
+	if again := compare(); again.Steps.Total != 0 || again.Reason != nil {
+		t.Errorf("unexpected work on the second comparison: %+v, %v", again.Steps, again.Reason)
+	}
+}
+
 func TestChangesInAVaultOverServers(t *testing.T) {
 	for _, typ := range []string{"local", "sftp", "webdav"} {
 		t.Run(typ, func(t *testing.T) { changesOver(t, typ) })

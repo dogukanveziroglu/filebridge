@@ -2446,3 +2446,14 @@
 - **Done**  Gate file actions, uploads, clipboard and volume controls on the capability reported by the engine. Keep the underlying encrypted folder protected. A missing capability keeps the earlier read-only behavior.
 - **Checks**  Type checks, lint and the UI build passed. The focused UI cases and Chromium fake-server flow passed. The real SFTP-backed vault flow passed at both widths and color schemes after distinguishing the configuration file from its backup. Editing and opening through disk, alias, combine and SFTP were checked separately.
 - **Files**  ui/src, ui/e2e, README.md, docs/design/cryptomator.md
+
+## 2027-01-01 18:23 — Verify an existing vault as a copy job destination
+- **Done**  A saved job writes a local document to an existing WebDAV-backed vault. It preserves an unrelated file there and the next comparison finds no work. Updated the checklist and references without promoting partial provider evidence.
+- **Result**  The end-to-end job test passed normally and with the race detector on Linux. The coverage consistency check passed. Scheduled jobs and two-way synchronization remain outside this test.
+- **Files**  internal/engine/vaults_write_test.go, docs/coverage.md, docs/coverage-tests.md, docs/design/cryptomator.md
+
+## 2027-01-01 19:10 — Recheck existing vault entries before repeating a move
+- **Found**  A changed parent could let a retry move a folder inside itself. A shortened name could belong to a different entry, leaving a folder and file in the same place.
+- **Done**  Read the parent chain again. Verify the complete listing, entry type and exact stored name before using a prepared entry. A query makes no changes. A retry can finish the cleanup after a confirmed success. The trash also requires complete listings.
+- **Result**  Both cases failed on the previous code. All 44 operations at 674 simulated interruption points, the vault package and the focused race tests passed. Acceptance passed for local files, WebDAV, two Samba configurations, vsftpd and ProFTPD. Engine race checks covered local, SFTP and WebDAV changes, interrupted transfers and jobs. The patch outside this log matched after moving these three unpublished commits to the new desktop base.
+- **Files**  internal/rcl/vaults and docs/design/cryptomator.md
