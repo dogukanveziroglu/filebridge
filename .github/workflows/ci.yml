@@ -61,9 +61,21 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run check
 
-  # The screens in a real browser, first with the fake engine and then with the real one.
+  # The screens in a real browser, first with the fake engine and then with the real one. WebKit is the engine of Safari. It needs twice the time,
+  # so it has two jobs, and it does only the most important things with the real engine: the rest is the same in each browser.
   browser:
+    name: browser (${{ matrix.name }})
     needs: screens
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: chromium, browser: chromium, install: --only-shell chromium, tests: WebScreens Copy Moves Between Trash Replace Volume ManyTabs Killed Browse LargeFolder Upload Change Encrypted Vault Certificates Preview Code Jobs }
+          - { name: webkit 1 of 2, browser: webkit, install: webkit, options: --workers 4 --shard 1/2 }
+          - { name: webkit 2 of 2, browser: webkit, install: webkit, options: --workers 4 --shard 2/2, tests: WebScreens Copy Moves LargeFolder Preview Browse }
+    env:
+      FILEBRIDGE_BROWSER: ${{ matrix.browser }}
+      WINDOW: ${{ matrix.browser == 'webkit' && 'xvfb-run -a' || '' }} # a few tests need one in WebKit, see ui/playwright.config.ts
     # Playwright 1.59 has no browsers for Ubuntu 26.04, which ubuntu-latest is now.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -88,28 +100,32 @@ jobs:
       # The version of the browser belongs to that of Playwright in package-lock.json. A server of Ubuntu has once said nothing for half an hour.
       - run: |
           for try in 1 2 3; do
-            timeout --kill-after=20s 5m npx playwright install --with-deps --only-shell chromium && exit 0
+            timeout --kill-after=20s 5m npx playwright install --with-deps ${{ matrix.install }} && exit 0
             sleep 20
           done
           exit 1
         working-directory: ui
-      - run: npm run e2e
+      - run: $WINDOW npm run e2e -- ${{ matrix.options }}
         working-directory: ui
       # One test shows a server as a folder of this computer.
-      - run: sudo apt-get install --yes --no-install-recommends fuse3
+      - if: matrix.browser == 'chromium'
+        run: sudo apt-get install --yes --no-install-recommends fuse3
       # Without the variables they would be skipped, and with a wrong name there would be none.
       # "shell: bash" also stops when go test fails.
-      - env:
-          FILEBRIDGE_BROWSER: "1"
+      - if: matrix.tests
+        env:
           FILEBRIDGE_TEST_MOUNTS: "1"
+          TESTS: ${{ matrix.tests }}
         shell: bash
         run: |
-          go test -count=1 -v -timeout 25m -run 'InBrowser$' ./internal/acceptance | tee result.out
-          for name in WebScreens Copy Moves Between Trash Replace Volume ManyTabs Killed Browse Upload Change Encrypted Vault Certificates Preview Code Jobs; do grep "^--- PASS: Test${name}InBrowser " result.out; done
+          which='.*'
+          [ "$FILEBRIDGE_BROWSER" = chromium ] || which=${TESTS// /|}
+          $WINDOW go test -count=1 -v -timeout 25m -run "^Test($which)InBrowser\$" ./internal/acceptance | tee result.out
+          for name in $TESTS; do grep "^--- PASS: Test${name}InBrowser " result.out; done
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-failures
+          name: browser-failures ${{ matrix.name }}
           path: ui/node_modules/e2e-results
           if-no-files-found: ignore
           retention-days: 7

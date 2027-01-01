@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from '@playwright/test'
+import { addKey, whole } from './desktop'
 import type { Transfer } from '../src/engine/types'
 import type { FakeNode } from '../src/fake/tree'
 
@@ -104,7 +105,7 @@ test('what was deleted comes back, with a key and from the trash', async ({ page
   await expect(row(page, 'Left', 'empty.txt')).toHaveCount(0)
   // The next row is the current one, so the keys go on from there.
   expect(await focusMark(page, 'Left')).toBe(true)
-  await page.keyboard.press('Control+z')
+  await page.keyboard.press('ControlOrMeta+z')
   await expect(row(page, 'Left', 'empty.txt')).toBeVisible()
 
   await row(page, 'Left', 'empty.txt').click()
@@ -175,7 +176,7 @@ test('a copy replaces files if somebody has chosen that, and a drop never does',
   await expect(page.getByRole('group', { name: 'Last copy' })).toContainText(/^38 files copied(?!, with warnings)/, { timeout: 15_000 })
 
   await row(page, 'Left', 'Contracts').click()
-  await page.keyboard.press('Control+Enter')
+  await page.keyboard.press('ControlOrMeta+Enter')
   const last = page.getByRole('group', { name: 'Last copy' })
   await expect(last).toContainText('38 files copied, 38 replaced', { timeout: 15_000 })
   await last.getByRole('link', { name: 'Old versions' }).click()
@@ -194,7 +195,7 @@ test('while a copy replaces files, the old versions stay where they are below th
   await page.getByRole('button', { name: /^If a name exists/ }).click()
   await page.getByRole('menuitemradio', { name: /^Replace it: / }).click()
   await row(page, 'Left', 'Scans').click()
-  await page.keyboard.press('Control+Enter')
+  await page.keyboard.press('ControlOrMeta+Enter')
   await page.getByRole('link', { name: 'Trash', exact: true }).click()
   await page.getByRole('tab', { name: /^Replaced/ }).click()
 
@@ -294,7 +295,7 @@ test('a bucket that keeps versions needs no question, and gives everything back 
   await page.keyboard.press('Delete')
   await expect(row(page, 'Left', 'assets')).toHaveCount(0)
   await expect(page.getByRole('group', { name: 'Last deletion' })).toContainText('1 entry moved to the trash')
-  await page.keyboard.press('Control+z')
+  await page.keyboard.press('ControlOrMeta+z')
   await expect(row(page, 'Left', 'assets')).toBeVisible()
 
   await page.getByRole('link', { name: 'Trash', exact: true }).click()
@@ -309,7 +310,7 @@ test('a folder in an object store goes with the last thing in it, and comes back
   await page.goto(`/files?${new URLSearchParams({ left: 'c_h8d3k6v9n2qs:old pages', right: 'c_h8d3k6v9n2qs:' })}`)
   await expect(row(page, 'Right', 'old pages')).toBeVisible()
   await row(page, 'Left', 'page-1.html').click()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   await pane(page, 'Left').getByRole('button', { name: 'Move to Website bucket', exact: true }).click()
   await expect(pane(page, 'Left').getByRole('alert')).toContainText('There is no folder "old pages"; in an object store, a folder goes with the last thing in it.')
   await row(page, 'Right', 'page-1.html').click()
@@ -327,6 +328,7 @@ test('a folder in an object store goes with the last thing in it, and comes back
 })
 
 /** What the page has in its console, for a situation that no click brings about. */
+declare const toast: (message: { text: string; tone: 'danger' }) => void
 declare const fake: {
   info: { warnings: string[] }
   drafts: { ids: string[] }
@@ -530,12 +532,12 @@ test('the line of the last thing is in sight, however many copies run', async ({
   })
   for (let copies = 1; copies <= 6; copies++) {
     await row(page, 'Left', 'recording.mkv').click()
-    await page.keyboard.press('Control+Enter')
+    await page.keyboard.press('ControlOrMeta+Enter')
     await expect(page.getByRole('group', { name: / copy$/ })).toHaveCount(copies)
   }
   await row(page, 'Left', 'latest').click()
   await page.keyboard.press('Delete')
-  await expect(page.getByRole('group', { name: 'Last deletion' }).getByRole('button', { name: 'Put back' })).toBeInViewport({ ratio: 1 })
+  await expect(page.getByRole('group', { name: 'Last deletion' }).getByRole('button', { name: 'Put back' })).toBeInViewport(whole)
 })
 
 test('a very narrow window has room for all links at the top', async ({ page }) => {
@@ -582,10 +584,10 @@ test('the buttons of a pane stay where they are while the selection grows', asyn
     const button = pane(page, 'Left').getByRole('button', { name: 'Delete' })
     const before = await button.boundingBox()
     await row(page, 'Left', 'Contracts').click()
-    await page.keyboard.press('Control+a')
+    await page.keyboard.press('ControlOrMeta+a')
     await expect(pane(page, 'Left').getByText(/without the folders$/)).toBeVisible()
     expect(await button.boundingBox()).toEqual(before)
-    await expect(button).toBeInViewport({ ratio: 1 })
+    await expect(button).toBeInViewport(whole)
   }
 })
 
@@ -599,7 +601,7 @@ test('a very long answer of a server leaves the buttons where they are', async (
   await pane(page, 'Right').getByRole('button', { name: /^Connection/ }).click()
   await page.getByRole('menuitemradio', { name: 'Media archive' }).click()
   const again = pane(page, 'Right').getByRole('button', { name: 'Try again' })
-  await expect(again).toBeInViewport({ ratio: 1 })
+  await expect(again).toBeInViewport(whole)
   expect((await again.boundingBox())?.y).toBeLessThan(500)
 })
 
@@ -607,13 +609,12 @@ test('four long errors have room, so that the oldest one can be read and closed'
   await page.setViewportSize({ width: 1280, height: 600 })
   await page.goto('/files')
   await expect(page.getByRole('region', { name: 'Left' })).toBeVisible()
-  await page.evaluate(async (module) => {
-    const { toast } = await import(module)
+  await page.evaluate(() => {
     for (const n of [1, 2, 3, 4]) toast({ text: `Error ${n}: ${'The server has a lot to say about this. '.repeat(40)}`, tone: 'danger' })
-  }, '/src/components/Toast.tsx')
+  })
   const messages = page.getByText(/^Error \d: /)
   await expect(messages).toHaveCount(4)
-  await expect(messages.first()).toBeInViewport({ ratio: 1 })
+  await expect(messages.first()).toBeInViewport(whole)
   await page.getByRole('button', { name: 'Close this message' }).first().click()
   await expect(messages).toHaveCount(3)
   await expect(page.getByText(/^Error 1: /)).toHaveCount(0)
@@ -662,7 +663,7 @@ test('things move to another connection, come back with one key, and go for good
   await expect(row(page, 'Right', '2023 Garden')).toBeVisible()
   const move = async () => {
     await row(page, 'Left', 'Çalışma notları').click()
-    await row(page, 'Left', 'empty.txt').click({ modifiers: ['ControlOrMeta'] })
+    await row(page, 'Left', 'empty.txt').click({ modifiers: [addKey(page)] })
     await pane(page, 'Left').getByRole('button', { name: 'Move to Backup server: photos' }).click()
   }
   const line = page.getByRole('group', { name: 'Last move' })
@@ -691,8 +692,8 @@ test('things move to another connection, come back with one key, and go for good
   await expect(line).toContainText(/2 entries moved\. The originals/) // that the copies have other names is only a note
   // In a narrow window, all buttons of the line can still be reached.
   await page.setViewportSize({ width: 700, height: 800 })
-  await expect(line.getByRole('button', { name: 'Put the originals back' })).toBeInViewport({ ratio: 1 })
-  await expect(line.getByRole('button', { name: 'Hide this line' })).toBeInViewport({ ratio: 1 })
+  await expect(line.getByRole('button', { name: 'Put the originals back' })).toBeInViewport(whole)
+  await expect(line.getByRole('button', { name: 'Hide this line' })).toBeInViewport(whole)
   await line.getByRole('button', { name: 'Delete the originals…' }).click()
   const question = page.getByRole('dialog', { name: 'Delete 2 things for good?' })
   await expect(question).toContainText('They were moved from "This computer: home/user/Documents" to "Backup server: photos".')
@@ -718,9 +719,9 @@ test('an original that somebody has written into stays, and a narrow window show
   await line.getByRole('button', { name: 'Delete the originals…' }).click()
   await page.getByRole('dialog').getByRole('button', { name: 'Delete for good' }).press('Enter')
   const message = page.getByText(/^Deleting for good has failed for 1 entry: .* choose it again if you do not need that\.$/)
-  await expect(message).toBeInViewport({ ratio: 1 })
+  await expect(message).toBeInViewport(whole)
   expect(await message.evaluate((text) => text.scrollHeight - text.clientHeight)).toBe(0)
-  await expect(page.getByRole('button', { name: 'Close this message' })).toBeInViewport({ ratio: 1 })
+  await expect(page.getByRole('button', { name: 'Close this message' })).toBeInViewport(whole)
   await expect(page.getByText('Look at the originals in the trash before you delete them for good.')).toBeVisible()
 })
 
@@ -807,10 +808,13 @@ test('a sign-in from Files that is cancelled does not count, also if the engine 
   await service.getByRole('button', { name: 'Yes' }).click()
 
   await open()
-  await page.evaluate(() => (fake.offline = true))
-  await page.getByRole('button', { name: 'Cancel' }).click()
+  // In one step, because the page finds out by itself soon, and says so over everything else.
+  await page.getByRole('button', { name: 'Cancel' }).evaluate((cancel: HTMLElement) => {
+    fake.offline = true
+    cancel.click()
+  })
   const warning = page.getByText(/^The engine does not know yet that you have given up the sign-in/)
-  await expect(warning).toBeInViewport({ ratio: 1 })
+  await expect(warning).toBeInViewport(whole)
   expect(await drafts()).toBe(1)
   await page.evaluate(() => (fake.offline = false))
   await expect(page.getByText('The sign-in is given up. It does not count any more.')).toBeVisible()
@@ -831,7 +835,7 @@ test('a new connection with a wrong client id: the keys lead back to its field',
   await expect(page.getByRole('button', { name: 'Enter another client id' })).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(page.getByLabel('Client ID')).toBeFocused()
-  await expect(page.getByLabel('Client ID')).toBeInViewport({ ratio: 1 })
+  await expect(page.getByLabel('Client ID')).toBeInViewport(whole)
 })
 
 test('the dialog for a new password can be typed into at once', async ({ page }) => {

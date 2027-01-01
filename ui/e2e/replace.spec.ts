@@ -49,7 +49,7 @@ test('update and replace files at a server, and find the old versions in the tra
     await choose(page, /^Replace it: /)
     await copy(page, 'letter\\.txt', '1 file copied, 1 replaced')
     await expect(lastCopy(page).getByRole('button', { name: 'Put back' })).toHaveCount(0)
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     await expect(page.getByText(/^A copy that has replaced files cannot be undone in one step\. The old versions went to the trash/)).toBeVisible()
     await page.getByRole('button', { name: 'Close this message' }).click()
   })

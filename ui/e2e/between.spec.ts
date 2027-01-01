@@ -40,7 +40,7 @@ test('things go to a server, come back with one key, go again, and then the orig
   })
 
   await test.step('one key brings the original back, and the copy stays', async () => {
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     await expect(last(page, 'restore')).toContainText(`1 entry put back. The copies are still in "${label}: Archive".`)
     await expect(row(left(page), 'Trip')).toBeVisible()
     await expect(row(right(page), 'Trip')).toBeVisible()
@@ -64,7 +64,7 @@ test('things go to a server, come back with one key, go again, and then the orig
     await expect(last(page, 'move')).toContainText(/Nothing was moved: Nothing of ".*Linked" was copied, because something in it cannot be: .* is a symbolic link/)
     await expect(row(left(page), 'Linked')).toBeVisible()
     await expect(row(right(page), 'Linked')).toHaveCount(0)
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     await expect(page.getByText('Nothing of the last move is left to put back.')).toBeVisible()
   })
 

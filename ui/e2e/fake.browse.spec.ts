@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import { addKey, clipboard } from './desktop'
 
 // The clipboard, and dragging with Shift and over folders, with the fake engine. Only a real browser has a clipboard,
 // sends the events for its keys, and carries something from one place to another.
@@ -11,21 +12,16 @@ const grid = (page: Page, side: 'Left' | 'Right') => pane(page, side).getByRole(
 const row = (page: Page, side: 'Left' | 'Right', name: string) =>
   pane(page, side).getByRole('row', { name: new RegExp(`^${name.replaceAll(/[.()]/g, String.raw`\$&`)}`) })
 const last = (page: Page, what: string) => page.getByRole('group', { name: `Last ${what}` })
-const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText())
-
-test.beforeEach(async ({ context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-})
 
 async function open(page: Page, left: string, right: string): Promise<void> {
   await page.goto(`/files?${new URLSearchParams({ left, right })}`)
   await expect(grid(page, 'Right').getByRole('row').nth(1)).toBeVisible()
 }
 
-test('copy, cut and paste with the keys', async ({ page }) => {
+test('copy, cut and paste with the keys', { tag: '@clipboard' }, async ({ page }) => {
   await open(page, 'local:home/user/Documents', photos)
   await row(page, 'Left', 'empty.txt').click()
-  await row(page, 'Left', 'Budget 2026.xlsx').click({ modifiers: ['ControlOrMeta'] })
+  await row(page, 'Left', 'Budget 2026.xlsx').click({ modifiers: [addKey(page)] })
   await page.keyboard.press('ControlOrMeta+c')
   expect((await clipboard(page)).split('\n').toSorted()).toEqual(['Budget 2026.xlsx', 'empty.txt'])
   await page.keyboard.press('F6')
@@ -60,7 +56,7 @@ test('copy, cut and paste with the keys', async ({ page }) => {
   await expect(page.getByText(/^There is nothing to paste/)).toBeVisible()
 })
 
-test('what was copied last wins, also a text and what another tab has copied', async ({ page, context }) => {
+test('what was copied last wins, also a text and what another tab has copied', { tag: '@clipboard' }, async ({ page, context }) => {
   await open(page, downloads, photos)
   await row(page, 'Left', 'driver-package.zip').click()
   await page.keyboard.press('ControlOrMeta+c')
@@ -92,10 +88,10 @@ test('what was copied last wins, also a text and what another tab has copied', a
   expect((await clipboard(page)).split('\n')).toContain('driver-package.zip')
 })
 
-test('the menu copies, pastes, and gives the list as text', async ({ page }) => {
+test('the menu copies, pastes, and gives the list as text', { tag: '@clipboard' }, async ({ page }) => {
   await open(page, downloads, photos)
   await row(page, 'Left', 'sources.tar.zst').click({ button: 'right' })
-  await page.getByRole('menuitem', { name: /^Copy ?Ctrl\+C/ }).click()
+  await page.getByRole('menuitem', { name: /^Copy ?(Ctrl\+|⌘)C/ }).click()
   expect(await clipboard(page)).toBe('sources.tar.zst')
   await grid(page, 'Right').getByRole('row').nth(1).click({ button: 'right' })
   await page.getByRole('menuitem', { name: /^Paste "sources\.tar\.zst"/ }).click()

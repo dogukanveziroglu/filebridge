@@ -85,6 +85,7 @@ What it cannot do yet:
 What is built for Windows has not been tried there by people yet.
 The tests run on Linux and macOS, and most of them on Windows, with servers that are made for them and with real ones:
 OpenSSH, Samba, Apache, vsftpd and ProFTPD. Folders that show a server were tried with command line programs.
+The screens are tested in Chromium and in WebKit, the engine of Safari. Nobody has worked with them in Safari itself or in Firefox yet.
 On a Mac, Finder has also copied, renamed and deleted files and folders there, and a small program has saved documents as those of
 macOS do. On Windows, a script has worked with the Explorer and Notepad. On Linux, no file manager and no desktop
 program was tried yet. Nothing has been tried with real cloud services yet: the sign-in and S3 are tested with programs that stand for them. Try S3 with files first

@@ -39,7 +39,7 @@ test('with the keys alone: find a connection, change its note and groups, and ma
   await page.keyboard.press('Enter')
   await expect(page.getByRole('textbox', { name: 'Name (required)' })).toBeFocused()
   await page.keyboard.press('Tab')
-  await page.keyboard.press('Control+A')
+  await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.type('On the shelf')
   await page.keyboard.press('Enter')
   await page.keyboard.type('Two lines')
@@ -79,7 +79,7 @@ test('with the keys alone: find a connection, change its note and groups, and ma
 
 test('with the keys alone: another server, its password, and the question about the files', async ({ page }) => {
   await page.goto('/connections?change=c_k3v7m2q9ab4x')
-  await page.getByRole('textbox', { name: 'Server (required)' }).press('Control+A')
+  await page.getByRole('textbox', { name: 'Server (required)' }).press('ControlOrMeta+A')
   await page.keyboard.type('nas.example.com')
   await page.keyboard.press('Enter')
   const password = page.getByLabel('Password', { exact: true })
@@ -134,7 +134,7 @@ test('a connection opens at its first folder, and at its beginning if that is go
   // The list of the folder that is gone has the keys, and they go along to the one that is there.
   await pane('Right').getByRole('grid').focus()
   await page.keyboard.press('/')
-  await page.keyboard.press('Control+A')
+  await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.type('gone')
   await page.keyboard.press('Enter')
   await expect(pane('Right')).toContainText('The folder that should be shown first does not exist: gone.')

@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import { addKey } from './desktop'
 import { ask, left, open, right, watch } from './engine'
 
 // New names, moves, new folders and the trash with the real engine, on this computer and at an SSH server.
@@ -17,7 +18,8 @@ test('rename, move, delete and put back, here and at a server', async ({ page })
   test.setTimeout(120_000)
   const problems = watch(page)
   await open(page)
-  await expect(page.getByRole('navigation', { name: 'Screens' })).toBeVisible()
+  // Only now has the page given itself an address. With WebKit, that has once won over the next one, for which the test had asked at the same time.
+  for (const pane of [left(page), right(page)]) await expect(pane.getByText(/^\d+ entries$/)).toBeVisible()
   const { home, server } = await ask<{ home: string; server: string }>('places')
 
   await test.step('names and folders on this computer', async () => {
@@ -41,7 +43,7 @@ test('rename, move, delete and put back, here and at a server', async ({ page })
 
   await test.step('a folder and a file whose name is taken go to the other pane', async () => {
     await row(left(page), 'Photos').click()
-    await row(left(page), 'notes\\.txt').click({ modifiers: ['ControlOrMeta'] })
+    await row(left(page), 'notes\\.txt').click({ modifiers: [addKey(page)] })
     await left(page).getByRole('button', { name: 'Move to This computer: Incoming' }).click()
     await expect(row(right(page), 'Photos')).toBeVisible()
     await expect(row(right(page), 'notes \\(2\\)\\.txt')).toBeVisible()
@@ -73,7 +75,7 @@ test('rename, move, delete and put back, here and at a server', async ({ page })
     await page.keyboard.press('Delete')
     await expect(row(left(page), 'Reports')).toHaveCount(0)
     await expect(last(page, 'deletion')).toContainText('1 entry moved to the trash')
-    await page.keyboard.press('Control+z')
+    await page.keyboard.press('ControlOrMeta+z')
     await expect(row(left(page), 'Reports')).toBeVisible()
     await expect(last(page, 'restore')).toContainText('1 entry put back')
   })

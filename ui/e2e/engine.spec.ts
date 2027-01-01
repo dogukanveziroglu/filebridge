@@ -19,6 +19,7 @@ interface Server {
 }
 
 test('sign in, add a server, approve its key, copy its files, give it a note and a second one, and enter its address', async ({ page }) => {
+  test.setTimeout(120_000)
   const problems = watch(page)
   await open(page)
   await expect(page).toHaveURL(/^http:\/\/127\.0\.0\.1:\d+\/files\?/)

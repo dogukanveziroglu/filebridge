@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { expect, type Page, test } from '@playwright/test'
+import { clipboard, fillClipboard } from './desktop'
 
 // Encrypted folders with the fake engine: that the keys alone are enough, that the password is on the screen once and in no storage, that
 // the sheet can be saved, and that everything has room in a narrow window.
@@ -79,7 +80,7 @@ test('with the keys alone: a new encrypted folder, its sheet, and a file in it',
   await expect(pane(page, 'Right').getByText('This folder is empty')).toBeVisible()
   await expect(pane(page, 'Right').getByRole('grid')).toBeFocused()
   await row(page, 'empty.txt', 'Left').click()
-  await page.keyboard.press('Control+Enter')
+  await page.keyboard.press('ControlOrMeta+Enter')
   await expect(row(page, 'empty.txt')).toBeVisible()
   // At the server it is noise, with a way back to where it is not.
   await page.goBack()
@@ -101,14 +102,17 @@ test('a page that still has the only copy of a password asks before it goes', as
   await page.keyboard.press('Enter')
   await expect(shown(page)).toBeVisible()
   await page.getByRole('button', { name: 'Copy', exact: true }).click()
-  const [question] = await Promise.all([page.waitForEvent('dialog'), page.close({ runBeforeUnload: true })])
+  // Not by closing it: WebKit waits only 50 ms for the answer of a page then, and a busy computer needs longer.
+  const asked = page.waitForEvent('dialog')
+  const reload = page.evaluate(() => window.location.reload())
+  const question = await asked
   expect(question.type()).toBe('beforeunload')
   await question.dismiss()
+  await reload
   await expect(shown(page)).toBeVisible()
 })
 
-test('a password that somebody marks and copies by hand is the one on the screen, also after “Copy” has failed', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+test('a password that somebody marks and copies by hand is the one on the screen, also after “Copy” has failed', { tag: '@clipboard' }, async ({ page }) => {
   await page.goto(files(`${backup}:`))
   await row(page, 'photos').click({ button: 'right' })
   await page.getByRole('menuitem', { name: 'New encrypted folder…' }).click()
@@ -116,9 +120,9 @@ test('a password that somebody marks and copies by hand is the one on the screen
   await page.keyboard.press('Enter')
   const password = await shown(page).textContent()
   const copied = async () => {
-    await page.evaluate(() => navigator.clipboard.write([new ClipboardItem({ 'text/plain': 'something else' })]))
-    await page.keyboard.press('Control+c')
-    return page.evaluate(() => navigator.clipboard.readText())
+    await fillClipboard(page, 'something else')
+    await page.keyboard.press('ControlOrMeta+c')
+    return clipboard(page)
   }
   await shown(page).click()
   expect(await copied()).toBe(password)
@@ -159,7 +163,7 @@ test('grey entries look like that, have a tip, and nothing can be done with them
   await grey.locator('bdi').hover()
   await expect(page.locator('[popover]:popover-open')).toHaveText('Not encrypted with the password of this folder')
   await grey.click({ force: true }) // it says itself that it is disabled
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   await expect(grey).toHaveAttribute('aria-selected', 'false')
   await expect(pane(page, 'Right').getByRole('button', { name: 'Delete' })).toBeDisabled()
   const colours = await page.evaluate(() => [...document.querySelectorAll('[aria-disabled=true][role=row] bdi')].map((each) => getComputedStyle(each).color))
@@ -168,7 +172,7 @@ test('grey entries look like that, have a tip, and nothing can be done with them
 })
 
 for (const width of [360, 720, 1280]) {
-  test(`everything has room in a window of ${width} pixels`, async ({ page }) => {
+  test(`everything has room in a window of ${width} pixels`, { tag: '@clipboard' }, async ({ page }) => {
     await page.setViewportSize({ width, height: 700 })
     await page.goto(files('local:srv', `${backup}:`))
     await row(page, 'photos', 'Left').click({ button: 'right' })
@@ -190,11 +194,11 @@ for (const width of [360, 720, 1280]) {
     await page.goBack()
     await row(page, 'photos', 'Left').dblclick()
     await row(page, '2023 Garden', 'Left').click()
-    await page.keyboard.press('Control+c')
+    await page.keyboard.press('ControlOrMeta+c')
     await row(page, 'A folder', 'Left').dblclick()
     const open = await page.getByRole('note').getByRole('button', { name: /^Open/ }).boundingBox()
     expect((open?.x ?? width) + (open?.width ?? 0)).toBeLessThanOrEqual(width)
-    await page.keyboard.press('Control+v')
+    await page.keyboard.press('ControlOrMeta+v')
     const question = page.getByRole('dialog', { name: 'This folder is encrypted' })
     await expect(question).toBeVisible()
     const [around, inside] = await Promise.all([question.boundingBox(), question.getByRole('button', { name: /^Open/ }).boundingBox()])

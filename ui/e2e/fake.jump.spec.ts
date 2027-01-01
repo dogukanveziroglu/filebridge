@@ -23,7 +23,7 @@ test('with the keys alone: a new server behind a new one, and both keys', async 
   await page.getByRole('textbox', { name: 'Server (required)' }).focus()
   await page.keyboard.type('mail.internal.example')
   await through(page).focus()
-  await page.keyboard.type('Another')
+  await page.keyboard.press('A') // for “Another server”; the focus goes on at once, and more letters would end up there
   const box = page.getByRole('group', { name: 'Server in between' })
   await expect(box.getByRole('textbox', { name: 'Server (required)' })).toBeFocused()
   await page.keyboard.type('bastion.example.com')

@@ -18,7 +18,7 @@ test('with the keys alone: an unknown server, another folder of a known one, and
   await expect(page.getByRole('alert')).toContainText('filebridge cannot use this address')
   await expect(search(page)).toBeFocused()
 
-  await page.keyboard.press('Control+A')
+  await page.keyboard.press('ControlOrMeta+A')
   await page.keyboard.type('sftp://192.0.2.10/srv/backup-2/photos')
   await expect(page.getByRole('alert')).toBeHidden()
   await page.keyboard.press('Tab')

@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import { whole } from './desktop'
 
 // Taking connections over from other programs, with the fake engine. The unit tests know every case; these prove that a
 // real browser gets through it, also with the keys alone and in a narrow window.
@@ -18,7 +19,9 @@ test('with the keys alone, from the button to the new connections', async ({ pag
   await page.keyboard.type('nope')
   await page.keyboard.press('Enter')
   await expect(page.getByText('This password does not open the file.')).toBeVisible()
-  await page.keyboard.type('open') // over the wrong one, which is selected
+  const selected = () => page.evaluate(() => document.activeElement instanceof HTMLInputElement && (document.activeElement.selectionEnd ?? 0) - (document.activeElement.selectionStart ?? 0))
+  await expect.poll(selected).toBe(4)
+  await page.keyboard.type('open') // over the wrong one
   await page.keyboard.press('Enter')
   await expect(title(page, 'Import connections from rclone')).toBeFocused()
 
@@ -37,7 +40,7 @@ test('a key is asked for once, and the button stays in reach in a narrow window'
   await page.getByRole('button', { name: /^SSH/ }).click()
   await page.getByRole('textbox', { name: 'Passphrase of id_ed25519' }).fill('phrase')
   const button = page.getByRole('button', { name: 'Import 5 connections' })
-  await expect(button).toBeInViewport({ ratio: 1 })
+  await expect(button).toBeInViewport(whole)
   // Nothing is wider than the window.
   const wide = await page.evaluate(() => [...document.querySelectorAll('main *')].filter((each) => each.scrollWidth > innerWidth).length)
   expect(wide).toBe(0)
@@ -105,10 +108,10 @@ for (const size of [
     // With an error, the bar is much higher.
     await page.evaluate(() => fake.imports.changeFiles())
     const button = page.getByRole('button', { name: /^Import \d+/ })
-    await button.click()
-    await expect(page.getByRole('button', { name: 'Read it again' })).toBeInViewport({ ratio: 1 })
+    await button.press('Enter') // in Safari on a Mac, a click gives the focus to no button
+    await expect(page.getByRole('button', { name: 'Read it again' })).toBeInViewport(whole)
     await expect(button).toBeFocused()
-    await expect(button).toBeInViewport({ ratio: 1 })
+    await expect(button).toBeInViewport(whole)
     await page.keyboard.press('Tab') // behind the last button
     expect(await covered('Shift+Tab')).toEqual([])
     expect(await covered('Tab')).toEqual([])
@@ -122,6 +125,9 @@ test('something that is missing gets the focus and is in sight, also if the sear
   await page.getByRole('searchbox').fill('server-02')
   await expect(page.getByRole('checkbox', { name: 'server-190' })).toHaveCount(0)
   await page.getByRole('button', { name: /^Import \d+/ }).click()
-  await expect(page.getByRole('textbox', { name: 'Password of server-190' })).toBeFocused()
-  await expect(page.getByRole('textbox', { name: 'Password of server-190' })).toBeInViewport({ ratio: 1 })
+  const field = page.getByRole('textbox', { name: 'Password of server-190' })
+  await expect(field).toBeFocused()
+  await expect(field).toBeInViewport(whole)
+  // And so is what is wrong with it.
+  await expect(page.locator(`[id="${await field.getAttribute('aria-describedby')}"]`)).toBeInViewport(whole)
 })

@@ -477,6 +477,20 @@ func TestUploadInBrowser(t *testing.T) {
 	}
 }
 
+// A folder with 2,000 files at a server, one of which is deleted and put back; ui/e2e/large.spec.ts.
+func TestLargeFolderInBrowser(t *testing.T) {
+	s := startScreens(t)
+	server, files := overSFTP(s.engine, t.TempDir(), ""), map[string]string{}
+	for n := range 2000 {
+		files[fmt.Sprintf("file %d.txt", n+1)] = "a file"
+	}
+	put(t, server.root, files)
+	before := inventory(t, server.root)
+	s.browse("large", map[string]func() any{"ui": func() any { return s.open(server.connection + ":") }})
+	server.awaitGone(".filebridge-trash")
+	wantInventory(t, server.root, before)
+}
+
 // Things go for good from the page of the trash: one entry, all of a server, and then all; ui/e2e/trash.spec.ts.
 func TestTrashInBrowser(t *testing.T) {
 	s := startScreens(t)

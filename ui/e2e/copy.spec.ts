@@ -1,4 +1,5 @@
 import { expect, type Page, test } from '@playwright/test'
+import { addKey } from './desktop'
 import { ask, lastCopy, left, open, right, watch } from './engine'
 
 // Copying with the real engine between this computer and an SSH server. TestCopyInBrowser in
@@ -49,8 +50,8 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
   await test.step('two files and a folder go to the server, while the page is loaded again', async () => {
     await ask('slow')
     await row(left(page), 'notes\\.txt').click()
-    await row(left(page), 'todo\\.txt').click({ modifiers: ['ControlOrMeta'] })
-    await row(left(page), 'Photos').click({ modifiers: ['ControlOrMeta'] })
+    await row(left(page), 'todo\\.txt').click({ modifiers: [addKey(page)] })
+    await row(left(page), 'Photos').click({ modifiers: [addKey(page)] })
     await copy(page, left(page))
     await expect(page.getByRole('heading', { level: 1, name: 'Photos and 2 others' })).toBeVisible()
     await grows(page, 'beach\\.jpg')
@@ -76,7 +77,7 @@ test('copy in both directions, whatever happens meanwhile', async ({ page }) => 
     await expect(left(page).getByText('This folder is empty')).toBeVisible()
     await ask('slow')
     await row(right(page), 'Photos').click()
-    await row(right(page), 'Reports').click({ modifiers: ['ControlOrMeta'] })
+    await row(right(page), 'Reports').click({ modifiers: [addKey(page)] })
     await copy(page, right(page))
     await grows(page, 'beach\\.jpg')
     await ask('new-key')

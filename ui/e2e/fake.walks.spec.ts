@@ -33,7 +33,7 @@ const tooWide = (page: Page) =>
 test('with the keys alone: search, copy a hit, look at its folder, and come back', async ({ page }) => {
   await open(page, computer, backup)
   await expect(pane(page, 'Left').getByRole('grid')).toBeFocused()
-  await page.keyboard.press('Control+f')
+  await page.keyboard.press('ControlOrMeta+f')
   await page.keyboard.type('*.ODS')
   await expect(pane(page, 'Left').getByRole('button', { name: 'Search all folders below' })).toBeVisible()
   await page.keyboard.press('Shift+Enter')
@@ -42,7 +42,7 @@ test('with the keys alone: search, copy a hit, look at its folder, and come back
   await expect(bar(page)).toContainText('“*.ODS” in user: 1 found, 26 folders read')
   await expect(pane(page, 'Left').getByRole('grid')).toBeFocused()
   await page.keyboard.press('ArrowDown')
-  await page.keyboard.press('Control+Enter')
+  await page.keyboard.press('ControlOrMeta+Enter')
   await expect(page.getByRole('group', { name: 'Last copy' })).toContainText('1 file copied', { timeout: 15_000 })
   await page.keyboard.press('Shift+F10')
   await page.getByRole('menuitem', { name: 'Go to its folder' }).press('Enter')
@@ -93,7 +93,7 @@ test('ten thousand hits, a question about money, and sizes, also in a narrow win
   await expect(notes(page).getByRole('alert')).toHaveCount(0)
 
   await row(page, 'Right', 'daily').click()
-  await page.keyboard.press('Control+a')
+  await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.press('Shift+F10')
   await page.getByRole('menuitem', { name: /^Work out the sizes of \d+ folders$/ }).click()
   await expect(row(page, 'Right', 'links')).toContainText('at least 7.97 MB', { timeout: 20_000 })

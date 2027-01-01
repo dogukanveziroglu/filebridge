@@ -2314,3 +2314,15 @@
 - **Result:** All tests of the touched packages pass, and thousands of random scenarios with pauses. Found and corrected: a sent version given up during a pause, a new end without an event, the dialog of a job refused, and (from before) "in use" for a program that deletes right after a broken-off upload. The Windows balloon has only been checked with `go vet`; the CI part `icon` tries it.
 - **Files:** `internal/queue/everything.go`, `internal/tray/notice*.go`, `internal/volume/room.go`, `docs/design/{engine,tray}.md`
 - **Next / open issue:** no notifications on macOS (signed app) and on GNOME without the icon extension; no pause when a server is full (M66).
+
+## 2027-01-01 17:27 — The screens in the engine of Safari
+- **Found:** a text of 10 kB could freeze the preview in WebKit, and names of 150 kB a list in Chromium too. WebKit on Linux heard of news up to 15 seconds late. A damaged picture was an empty box. The file with the ticket was gone before a slow Safari had read it.
+- **Done:** each has a correction, and all but the dots in the list of transfers and the times under *Shared* have a test. The browser tests run in WebKit too, in two jobs of the CI: all with the fake engine, and six with the real one, among them a new one with 2,000 files.
+- **Result:** 156 of 157 pass in WebKit on Ubuntu, and one is left out, because no test can drop a folder there. On a Mac, the clipboard keys work and events come at once.
+- **Files:** `ui/src/lib/text.ts`, `ui/src/screens/files/Look.tsx`, `internal/api/events.go`, `cmd/filebridge/ui.go`, `ui/e2e`, `ui/playwright.config.ts`, `.github/workflows/ci.yml`
+- **Next / open issue:** nobody has used Safari itself: saved passwords, a folder from the Finder, the sign-in in a second tab, the back button. The cut for long Arabic words was not measured on a Mac.
+
+## 2027-01-01 17:34 — Continue the desktop changes after the handover
+- **Done**  Resumed validation from the interrupted build sequence. Combined the five pause commits with their eleven review fixes on the updated Mac and vault code, then applied all four WebKit commits.
+- **Checked**  The pause tree matched before and after folding. Its only differences from the reviewed version were the recorded Mac changes and this log. Platform tests are still pending.
+- **Files**  internal/queue, internal/tray, internal/api, cmd/filebridge, ui, .github/workflows/ci.yml
