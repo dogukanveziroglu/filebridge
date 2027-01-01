@@ -59,7 +59,7 @@ Start order: clean the environment (section 4), take the locks (if an engine tha
 | `internal/rcl` | rclone start-up, backend guard, config adapter, `Do`, open backends, listing, how names are written, SSH key probe | 0 |
 | `internal/rcl/lens` | where the things of a connection that is built on others are at their servers, and how names and bytes are written there; asks no server; see [lenses.md](lenses.md) | 1 |
 | `internal/cryptomator` | the format of Cryptomator's vaults: key files, names, folders, contents; asks no server; see [cryptomator.md](cryptomator.md) | 4 |
-| `internal/rcl/vaults` | the open vaults: where each of their folders is at the server, their lists and files; it only reads; the layer in `internal/engine` that uses it is in [cryptomator.md](cryptomator.md) | 4 |
+| `internal/rcl/vaults` | creation, opening, reading, changing and recovering vaults through the guarded connection to the server. See [cryptomator.md](cryptomator.md) | 4 |
 | `internal/rcl/catalog` | provider registry to form schema | 0 |
 | `internal/rcl/signin` | the step of a sign-in that happens in the browser: address, answer, token | 1 |
 | `internal/rcl/way` | our own SSH client: the way to a server behind others, and the one sign-in to a server that wants a person; sharing, sign of life, the SOCKS server for rclone, and the channels for it in one connection | 1 |
@@ -456,9 +456,9 @@ HTTP/1.1 with JSON on `127.0.0.1`, at a port chosen by the system. There is no o
 | `GET /v1/providers` | type and title of every visible backend |
 | `GET /v1/providers/{type}` | the form schema |
 | `GET /v1/connections` | list, never with secrets; `used_at` is when somebody has used each one for the last time, and `contact` what its server has said to that, see below |
-| `POST /v1/connections` `{label, type, root, start, options}` | 201 with the new connection. `{label, type, options, builds_on, make_password}` for one that is built on others, see [lenses.md](lenses.md) |
-| `POST /v1/encryption/look`; `POST /v1/connections/{id}/recovery` | whether a password opens a folder; the password of an encrypted one with its recovery sheet, see [lenses.md](lenses.md) |
-| `POST /v1/connections/{id}/unlock`, `/lock` | a vault of Cryptomator, with `{password, remember}` and `{anyway}`; the answer is the connection, see [cryptomator.md](cryptomator.md) |
+| `POST /v1/connections` `{label, type, root, start, options}` | 201 with the new connection. See [lenses.md](lenses.md) for connections with `builds_on`. For `cryptomator`, only `new_vault: true` creates a vault. Its creation response includes `recovery.vault_backup` as a base64 ZIP. |
+| `POST /v1/encryption/look`, `POST /v1/connections/{id}/recovery` | Check the folder or obtain its recovery information. Only a local client can request recovery. For Cryptomator the ZIP contains the protected key files and excludes the passphrase. |
+| `POST /v1/connections/{id}/unlock`, `/lock` | Use `{password, remember}` or `{anyway}`. A connection with `vault.pending` requires explicit `finish_new: true` on unlock. See [cryptomator.md](cryptomator.md). |
 | `GET`, `DELETE /v1/connections/{id}` | one connection |
 | `PATCH /v1/connections/{id}` `{label, note, groups, start, download_to, root, options, where, same_files, make_public}` | 200 with the connection; what is missing stays, and `null` is refused. The rules are in [connections.md](connections.md) |
 | `POST /v1/connections/{id}/copies`, with the same fields | 201 `{connection, notes}`; a second connection with the same secrets, see [connections.md](connections.md) |

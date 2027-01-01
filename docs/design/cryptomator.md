@@ -57,8 +57,8 @@ queue, volumes, walks → through → ownFiles → inVaults → onDrives → rcl
 - *What comes out of that by itself:* a vault in an encrypted folder, a vault in a vault (M174, for reading), an `alias` on a folder of a vault, a vault as a part of a `combine`, a vault on this computer (M131), and that the places of the engine and the folders of volumes stay out of reach. A test reads the same things in each of these places.
 - *What is refused:* a `crypt` in a vault, because opening one means trying to write there one day, and `union`, `chunker` and `compress`, because rclone opens these itself.
 - *What the lenses still know,* because it needs no server: `Depends` goes on below the vault, `Covers` is in "The queue", and `Past` knows the folder of a vault as it knows that of an encrypted one.
-- **Nothing that changes something gets out.** There are three walls, and each is enough by itself. `through.readOnly` refuses first, with `cannot_write` and a sentence, for every request and every step, through the vault and past it. `inVaults` refuses every call that changes something, before it asks anybody. And what a vault asks of the connection below is the interface `vaults.Below`, which has no such call: lists, looks, small files, and beside it the contents of files.
-- `internal/rcl/vaults` has the vaults that are open, and finds things in them. It knows no volume, and of the queue only how to say that a list goes on.
+- All changes go through the unlocked vault connection. `through.readOnly` protects the underlying folder from direct writes. Its exception carries the id of the vault doing the work. `inVaults` checks storage capabilities. `Below` exposes reads and `Writes` supplies the narrowly scoped operations on the underlying storage.
+- `internal/rcl/vaults` holds the open vaults, resolves names and coordinates operations with the queue. All three mounted-folder implementations use this layer.
 
 ## What came after this design
 
@@ -181,10 +181,20 @@ Reading needs only the gates below. Writing needs no change for a vault, but for
 - *In the store or not.* "Remember the passphrase" is on, as for every other connection. If it is off, the engine has only the keys, in memory, until somebody locks the vault or the engine ends. After a restart the transfers of this vault wait at the gate. *Against it:* the apps do not save it by default. But a mounted folder or a job at night would then stand still after each restart, and people who want it the other way have the box.
 - *Lock* (`filebridge lock ID`, and in the menu) throws away the keys, the ids and the names that were read. Its volumes are taken away first, and come back with the next unlock, also in the next engine: `Vault.Unmounted` in the store has their ids. So does one of a `combine` of which the vault is only a part. The lists that were read for volumes go too, and the searches in the vault end, because what they have found are names. A vault that somebody has locked stays locked, also in the next engine and if its passphrase is saved: `Vault.Locked` in the store says so. If a transfer is at work, or a program has a file open, it is `in_use` with their names, and "Lock anyway" lets them wait. What programs have saved and what is not at the server yet is on this computer in clear, so the question says how many files that are.
 - *Local copies in programs.* A lock cannot revoke a copy downloaded for an editor, including read-only copies and those reached through an alias. The engine refuses a lock while a copy is open, even with `anyway`. The response is `in_use` with `details.field` set to `anyway`, so clients show the reason instead of offering another force attempt. A copy kept separately remains on disk.
-- *Without a network* (M173): the store keeps the last two key files that have opened the vault. With them it can be unlocked anywhere, and what waits can be prepared. They are only used if the server does not answer: otherwise a passphrase that somebody has changed would go on being good here for ever. If the saved one opens only the copies, the text says that somebody has changed it. That can also be the backup of the master key file (M132), as soon as `connections recovery` writes both, which comes with "Write". Then it says: "With these two files and the passphrase of that day, everybody can read a copy of the vault."
-- *A new passphrase* (M134) changes one file. The old one stays beside it as `….bkup`, as in the documentation. The old passphrase still opens an old copy of that file, also one that the server has kept. The page says so, and that only a new vault helps against that.
+- *Without a network* (M173), the last verified key files let the user unlock a vault and prepare work. If the server answers, its files take precedence, including a passphrase change by another client.
+- *Changing the passphrase* (M134) remains open. Changing it on the server does not protect a copy of the old key file from someone who knows the old passphrase.
 - *For a new vault,* the rules are those of a new encrypted folder: made by filebridge, or typed twice with 12 characters or more.
 - *Hub:* a vault whose key is at a Cryptomator Hub says so: "Its key is at a Cryptomator Hub, and filebridge cannot ask one yet".
+
+## Creating and backing up a vault
+
+Only an explicit `new_vault` request creates a format 8 vault. A normal connection request only opens an existing vault. The engine checks that the location supports renames, that the server can prove the folder empty and that no transfer or other vault has reserved it. It checks the connection root and name encoding again before saving. The browser can generate a passphrase and requires the user to confirm saving it before creation.
+
+The store temporarily uses version 7 while a creation is pending. Its encrypted payload keeps the protected key file, configuration, root directory id backup and the number of confirmed steps. A pending connection is locked. Nothing about it is published as writable. The server receives the directories first, then the root id backup, then the key file and finally the configuration. Every step requires a read back. If an older confirmed step is missing, a link is in the way, or a listing is incomplete, the operation stops. It never cleans up an unfamiliar file.
+
+An ordinary unlock cannot resume a write. `unlock --finish-new` requires the original passphrase and explicit authorization to finish. When another application has already opened the published vault, the engine verifies the original files and leaves the added files alone. After completion the store no longer needs the pending fields. As with all other store versions, it chooses the oldest format that can represent every remaining connection.
+
+Creation offers a ZIP with the original password-protected key files. Later recovery is available only to a local client. The ZIP includes `masterkey.cryptomator` and the format 8 configuration when present. The passphrase, connection settings and user files stay out. The browser discards the ZIP when its dialog closes.
 
 ## What people see
 
@@ -193,7 +203,7 @@ The engine advertises `vault_write` in the vault connection's `can` list only wh
 - *A folder with `vault.cryptomator` in its list* has a line above the names: "This is a vault of Cryptomator. Open it…". It costs nothing, because the name is in the list already. "Do not ask again" is a setting of this browser (M126); "Open as encrypted folder…" in the menu finds the vault all the same. On the command line, `filebridge encrypt ID:PATH` finds it and asks for the passphrase.
 - *Open:* one field, the box "Remember the passphrase", and then the connection stands below its server with a lock, which is open or closed (M175, M127). Several vaults on one server are several connections (M129).
 - *New:* in "New encrypted folder…" there is the choice "Which programs shall open it?": "filebridge and rclone" (the default) or "Cryptomator, also on a phone". The second one has the line "A little slower, because the server is asked for each folder". *Against this default:* more people know Cryptomator. But one request for each step is safer than four, and that counts more here.
-- *What is off:* in a vault, and in its folder at the server, the buttons for everything that changes something are off, and their tips say why. So are "Copy" and "Move" in the other pane as long as this one is the target. The line above the names has "Lock".
+- *File actions* depend on `vault_write`. Changes through the underlying connection stay disabled. An interrupted creation offers a separate confirmation to resume.
 - *What stays on this computer:* a preview and the details keep nothing. A copy is plain where it goes, and its names are in the list of transfers, as for every connection. A mounted folder keeps what the system keeps of it in memory. No plain name of a vault gets into the log, except where a copy makes a folder with it.
 - *A vault in an encrypted folder:* names have up to 220 characters at the server, and an encrypted folder takes 143. So a new vault there gets `Longest: 140`. An old one opens, and a name that is too long says so. A vault in a vault (M174) works without that, because long names are shortened there.
 - *Before the first change in a vault:* "The apps of Cryptomator delete for good. What you delete here goes into the trash of filebridge, which they do not show."
@@ -204,12 +214,12 @@ New codes: `locked` (422), `wrong_vault` (422). `POST /v1/connections/{id}/unloc
 
 1. **Read** (M124, M126 to M129, M131, M173, M175). *Built.* The layer with its table, lists, reading from any place, search, the volumes for reading, unlock and lock. Every change is `cannot_write`. No request that changes something can leave the layer, and a test counts them. *Tests:* `testdata/theirs.zip` through the whole program over a disk, SFTP and WebDAV; a server that renames a folder between any two requests; a list in which each question fails once; two volumes; every method of `TestThrough`.
 2. **Write** (M130), on servers with renames. The steps, the trash, erase, the volumes for writing. *Tests:* the model of the queue through a vault, with a crash at every request, and after each run cryptomator-cli reads the same as we do; a second writer that behaves as the program was seen to do, with old ids; `TestKilledInAnEncryptedFolder` for a vault; nothing plain in any request.
-3. **New vaults and the passphrase** (M125, M132, M134), "Keep both", and the backup files. *Tests:* what `TestWithTheirProgram` has, through the engine, and each crash while a vault is made.
+3. **New vaults and key backups** (M125 and M132) have CLI, browser, restart and interruption tests. `TestVaultWithCryptomatorCLI` checks a complete round trip with the external program. Changing a passphrase (M134) remains separate.
 4. **Object stores,** with a text of its own before that.
 
 The first slice stands alone, and is worth having alone: people can get at their vaults on Linux and in a browser. It also shows what lists cost with real servers before anything can be written.
 
-A job of the CI should run the tests with `CRYPTOMATOR_CLI`, in every change of the package or the layer. It downloads the program, checks its checksum and its signature, and takes 15 seconds.
+The dedicated interoperability job downloads a fixed Cryptomator CLI build, checks its SHA256 and signature, and runs it separately on the CI runner. It never goes into a Filebridge package.
 
 ## Open
 

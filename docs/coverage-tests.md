@@ -110,7 +110,7 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M35: internal/acceptance: `TestVersionsWithCommands`, `TestReplaceInBrowser`, `TestKilledWhileOldVersionsComeBack`; ui/src/screens/files/versions.test.tsx: `every version of a file in S3 can be saved, but not a deletion, and nothing is replaced`
 - M36: internal/acceptance: `TestInfoAndCat`, `TestPreviewInBrowser`; ui/src/screens/files/look.test.tsx: `the details say what the server says and what it does not, and the checksum only if somebody asks`
 - M37: internal/acceptance: `TestBrowseInBrowser`; ui/e2e/browse.spec.ts: `new files, second copies, the clipboard, and dragging`
-- M39: see M127
+- M39: internal/acceptance: `TestCreateVaultCLI`, `TestVaultInBrowser`; internal/engine: `TestNewVaultHere`, `TestNewVaultOnServers`
 - M47: internal/acceptance: `TestDropsOnAFullDisk`; internal/volume/fusefront: `TestRoomToSave`; internal/spool: `TestRoom`
 - M50: internal/acceptance: `TestVolumeWithSomebodyElseAndAnOutage`; cmd/filebridge: `TestUnsentFilesAreInTheWay`
 - M51: internal/acceptance: `TestVolumeFollowsTheServer`
@@ -150,11 +150,14 @@ The tests about files in `internal/acceptance` run in the CI a second time throu
 - M105: internal/acceptance: `TestReplaceAFolder`, `TestReplaceInBrowser`, `TestLinksAreNotReplacedOnRealServers`, `TestEncryptedFolderOnRealServers`, `TestVersionsWithCommands`, `TestKilledWhileFilesAreReplaced`, `TestKilledWhileOldVersionsComeBack`; internal/rcl/transfer: `TestReplace`
 - M107: internal/acceptance: `TestLinkOpensOneFileUntilItsEnd`, `TestLinkThatIsRefused`, `TestLinkAndTheEndOfTheEngine`
 - M124: internal/acceptance: `TestVolumeOfAVault`, `TestSeveralVaults`; internal/engine: `TestVaultOverServers`, `TestVaultAtAnObjectStore`, `TestVaultsOfOtherFormats`, `TestVaultWhoseServerFails`, `TestVaultWhileSomebodyRenames`, `TestNothingIsWrittenInAVault`; internal/rcl/vaults: `TestTheirs`, `TestDamaged`
+- M125: internal/acceptance: `TestCreateVaultCLI`; internal/engine: `TestNewVaultHere`, `TestNewVaultOnServers`, `TestNewVaultLosesAnAnswer`, `TestNewVaultWillNotFollowServerLink`; internal/rcl/vaults: `TestNewVaultStopsAnywhere`, `TestNewVaultMovedWhilePending`, `TestNewVaultInUseAfterLostAnswer`; ui/src/screens/encrypted/encrypted.test.tsx: `a new Cryptomator vault needs a matching passphrase and offers only the key files`
 - M126: internal/acceptance: `TestVaultInBrowser`; ui/src/screens/encrypted/vault.test.tsx: `a folder with a vault says so, and its passphrase opens it`; cmd/filebridge: `TestEncryptOpensAVault`
 - M127: internal/acceptance: `TestVolumeOfAVault`, `TestVaultInBrowser`, `TestVaultCopyInAnEditor`; internal/engine: `TestLockedVault`, `TestLockWhileACopyReads`; cmd/filebridge: `TestLockAndUnlock`
 - M128: internal/acceptance: `TestVolumeOfAVault`, `TestCopyWaitsForTheVault`
 - M129: internal/acceptance: `TestSeveralVaults`; internal/engine: `TestTwoWaysToAVault`
+- M130: internal/acceptance: `TestMoveThroughAVault`; internal/rcl/vaults: `TestMoveAgainIntoItself`, `TestMoveAgainToAnotherEntry`, `TestAskAboutShortenedMove`
 - M131: internal/acceptance: `TestSeveralVaults`, `TestVaultThroughItsWholeLife`; internal/engine: `TestVaultOverServers`, `TestChangesInAVaultOverServers`
+- M132: internal/acceptance: `TestCreateVaultCLI`, `TestVaultBackupCLI`; internal/connection: `TestVaultRecovery`, `TestVaultRecoveryRequiresCachedFiles`; internal/api: `TestWhoGetsAVaultBackup`; cmd/filebridge: `TestVaultBackup`, `TestVaultBackupOutside`, `TestVaultBackupReplacedWhileWaiting`
 - M173: internal/acceptance: `TestSeveralVaults`; internal/rcl/vaults: `TestLock`
 - M174: internal/engine: `TestReadingInVaults`
 - M175: internal/acceptance: `TestVaultInBrowser`; ui/src/screens/encrypted/vault.test.tsx: `a vault is locked and unlocked`

@@ -49,7 +49,7 @@ What it can do now:
   browser is on another computer,
 - keep files in an encrypted folder on this computer or on a server, where nobody can read them or their names, and
   open the folders that rclone has encrypted,
-- open an existing Cryptomator vault, read its files, save changes on supported servers and lock it again,
+- create or open a Cryptomator vault, back up its key files, save changes on supported servers and lock it again,
 - show a folder as a connection of its own, or several folders of different servers side by side in one,
 - keep connections, their passwords and sign-ins in an encrypted file, with notes, groups and a folder
   for downloads,
@@ -79,7 +79,7 @@ What it cannot do yet:
 - change the server through which a connection is reached: remove it and add it again, after its
   transfers have ended or were cancelled,
 - write to what rclone keeps in several places (`union`, `chunker` and `compress`),
-- create a new Cryptomator vault, or write a vault inside another vault or in an object store,
+- write a Cryptomator vault inside another vault or in an object store,
 - copy permissions, or symbolic links of this computer, which are skipped and named,
 - connect without encryption (plain FTP, `http://`), except to this computer.
 
@@ -1401,6 +1401,25 @@ computer, and what you copy out is plain again. The sign-in, the trash and the w
 
 ### A vault of Cryptomator
 
+**Creating and changing vaults is experimental.** Try it in a separate folder first. To make a format 8 vault, choose
+*New encrypted folder…* and *Cryptomator, also on a phone*. Save the passphrase separately. Nobody can recover a forgotten
+passphrase from the key files. The command line needs an existing empty folder and a passphrase of at least 12 characters.
+
+```
+./filebridge encrypt NAS:backup/NewLetters --new-vault --label NewLetters --backup ~/NewLetters-keys.zip
+./filebridge connections recovery NewLetters --backup ~/NewLetters-another-copy.zip
+```
+
+Keep the ZIP outside the vault, separate from the passphrase. It contains `masterkey.cryptomator` and, for format 8,
+`vault.cryptomator`. Back up the files in the vault too. Anyone with the ZIP and the passphrase from that day can read
+a copy of the vault. The browser offers the ZIP when you create the vault. The command line can save the most recently
+verified key files again, even when the server is offline. Choose a new file name for each backup.
+
+If creation stops, look for *Creation interrupted* in *Connections*. Choose *Finish creating…* or run
+`./filebridge unlock NewLetters --finish-new` with the original passphrase. Filebridge checks the files that reached the
+server before continuing. If the server cannot show a complete list, or another file is in the way, creation stops.
+Removing the unfinished connection leaves the files where they are and discards the information needed to resume.
+
 A vault that an app of [Cryptomator](https://cryptomator.org) has made can be opened where it is, also if that is a
 folder of this computer:
 
@@ -1417,10 +1436,10 @@ On the screens, the folder says that it is a vault, with a button that opens it.
 with a padlock, and you can copy out of it, search, preview files, compare it with another folder, and show it as a folder
 of this computer.
 
-- **Writing to an existing vault is experimental.** Test with a separate copy first. Use the unlocked vault connection to
+- Use the unlocked vault connection to
   change files on a local disk or over SFTP, SMB, WebDAV or FTP. The engine protects the encrypted files behind the
   vault against direct changes. Vaults in object stores and nested vaults remain read-only.
-- If a server cannot provide a complete listing, as on FTP, filebridge refuses to erase a vault folder permanently.
+- If a server cannot provide a complete listing, as on FTP, filebridge refuses to create a vault or erase a vault folder permanently.
   The folder stays in the trash and can be restored. This prevents deleting content another entry may still need.
 - **Its passphrase is saved** in the encrypted file with the other passwords, unless you say otherwise. Then you type it
   after each start of filebridge, and what needs the vault waits until then.

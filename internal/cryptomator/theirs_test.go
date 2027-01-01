@@ -2,7 +2,6 @@ package cryptomator
 
 import (
 	"archive/zip"
-	"bytes"
 	"cmp"
 	"errors"
 	"io"
@@ -12,11 +11,11 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/dogukanveziroglu/filebridge/internal/cryptomator/testcli"
 )
 
 // readMount is readTree for a folder that a program shows.
@@ -67,60 +66,15 @@ func (tr tree) writeMount(t *testing.T, root string) {
 	}
 }
 
-// theirProgram skips a test if there is none. It is under the AGPL, so nothing here is built with it or downloads it.
+// The tests of the engine open their vaults with the same program.
 func theirProgram(t *testing.T) string {
 	t.Helper()
-	program := os.Getenv("CRYPTOMATOR_CLI")
-	if program == "" || runtime.GOOS != "linux" {
-		t.Skip("CRYPTOMATOR_CLI is not the path of the program cryptomator-cli, or this is not Linux")
-	}
-	return program
+	return testcli.Path(t)
 }
 
-// theirs runs cryptomator-cli with a vault, calls use with the folder in which it shows it, and ends it. It returns what the program has said.
-func theirs(t *testing.T, vault, passphrase string, use func(mount string)) string {
+func theirs(t *testing.T, vault, passphrase string, use func(mount string)) {
 	t.Helper()
-	program := theirProgram(t)
-	mount := t.TempDir()
-	var said bytes.Buffer
-	run := exec.Command(program, "unlock", "--password:stdin", "--mounter=org.cryptomator.frontend.fuse.mount.LinuxFuseMountProvider",
-		"--mountPoint="+mount, vault)
-	run.Stdin, run.Stdout, run.Stderr = strings.NewReader(passphrase+"\n"), &said, &said
-	if err := run.Start(); err != nil {
-		t.Fatal(err)
-	}
-	ended := make(chan error, 1)
-	go func() { ended <- run.Wait() }()
-	isMounted := func() bool {
-		all, _ := os.ReadFile("/proc/self/mounts")
-		return strings.Contains(string(all), " "+mount+" ")
-	}
-	for begun := time.Now(); !isMounted(); time.Sleep(50 * time.Millisecond) {
-		select {
-		case <-ended:
-			return said.String()
-		default:
-		}
-		if time.Since(begun) > 40*time.Second {
-			_ = run.Process.Kill()
-			<-ended
-			t.Fatalf("it shows nothing after 40 seconds:\n%s", said.String())
-		}
-	}
-	use(mount)
-	_ = run.Process.Signal(os.Interrupt)
-	select {
-	case <-ended:
-	case <-time.After(30 * time.Second):
-		_ = run.Process.Kill()
-		<-ended
-		t.Error("it did not end")
-	}
-	if isMounted() {
-		_ = exec.Command("fusermount3", "-u", mount).Run()
-		t.Error("its folder was still there")
-	}
-	return said.String()
+	testcli.WithVault(t, vault, passphrase, use)
 }
 
 // TestWithTheirProgram opens a vault of ours with the program cryptomator-cli, looks at every file, lets it write the same things once more and
@@ -165,7 +119,7 @@ func withTheirProgram(t *testing.T, c config) {
 	s.writeDisk(t, disk)
 
 	want := maps.Clone(ours)
-	said := theirs(t, disk, theirPassphrase, func(mount string) {
+	theirs(t, disk, theirPassphrase, func(mount string) {
 		if diff := ours.diff(readMount(t, mount)); diff != "" {
 			t.Errorf("their program reads our vault like this:\n%s", diff)
 		}
@@ -215,7 +169,6 @@ func withTheirProgram(t *testing.T, c config) {
 		delete(want, "deep/deeper")
 		delete(want, "deep/deeper/file")
 	})
-	t.Logf("their program says:\n%s", said)
 
 	after := readDisk(t, disk)
 	again, err := Open(t.Context(), after, theirPassphrase)

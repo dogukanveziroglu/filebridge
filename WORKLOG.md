@@ -2470,3 +2470,9 @@
 - **Screens**  Keep the rclone default, offer Cryptomator on supported storage and require a matching passphrase or confirmation that a generated one has been saved. Keep the ZIP only in the creation dialog. Show incomplete connections separately.
 - **Result**  All 2,216 UI tests passed in four groups. Type checking, lint, build and Chromium with the real engine passed for both vaults and encrypted folders. The command package and CLI acceptance tests passed. Cross-compilation checks covered Windows amd64 and Darwin arm64.
 - **Files**  cmd/filebridge, internal/engine/init.go, internal/acceptance/vault_create_cli_test.go, ui/src and ui/e2e
+
+## 2027-01-01 19:48 — Verify the independent reader and record what the new vault flow covers
+- **Found**  An external program that exited without mounting could pass a test without checking the files.
+- **Done**  Require the mount before comparing files. Add a dedicated CI job for the pinned, checksum- and signature-verified Cryptomator CLI. Test short and long names in both directions, including changes after locking and unlocking. Keep that program separate from the product and all release artifacts.
+- **Result**  The previous test accepted a no-op executable. The new tests correctly fail it. Locally the transfer, replacement and lock steps reached the expected missing-mount error. The coverage consistency check passed. A run with the actual external program is still pending.
+- **Files**  .github/workflows/ci.yml, internal/acceptance/vault_interop_test.go, internal/cryptomator/testcli, internal/cryptomator/theirs_test.go, README.md and docs

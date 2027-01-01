@@ -44,11 +44,11 @@ A few words can follow each status, as in `no: why`. A status such as `yes: see 
 | Heading | Rows | rclone: full | part | nothing | other | Status: yes | partial | form |
 |---|---|---|---|---|---|---|---|---|
 | 1. Providers | 179 | 125 | 27 | 26 | 1 | 12 | 70 | 37 |
-| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 15 | 60 | 0 |
+| 2. Mountain Duck features | 181 | 23 | 33 | 117 | 8 | 16 | 62 | 0 |
 | 3. Transfer client features (Cyberduck) | 139 | 40 | 39 | 57 | 3 | 29 | 54 | 0 |
 | 4. Features neither product has | 25 | 11 | 9 | 4 | 1 | 5 | 7 | 0 |
 | 5. Platforms | 25 | 5 | 1 | 18 | 1 | 5 | 9 | 0 |
-| Total | 549 | 204 | 109 | 222 | 14 | 66 | 200 | 37 |
+| Total | 549 | 204 | 109 | 222 | 14 | 67 | 202 | 37 |
 
 "Other" means the cell points to another row or is marked unverified. All other rows are `no`.
 
@@ -394,7 +394,7 @@ The Info window (permissions, metadata, bucket settings, CDN) is documented for 
 | M36 Info window | yes ([md-ui]) | yes | see 3.5 | partial: only in filebridge itself, not in the menu of the file manager; nothing can be changed there yet | 3 |
 | M37 New bookmark for the current folder | yes ([md-ui]) | yes | part: `config/create` | partial: only in the screens of filebridge, not in the menu of the file manager | 3? |
 | M38 Open an SSH terminal in the current folder | yes, SFTP ([md-ui]) | yes ([sftp]) | nothing | no | 3 |
-| M39 New vault, lock vault, unlock vault | yes ([md-ui]) | yes | nothing | partial: no new vault; see M127 | 4 |
+| M39 New vault, lock vault, unlock vault | yes ([md-ui]) | yes | nothing | partial: creation, lock and unlock on supported storage. Verification with the external client is pending | 4 |
 | M40 Search file contents with Spotlight and Windows Search in Integrated mode | yes ([md-issues]; changelog 5.0.0) | - | nothing; the system indexes downloaded files | no | 3? |
 | M41 The same menu in Linux file managers | - | - | nothing | no | 4? |
 
@@ -532,14 +532,14 @@ All rows need our own code. rclone's `crypt` backend is a different format and i
 | Feature | Mountain Duck | Cyberduck | What rclone gives | Status | Phase |
 |---|---|---|---|---|---|
 | M124 Open vaults of format 7 and 8 made by the Cryptomator apps | yes ([cryptomator]) | yes | nothing | partial: the format 8 sample comes from Cryptomator. Tests generated the format 7 sample. External verification of writes is pending | 4 |
-| M125 Create a vault (format 8) that the Cryptomator apps can open | yes ([cryptomator]) | yes | nothing | no | 4 |
+| M125 Create a vault (format 8) that the Cryptomator apps can open | yes ([cryptomator]) | yes | nothing | partial: creation and restart tested with the internal reader. Verification with the external client is pending | 4 |
 | M126 Find a vault when its folder is opened and ask for the passphrase, with an off switch | yes ([cryptomator]) | yes | nothing | yes: the folder says that it is a vault, with a button that opens it and one after which it says nothing any more. Nobody is asked for the passphrase before that | 4 |
 | M127 Lock and unlock by hand | yes ([cryptomator]) | yes | nothing | yes: also with `lock` and `unlock`. What waits for the vault goes on after the unlock | 4 |
 | M128 Save the passphrase in the system key store | yes ([cryptomator]) | yes | nothing | partial: the macOS keychain was only tried without the whole program, see M84. The key store has the key of one encrypted file with all passwords. There is a choice not to save the passphrase | 4 |
 | M129 Several open vaults on one connection | yes ([cryptomator]) | yes | nothing | yes: each vault is a connection of its own, with its own lock | 4 |
-| M130 Move files into and out of a vault | yes ([cryptomator]) | yes | nothing | no | 4 |
+| M130 Move files into and out of a vault | yes ([cryptomator]) | yes | nothing | partial: move in both directions between a local folder and an SFTP vault, with restoration from each trash | 4 |
 | M131 Vaults on the local disk, for example in another sync client's folder | yes ([vault-local]) | yes | nothing | partial: local reads and writes tested without another sync client | 4 |
-| M132 Keep a backup of the master key file | yes ([cryptomator]) | yes | nothing | no | 4 |
+| M132 Keep a backup of the master key file | yes ([cryptomator]) | yes | nothing | yes: save a ZIP at creation or export the last verified key files from the local command line | 4 |
 | M171 Rename a vault without decrypting its contents | a locked vault only ([cryptomator]); fix for unlocked ones in 5.5.0 (changelog) | same, fix in 9.7.0 (changelog) | nothing | no | 4 |
 | M172 Delete a whole vault | only while it is locked ([cryptomator]) | same | nothing | no | 4 |
 | M173 Lock and unlock without a network connection | no ([cryptomator]) | - | nothing | yes: the encrypted file with the passwords has a copy of the two key files of the vault | 4? |
