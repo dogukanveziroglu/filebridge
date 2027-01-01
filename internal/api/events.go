@@ -19,6 +19,11 @@ import (
 const (
 	// heartbeat is well below WriteLimit, which starts again with everything that is sent.
 	heartbeat = 15 * time.Second
+	// afterEvent is how long after an event a sign of life follows. WebKit on Linux, as in GNOME Web, keeps the end of an event to itself
+	// until something else comes, and the page would know of it only at the next heartbeat. What comes too soon is no help, and nobody knows
+	// how busy the browser is, so three more follow, each after four times as long.
+	afterEvent = 50 * time.Millisecond
+	lastAfter  = 64 * afterEvent
 	// maxEvents is the number of transfers and volumes whose newest event is kept.
 	maxEvents = 1000
 )
@@ -93,6 +98,9 @@ func (e *events) number(id string) uint64 {
 	return number
 }
 
+// sign is a comment, which clients ignore.
+const sign = ":\n\n"
+
 // stream sends events until the client goes away or the engine stops. A client that asks
 // for the transfers and the volumes after the stream has begun misses nothing.
 func (s *server) stream(w http.ResponseWriter, r *http.Request) {
@@ -110,6 +118,7 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	beat := time.NewTicker(heartbeat)
 	defer beat.Stop()
+	var pause time.Duration // before the next sign after an event
 	for {
 		missed, last, news, ok := s.events.after(position)
 		if !ok {
@@ -129,12 +138,24 @@ func (s *server) stream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		text.Reset()
+		if len(missed) > 0 {
+			pause = afterEvent
+		}
+		var soon <-chan time.Time
+		if pause > 0 {
+			soon = time.After(pause)
+		}
 		select {
 		case <-r.Context().Done():
 			return
 		case <-news:
+		case <-soon:
+			text.WriteString(sign)
+			if pause *= 4; pause > lastAfter {
+				pause = 0
+			}
 		case <-beat.C:
-			text.WriteString(":\n\n") // a comment, which clients ignore
+			text.WriteString(sign)
 		}
 	}
 }

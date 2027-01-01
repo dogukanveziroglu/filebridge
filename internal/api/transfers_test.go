@@ -350,8 +350,27 @@ func TestEvents(t *testing.T) {
 		if took := time.Since(begin); took != 24*time.Hour {
 			t.Errorf("the event came after %v", took)
 		}
-		if want := 24 * 60 * 4; r.comments < want-1 || r.comments > want {
-			t.Errorf("%d heartbeats in a day, want %d", r.comments, want)
+		if want := 24*60*4 + 4; r.comments < want-1 || r.comments > want {
+			t.Errorf("%d heartbeats in a day, want %d, with the four right after the event", r.comments, want)
+		}
+	})
+}
+
+// WebKit on Linux gives the end of an event to the page only when something else comes.
+func TestAfterAnEventComesASign(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture()
+		r, _ := f.listen(t, "")
+		r.next(t)
+		f.queue.changed(wire.Transfer{ID: "t_1"})
+		r.next(t)
+		begin := time.Now()
+		for _, want := range []time.Duration{afterEvent, 5 * afterEvent, 21 * afterEvent, 85 * afterEvent, heartbeat} { // four, and then silence
+			line, err := r.ReadString('\n')
+			if took := time.Since(begin); err != nil || line != ":\n" || took != want {
+				t.Errorf("got %q, %v after %v, want a comment in %v", line, err, took, want)
+			}
+			r.ReadString('\n')
 		}
 	})
 }
