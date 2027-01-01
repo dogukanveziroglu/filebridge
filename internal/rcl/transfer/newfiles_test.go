@@ -372,7 +372,7 @@ func TestUploadWhereNoOpenFileGetsATime(t *testing.T) {
 // once more after the proof. The file stays private, and does not count as the copy.
 func TestOnlyTheProvenFileCounts(t *testing.T) {
 	t.Parallel()
-	const open, read, write, stat = 3, 5, 6, 17
+	const open, read, write, fstat, stat = 3, 5, 6, 8, 17
 	for _, replaces := range []bool{true, false} {
 		for _, isOld := range []bool{false, true} { // the first proof
 			t.Run(fmt.Sprint(replaces, "/", isOld), func(t *testing.T) {
@@ -446,7 +446,25 @@ func TestOnlyTheProvenFileCounts(t *testing.T) {
 					t.Fatalf("%v, %v", err, next)
 				}
 				if isOld {
-					err = call([]byte{stat, open, read}, finish)
+					// STAT sees the private file, OPEN gets the copy. FSTAT of that handle shows the different time even
+					// after another exchange. The background reader of rclone need not have sent a READ yet.
+					err = call([]byte{stat, open, fstat}, finish)
+					if len(next) > 0 || wire.CodeOf(err) != wire.CodeRemoteError || !strings.HasSuffix(err.Error(), errNotSame(partial(s.u)).Error()) {
+						t.Fatalf("the open file differs from the one by name: %v, requests left %v", err, next)
+					}
+					to.wantFile(t, partial(s.u), notYours)
+					// Now both STAT and OPEN see the private file. Put the copy back under the temporary name when the
+					// server reads from the open handle. Only the bytes prove that this is the wrong file.
+					err = call([]byte{read}, finish)
+					if !errors.Is(err, queue.ErrDamaged) {
+						t.Errorf("other bytes in the open file: %v", err)
+					}
+					to.wantFile(t, partial(s.u), theNew)
+					to.wantFile(t, s.folder+"/private", notYours)
+					to.wantFile(t, s.folder+"/a.txt", theOld)
+					if !replaces {
+						to.wantNone(t, s.u.Target.Path)
+					}
 				} else {
 					err = finish()
 				}

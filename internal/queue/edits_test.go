@@ -496,8 +496,12 @@ func TestEditByRealPrograms(t *testing.T) {
 				b.put(there, "a.txt", "the first line\n")
 				e := b.opensFile("a.txt", false)
 				args := slices.Clone(line[1:])
-				args[len(args)-1] = e.File
-				if out, err := system.Command(line[0], args...).CombinedOutput(); err != nil {
+				// Git's sed on Windows makes its temporary file in the working directory when given a path with backslashes.
+				// The private copy can be on a different drive from the checkout. Save beside it, as an editor would.
+				args[len(args)-1] = filepath.Base(e.File)
+				cmd := system.Command(line[0], args...)
+				cmd.Dir = filepath.Dir(e.File)
+				if out, err := cmd.CombinedOutput(); err != nil {
 					t.Fatalf("%v: %s", err, out)
 				}
 				if name == "sed" && !fileHas(e.File+".bak", "the first line\n") {

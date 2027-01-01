@@ -2417,3 +2417,9 @@
 - **Done**  For the built-in Linux local connection, get direct mount names from the volume service and list the other children without following links. Reject an incomplete read. Bound the second wait for a killed test process and report the PID and round.
 - **Result**  The new sibling and mount tests, listing tests, policy, import and race checks passed. In a private Linux mount namespace the tests of a killed engine, a kill during mount and a kill with open files all passed. The CI timeout supplied no kernel trace, so the original blocked system call could not be confirmed.
 - **Files**  internal/engine, internal/rcl, internal/volume/place.go, internal/acceptance and docs/design/volumes.md
+
+## 2027-01-01 19:37 — Keep the cross-platform test suite aligned with file operations
+- **Found**  The Windows copy of sed used its checkout drive for a temporary file and could not rename it across drives. The list of content operations still referred to the previous SFTP function and lacked the directory open beside a Linux mount.
+- **Done**  Run editors from the directory of the private copy and give them its base name. Describe the two reads in the content inventory. Carry the SFTP handle and content checks from the Mac review.
+- **Result**  Five editor programs, six save methods, the focused SFTP and listing tests, policy checks and acceptance import checks passed. The Windows queue and Darwin transfer packages passed vet.
+- **Files**  internal/queue/edits_test.go, internal/rcl/ways_test.go and internal/rcl/transfer/newfiles_test.go
